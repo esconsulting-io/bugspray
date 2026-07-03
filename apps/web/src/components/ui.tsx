@@ -12,7 +12,7 @@ export function Button({
   return (
     <button
       className={cn(
-        "inline-flex h-9 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50",
+        "inline-flex h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-transparent px-3 text-sm font-medium leading-none transition disabled:cursor-not-allowed disabled:opacity-50",
         variant === "primary" && "bg-slate-900 text-white hover:bg-slate-800",
         variant === "secondary" && "border border-slate-200 bg-white text-slate-900 hover:bg-slate-50",
         variant === "ghost" && "text-slate-700 hover:bg-slate-100",
