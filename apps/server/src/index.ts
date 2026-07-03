@@ -38,6 +38,8 @@ const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
 const PORT = Number(process.env.PORT || 3737);
 const HOST = process.env.HOST || "127.0.0.1";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
+const CONDENSED_VIDEO_FPS = 3;
+const CONDENSED_VIDEO_TIMEOUT_MS = 90_000;
 
 const statuses = new Set<FindingStatus>([
   "open",
@@ -57,7 +59,7 @@ const uploadRules: Record<
   string,
   { kind: ArtifactKind; maxBytes: number; mimes?: string[]; extensions?: string[]; subdir?: string }
 > = {
-  video: { kind: "video", maxBytes: 500 * 1024 * 1024, mimes: ["video/webm", "video/mp4"] },
+  video: { kind: "video", maxBytes: 500 * 1024 * 1024, mimes: ["video/webm", "video/mp4"], extensions: [".webm", ".mp4"] },
   trace: {
     kind: "trace",
     maxBytes: 200 * 1024 * 1024,
@@ -126,6 +128,10 @@ function ingestionGuide() {
       agentName: "codex-cli",
       sourceRunId: "qa-run-001",
       appBaseUrl: "http://localhost:3000"
+    },
+    derivedArtifacts: {
+      condensed_video:
+        "When ffmpeg is available, uploaded video files also get a condensed WebM artifact with near-duplicate frames removed."
     },
     exampleCurl:
       "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
@@ -399,6 +405,14 @@ function validateUploadedFile(field: string, file: Express.Multer.File) {
   }
 }
 
+function artifactMimeType(rule: (typeof uploadRules)[string], file: Express.Multer.File) {
+  if (file.mimetype && file.mimetype !== "application/octet-stream") return file.mimetype;
+  const ext = path.extname(file.originalname).toLowerCase();
+  if (rule.kind === "video" && ext === ".webm") return "video/webm";
+  if (rule.kind === "video" && ext === ".mp4") return "video/mp4";
+  return file.mimetype || null;
+}
+
 function insertArtifact(input: {
   findingId?: string | null;
   reproRunId?: string | null;
@@ -426,6 +440,51 @@ function insertArtifact(input: {
     createdAt
   );
   return id;
+}
+
+async function insertCondensedVideoArtifact(findingId: string, sourcePath: string) {
+  const parsed = path.parse(sourcePath);
+  const targetPath = uniquePath(parsed.dir, `${parsed.name}.condensed.webm`);
+  try {
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        sourcePath,
+        "-an",
+        "-vf",
+        `mpdecimate,setpts=N/${CONDENSED_VIDEO_FPS}/TB`,
+        "-r",
+        String(CONDENSED_VIDEO_FPS),
+        "-c:v",
+        "libvpx-vp9",
+        "-b:v",
+        "0",
+        "-crf",
+        "34",
+        targetPath
+      ],
+      { timeout: CONDENSED_VIDEO_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
+    );
+    const stat = fs.statSync(targetPath);
+    if (stat.size === 0) throw new Error("ffmpeg created an empty condensed video.");
+    return insertArtifact({
+      findingId,
+      kind: "condensed_video",
+      filename: path.basename(targetPath),
+      mimeType: "video/webm",
+      sizeBytes: stat.size,
+      storagePath: toStoragePath(targetPath)
+    });
+  } catch (error) {
+    fs.rmSync(targetPath, { force: true });
+    console.warn("Failed to create condensed video artifact", error);
+    return null;
+  }
 }
 
 function listArtifacts(where: string, params: SQLInputValue[] = []) {
@@ -618,7 +677,7 @@ app.post(
     { name: "networkLog", maxCount: 1 },
     { name: "reproScript", maxCount: 1 }
   ]),
-  (req, res, next) => {
+  async (req, res, next) => {
     const files = req.files as Record<string, Express.Multer.File[]> | undefined;
     const hint = metadataHint(req.body.metadata);
     let findingId: string | null = null;
@@ -663,11 +722,14 @@ app.post(
             findingId,
             kind: rule.kind,
             filename: path.basename(targetPath),
-            mimeType: file.mimetype || null,
+            mimeType: artifactMimeType(rule, file),
             sizeBytes: file.size,
             storagePath: toStoragePath(targetPath)
           });
           artifactCount += 1;
+          if (rule.kind === "video" && (await insertCondensedVideoArtifact(findingId, targetPath))) {
+            artifactCount += 1;
+          }
         }
       }
       tryLogIngestionEvent({

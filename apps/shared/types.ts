@@ -4,6 +4,7 @@ export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "f
 
 export type ArtifactKind =
   | "video"
+  | "condensed_video"
   | "screenshot"
   | "trace"
   | "console_log"

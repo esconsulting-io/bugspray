@@ -310,7 +310,9 @@ function FindingPage() {
   if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
   if (!detail) return <Skeleton className="h-96" />;
 
-  const video = detail.artifacts.find((artifact) => artifact.kind === "video");
+  const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
+  const condensedVideo = detail.artifacts.find((artifact) => artifact.kind === "condensed_video");
+  const video = condensedVideo || originalVideo;
   const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
   const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
@@ -399,7 +401,10 @@ function FindingPage() {
               {video ? (
                 <div className="space-y-3">
                   <FindingVideo artifact={video} />
-                  <ArtifactButton artifact={video} label="Download video" />
+                  {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" />}
+                  {originalVideo && (
+                    <ArtifactButton artifact={originalVideo} label={condensedVideo ? "Download original video" : "Download video"} />
+                  )}
                 </div>
               ) : (
                 <EmptyState>No video was uploaded for this finding.</EmptyState>
