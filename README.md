@@ -55,6 +55,12 @@ If `QA_SUITE_TOKEN` is set, add:
 
 ## Metadata Schema
 
+Agents can discover the live ingestion contract from the running server:
+
+```http
+GET /api/findings/schema
+```
+
 The `metadata` multipart field must be a JSON object with only these fields:
 
 ```ts
@@ -75,10 +81,15 @@ Bad submissions return `400` with field-level details:
 ```json
 {
   "error": "metadata does not match the finding schema.",
+  "helpUrl": "/api/findings/schema",
   "details": [
     "metadata.description is required and must be a non-empty string.",
     "metadata.severity must be a number from 1.0 to 10.0."
-  ]
+  ],
+  "ingestion": {
+    "endpoint": "POST /api/findings",
+    "contentType": "multipart/form-data"
+  }
 }
 ```
 

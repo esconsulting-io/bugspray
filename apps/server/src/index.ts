@@ -87,6 +87,51 @@ const uploadRules: Record<
   }
 };
 
+function ingestionGuide() {
+  return {
+    endpoint: "POST /api/findings",
+    contentType: "multipart/form-data",
+    requiredFields: {
+      metadata: "JSON string matching metadataSchema"
+    },
+    metadataSchema: {
+      title: "string, required, non-empty",
+      description: "string, required, non-empty",
+      severity: "number, required, 1.0 through 10.0",
+      reproSteps: "string[], required, at least one non-empty step",
+      url: "string | null, optional",
+      agentName: "string | null, optional",
+      sourceRunId: "string | null, optional",
+      appBaseUrl: "string | null, optional"
+    },
+    fileFields: Object.fromEntries(
+      Object.entries(uploadRules).map(([field, rule]) => [
+        field,
+        {
+          kind: rule.kind,
+          maxBytes: rule.maxBytes,
+          acceptedMimeTypes: rule.mimes || null,
+          acceptedExtensions: rule.extensions || null,
+          multiple: field === "screenshot"
+        }
+      ])
+    ),
+    exampleMetadata: {
+      title: "[Settings] Save button opens blank modal",
+      description:
+        "What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nActual behavior:\nThe modal body is empty.\n\nUser impact:\nUsers cannot tell whether their profile was saved.",
+      url: "http://localhost:3000/settings/profile",
+      severity: 7.5,
+      reproSteps: ["Open /settings/profile", "Change Display Name", "Click Save", "Observe blank modal"],
+      agentName: "codex-cli",
+      sourceRunId: "qa-run-001",
+      appBaseUrl: "http://localhost:3000"
+    },
+    exampleCurl:
+      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
+  };
+}
+
 for (const dir of [DATA_DIR, TMP_DIR, FINDING_ARTIFACT_DIR, RUN_ARTIFACT_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
@@ -556,6 +601,10 @@ app.get("/api/ingestion-stats", (_req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+app.get("/api/findings/schema", (_req, res) => {
+  res.json(ingestionGuide());
 });
 
 app.post(
@@ -1064,11 +1113,15 @@ function finishRepro(
   );
 }
 
-app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const status = (error as Error & { status?: number }).status || 500;
   const message = error instanceof Error ? error.message : String(error);
   const details = (error as Error & { details?: string[] }).details;
-  res.status(status).json({ error: message, ...(details ? { details } : {}) });
+  const ingestionHelp =
+    status === 400 && req.method === "POST" && req.path === "/api/findings"
+      ? { helpUrl: "/api/findings/schema", ingestion: ingestionGuide() }
+      : {};
+  res.status(status).json({ error: message, ...(details ? { details } : {}), ...ingestionHelp });
 });
 
 if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(ROOT_DIR, "dist", "web"))) {
