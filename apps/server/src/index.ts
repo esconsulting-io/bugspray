@@ -38,7 +38,7 @@ const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
 const PORT = Number(process.env.PORT || 3737);
 const HOST = process.env.HOST || "127.0.0.1";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
-const CONDENSED_VIDEO_FPS = 3;
+const CONDENSED_VIDEO_SPEED = 3;
 const CONDENSED_VIDEO_TIMEOUT_MS = 90_000;
 
 const statuses = new Set<FindingStatus>([
@@ -131,7 +131,7 @@ function ingestionGuide() {
     },
     derivedArtifacts: {
       condensed_video:
-        "When ffmpeg is available, uploaded video files also get a condensed WebM artifact with near-duplicate frames removed."
+        `When ffmpeg is available, uploaded video files also get a condensed WebM artifact sped up ${CONDENSED_VIDEO_SPEED}x.`
     },
     exampleCurl:
       "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
@@ -457,11 +457,15 @@ async function insertCondensedVideoArtifact(findingId: string, sourcePath: strin
         sourcePath,
         "-an",
         "-vf",
-        `mpdecimate,setpts=N/${CONDENSED_VIDEO_FPS}/TB`,
+        `setpts=PTS/${CONDENSED_VIDEO_SPEED}`,
         "-r",
-        String(CONDENSED_VIDEO_FPS),
+        "30",
         "-c:v",
         "libvpx-vp9",
+        "-deadline",
+        "realtime",
+        "-cpu-used",
+        "6",
         "-b:v",
         "0",
         "-crf",
