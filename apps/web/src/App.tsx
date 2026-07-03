@@ -1,0 +1,689 @@
+import type {
+  Artifact,
+  ConsoleLogEntry,
+  Finding,
+  FindingDetail,
+  FindingStatus,
+  NetworkLogEntry,
+  ReproOutcome,
+  Settings
+} from "@shared/types";
+import {
+  Bug,
+  CheckCircle2,
+  CircleAlert,
+  Clipboard,
+  Download,
+  ExternalLink,
+  FileCode2,
+  Play,
+  Search,
+  Settings as SettingsIcon,
+  XCircle
+} from "lucide-react";
+import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import type { ReactNode } from "react";
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
+
+const statuses: FindingStatus[] = ["needs_review", "open", "addressed", "dismissed", "duplicate"];
+
+function App() {
+  return (
+    <div className="min-h-screen">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4">
+          <Link to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
+            <Bug className="h-5 w-5 text-red-600" />
+            Agent QA
+          </Link>
+          <nav className="flex items-center gap-1 text-sm">
+            <NavLink className={navClass} to="/">Findings</NavLink>
+            <NavLink className={navClass} to="/sessions">Sessions</NavLink>
+            <NavLink className={navClass} to="/settings">Settings</NavLink>
+          </nav>
+        </div>
+      </header>
+      <main className="mx-auto max-w-7xl px-4 py-6">
+        <Routes>
+          <Route path="/" element={<Dashboard />} />
+          <Route path="/findings/:id" element={<FindingPage />} />
+          <Route path="/sessions" element={<SessionsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}
+
+function navClass({ isActive }: { isActive: boolean }) {
+  return cn(
+    "rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-950",
+    isActive && "bg-slate-100 text-slate-950"
+  );
+}
+
+function Dashboard() {
+  const [findings, setFindings] = useState<Finding[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [sortMode, setSortMode] = useState("newest");
+  const [status, setStatus] = useState("");
+  const [minSeverity, setMinSeverity] = useState("");
+  const [maxSeverity, setMaxSeverity] = useState("");
+  const [q, setQ] = useState("");
+  const navigate = useNavigate();
+
+  async function load() {
+    setLoading(true);
+    setError("");
+    try {
+      const params = new URLSearchParams();
+      const sort = sortMode === "severity_desc" || sortMode === "severity_asc" ? "severity" : "createdAt";
+      const direction = sortMode === "oldest" || sortMode === "severity_asc" ? "asc" : "desc";
+      params.set("sort", sort);
+      params.set("direction", direction);
+      if (status) params.set("status", status);
+      if (minSeverity) params.set("minSeverity", minSeverity);
+      if (maxSeverity) params.set("maxSeverity", maxSeverity);
+      if (q.trim()) params.set("q", q.trim());
+      const data = await api<{ findings: Finding[] }>(`/api/findings?${params.toString()}`);
+      setFindings(data.findings);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, [sortMode, status, minSeverity, maxSeverity]);
+
+  async function updateStatus(id: string, nextStatus: FindingStatus) {
+    await api<Finding>(`/api/findings/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: nextStatus })
+    });
+    await load();
+  }
+
+  async function runRepro(finding: Finding) {
+    await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
+    navigate(`/findings/${finding.id}`);
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-normal text-slate-950">Findings</h1>
+          <p className="text-sm text-slate-500">Local agent bug inbox</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <Input
+              className="w-72 pl-9"
+              value={q}
+              onChange={(event) => setQ(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void load();
+              }}
+              placeholder="Search title, description, URL"
+            />
+          </div>
+          <Button variant="secondary" onClick={() => void load()}>
+            <Search className="h-4 w-4" />
+            Search
+          </Button>
+        </div>
+      </div>
+
+      <Card>
+        <CardContent className="flex flex-wrap gap-2">
+          <Select value={sortMode} onChange={(event) => setSortMode(event.target.value)} aria-label="Sort findings">
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="severity_desc">Severity high to low</option>
+            <option value="severity_asc">Severity low to high</option>
+          </Select>
+          <Select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
+            <option value="">All statuses</option>
+            {statuses.map((item) => (
+              <option key={item} value={item}>{statusLabel(item)}</option>
+            ))}
+          </Select>
+          <Input
+            className="w-28"
+            type="number"
+            min="1"
+            max="10"
+            step="0.1"
+            value={minSeverity}
+            onChange={(event) => setMinSeverity(event.target.value)}
+            placeholder="Min sev"
+          />
+          <Input
+            className="w-28"
+            type="number"
+            min="1"
+            max="10"
+            step="0.1"
+            value={maxSeverity}
+            onChange={(event) => setMaxSeverity(event.target.value)}
+            placeholder="Max sev"
+          />
+        </CardContent>
+      </Card>
+
+      {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+      {loading ? (
+        <Skeleton className="h-72" />
+      ) : (
+        <Card>
+          <div className="overflow-x-auto">
+            <Table>
+              <thead>
+                <tr className="bg-slate-50">
+                  <Th>Status</Th>
+                  <Th>Severity</Th>
+                  <Th>Title</Th>
+                  <Th>Page/URL</Th>
+                  <Th>Found at</Th>
+                  <Th>Agent</Th>
+                  <Th>Last repro</Th>
+                  <Th>Actions</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {findings.map((finding) => (
+                  <tr key={finding.id} className="hover:bg-slate-50">
+                    <Td><StatusBadge status={finding.status} /></Td>
+                    <Td><SeverityBadge severity={finding.severity} /></Td>
+                    <Td>
+                      <Link className="font-medium text-slate-950 hover:underline" to={`/findings/${finding.id}`}>
+                        {finding.title}
+                      </Link>
+                      <div className="mt-1 text-xs text-slate-500">{finding.artifactCount || 0} artifacts</div>
+                    </Td>
+                    <Td className="max-w-xs truncate">{finding.url || "No URL"}</Td>
+                    <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
+                    <Td>{finding.agentName || "Unknown"}</Td>
+                    <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : "None"}</Td>
+                    <Td>
+                      <div className="flex flex-wrap gap-2">
+                        <Button variant="secondary" onClick={() => void runRepro(finding)}>
+                          <Play className="h-4 w-4" />
+                          Run repro
+                        </Button>
+                        <Select
+                          value={finding.status}
+                          onChange={(event) => void updateStatus(finding.id, event.target.value as FindingStatus)}
+                          aria-label={`Update ${finding.title} status`}
+                        >
+                          {statuses.map((item) => (
+                            <option key={item} value={item}>{statusLabel(item)}</option>
+                          ))}
+                        </Select>
+                      </div>
+                    </Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+          {findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function FindingPage() {
+  const { id } = useParams();
+  const [detail, setDetail] = useState<FindingDetail | null>(null);
+  const [error, setError] = useState("");
+  const [debugTab, setDebugTab] = useState("console");
+
+  async function load() {
+    if (!id) return;
+    try {
+      setDetail(await api<FindingDetail>(`/api/findings/${id}`));
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  useEffect(() => {
+    void load();
+  }, [id]);
+
+  useEffect(() => {
+    if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
+    const timer = window.setInterval(() => void load(), 2000);
+    return () => window.clearInterval(timer);
+  }, [detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
+
+  if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
+  if (!detail) return <Skeleton className="h-96" />;
+
+  const video = detail.artifacts.find((artifact) => artifact.kind === "video");
+  const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
+  const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
+  const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
+  const networkEntries = [...detail.networkEntries].sort(networkRank);
+
+  async function patch(update: Partial<Finding>) {
+    if (!detail) return;
+    await api<Finding>(`/api/findings/${detail.id}`, {
+      method: "PATCH",
+      body: JSON.stringify(update)
+    });
+    await load();
+  }
+
+  async function runRepro() {
+    if (!detail) return;
+    await api<{ reproRunId: string }>(`/api/findings/${detail.id}/repro`, { method: "POST" });
+    await load();
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-semibold tracking-normal text-slate-950">{detail.title}</h1>
+            <SeverityBadge severity={detail.severity} />
+            <StatusBadge status={detail.status} />
+          </div>
+          <div className="flex flex-wrap gap-3 text-sm text-slate-500">
+            <span>{formatDate(detail.createdAt)}</span>
+            <span>{detail.agentName || "Unknown agent"}</span>
+            {detail.url && (
+              <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                {detail.url}
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => void runRepro()}>
+            <Play className="h-4 w-4" />
+            Run repro
+          </Button>
+          <Button variant="secondary" onClick={() => void patch({ status: "addressed" })}>
+            <CheckCircle2 className="h-4 w-4" />
+            Mark addressed
+          </Button>
+          <Button variant="secondary" onClick={() => void patch({ status: "open" })}>
+            <CircleAlert className="h-4 w-4" />
+            Mark open
+          </Button>
+          <Button variant="danger" onClick={() => void patch({ status: "dismissed" })}>
+            <XCircle className="h-4 w-4" />
+            Dismiss
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
+        <Card>
+          <CardHeader><CardTitle>Video Review</CardTitle></CardHeader>
+          <CardContent>
+            {video ? (
+              <div className="space-y-3">
+                <video className="aspect-video w-full rounded-md bg-black" src={video.url} controls />
+                <ArtifactButton artifact={video} label="Download video" />
+              </div>
+            ) : (
+              <EmptyState>No video was uploaded for this finding.</EmptyState>
+            )}
+          </CardContent>
+        </Card>
+
+        <div className="space-y-4">
+          <Card>
+            <CardHeader><CardTitle>Description</CardTitle></CardHeader>
+            <CardContent>
+              <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.description}</p>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle>Repro Steps</CardTitle></CardHeader>
+            <CardContent>
+              <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-700">
+                {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
+              </ol>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => void navigator.clipboard.writeText(detail.reproSteps.map((step, index) => `${index + 1}. ${step}`).join("\n"))}
+                >
+                  <Clipboard className="h-4 w-4" />
+                  Copy repro steps
+                </Button>
+                {detail.url && (
+                  <Button variant="secondary" onClick={() => window.open(detail.url!, "_blank", "noopener")}>
+                    <ExternalLink className="h-4 w-4" />
+                    Open URL
+                  </Button>
+                )}
+                {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      <Card>
+        <details>
+          <summary className="cursor-pointer border-b border-slate-200 px-4 py-3 text-base font-semibold text-slate-950">Debug</summary>
+          <CardContent>
+            <div className="mb-4 flex flex-wrap gap-2">
+              {["console", "network", "trace", "screenshots", "raw"].map((tab) => (
+                <Button key={tab} variant={debugTab === tab ? "primary" : "secondary"} onClick={() => setDebugTab(tab)}>
+                  {tabLabel(tab)}
+                </Button>
+              ))}
+            </div>
+            {debugTab === "console" && <ConsoleTab entries={detail.consoleEntries} />}
+            {debugTab === "network" && <NetworkTab entries={networkEntries} />}
+            {debugTab === "trace" && <TraceTab trace={trace} />}
+            {debugTab === "screenshots" && <ScreenshotsTab screenshots={screenshots} />}
+            {debugTab === "raw" && <ArtifactsTable artifacts={detail.artifacts} />}
+          </CardContent>
+        </details>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Repro History</CardTitle>
+          {detail.latestReproRun?.outcome && <div className="pt-2"><OutcomeBadge outcome={detail.latestReproRun.outcome} /></div>}
+        </CardHeader>
+        <CardContent>
+          {detail.reproRuns.length === 0 ? (
+            <EmptyState>No repro runs yet.</EmptyState>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>Run time</Th>
+                    <Th>Outcome</Th>
+                    <Th>Summary</Th>
+                    <Th>Duration</Th>
+                    <Th>Exit code</Th>
+                    <Th>Artifacts</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {detail.reproRuns.map((run) => (
+                    <tr key={run.id}>
+                      <Td>{formatDate(run.startedAt)}</Td>
+                      <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Running"}</Td>
+                      <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
+                      <Td>{duration(run.startedAt, run.finishedAt)}</Td>
+                      <Td>{run.exitCode ?? "N/A"}</Td>
+                      <Td>{run.artifacts?.length || 0}</Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function ConsoleTab({ entries }: { entries: ConsoleLogEntry[] }) {
+  if (entries.length === 0) return <EmptyState>No console log artifact was uploaded.</EmptyState>;
+  return (
+    <div className="max-h-[460px] space-y-2 overflow-auto rounded-md border border-slate-200 p-3">
+      {entries.map((entry, index) => (
+        <div key={index} className={cn("rounded-md border p-3 text-sm", entry.level === "error" ? "border-red-200 bg-red-50" : "border-slate-200 bg-white")}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge className={entry.level === "error" ? "border-red-200 bg-red-100 text-red-800" : "border-slate-200 bg-slate-50 text-slate-700"}>{entry.level}</Badge>
+            {entry.timestamp && <span className="text-xs text-slate-500">{entry.timestamp}</span>}
+          </div>
+          <pre className="mt-2 whitespace-pre-wrap text-slate-800">{entry.text}</pre>
+          {entry.location?.url && (
+            <div className="mt-2 text-xs text-slate-500">
+              {entry.location.url}:{entry.location.lineNumber || 0}:{entry.location.columnNumber || 0}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function NetworkTab({ entries }: { entries: NetworkLogEntry[] }) {
+  if (entries.length === 0) return <EmptyState>No network log artifact was uploaded.</EmptyState>;
+  return (
+    <div className="space-y-2">
+      {entries.map((entry, index) => (
+        <details key={index} className="rounded-md border border-slate-200 bg-white p-3 text-sm">
+          <summary className="cursor-pointer">
+            <span className="mr-2 font-medium">{entry.method}</span>
+            <span className="mr-2 text-slate-700">{entry.url}</span>
+            <NetworkStatus entry={entry} />
+            {entry.durationMs !== undefined && <span className="ml-2 text-xs text-slate-500">{entry.durationMs}ms</span>}
+          </summary>
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <CodeBlock title="Request">{JSON.stringify({ headers: entry.requestHeaders, body: entry.requestBody }, null, 2)}</CodeBlock>
+            <CodeBlock title="Response">{JSON.stringify({ statusText: entry.statusText, headers: entry.responseHeaders, body: entry.responseBodyPreview, failure: entry.failureText }, null, 2)}</CodeBlock>
+          </div>
+        </details>
+      ))}
+    </div>
+  );
+}
+
+function TraceTab({ trace }: { trace?: Artifact }) {
+  if (!trace) return <EmptyState>No Playwright trace artifact was uploaded.</EmptyState>;
+  return (
+    <div className="space-y-3 text-sm text-slate-700">
+      <p>Open the downloaded trace with Playwright Trace Viewer.</p>
+      <ArtifactButton artifact={trace} label="Download trace" />
+    </div>
+  );
+}
+
+function ScreenshotsTab({ screenshots }: { screenshots: Artifact[] }) {
+  if (screenshots.length === 0) return <EmptyState>No screenshots were uploaded.</EmptyState>;
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {screenshots.map((screenshot) => (
+        <a key={screenshot.id} href={screenshot.url} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 bg-white p-2">
+          <img className="aspect-video w-full rounded object-contain" src={screenshot.url} alt={screenshot.filename} />
+          <div className="mt-2 truncate text-xs text-slate-600">{screenshot.filename}</div>
+        </a>
+      ))}
+    </div>
+  );
+}
+
+function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
+  if (artifacts.length === 0) return <EmptyState>No artifacts were uploaded.</EmptyState>;
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <thead>
+          <tr>
+            <Th>Kind</Th>
+            <Th>Filename</Th>
+            <Th>Size</Th>
+            <Th>Created</Th>
+            <Th>Open</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {artifacts.map((artifact) => (
+            <tr key={artifact.id}>
+              <Td>{artifact.kind}</Td>
+              <Td>{artifact.filename}</Td>
+              <Td>{fileSize(artifact.sizeBytes)}</Td>
+              <Td>{formatDate(artifact.createdAt)}</Td>
+              <Td><ArtifactButton artifact={artifact} label="Open" /></Td>
+            </tr>
+          ))}
+        </tbody>
+      </Table>
+    </div>
+  );
+}
+
+function SettingsPage() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    void api<Settings>("/api/settings").then(setSettings).catch((err) => setError(err.message));
+  }, []);
+
+  async function save() {
+    if (!settings) return;
+    try {
+      setSettings(await api<Settings>("/api/settings", { method: "PATCH", body: JSON.stringify(settings) }));
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  if (!settings) return <Skeleton className="h-72" />;
+  return (
+    <Card className="max-w-2xl">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium text-slate-700">App base URL</span>
+          <Input value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
+        </label>
+        <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+          <input
+            type="checkbox"
+            checked={settings.trustedReproExecution}
+            onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
+          />
+          Trusted repro execution
+        </label>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium text-slate-700">Repro timeout seconds</span>
+          <Input
+            type="number"
+            min="1"
+            max="600"
+            value={settings.reproTimeoutSeconds}
+            onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
+          />
+        </label>
+        <Button onClick={() => void save()}>Save settings</Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function SessionsPage() {
+  return <EmptyState>QA sessions are optional in the MVP and are not stored yet.</EmptyState>;
+}
+
+function SeverityBadge({ severity }: { severity: number }) {
+  const level = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
+  const classes = {
+    Low: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    Medium: "border-amber-200 bg-amber-50 text-amber-800",
+    High: "border-orange-200 bg-orange-50 text-orange-800",
+    Critical: "border-red-200 bg-red-50 text-red-800"
+  }[level];
+  return <Badge className={classes}>{severity.toFixed(1)} {level}</Badge>;
+}
+
+function StatusBadge({ status }: { status: FindingStatus }) {
+  return <Badge className="border-slate-200 bg-slate-50 text-slate-700">{statusLabel(status)}</Badge>;
+}
+
+function OutcomeBadge({ outcome }: { outcome: ReproOutcome }) {
+  const color = outcome === "reproduced" ? "border-red-200 bg-red-50 text-red-800" : outcome === "not_reproduced" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800";
+  return <Badge className={color}>{outcomeLabel(outcome)}</Badge>;
+}
+
+function NetworkStatus({ entry }: { entry: NetworkLogEntry }) {
+  const bad = entry.failed || (entry.status || 0) >= 400;
+  return <Badge className={bad ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}>{entry.failed ? "failed" : entry.status || "pending"}</Badge>;
+}
+
+function ArtifactButton({ artifact, label, icon }: { artifact: Artifact; label: string; icon?: ReactNode }) {
+  return (
+    <a href={`${artifact.url}?download=1`} className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 hover:bg-slate-50">
+      {icon || <Download className="h-4 w-4" />}
+      {label}
+    </a>
+  );
+}
+
+function CodeBlock({ title, children }: { title: string; children: string }) {
+  return (
+    <div>
+      <div className="mb-1 text-xs font-medium uppercase text-slate-500">{title}</div>
+      <pre className="max-h-72 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100">{children}</pre>
+    </div>
+  );
+}
+
+function networkRank(a: NetworkLogEntry, b: NetworkLogEntry) {
+  return rankNetwork(a) - rankNetwork(b);
+}
+
+function rankNetwork(entry: NetworkLogEntry) {
+  if (entry.failed) return 0;
+  if ((entry.status || 0) >= 500) return 1;
+  if ((entry.status || 0) >= 400) return 2;
+  if ((entry.durationMs || 0) > 1000) return 3;
+  return 4;
+}
+
+function statusLabel(status: FindingStatus) {
+  return status.replaceAll("_", " ");
+}
+
+function outcomeLabel(outcome: ReproOutcome) {
+  return {
+    reproduced: "Still failing",
+    not_reproduced: "Looks fixed",
+    inconclusive: "Needs manual review",
+    failed_to_run: "Runner failed"
+  }[outcome];
+}
+
+function tabLabel(tab: string) {
+  return tab === "raw" ? "Raw Artifacts" : tab[0].toUpperCase() + tab.slice(1);
+}
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function duration(start: string, finished: string | null) {
+  if (!finished) return "Running";
+  const seconds = Math.max(0, Math.round((new Date(finished).getTime() - new Date(start).getTime()) / 1000));
+  return `${seconds}s`;
+}
+
+function fileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+export default App;

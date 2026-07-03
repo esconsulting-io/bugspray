@@ -1,0 +1,956 @@
+import type {
+  Artifact,
+  ArtifactKind,
+  ConsoleLogEntry,
+  Finding,
+  FindingDetail,
+  FindingStatus,
+  NetworkLogEntry,
+  ReproOutcome,
+  ReproRun,
+  Settings
+} from "../../shared/types.js";
+import express from "express";
+import multer from "multer";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { createServer as createViteServer } from "vite";
+import { escapeLikePattern } from "./utils.js";
+
+const execFileAsync = promisify(execFile);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, "../../..");
+const DATA_DIR = path.join(ROOT_DIR, "data");
+const TMP_DIR = path.join(DATA_DIR, "tmp");
+const FINDING_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "findings");
+const RUN_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "runs");
+const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
+const PORT = Number(process.env.PORT || 3737);
+const HOST = process.env.HOST || "127.0.0.1";
+const MAX_REPRO_TIMEOUT_SECONDS = 600;
+
+const statuses = new Set<FindingStatus>([
+  "open",
+  "addressed",
+  "dismissed",
+  "duplicate",
+  "needs_review"
+]);
+const outcomes = new Set<ReproOutcome>([
+  "reproduced",
+  "not_reproduced",
+  "inconclusive",
+  "failed_to_run"
+]);
+
+const uploadRules: Record<
+  string,
+  { kind: ArtifactKind; maxBytes: number; mimes?: string[]; extensions?: string[]; subdir?: string }
+> = {
+  video: { kind: "video", maxBytes: 500 * 1024 * 1024, mimes: ["video/webm", "video/mp4"] },
+  trace: {
+    kind: "trace",
+    maxBytes: 200 * 1024 * 1024,
+    mimes: ["application/zip", "application/x-zip-compressed"],
+    extensions: [".zip"]
+  },
+  screenshot: {
+    kind: "screenshot",
+    maxBytes: 25 * 1024 * 1024,
+    mimes: ["image/png", "image/jpeg", "image/webp"],
+    subdir: "screenshots"
+  },
+  consoleLog: {
+    kind: "console_log",
+    maxBytes: 25 * 1024 * 1024,
+    mimes: ["application/json", "text/json", "text/plain"]
+  },
+  networkLog: {
+    kind: "network_log",
+    maxBytes: 25 * 1024 * 1024,
+    mimes: ["application/json", "text/json", "text/plain"]
+  },
+  reproScript: {
+    kind: "repro_script",
+    maxBytes: 2 * 1024 * 1024,
+    extensions: [".ts", ".js", ".mjs"]
+  }
+};
+
+for (const dir of [DATA_DIR, TMP_DIR, FINDING_ARTIFACT_DIR, RUN_ARTIFACT_DIR]) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+const db = new DatabaseSync(DB_PATH);
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS findings (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    url TEXT,
+    severity REAL NOT NULL CHECK (severity >= 1.0 AND severity <= 10.0),
+    status TEXT NOT NULL,
+    repro_steps TEXT NOT NULL,
+    agent_name TEXT,
+    source_run_id TEXT,
+    app_base_url TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_repro_run_id TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    finding_id TEXT,
+    repro_run_id TEXT,
+    kind TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    mime_type TEXT,
+    size_bytes INTEGER NOT NULL,
+    storage_path TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (finding_id) REFERENCES findings(id) ON DELETE CASCADE,
+    FOREIGN KEY (repro_run_id) REFERENCES repro_runs(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS repro_runs (
+    id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    outcome TEXT,
+    summary TEXT,
+    exit_code INTEGER,
+    error TEXT,
+    created_artifacts TEXT NOT NULL DEFAULT '[]',
+    FOREIGN KEY (finding_id) REFERENCES findings(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    app_base_url TEXT NOT NULL DEFAULT '',
+    trusted_repro_execution INTEGER NOT NULL DEFAULT 1,
+    repro_timeout_seconds INTEGER NOT NULL DEFAULT 120
+  );
+
+  CREATE INDEX IF NOT EXISTS findings_status_idx ON findings(status);
+  CREATE INDEX IF NOT EXISTS findings_created_at_idx ON findings(created_at);
+  CREATE INDEX IF NOT EXISTS findings_severity_idx ON findings(severity);
+  CREATE INDEX IF NOT EXISTS artifacts_finding_id_idx ON artifacts(finding_id);
+  CREATE INDEX IF NOT EXISTS artifacts_repro_run_id_idx ON artifacts(repro_run_id);
+  CREATE INDEX IF NOT EXISTS repro_runs_finding_id_idx ON repro_runs(finding_id);
+`);
+db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function makeId(prefix: string) {
+  return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+}
+
+function parseJson<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || value.length === 0) return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function asFinding(row: Record<string, unknown>): Finding {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    description: String(row.description),
+    url: row.url ? String(row.url) : null,
+    severity: Number(row.severity),
+    status: String(row.status) as FindingStatus,
+    reproSteps: parseJson<string[]>(row.repro_steps, []),
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    lastReproRunId: row.last_repro_run_id ? String(row.last_repro_run_id) : null,
+    latestOutcome: row.latest_outcome ? (String(row.latest_outcome) as ReproOutcome) : null,
+    artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count)
+  };
+}
+
+function asArtifact(row: Record<string, unknown>): Artifact {
+  const id = String(row.id);
+  return {
+    id,
+    findingId: row.finding_id ? String(row.finding_id) : null,
+    reproRunId: row.repro_run_id ? String(row.repro_run_id) : null,
+    kind: String(row.kind) as ArtifactKind,
+    filename: String(row.filename),
+    mimeType: row.mime_type ? String(row.mime_type) : null,
+    sizeBytes: Number(row.size_bytes),
+    storagePath: String(row.storage_path),
+    createdAt: String(row.created_at),
+    url: `/api/artifacts/${id}`
+  };
+}
+
+function asReproRun(row: Record<string, unknown>): ReproRun {
+  return {
+    id: String(row.id),
+    findingId: String(row.finding_id),
+    startedAt: String(row.started_at),
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    outcome: row.outcome ? (String(row.outcome) as ReproOutcome) : null,
+    summary: row.summary ? String(row.summary) : null,
+    exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
+    error: row.error ? String(row.error) : null,
+    createdArtifacts: parseJson<string[]>(row.created_artifacts, [])
+  };
+}
+
+function getFinding(id: string) {
+  const row = db.prepare("SELECT * FROM findings WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  return row ? asFinding(row) : null;
+}
+
+function getSettings(): Settings {
+  const row = db.prepare("SELECT * FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  return {
+    appBaseUrl: String(row.app_base_url || ""),
+    trustedReproExecution: Number(row.trusted_repro_execution) === 1,
+    reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120)
+  };
+}
+
+function sanitizeFilename(filename: string) {
+  const base = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
+  return base || "artifact";
+}
+
+function uniquePath(dir: string, filename: string) {
+  const parsed = path.parse(filename);
+  let candidate = filename;
+  let index = 2;
+  while (fs.existsSync(path.join(dir, candidate))) {
+    candidate = `${parsed.name}-${index}${parsed.ext}`;
+    index += 1;
+  }
+  return path.join(dir, candidate);
+}
+
+function toStoragePath(filePath: string) {
+  return path.relative(ROOT_DIR, filePath).split(path.sep).join("/");
+}
+
+function resolveStoragePath(storagePath: string) {
+  const fullPath = path.resolve(ROOT_DIR, storagePath);
+  const dataRoot = path.resolve(DATA_DIR);
+  if (fullPath !== dataRoot && !fullPath.startsWith(`${dataRoot}${path.sep}`)) {
+    throw new Error("Artifact path is outside data directory.");
+  }
+  return fullPath;
+}
+
+function validateUploadedFile(field: string, file: Express.Multer.File) {
+  const rule = uploadRules[field];
+  if (!rule) throw new Error(`Unsupported upload field: ${field}`);
+  if (file.size > rule.maxBytes) throw new Error(`${field} exceeds its size limit.`);
+  const ext = path.extname(file.originalname).toLowerCase();
+  const mimeAllowed = !rule.mimes || rule.mimes.includes(file.mimetype);
+  const extAllowed = !rule.extensions || rule.extensions.includes(ext);
+  if (rule.mimes && rule.extensions && !mimeAllowed && !extAllowed) {
+    throw new Error(`${field} must use one of: ${[...rule.mimes, ...rule.extensions].join(", ")}`);
+  }
+  if (rule.mimes && !rule.extensions && !mimeAllowed) {
+    throw new Error(`${field} has unsupported type: ${file.mimetype || "unknown"}`);
+  }
+  if (rule.extensions && !rule.mimes && !extAllowed) {
+    throw new Error(`${field} must use one of: ${rule.extensions.join(", ")}`);
+  }
+}
+
+function insertArtifact(input: {
+  findingId?: string | null;
+  reproRunId?: string | null;
+  kind: ArtifactKind;
+  filename: string;
+  mimeType?: string | null;
+  sizeBytes: number;
+  storagePath: string;
+}) {
+  const id = makeId("artifact");
+  const createdAt = nowIso();
+  db.prepare(
+    `INSERT INTO artifacts
+      (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    input.findingId || null,
+    input.reproRunId || null,
+    input.kind,
+    input.filename,
+    input.mimeType || null,
+    input.sizeBytes,
+    input.storagePath,
+    createdAt
+  );
+  return id;
+}
+
+function listArtifacts(where: string, params: SQLInputValue[] = []) {
+  return (
+    db
+      .prepare(`SELECT * FROM artifacts WHERE ${where} ORDER BY created_at ASC`)
+      .all(...params) as Record<string, unknown>[]
+  ).map(asArtifact);
+}
+
+function cleanupUploads(files: Record<string, Express.Multer.File[]> | undefined) {
+  if (!files) return;
+  for (const fileList of Object.values(files)) {
+    for (const file of fileList) {
+      fs.rmSync(file.path, { force: true });
+    }
+  }
+}
+
+function parseFindingMetadata(raw: unknown) {
+  if (typeof raw !== "string") throw new Error("metadata is required.");
+  const metadata = JSON.parse(raw) as Partial<Finding>;
+  if (!metadata.title || typeof metadata.title !== "string") throw new Error("title is required.");
+  if (!metadata.description || typeof metadata.description !== "string") {
+    throw new Error("description is required.");
+  }
+  const severity = Number(metadata.severity);
+  if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
+    throw new Error("severity must be between 1.0 and 10.0.");
+  }
+  if (
+    !Array.isArray(metadata.reproSteps) ||
+    metadata.reproSteps.length === 0 ||
+    metadata.reproSteps.some((step) => typeof step !== "string" || step.trim().length === 0)
+  ) {
+    throw new Error("reproSteps must include at least one step.");
+  }
+  return {
+    title: metadata.title.trim(),
+    description: metadata.description.trim(),
+    url: typeof metadata.url === "string" && metadata.url.trim() ? metadata.url.trim() : null,
+    severity,
+    reproSteps: metadata.reproSteps.map((step) => step.trim()),
+    agentName:
+      typeof metadata.agentName === "string" && metadata.agentName.trim() ? metadata.agentName.trim() : null,
+    sourceRunId:
+      typeof metadata.sourceRunId === "string" && metadata.sourceRunId.trim()
+        ? metadata.sourceRunId.trim()
+        : null,
+    appBaseUrl:
+      typeof metadata.appBaseUrl === "string" && metadata.appBaseUrl.trim()
+        ? metadata.appBaseUrl.trim()
+        : null
+  };
+}
+
+function readJsonArtifact<T>(artifact: Artifact): T[] {
+  try {
+    const raw = fs.readFileSync(resolveStoragePath(artifact.storagePath), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) return parsed as T[];
+    if (parsed && typeof parsed === "object" && Array.isArray((parsed as { entries?: unknown }).entries)) {
+      return (parsed as { entries: T[] }).entries;
+    }
+    return [parsed as T];
+  } catch {
+    return [];
+  }
+}
+
+function getReproRuns(findingId: string) {
+  return (
+    db
+      .prepare("SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC")
+      .all(findingId) as Record<string, unknown>[]
+  ).map((row) => {
+    const run = asReproRun(row);
+    run.artifacts = listArtifacts("repro_run_id = ?", [run.id]);
+    return run;
+  });
+}
+
+function badRequest(message: string) {
+  const error = new Error(message);
+  (error as Error & { status?: number }).status = 400;
+  return error;
+}
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: TMP_DIR,
+    filename: (_req, _file, cb) => cb(null, crypto.randomUUID())
+  }),
+  limits: {
+    fileSize: 500 * 1024 * 1024,
+    files: 30
+  }
+});
+
+const app = express();
+app.use(express.json({ limit: "2mb" }));
+
+function requireIngestionToken(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const token = process.env.QA_SUITE_TOKEN;
+  if (!token) return next();
+  if (req.header("authorization") === `Bearer ${token}`) return next();
+  return res.status(401).json({ error: "Missing or invalid ingestion token." });
+}
+
+app.get("/api/health", (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.get("/api/settings", (_req, res) => {
+  res.json(getSettings());
+});
+
+app.patch("/api/settings", (req, res, next) => {
+  try {
+    const current = getSettings();
+    const appBaseUrl =
+      typeof req.body.appBaseUrl === "string" ? req.body.appBaseUrl.trim() : current.appBaseUrl;
+    const trustedReproExecution =
+      typeof req.body.trustedReproExecution === "boolean"
+        ? req.body.trustedReproExecution
+        : current.trustedReproExecution;
+    const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
+    if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
+      throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
+    }
+    db.prepare(
+      `UPDATE settings
+       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?
+       WHERE id = 1`
+    ).run(appBaseUrl, trustedReproExecution ? 1 : 0, Math.floor(timeout));
+    res.json(getSettings());
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post(
+  "/api/findings",
+  requireIngestionToken,
+  upload.fields([
+    { name: "video", maxCount: 1 },
+    { name: "trace", maxCount: 1 },
+    { name: "screenshot", maxCount: 20 },
+    { name: "consoleLog", maxCount: 1 },
+    { name: "networkLog", maxCount: 1 },
+    { name: "reproScript", maxCount: 1 }
+  ]),
+  (req, res, next) => {
+    const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+    let findingId: string | null = null;
+    try {
+      const metadata = parseFindingMetadata(req.body.metadata);
+      for (const [field, fileList] of Object.entries(files || {})) {
+        for (const file of fileList) validateUploadedFile(field, file);
+      }
+
+      findingId = makeId("finding");
+      const timestamp = nowIso();
+      db.prepare(
+        `INSERT INTO findings
+          (id, title, description, url, severity, status, repro_steps, agent_name, source_run_id,
+           app_base_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?)`
+      ).run(
+        findingId,
+        metadata.title,
+        metadata.description,
+        metadata.url,
+        metadata.severity,
+        JSON.stringify(metadata.reproSteps),
+        metadata.agentName,
+        metadata.sourceRunId,
+        metadata.appBaseUrl,
+        timestamp,
+        timestamp
+      );
+
+      const findingDir = path.join(FINDING_ARTIFACT_DIR, findingId);
+      fs.mkdirSync(findingDir, { recursive: true });
+      let artifactCount = 0;
+      for (const [field, fileList] of Object.entries(files || {})) {
+        const rule = uploadRules[field];
+        for (const file of fileList) {
+          const targetDir = rule.subdir ? path.join(findingDir, rule.subdir) : findingDir;
+          fs.mkdirSync(targetDir, { recursive: true });
+          const targetPath = uniquePath(targetDir, sanitizeFilename(file.originalname));
+          fs.renameSync(file.path, targetPath);
+          insertArtifact({
+            findingId,
+            kind: rule.kind,
+            filename: path.basename(targetPath),
+            mimeType: file.mimetype || null,
+            sizeBytes: file.size,
+            storagePath: toStoragePath(targetPath)
+          });
+          artifactCount += 1;
+        }
+      }
+      res.status(201).json({ id: findingId, status: "needs_review", artifactCount });
+    } catch (error) {
+      cleanupUploads(files);
+      if (findingId) db.prepare("DELETE FROM findings WHERE id = ?").run(findingId);
+      next(error);
+    }
+  }
+);
+
+app.get("/api/findings", (req, res, next) => {
+  try {
+    const sortMap = {
+      createdAt: "f.created_at",
+      severity: "f.severity",
+      status: "f.status"
+    } as const;
+    const sort = typeof req.query.sort === "string" && req.query.sort in sortMap ? req.query.sort : "createdAt";
+    const direction = req.query.direction === "asc" ? "ASC" : "DESC";
+    const where: string[] = [];
+    const params: SQLInputValue[] = [];
+
+    if (typeof req.query.status === "string" && req.query.status) {
+      if (!statuses.has(req.query.status as FindingStatus)) throw badRequest("Unsupported status.");
+      where.push("f.status = ?");
+      params.push(req.query.status);
+    }
+    if (req.query.minSeverity !== undefined) {
+      const value = Number(req.query.minSeverity);
+      if (!Number.isFinite(value)) throw badRequest("minSeverity must be a number.");
+      where.push("f.severity >= ?");
+      params.push(value);
+    }
+    if (req.query.maxSeverity !== undefined) {
+      const value = Number(req.query.maxSeverity);
+      if (!Number.isFinite(value)) throw badRequest("maxSeverity must be a number.");
+      where.push("f.severity <= ?");
+      params.push(value);
+    }
+    if (typeof req.query.q === "string" && req.query.q.trim()) {
+      const pattern = `%${escapeLikePattern(req.query.q.trim())}%`;
+      where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\')");
+      params.push(pattern, pattern, pattern);
+    }
+
+    const rows = db
+      .prepare(
+        `SELECT f.*,
+          latest.outcome AS latest_outcome,
+          (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count
+         FROM findings f
+         LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
+         ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+         ORDER BY ${sortMap[sort as keyof typeof sortMap]} ${direction}, f.created_at DESC
+         LIMIT 500`
+      )
+      .all(...params) as Record<string, unknown>[];
+
+    res.json({ findings: rows.map(asFinding) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/findings/:id", (req, res, next) => {
+  try {
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const artifacts = listArtifacts("finding_id = ?", [finding.id]);
+    const reproRuns = getReproRuns(finding.id);
+    const consoleEntries = artifacts
+      .filter((artifact) => artifact.kind === "console_log")
+      .flatMap((artifact) => readJsonArtifact<ConsoleLogEntry>(artifact));
+    const networkEntries = artifacts
+      .filter((artifact) => artifact.kind === "network_log")
+      .flatMap((artifact) => readJsonArtifact<NetworkLogEntry>(artifact));
+    const detail: FindingDetail = {
+      ...finding,
+      artifacts,
+      reproRuns,
+      latestReproRun: reproRuns[0] || null,
+      consoleEntries,
+      networkEntries
+    };
+    res.json(detail);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch("/api/findings/:id", (req, res, next) => {
+  try {
+    if (!getFinding(req.params.id)) return res.status(404).json({ error: "Finding not found." });
+    const updates: string[] = [];
+    const params: SQLInputValue[] = [];
+
+    if (req.body.status !== undefined) {
+      if (typeof req.body.status !== "string" || !statuses.has(req.body.status as FindingStatus)) {
+        throw badRequest("Unsupported status.");
+      }
+      updates.push("status = ?");
+      params.push(req.body.status);
+    }
+    if (req.body.severity !== undefined) {
+      const severity = Number(req.body.severity);
+      if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
+        throw badRequest("severity must be between 1.0 and 10.0.");
+      }
+      updates.push("severity = ?");
+      params.push(severity);
+    }
+    if (req.body.title !== undefined) {
+      if (typeof req.body.title !== "string" || !req.body.title.trim()) throw badRequest("title is required.");
+      updates.push("title = ?");
+      params.push(req.body.title.trim());
+    }
+    if (req.body.description !== undefined) {
+      if (typeof req.body.description !== "string" || !req.body.description.trim()) {
+        throw badRequest("description is required.");
+      }
+      updates.push("description = ?");
+      params.push(req.body.description.trim());
+    }
+    if (updates.length === 0) throw badRequest("No supported updates provided.");
+    updates.push("updated_at = ?");
+    params.push(nowIso(), req.params.id);
+    db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?`).run(...params);
+    res.json(getFinding(req.params.id));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/findings/:id/repro", (req, res, next) => {
+  try {
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const reproRunId = makeId("repro");
+    db.prepare(
+      `INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts)
+       VALUES (?, ?, ?, '[]')`
+    ).run(reproRunId, finding.id, nowIso());
+    db.prepare("UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?").run(
+      reproRunId,
+      nowIso(),
+      finding.id
+    );
+    void runRepro(reproRunId);
+    res.status(202).json({ reproRunId, status: "queued" });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/repro-runs/:id", (req, res) => {
+  const row = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(req.params.id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!row) return res.status(404).json({ error: "Repro run not found." });
+  const run = asReproRun(row);
+  run.artifacts = listArtifacts("repro_run_id = ?", [run.id]);
+  res.json(run);
+});
+
+app.get("/api/artifacts/:id", (req, res, next) => {
+  try {
+    const row = db.prepare("SELECT * FROM artifacts WHERE id = ?").get(req.params.id) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return res.status(404).json({ error: "Artifact not found." });
+    const artifact = asArtifact(row);
+    const fullPath = resolveStoragePath(artifact.storagePath);
+    res.type(artifact.mimeType || "application/octet-stream");
+    if (req.query.download === "1") {
+      res.attachment(artifact.filename);
+    }
+    res.sendFile(fullPath);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "API route not found." });
+});
+
+async function runRepro(reproRunId: string) {
+  try {
+    const runRow = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(reproRunId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!runRow) return;
+    const run = asReproRun(runRow);
+    const finding = getFinding(run.findingId);
+    const settings = getSettings();
+    if (!finding) {
+      finishRepro(reproRunId, {
+        outcome: "failed_to_run",
+        summary: "Finding no longer exists.",
+        exitCode: null,
+        error: "Finding no longer exists.",
+        artifactIds: []
+      });
+      return;
+    }
+    if (!settings.trustedReproExecution) {
+      finishRepro(reproRunId, {
+        outcome: "failed_to_run",
+        summary: "Trusted repro execution is disabled.",
+        exitCode: null,
+        error: "Enable trusted local mode in Settings to run uploaded scripts.",
+        artifactIds: []
+      });
+      return;
+    }
+    const script = (
+      db
+        .prepare("SELECT * FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1")
+        .get(finding.id) as Record<string, unknown> | undefined
+    );
+    if (!script) {
+      finishRepro(reproRunId, {
+        outcome: "failed_to_run",
+        summary: "No repro script is attached to this finding.",
+        exitCode: null,
+        error: "Missing repro script.",
+        artifactIds: []
+      });
+      return;
+    }
+
+    const scriptArtifact = asArtifact(script);
+    const timeoutSeconds = Math.min(settings.reproTimeoutSeconds, MAX_REPRO_TIMEOUT_SECONDS);
+    const runDir = path.join(RUN_ARTIFACT_DIR, reproRunId);
+    const outputDir = path.join(runDir, "playwright-output");
+    const resultPath = path.join(runDir, "result.json");
+    const stdoutPath = path.join(runDir, "stdout.log");
+    const stderrPath = path.join(runDir, "stderr.log");
+    fs.mkdirSync(runDir, { recursive: true });
+
+    let stdout = "";
+    let stderr = "";
+    let exitCode: number | null = 0;
+    try {
+      const result = await execFileAsync(
+        "pnpm",
+        [
+          "exec",
+          "playwright",
+          "test",
+          resolveStoragePath(scriptArtifact.storagePath),
+          "--config",
+          path.join(ROOT_DIR, "playwright.repro.config.ts")
+        ],
+        {
+          cwd: ROOT_DIR,
+          env: {
+            ...process.env,
+            QA_FINDING_ID: finding.id,
+            QA_REPRO_RUN_ID: reproRunId,
+            QA_REPRO_RESULT_PATH: resultPath,
+            QA_REPRO_OUTPUT_DIR: outputDir,
+            QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
+            APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || ""
+          },
+          timeout: (timeoutSeconds + 10) * 1000,
+          maxBuffer: 25 * 1024 * 1024
+        }
+      );
+      stdout = result.stdout;
+      stderr = result.stderr;
+    } catch (error) {
+      const execError = error as Error & { stdout?: string; stderr?: string; code?: number | string; signal?: string };
+      stdout = execError.stdout || "";
+      stderr = execError.stderr || execError.message;
+      exitCode = typeof execError.code === "number" ? execError.code : null;
+      if (execError.signal && !stderr.includes(execError.signal)) stderr += `\nSignal: ${execError.signal}`;
+    }
+
+    const artifactIds: string[] = [];
+    if (stdout.trim()) {
+      fs.writeFileSync(stdoutPath, stdout);
+      artifactIds.push(insertFileArtifact(reproRunId, "stdout", stdoutPath, "text/plain"));
+    }
+    if (stderr.trim()) {
+      fs.writeFileSync(stderrPath, stderr);
+      artifactIds.push(insertFileArtifact(reproRunId, "stderr", stderrPath, "text/plain"));
+    }
+    artifactIds.push(...collectRunArtifacts(reproRunId, outputDir));
+
+    const result = readReproResult(resultPath);
+    finishRepro(reproRunId, {
+      outcome: result.outcome,
+      summary: result.summary,
+      exitCode,
+      error: result.error,
+      artifactIds
+    });
+    if (result.outcome === "reproduced" || result.outcome === "not_reproduced") {
+      db.prepare("UPDATE findings SET status = ?, updated_at = ? WHERE id = ?").run(
+        result.outcome === "reproduced" ? "open" : "addressed",
+        nowIso(),
+        finding.id
+      );
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    finishRepro(reproRunId, {
+      outcome: "failed_to_run",
+      summary: "The repro runner crashed.",
+      exitCode: null,
+      error: message,
+      artifactIds: []
+    });
+  }
+}
+
+function readReproResult(resultPath: string): { outcome: ReproOutcome; summary: string; error: string | null } {
+  if (!fs.existsSync(resultPath)) {
+    return {
+      outcome: "failed_to_run",
+      summary: "Repro script did not write QA_REPRO_RESULT_PATH.",
+      error: "Missing structured result file."
+    };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(resultPath, "utf8")) as {
+      outcome?: string;
+      summary?: string;
+      error?: string | null;
+    };
+    if (!parsed.outcome || !outcomes.has(parsed.outcome as ReproOutcome)) {
+      return {
+        outcome: "failed_to_run",
+        summary: "Repro result used an unsupported outcome.",
+        error: parsed.outcome || "Missing outcome."
+      };
+    }
+    return {
+      outcome: parsed.outcome as ReproOutcome,
+      summary: parsed.summary || "Repro run finished.",
+      error: parsed.error || null
+    };
+  } catch (error) {
+    return {
+      outcome: "failed_to_run",
+      summary: "Repro result file was not valid JSON.",
+      error: error instanceof Error ? error.message : String(error)
+    };
+  }
+}
+
+function originFromUrl(url: string | null) {
+  if (!url) return null;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+function insertFileArtifact(reproRunId: string, kind: ArtifactKind, fullPath: string, mimeType: string | null) {
+  const stat = fs.statSync(fullPath);
+  return insertArtifact({
+    reproRunId,
+    kind,
+    filename: path.basename(fullPath),
+    mimeType,
+    sizeBytes: stat.size,
+    storagePath: toStoragePath(fullPath)
+  });
+}
+
+function collectRunArtifacts(reproRunId: string, dir: string) {
+  const artifactIds: string[] = [];
+  if (!fs.existsSync(dir)) return artifactIds;
+  for (const fullPath of walkFiles(dir)) {
+    const ext = path.extname(fullPath).toLowerCase();
+    if (ext === ".webm" || ext === ".mp4") {
+      artifactIds.push(insertFileArtifact(reproRunId, "video", fullPath, ext === ".mp4" ? "video/mp4" : "video/webm"));
+    } else if (ext === ".zip") {
+      artifactIds.push(insertFileArtifact(reproRunId, "trace", fullPath, "application/zip"));
+    } else if ([".png", ".jpg", ".jpeg", ".webp"].includes(ext)) {
+      artifactIds.push(insertFileArtifact(reproRunId, "screenshot", fullPath, `image/${ext.slice(1).replace("jpg", "jpeg")}`));
+    }
+  }
+  return artifactIds;
+}
+
+function walkFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...walkFiles(fullPath));
+    if (entry.isFile()) files.push(fullPath);
+  }
+  return files;
+}
+
+function finishRepro(
+  reproRunId: string,
+  input: {
+    outcome: ReproOutcome;
+    summary: string;
+    exitCode: number | null;
+    error: string | null;
+    artifactIds: string[];
+  }
+) {
+  db.prepare(
+    `UPDATE repro_runs
+     SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?
+     WHERE id = ?`
+  ).run(
+    nowIso(),
+    input.outcome,
+    input.summary,
+    input.exitCode,
+    input.error,
+    JSON.stringify(input.artifactIds),
+    reproRunId
+  );
+}
+
+app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const status = (error as Error & { status?: number }).status || 500;
+  const message = error instanceof Error ? error.message : String(error);
+  res.status(status).json({ error: message });
+});
+
+if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(ROOT_DIR, "dist", "web"))) {
+  app.use(express.static(path.join(ROOT_DIR, "dist", "web")));
+  app.get("*", (_req, res) => res.sendFile(path.join(ROOT_DIR, "dist", "web", "index.html")));
+} else {
+  const vite = await createViteServer({
+    configFile: path.join(ROOT_DIR, "vite.config.ts"),
+    server: { middlewareMode: true },
+    appType: "spa"
+  });
+  app.use(vite.middlewares);
+}
+
+app.listen(PORT, HOST, () => {
+  console.log(`Agent QA listening at http://${HOST}:${PORT}`);
+  console.log(`Ingestion API: http://${HOST}:${PORT}/api`);
+});

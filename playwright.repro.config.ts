@@ -1,0 +1,21 @@
+import { defineConfig } from "@playwright/test";
+import fs from "node:fs";
+
+const timeoutSeconds = Number(process.env.QA_REPRO_TIMEOUT_SECONDS || 120);
+const executablePath =
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+  ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/snap/bin/chromium"].find((candidate) =>
+    fs.existsSync(candidate)
+  );
+
+export default defineConfig({
+  testDir: ".",
+  timeout: timeoutSeconds * 1000,
+  reporter: "line",
+  outputDir: process.env.QA_REPRO_OUTPUT_DIR || "data/artifacts/runs/playwright-output",
+  use: {
+    launchOptions: executablePath ? { executablePath } : undefined,
+    trace: "on",
+    video: "on"
+  }
+});

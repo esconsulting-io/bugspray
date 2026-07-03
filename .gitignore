@@ -1,0 +1,7 @@
+node_modules/
+dist/
+data/qa.sqlite*
+data/tmp/
+data/artifacts/
+.DS_Store
+*.log

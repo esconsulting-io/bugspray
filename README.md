@@ -1,0 +1,122 @@
+# Agent QA
+
+Local-first inbox for QA agents to submit bug findings with browser videos, repro steps, logs, traces, and Playwright repro scripts.
+
+## Run
+
+```bash
+pnpm install
+pnpm dev
+```
+
+Open:
+
+```txt
+http://localhost:3737
+```
+
+API:
+
+```txt
+http://localhost:3737/api
+```
+
+For browser-based repro scripts on a machine without Chrome/Chromium, run once:
+
+```bash
+pnpm exec playwright install chromium
+```
+
+## Submit a Finding
+
+```bash
+curl -X POST http://localhost:3737/api/findings \
+  -F 'metadata={
+    "title":"[Settings] Save button opens blank modal",
+    "description":"What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nActual behavior:\nThe modal body is empty.\n\nUser impact:\nUsers cannot tell whether their profile was saved.",
+    "url":"http://localhost:3000/settings/profile",
+    "severity":7.5,
+    "reproSteps":["Open /settings/profile","Change Display Name","Click Save","Observe blank modal"],
+    "agentName":"codex-cli",
+    "appBaseUrl":"http://localhost:3000"
+  }' \
+  -F video=@./artifacts/bug-video.webm \
+  -F trace=@./artifacts/trace.zip \
+  -F consoleLog=@./artifacts/console.json \
+  -F networkLog=@./artifacts/network.json \
+  -F reproScript=@./repros/save-button-blank-modal.spec.ts
+```
+
+If `QA_SUITE_TOKEN` is set, add:
+
+```bash
+-H "Authorization: Bearer $QA_SUITE_TOKEN"
+```
+
+## Helper CLI
+
+```bash
+pnpm qa-submit \
+  --title "[Settings] Save button opens blank modal" \
+  --description ./finding.md \
+  --url "http://localhost:3000/settings/profile" \
+  --severity 7.5 \
+  --steps ./steps.json \
+  --video ./video.webm \
+  --trace ./trace.zip \
+  --console ./console.json \
+  --network ./network.json \
+  --repro ./repro.spec.ts
+```
+
+`steps.json` must be a JSON string array.
+
+## Repro Script Contract
+
+Uploaded Playwright repro scripts receive:
+
+```txt
+QA_FINDING_ID
+QA_REPRO_RUN_ID
+QA_REPRO_RESULT_PATH
+APP_BASE_URL
+```
+
+The script must write structured JSON to `QA_REPRO_RESULT_PATH`:
+
+```json
+{
+  "outcome": "reproduced",
+  "summary": "The blank modal still appears after clicking Save.",
+  "error": null
+}
+```
+
+Allowed outcomes:
+
+```txt
+reproduced
+not_reproduced
+inconclusive
+failed_to_run
+```
+
+## Storage
+
+SQLite lives at:
+
+```txt
+data/qa.sqlite
+```
+
+Uploaded finding artifacts live under:
+
+```txt
+data/artifacts/findings/:findingId/
+```
+
+Repro run artifacts live under:
+
+```txt
+data/artifacts/runs/:reproRunId/
+```

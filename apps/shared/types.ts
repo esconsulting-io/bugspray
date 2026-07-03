@@ -1,0 +1,98 @@
+export type FindingStatus = "open" | "addressed" | "dismissed" | "duplicate" | "needs_review";
+
+export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
+
+export type ArtifactKind =
+  | "video"
+  | "screenshot"
+  | "trace"
+  | "console_log"
+  | "network_log"
+  | "repro_script"
+  | "stdout"
+  | "stderr"
+  | "other";
+
+export type Finding = {
+  id: string;
+  title: string;
+  description: string;
+  url: string | null;
+  severity: number;
+  status: FindingStatus;
+  reproSteps: string[];
+  agentName: string | null;
+  sourceRunId: string | null;
+  appBaseUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+  lastReproRunId: string | null;
+  latestOutcome?: ReproOutcome | null;
+  artifactCount?: number;
+};
+
+export type Artifact = {
+  id: string;
+  findingId: string | null;
+  reproRunId: string | null;
+  kind: ArtifactKind;
+  filename: string;
+  mimeType: string | null;
+  sizeBytes: number;
+  storagePath: string;
+  createdAt: string;
+  url: string;
+};
+
+export type ReproRun = {
+  id: string;
+  findingId: string;
+  startedAt: string;
+  finishedAt: string | null;
+  outcome: ReproOutcome | null;
+  summary: string | null;
+  exitCode: number | null;
+  error: string | null;
+  createdArtifacts: string[];
+  artifacts?: Artifact[];
+};
+
+export type ConsoleLogEntry = {
+  timestamp?: string;
+  level: "log" | "info" | "warning" | "error";
+  text: string;
+  location?: {
+    url?: string;
+    lineNumber?: number;
+    columnNumber?: number;
+  };
+};
+
+export type NetworkLogEntry = {
+  timestamp?: string;
+  method: string;
+  url: string;
+  status?: number;
+  statusText?: string;
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  requestBody?: string;
+  responseBodyPreview?: string;
+  failed?: boolean;
+  failureText?: string;
+  durationMs?: number;
+};
+
+export type FindingDetail = Finding & {
+  artifacts: Artifact[];
+  reproRuns: ReproRun[];
+  latestReproRun: ReproRun | null;
+  consoleEntries: ConsoleLogEntry[];
+  networkEntries: NetworkLogEntry[];
+};
+
+export type Settings = {
+  appBaseUrl: string;
+  trustedReproExecution: boolean;
+  reproTimeoutSeconds: number;
+};
