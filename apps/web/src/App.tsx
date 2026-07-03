@@ -24,7 +24,7 @@ import {
   XCircle
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
@@ -116,6 +116,12 @@ function Dashboard() {
     navigate(`/findings/${finding.id}`);
   }
 
+  function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, id: string) {
+    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    navigate(`/findings/${id}`);
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
@@ -201,11 +207,23 @@ function Dashboard() {
               </thead>
               <tbody>
                 {findings.map((finding) => (
-                  <tr key={finding.id} className="hover:bg-slate-50">
+                  <tr
+                    key={finding.id}
+                    className="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300"
+                    role="link"
+                    tabIndex={0}
+                    aria-label={`Open finding ${finding.title}`}
+                    onClick={() => navigate(`/findings/${finding.id}`)}
+                    onKeyDown={(event) => openFindingFromKeyboard(event, finding.id)}
+                  >
                     <Td><StatusBadge status={finding.status} /></Td>
                     <Td><SeverityBadge severity={finding.severity} /></Td>
                     <Td>
-                      <Link className="font-medium text-slate-950 hover:underline" to={`/findings/${finding.id}`}>
+                      <Link
+                        className="font-medium text-slate-950 hover:underline"
+                        to={`/findings/${finding.id}`}
+                        onClick={(event) => event.stopPropagation()}
+                      >
                         {finding.title}
                       </Link>
                       <div className="mt-1 text-xs text-slate-500">{finding.artifactCount || 0} artifacts</div>
@@ -215,7 +233,7 @@ function Dashboard() {
                     <Td>{finding.agentName || "Unknown"}</Td>
                     <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : "None"}</Td>
                     <Td>
-                      <div className="flex flex-wrap gap-2">
+                      <div className="flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
                         <Button variant="secondary" onClick={() => void runRepro(finding)}>
                           <Play className="h-4 w-4" />
                           Run repro
