@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { escapeLikePattern } from "./utils.js";
+import { badRequest, parseFindingMetadata } from "./validation.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -263,19 +264,19 @@ function resolveStoragePath(storagePath: string) {
 
 function validateUploadedFile(field: string, file: Express.Multer.File) {
   const rule = uploadRules[field];
-  if (!rule) throw new Error(`Unsupported upload field: ${field}`);
-  if (file.size > rule.maxBytes) throw new Error(`${field} exceeds its size limit.`);
+  if (!rule) throw badRequest(`Unsupported upload field: ${field}`);
+  if (file.size > rule.maxBytes) throw badRequest(`${field} exceeds its size limit.`);
   const ext = path.extname(file.originalname).toLowerCase();
   const mimeAllowed = !rule.mimes || rule.mimes.includes(file.mimetype);
   const extAllowed = !rule.extensions || rule.extensions.includes(ext);
   if (rule.mimes && rule.extensions && !mimeAllowed && !extAllowed) {
-    throw new Error(`${field} must use one of: ${[...rule.mimes, ...rule.extensions].join(", ")}`);
+    throw badRequest(`${field} must use one of: ${[...rule.mimes, ...rule.extensions].join(", ")}`);
   }
   if (rule.mimes && !rule.extensions && !mimeAllowed) {
-    throw new Error(`${field} has unsupported type: ${file.mimetype || "unknown"}`);
+    throw badRequest(`${field} has unsupported type: ${file.mimetype || "unknown"}`);
   }
   if (rule.extensions && !rule.mimes && !extAllowed) {
-    throw new Error(`${field} must use one of: ${rule.extensions.join(", ")}`);
+    throw badRequest(`${field} must use one of: ${rule.extensions.join(", ")}`);
   }
 }
 
@@ -325,43 +326,6 @@ function cleanupUploads(files: Record<string, Express.Multer.File[]> | undefined
   }
 }
 
-function parseFindingMetadata(raw: unknown) {
-  if (typeof raw !== "string") throw new Error("metadata is required.");
-  const metadata = JSON.parse(raw) as Partial<Finding>;
-  if (!metadata.title || typeof metadata.title !== "string") throw new Error("title is required.");
-  if (!metadata.description || typeof metadata.description !== "string") {
-    throw new Error("description is required.");
-  }
-  const severity = Number(metadata.severity);
-  if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
-    throw new Error("severity must be between 1.0 and 10.0.");
-  }
-  if (
-    !Array.isArray(metadata.reproSteps) ||
-    metadata.reproSteps.length === 0 ||
-    metadata.reproSteps.some((step) => typeof step !== "string" || step.trim().length === 0)
-  ) {
-    throw new Error("reproSteps must include at least one step.");
-  }
-  return {
-    title: metadata.title.trim(),
-    description: metadata.description.trim(),
-    url: typeof metadata.url === "string" && metadata.url.trim() ? metadata.url.trim() : null,
-    severity,
-    reproSteps: metadata.reproSteps.map((step) => step.trim()),
-    agentName:
-      typeof metadata.agentName === "string" && metadata.agentName.trim() ? metadata.agentName.trim() : null,
-    sourceRunId:
-      typeof metadata.sourceRunId === "string" && metadata.sourceRunId.trim()
-        ? metadata.sourceRunId.trim()
-        : null,
-    appBaseUrl:
-      typeof metadata.appBaseUrl === "string" && metadata.appBaseUrl.trim()
-        ? metadata.appBaseUrl.trim()
-        : null
-  };
-}
-
 function readJsonArtifact<T>(artifact: Artifact): T[] {
   try {
     const raw = fs.readFileSync(resolveStoragePath(artifact.storagePath), "utf8");
@@ -386,12 +350,6 @@ function getReproRuns(findingId: string) {
     run.artifacts = listArtifacts("repro_run_id = ?", [run.id]);
     return run;
   });
-}
-
-function badRequest(message: string) {
-  const error = new Error(message);
-  (error as Error & { status?: number }).status = 400;
-  return error;
 }
 
 const upload = multer({
@@ -935,7 +893,8 @@ function finishRepro(
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const status = (error as Error & { status?: number }).status || 500;
   const message = error instanceof Error ? error.message : String(error);
-  res.status(status).json({ error: message });
+  const details = (error as Error & { details?: string[] }).details;
+  res.status(status).json({ error: message, ...(details ? { details } : {}) });
 });
 
 if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(ROOT_DIR, "dist", "web"))) {

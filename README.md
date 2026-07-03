@@ -53,6 +53,35 @@ If `QA_SUITE_TOKEN` is set, add:
 -H "Authorization: Bearer $QA_SUITE_TOKEN"
 ```
 
+## Metadata Schema
+
+The `metadata` multipart field must be a JSON object with only these fields:
+
+```ts
+{
+  title: string;           // required, non-empty
+  description: string;     // required, non-empty
+  severity: number;        // required, 1.0 through 10.0
+  reproSteps: string[];    // required, at least one non-empty step
+  url?: string | null;
+  agentName?: string | null;
+  sourceRunId?: string | null;
+  appBaseUrl?: string | null;
+}
+```
+
+Bad submissions return `400` with field-level details:
+
+```json
+{
+  "error": "metadata does not match the finding schema.",
+  "details": [
+    "metadata.description is required and must be a non-empty string.",
+    "metadata.severity must be a number from 1.0 to 10.0."
+  ]
+}
+```
+
 ## Helper CLI
 
 ```bash

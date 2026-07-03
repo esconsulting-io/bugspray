@@ -1,0 +1,155 @@
+type FindingMetadata = {
+  title: string;
+  description: string;
+  url: string | null;
+  severity: number;
+  reproSteps: string[];
+  agentName: string | null;
+  sourceRunId: string | null;
+  appBaseUrl: string | null;
+};
+
+const findingMetadataKeys = [
+  "title",
+  "description",
+  "url",
+  "severity",
+  "reproSteps",
+  "agentName",
+  "sourceRunId",
+  "appBaseUrl"
+] as const;
+const allowedFindingMetadataKeys = new Set<string>(findingMetadataKeys);
+
+export class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public details?: string[]
+  ) {
+    super(message);
+  }
+}
+
+export function badRequest(message: string, details?: string[]) {
+  return new HttpError(400, message, details);
+}
+
+export function parseFindingMetadata(raw: unknown): FindingMetadata {
+  if (typeof raw !== "string") {
+    throw badRequest("metadata must be a JSON string.", [
+      "metadata is required as a multipart field containing JSON."
+    ]);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw badRequest("metadata must be valid JSON.", [
+      error instanceof Error ? error.message : String(error)
+    ]);
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw badRequest("metadata must be a JSON object.", [
+      "Expected fields: title, description, severity, reproSteps, url, agentName, sourceRunId, appBaseUrl."
+    ]);
+  }
+
+  const metadata = parsed as Record<string, unknown>;
+  const details: string[] = [];
+
+  for (const key of Object.keys(metadata)) {
+    if (!allowedFindingMetadataKeys.has(key)) {
+      details.push(`metadata.${key} is not allowed. Allowed fields: ${findingMetadataKeys.join(", ")}.`);
+    }
+  }
+
+  const title = requiredString(metadata, "title", details);
+  const description = requiredString(metadata, "description", details);
+  const severity = requiredSeverity(metadata, details);
+  const reproSteps = requiredSteps(metadata, details);
+
+  const normalized = {
+    title,
+    description,
+    url: optionalString(metadata, "url", details),
+    severity,
+    reproSteps,
+    agentName: optionalString(metadata, "agentName", details),
+    sourceRunId: optionalString(metadata, "sourceRunId", details),
+    appBaseUrl: optionalString(metadata, "appBaseUrl", details)
+  };
+
+  if (details.length > 0) {
+    throw badRequest("metadata does not match the finding schema.", details);
+  }
+
+  return normalized as FindingMetadata;
+}
+
+function requiredString(metadata: Record<string, unknown>, key: string, details: string[]) {
+  const value = metadata[key];
+  if (value === undefined) {
+    details.push(`metadata.${key} is required and must be a non-empty string.`);
+    return "";
+  }
+  if (typeof value !== "string") {
+    details.push(`metadata.${key} must be a string.`);
+    return "";
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    details.push(`metadata.${key} must not be empty.`);
+  }
+  return trimmed;
+}
+
+function optionalString(metadata: Record<string, unknown>, key: string, details: string[]) {
+  const value = metadata[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    details.push(`metadata.${key} must be a string when provided.`);
+    return null;
+  }
+  return value.trim() || null;
+}
+
+function requiredSeverity(metadata: Record<string, unknown>, details: string[]) {
+  const value = metadata.severity;
+  if (value === undefined) {
+    details.push("metadata.severity is required and must be a number from 1.0 to 10.0.");
+    return 0;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    details.push("metadata.severity must be a number from 1.0 to 10.0.");
+    return 0;
+  }
+  if (value < 1 || value > 10) {
+    details.push("metadata.severity must be between 1.0 and 10.0.");
+  }
+  return value;
+}
+
+function requiredSteps(metadata: Record<string, unknown>, details: string[]) {
+  const value = metadata.reproSteps;
+  if (!Array.isArray(value)) {
+    details.push("metadata.reproSteps is required and must be a non-empty array of strings.");
+    return [];
+  }
+  if (value.length === 0) {
+    details.push("metadata.reproSteps must include at least one step.");
+  }
+  return value.map((step, index) => {
+    if (typeof step !== "string") {
+      details.push(`metadata.reproSteps[${index}] must be a string.`);
+      return "";
+    }
+    const trimmed = step.trim();
+    if (!trimmed) {
+      details.push(`metadata.reproSteps[${index}] must not be empty.`);
+    }
+    return trimmed;
+  });
+}
