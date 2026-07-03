@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import type { KeyboardEvent, ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
 
@@ -398,7 +398,7 @@ function FindingPage() {
             <CardContent>
               {video ? (
                 <div className="space-y-3">
-                  <video className="aspect-video w-full rounded-md bg-black" src={video.url} controls />
+                  <FindingVideo artifact={video} />
                   <ArtifactButton artifact={video} label="Download video" />
                 </div>
               ) : (
@@ -502,6 +502,52 @@ function FindingPage() {
       </div>
     </div>
   );
+}
+
+function FindingVideo({ artifact }: { artifact: Artifact }) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    let removeDurationListener: (() => void) | null = null;
+
+    const discoverDuration = () => {
+      if (video.duration !== Infinity) return;
+      const originalTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+      const wasPaused = video.paused;
+      const onDurationChange = () => {
+        if (!Number.isFinite(video.duration)) return;
+        removeDurationListener?.();
+        removeDurationListener = null;
+        try {
+          video.currentTime = Math.min(originalTime, video.duration);
+        } catch {
+          video.currentTime = 0;
+        }
+        if (!wasPaused) void video.play().catch(() => undefined);
+      };
+
+      // Some recorded WebMs report Infinity until a seek forces duration discovery.
+      video.addEventListener("durationchange", onDurationChange);
+      removeDurationListener = () => video.removeEventListener("durationchange", onDurationChange);
+      try {
+        video.currentTime = Number.MAX_SAFE_INTEGER;
+      } catch {
+        removeDurationListener();
+        removeDurationListener = null;
+      }
+    };
+
+    if (video.readyState >= 1) discoverDuration();
+    video.addEventListener("loadedmetadata", discoverDuration);
+    return () => {
+      video.removeEventListener("loadedmetadata", discoverDuration);
+      removeDurationListener?.();
+    };
+  }, [artifact.url]);
+
+  return <video ref={videoRef} className="aspect-video w-full rounded-md bg-black" src={artifact.url} controls preload="metadata" />;
 }
 
 function FindingsSideNav({
