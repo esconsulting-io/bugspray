@@ -45,7 +45,7 @@ function App() {
           </nav>
         </div>
       </header>
-      <main className="mx-auto max-w-7xl px-4 py-6">
+      <main className="mx-auto max-w-[1800px] px-4 py-6">
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage />} />
@@ -351,7 +351,7 @@ function FindingPage() {
           </div>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <Card>
             <CardHeader><CardTitle>Video Review</CardTitle></CardHeader>
             <CardContent>
