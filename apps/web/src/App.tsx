@@ -510,21 +510,38 @@ function FindingsSideNav({
   currentId: string;
   error: string;
 }) {
+  const [sideSortMode, setSideSortMode] = useState("newest");
+  const sortedFindings = [...findings].sort((a, b) => sortSideFinding(a, b, sideSortMode));
+
   return (
     <aside className="xl:sticky xl:top-6 xl:self-start">
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between gap-3">
-          <CardTitle>Findings</CardTitle>
-          <Link className="text-sm font-medium text-slate-600 hover:text-slate-950" to="/">
-            All
-          </Link>
+        <CardHeader className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <CardTitle>Findings</CardTitle>
+            <Link className="text-sm font-medium text-slate-600 hover:text-slate-950" to="/">
+              All
+            </Link>
+          </div>
+          <Select
+            className="w-full"
+            value={sideSortMode}
+            onChange={(event) => setSideSortMode(event.target.value)}
+            aria-label="Sort side panel findings"
+          >
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+            <option value="severity_desc">Severity high to low</option>
+            <option value="severity_asc">Severity low to high</option>
+            <option value="status">Status</option>
+          </Select>
         </CardHeader>
         <CardContent className="max-h-[calc(100vh-9rem)] space-y-2 overflow-auto p-2">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
           {findings.length === 0 && !error ? (
             <EmptyState>No findings yet.</EmptyState>
           ) : (
-            findings.map((finding) => (
+            sortedFindings.map((finding) => (
               <Link
                 key={finding.id}
                 to={`/findings/${finding.id}`}
@@ -547,6 +564,14 @@ function FindingsSideNav({
       </Card>
     </aside>
   );
+}
+
+function sortSideFinding(a: Finding, b: Finding, sortMode: string) {
+  if (sortMode === "oldest") return Date.parse(a.createdAt) - Date.parse(b.createdAt);
+  if (sortMode === "severity_desc") return b.severity - a.severity;
+  if (sortMode === "severity_asc") return a.severity - b.severity;
+  if (sortMode === "status") return statuses.indexOf(a.status) - statuses.indexOf(b.status);
+  return Date.parse(b.createdAt) - Date.parse(a.createdAt);
 }
 
 function ConsoleTab({ entries }: { entries: ConsoleLogEntry[] }) {
