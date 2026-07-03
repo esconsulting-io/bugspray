@@ -82,6 +82,12 @@ Bad submissions return `400` with field-level details:
 }
 ```
 
+Every `POST /api/findings` attempt is logged to SQLite as an ingestion event. Successes, schema errors, upload errors, and server errors are included so success/error-first rates can be reviewed in Settings or through:
+
+```http
+GET /api/ingestion-stats
+```
+
 ## Helper CLI
 
 ```bash

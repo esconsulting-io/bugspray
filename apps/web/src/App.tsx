@@ -4,6 +4,9 @@ import type {
   Finding,
   FindingDetail,
   FindingStatus,
+  IngestionEvent,
+  IngestionOutcome,
+  IngestionStats,
   NetworkLogEntry,
   ReproOutcome,
   Settings
@@ -674,10 +677,16 @@ function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
 
 function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    void api<Settings>("/api/settings").then(setSettings).catch((err) => setError(err.message));
+    void Promise.all([api<Settings>("/api/settings"), api<IngestionStats>("/api/ingestion-stats")])
+      .then(([settingsResponse, ingestionResponse]) => {
+        setSettings(settingsResponse);
+        setIngestionStats(ingestionResponse);
+      })
+      .catch((err) => setError(err.message));
   }, []);
 
   async function save() {
@@ -692,42 +701,127 @@ function SettingsPage() {
 
   if (!settings) return <Skeleton className="h-72" />;
   return (
-    <Card className="max-w-2xl">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium text-slate-700">App base URL</span>
-          <Input value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
-        </label>
-        <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-          <input
-            type="checkbox"
-            checked={settings.trustedReproExecution}
-            onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
-          />
-          Trusted repro execution
-        </label>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium text-slate-700">Repro timeout seconds</span>
-          <Input
-            type="number"
-            min="1"
-            max="600"
-            value={settings.reproTimeoutSeconds}
-            onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
-          />
-        </label>
-        <Button onClick={() => void save()}>Save settings</Button>
-      </CardContent>
-    </Card>
+    <div className="space-y-4">
+      <Card className="max-w-2xl">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium text-slate-700">App base URL</span>
+            <Input value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
+          </label>
+          <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={settings.trustedReproExecution}
+              onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
+            />
+            Trusted repro execution
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium text-slate-700">Repro timeout seconds</span>
+            <Input
+              type="number"
+              min="1"
+              max="600"
+              value={settings.reproTimeoutSeconds}
+              onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
+            />
+          </label>
+          <Button onClick={() => void save()}>Save settings</Button>
+        </CardContent>
+      </Card>
+
+      {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+    </div>
   );
 }
 
 function SessionsPage() {
   return <EmptyState>QA sessions are optional in the MVP and are not stored yet.</EmptyState>;
+}
+
+function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Ingestion</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Metric label="Attempts" value={String(stats.total)} />
+          <Metric label="Success rate" value={`${stats.successRate.toFixed(1)}%`} />
+          <Metric label="Error-first rate" value={`${stats.errorRate.toFixed(1)}%`} />
+          <Metric label="Schema errors" value={String(stats.byOutcome.schema_error)} />
+        </div>
+        {stats.recentEvents.length === 0 ? (
+          <EmptyState>No ingestion attempts have been logged yet.</EmptyState>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Time</Th>
+                  <Th>Outcome</Th>
+                  <Th>Agent</Th>
+                  <Th>Title</Th>
+                  <Th>Reason</Th>
+                  <Th>Artifacts</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.recentEvents.map((event) => (
+                  <tr key={event.id}>
+                    <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
+                    <Td><IngestionOutcomeBadge outcome={event.outcome} /></Td>
+                    <Td>{event.agentName || "Unknown"}</Td>
+                    <Td className="max-w-xs truncate">{event.metadataTitle || event.findingId || "No title"}</Td>
+                    <Td className="max-w-lg">
+                      <IngestionReason event={event} />
+                    </Td>
+                    <Td>{event.artifactCount}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
+      <div className="text-xs font-medium uppercase text-slate-500">{label}</div>
+      <div className="mt-1 text-xl font-semibold text-slate-950">{value}</div>
+    </div>
+  );
+}
+
+function IngestionOutcomeBadge({ outcome }: { outcome: IngestionOutcome }) {
+  const color =
+    outcome === "success"
+      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+      : outcome === "schema_error"
+        ? "border-amber-200 bg-amber-50 text-amber-800"
+        : "border-red-200 bg-red-50 text-red-800";
+  return <Badge className={color}>{ingestionOutcomeLabel(outcome)}</Badge>;
+}
+
+function IngestionReason({ event }: { event: IngestionEvent }) {
+  if (event.outcome === "success") return <span className="text-slate-500">Created finding</span>;
+  return (
+    <div className="space-y-1">
+      <div>{event.error || "Submission failed"}</div>
+      {event.details.slice(0, 3).map((detail) => (
+        <div key={detail} className="text-xs text-slate-500">{detail}</div>
+      ))}
+    </div>
+  );
 }
 
 function SeverityBadge({ severity }: { severity: number }) {
@@ -795,6 +889,15 @@ function outcomeLabel(outcome: ReproOutcome) {
     not_reproduced: "Looks fixed",
     inconclusive: "Needs manual review",
     failed_to_run: "Runner failed"
+  }[outcome];
+}
+
+function ingestionOutcomeLabel(outcome: IngestionOutcome) {
+  return {
+    success: "Success",
+    schema_error: "Schema error",
+    upload_error: "Upload error",
+    server_error: "Server error"
   }[outcome];
 }
 

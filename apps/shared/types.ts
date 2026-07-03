@@ -96,3 +96,29 @@ export type Settings = {
   trustedReproExecution: boolean;
   reproTimeoutSeconds: number;
 };
+
+export type IngestionOutcome = "success" | "schema_error" | "upload_error" | "server_error";
+
+export type IngestionEvent = {
+  id: string;
+  createdAt: string;
+  outcome: IngestionOutcome;
+  agentName: string | null;
+  sourceRunId: string | null;
+  findingId: string | null;
+  error: string | null;
+  details: string[];
+  metadataTitle: string | null;
+  metadataFields: string[];
+  artifactCount: number;
+};
+
+export type IngestionStats = {
+  total: number;
+  successes: number;
+  errors: number;
+  successRate: number;
+  errorRate: number;
+  byOutcome: Record<IngestionOutcome, number>;
+  recentEvents: IngestionEvent[];
+};

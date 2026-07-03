@@ -5,6 +5,9 @@ import type {
   Finding,
   FindingDetail,
   FindingStatus,
+  IngestionEvent,
+  IngestionOutcome,
+  IngestionStats,
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
@@ -143,12 +146,28 @@ db.exec(`
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120
   );
 
+  CREATE TABLE IF NOT EXISTS ingestion_events (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    agent_name TEXT,
+    source_run_id TEXT,
+    finding_id TEXT,
+    error TEXT,
+    details TEXT NOT NULL DEFAULT '[]',
+    metadata_title TEXT,
+    metadata_fields TEXT NOT NULL DEFAULT '[]',
+    artifact_count INTEGER NOT NULL DEFAULT 0
+  );
+
   CREATE INDEX IF NOT EXISTS findings_status_idx ON findings(status);
   CREATE INDEX IF NOT EXISTS findings_created_at_idx ON findings(created_at);
   CREATE INDEX IF NOT EXISTS findings_severity_idx ON findings(severity);
   CREATE INDEX IF NOT EXISTS artifacts_finding_id_idx ON artifacts(finding_id);
   CREATE INDEX IF NOT EXISTS artifacts_repro_run_id_idx ON artifacts(repro_run_id);
   CREATE INDEX IF NOT EXISTS repro_runs_finding_id_idx ON repro_runs(finding_id);
+  CREATE INDEX IF NOT EXISTS ingestion_events_created_at_idx ON ingestion_events(created_at);
+  CREATE INDEX IF NOT EXISTS ingestion_events_outcome_idx ON ingestion_events(outcome);
 `);
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 
@@ -217,6 +236,61 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     error: row.error ? String(row.error) : null,
     createdArtifacts: parseJson<string[]>(row.created_artifacts, [])
   };
+}
+
+function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
+  return {
+    id: String(row.id),
+    createdAt: String(row.created_at),
+    outcome: String(row.outcome) as IngestionOutcome,
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    findingId: row.finding_id ? String(row.finding_id) : null,
+    error: row.error ? String(row.error) : null,
+    details: parseJson<string[]>(row.details, []),
+    metadataTitle: row.metadata_title ? String(row.metadata_title) : null,
+    metadataFields: parseJson<string[]>(row.metadata_fields, []),
+    artifactCount: Number(row.artifact_count || 0)
+  };
+}
+
+function logIngestionEvent(input: {
+  outcome: IngestionOutcome;
+  agentName?: string | null;
+  sourceRunId?: string | null;
+  findingId?: string | null;
+  error?: string | null;
+  details?: string[];
+  metadataTitle?: string | null;
+  metadataFields?: string[];
+  artifactCount?: number;
+}) {
+  db.prepare(
+    `INSERT INTO ingestion_events
+      (id, created_at, outcome, agent_name, source_run_id, finding_id, error, details,
+       metadata_title, metadata_fields, artifact_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    makeId("ingest"),
+    nowIso(),
+    input.outcome,
+    input.agentName || null,
+    input.sourceRunId || null,
+    input.findingId || null,
+    input.error || null,
+    JSON.stringify(input.details || []),
+    input.metadataTitle || null,
+    JSON.stringify(input.metadataFields || []),
+    input.artifactCount || 0
+  );
+}
+
+function tryLogIngestionEvent(input: Parameters<typeof logIngestionEvent>[0]) {
+  try {
+    logIngestionEvent(input);
+  } catch (error) {
+    console.error("Failed to log ingestion event", error);
+  }
 }
 
 function getFinding(id: string) {
@@ -326,6 +400,46 @@ function cleanupUploads(files: Record<string, Express.Multer.File[]> | undefined
   }
 }
 
+function countUploadedFiles(files: Record<string, Express.Multer.File[]> | undefined) {
+  return Object.values(files || {}).reduce((total, fileList) => total + fileList.length, 0);
+}
+
+function metadataHint(raw: unknown) {
+  if (typeof raw !== "string") return { fields: [] as string[], title: null, agentName: null, sourceRunId: null };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { fields: [] as string[], title: null, agentName: null, sourceRunId: null };
+    }
+    const metadata = parsed as Record<string, unknown>;
+    return {
+      fields: Object.keys(metadata),
+      title: typeof metadata.title === "string" && metadata.title.trim() ? metadata.title.trim() : null,
+      agentName: typeof metadata.agentName === "string" && metadata.agentName.trim() ? metadata.agentName.trim() : null,
+      sourceRunId:
+        typeof metadata.sourceRunId === "string" && metadata.sourceRunId.trim() ? metadata.sourceRunId.trim() : null
+    };
+  } catch {
+    return { fields: [] as string[], title: null, agentName: null, sourceRunId: null };
+  }
+}
+
+function classifyIngestionError(error: unknown): IngestionOutcome {
+  const status = (error as { status?: number }).status;
+  const message = error instanceof Error ? error.message : String(error);
+  const details = (error as { details?: string[] }).details || [];
+  if (
+    status === 400 &&
+    (message.startsWith("metadata ") ||
+      message.includes("finding schema") ||
+      details.some((detail) => detail.startsWith("metadata.")))
+  ) {
+    return "schema_error";
+  }
+  if (status === 400) return "upload_error";
+  return "server_error";
+}
+
 function readJsonArtifact<T>(artifact: Artifact): T[] {
   try {
     const raw = fs.readFileSync(resolveStoragePath(artifact.storagePath), "utf8");
@@ -405,6 +519,45 @@ app.patch("/api/settings", (req, res, next) => {
   }
 });
 
+app.get("/api/ingestion-stats", (_req, res, next) => {
+  try {
+    const byOutcome: Record<IngestionOutcome, number> = {
+      success: 0,
+      schema_error: 0,
+      upload_error: 0,
+      server_error: 0
+    };
+    const counts = db
+      .prepare("SELECT outcome, COUNT(*) AS count FROM ingestion_events GROUP BY outcome")
+      .all() as Record<string, unknown>[];
+    for (const row of counts) {
+      const outcome = String(row.outcome) as IngestionOutcome;
+      if (outcome in byOutcome) byOutcome[outcome] = Number(row.count);
+    }
+    const total = Object.values(byOutcome).reduce((sum, count) => sum + count, 0);
+    const successes = byOutcome.success;
+    const errors = total - successes;
+    const recentEvents = (
+      db.prepare("SELECT * FROM ingestion_events ORDER BY created_at DESC LIMIT 50").all() as Record<
+        string,
+        unknown
+      >[]
+    ).map(asIngestionEvent);
+    const stats: IngestionStats = {
+      total,
+      successes,
+      errors,
+      successRate: total ? (successes / total) * 100 : 0,
+      errorRate: total ? (errors / total) * 100 : 0,
+      byOutcome,
+      recentEvents
+    };
+    res.json(stats);
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post(
   "/api/findings",
   requireIngestionToken,
@@ -418,6 +571,7 @@ app.post(
   ]),
   (req, res, next) => {
     const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+    const hint = metadataHint(req.body.metadata);
     let findingId: string | null = null;
     try {
       const metadata = parseFindingMetadata(req.body.metadata);
@@ -467,10 +621,30 @@ app.post(
           artifactCount += 1;
         }
       }
+      tryLogIngestionEvent({
+        outcome: "success",
+        agentName: metadata.agentName,
+        sourceRunId: metadata.sourceRunId,
+        findingId,
+        metadataTitle: metadata.title,
+        metadataFields: hint.fields,
+        artifactCount
+      });
       res.status(201).json({ id: findingId, status: "needs_review", artifactCount });
     } catch (error) {
       cleanupUploads(files);
       if (findingId) db.prepare("DELETE FROM findings WHERE id = ?").run(findingId);
+      tryLogIngestionEvent({
+        outcome: classifyIngestionError(error),
+        agentName: hint.agentName,
+        sourceRunId: hint.sourceRunId,
+        findingId: null,
+        error: error instanceof Error ? error.message : String(error),
+        details: (error as { details?: string[] }).details || [],
+        metadataTitle: hint.title,
+        metadataFields: hint.fields,
+        artifactCount: countUploadedFiles(files)
+      });
       next(error);
     }
   }
