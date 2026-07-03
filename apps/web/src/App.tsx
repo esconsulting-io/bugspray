@@ -16,6 +16,8 @@ import {
   Download,
   ExternalLink,
   FileCode2,
+  Maximize2,
+  Minimize2,
   Play,
   Search,
   Settings as SettingsIcon,
@@ -248,6 +250,7 @@ function FindingPage() {
   const [error, setError] = useState("");
   const [findingsError, setFindingsError] = useState("");
   const [debugTab, setDebugTab] = useState("console");
+  const [theaterMode, setTheaterMode] = useState(false);
 
   async function load() {
     if (!id) return;
@@ -351,9 +354,26 @@ function FindingPage() {
           </div>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
+        <div
+          className={cn(
+            "grid gap-4",
+            theaterMode
+              ? "lg:grid-cols-1"
+              : "lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]"
+          )}
+        >
           <Card>
-            <CardHeader><CardTitle>Video Review</CardTitle></CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between gap-3">
+              <CardTitle>Video Review</CardTitle>
+              <Button
+                variant="secondary"
+                onClick={() => setTheaterMode((enabled) => !enabled)}
+                aria-pressed={theaterMode}
+              >
+                {theaterMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                {theaterMode ? "Exit theater" : "Theater"}
+              </Button>
+            </CardHeader>
             <CardContent>
               {video ? (
                 <div className="space-y-3">
@@ -366,7 +386,7 @@ function FindingPage() {
             </CardContent>
           </Card>
 
-          <div className="space-y-4">
+          <div className={cn("space-y-4", theaterMode && "lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0")}>
             <Card>
               <CardHeader><CardTitle>Description</CardTitle></CardHeader>
               <CardContent>
