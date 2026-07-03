@@ -244,7 +244,9 @@ function Dashboard() {
 function FindingPage() {
   const { id } = useParams();
   const [detail, setDetail] = useState<FindingDetail | null>(null);
+  const [findings, setFindings] = useState<Finding[]>([]);
   const [error, setError] = useState("");
+  const [findingsError, setFindingsError] = useState("");
   const [debugTab, setDebugTab] = useState("console");
 
   async function load() {
@@ -257,9 +259,23 @@ function FindingPage() {
     }
   }
 
+  async function loadFindings() {
+    try {
+      const data = await api<{ findings: Finding[] }>("/api/findings?sort=createdAt&direction=desc");
+      setFindings(data.findings);
+      setFindingsError("");
+    } catch (err) {
+      setFindingsError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   useEffect(() => {
     void load();
   }, [id]);
+
+  useEffect(() => {
+    void loadFindings();
+  }, []);
 
   useEffect(() => {
     if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
@@ -283,162 +299,215 @@ function FindingPage() {
       body: JSON.stringify(update)
     });
     await load();
+    await loadFindings();
   }
 
   async function runRepro() {
     if (!detail) return;
     await api<{ reproRunId: string }>(`/api/findings/${detail.id}/repro`, { method: "POST" });
     await load();
+    await loadFindings();
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-normal text-slate-950">{detail.title}</h1>
-            <SeverityBadge severity={detail.severity} />
-            <StatusBadge status={detail.status} />
+    <div className="grid gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
+      <FindingsSideNav findings={findings} currentId={detail.id} error={findingsError} />
+      <div className="min-w-0 space-y-4">
+        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-semibold tracking-normal text-slate-950">{detail.title}</h1>
+              <SeverityBadge severity={detail.severity} />
+              <StatusBadge status={detail.status} />
+            </div>
+            <div className="flex flex-wrap gap-3 text-sm text-slate-500">
+              <span>{formatDate(detail.createdAt)}</span>
+              <span>{detail.agentName || "Unknown agent"}</span>
+              {detail.url && (
+                <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                  {detail.url}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-3 text-sm text-slate-500">
-            <span>{formatDate(detail.createdAt)}</span>
-            <span>{detail.agentName || "Unknown agent"}</span>
-            {detail.url && (
-              <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
-                {detail.url}
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            )}
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void runRepro()}>
+              <Play className="h-4 w-4" />
+              Run repro
+            </Button>
+            <Button variant="secondary" onClick={() => void patch({ status: "addressed" })}>
+              <CheckCircle2 className="h-4 w-4" />
+              Mark addressed
+            </Button>
+            <Button variant="secondary" onClick={() => void patch({ status: "open" })}>
+              <CircleAlert className="h-4 w-4" />
+              Mark open
+            </Button>
+            <Button variant="danger" onClick={() => void patch({ status: "dismissed" })}>
+              <XCircle className="h-4 w-4" />
+              Dismiss
+            </Button>
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={() => void runRepro()}>
-            <Play className="h-4 w-4" />
-            Run repro
-          </Button>
-          <Button variant="secondary" onClick={() => void patch({ status: "addressed" })}>
-            <CheckCircle2 className="h-4 w-4" />
-            Mark addressed
-          </Button>
-          <Button variant="secondary" onClick={() => void patch({ status: "open" })}>
-            <CircleAlert className="h-4 w-4" />
-            Mark open
-          </Button>
-          <Button variant="danger" onClick={() => void patch({ status: "dismissed" })}>
-            <XCircle className="h-4 w-4" />
-            Dismiss
-          </Button>
-        </div>
-      </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(320px,0.65fr)]">
+          <Card>
+            <CardHeader><CardTitle>Video Review</CardTitle></CardHeader>
+            <CardContent>
+              {video ? (
+                <div className="space-y-3">
+                  <video className="aspect-video w-full rounded-md bg-black" src={video.url} controls />
+                  <ArtifactButton artifact={video} label="Download video" />
+                </div>
+              ) : (
+                <EmptyState>No video was uploaded for this finding.</EmptyState>
+              )}
+            </CardContent>
+          </Card>
+
+          <div className="space-y-4">
+            <Card>
+              <CardHeader><CardTitle>Description</CardTitle></CardHeader>
+              <CardContent>
+                <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.description}</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Repro Steps</CardTitle></CardHeader>
+              <CardContent>
+                <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-700">
+                  {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
+                </ol>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    onClick={() => void navigator.clipboard.writeText(detail.reproSteps.map((step, index) => `${index + 1}. ${step}`).join("\n"))}
+                  >
+                    <Clipboard className="h-4 w-4" />
+                    Copy repro steps
+                  </Button>
+                  {detail.url && (
+                    <Button variant="secondary" onClick={() => window.open(detail.url!, "_blank", "noopener")}>
+                      <ExternalLink className="h-4 w-4" />
+                      Open URL
+                    </Button>
+                  )}
+                  {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+
         <Card>
-          <CardHeader><CardTitle>Video Review</CardTitle></CardHeader>
-          <CardContent>
-            {video ? (
-              <div className="space-y-3">
-                <video className="aspect-video w-full rounded-md bg-black" src={video.url} controls />
-                <ArtifactButton artifact={video} label="Download video" />
+          <details>
+            <summary className="cursor-pointer border-b border-slate-200 px-4 py-3 text-base font-semibold text-slate-950">Debug</summary>
+            <CardContent>
+              <div className="mb-4 flex flex-wrap gap-2">
+                {["console", "network", "trace", "screenshots", "raw"].map((tab) => (
+                  <Button key={tab} variant={debugTab === tab ? "primary" : "secondary"} onClick={() => setDebugTab(tab)}>
+                    {tabLabel(tab)}
+                  </Button>
+                ))}
               </div>
+              {debugTab === "console" && <ConsoleTab entries={detail.consoleEntries} />}
+              {debugTab === "network" && <NetworkTab entries={networkEntries} />}
+              {debugTab === "trace" && <TraceTab trace={trace} />}
+              {debugTab === "screenshots" && <ScreenshotsTab screenshots={screenshots} />}
+              {debugTab === "raw" && <ArtifactsTable artifacts={detail.artifacts} />}
+            </CardContent>
+          </details>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Repro History</CardTitle>
+            {detail.latestReproRun?.outcome && <div className="pt-2"><OutcomeBadge outcome={detail.latestReproRun.outcome} /></div>}
+          </CardHeader>
+          <CardContent>
+            {detail.reproRuns.length === 0 ? (
+              <EmptyState>No repro runs yet.</EmptyState>
             ) : (
-              <EmptyState>No video was uploaded for this finding.</EmptyState>
+              <div className="overflow-x-auto">
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Run time</Th>
+                      <Th>Outcome</Th>
+                      <Th>Summary</Th>
+                      <Th>Duration</Th>
+                      <Th>Exit code</Th>
+                      <Th>Artifacts</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.reproRuns.map((run) => (
+                      <tr key={run.id}>
+                        <Td>{formatDate(run.startedAt)}</Td>
+                        <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Running"}</Td>
+                        <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
+                        <Td>{duration(run.startedAt, run.finishedAt)}</Td>
+                        <Td>{run.exitCode ?? "N/A"}</Td>
+                        <Td>{run.artifacts?.length || 0}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
             )}
           </CardContent>
         </Card>
-
-        <div className="space-y-4">
-          <Card>
-            <CardHeader><CardTitle>Description</CardTitle></CardHeader>
-            <CardContent>
-              <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.description}</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader><CardTitle>Repro Steps</CardTitle></CardHeader>
-            <CardContent>
-              <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-700">
-                {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
-              </ol>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button
-                  variant="secondary"
-                  onClick={() => void navigator.clipboard.writeText(detail.reproSteps.map((step, index) => `${index + 1}. ${step}`).join("\n"))}
-                >
-                  <Clipboard className="h-4 w-4" />
-                  Copy repro steps
-                </Button>
-                {detail.url && (
-                  <Button variant="secondary" onClick={() => window.open(detail.url!, "_blank", "noopener")}>
-                    <ExternalLink className="h-4 w-4" />
-                    Open URL
-                  </Button>
-                )}
-                {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
       </div>
+    </div>
+  );
+}
 
+function FindingsSideNav({
+  findings,
+  currentId,
+  error
+}: {
+  findings: Finding[];
+  currentId: string;
+  error: string;
+}) {
+  return (
+    <aside className="xl:sticky xl:top-6 xl:self-start">
       <Card>
-        <details>
-          <summary className="cursor-pointer border-b border-slate-200 px-4 py-3 text-base font-semibold text-slate-950">Debug</summary>
-          <CardContent>
-            <div className="mb-4 flex flex-wrap gap-2">
-              {["console", "network", "trace", "screenshots", "raw"].map((tab) => (
-                <Button key={tab} variant={debugTab === tab ? "primary" : "secondary"} onClick={() => setDebugTab(tab)}>
-                  {tabLabel(tab)}
-                </Button>
-              ))}
-            </div>
-            {debugTab === "console" && <ConsoleTab entries={detail.consoleEntries} />}
-            {debugTab === "network" && <NetworkTab entries={networkEntries} />}
-            {debugTab === "trace" && <TraceTab trace={trace} />}
-            {debugTab === "screenshots" && <ScreenshotsTab screenshots={screenshots} />}
-            {debugTab === "raw" && <ArtifactsTable artifacts={detail.artifacts} />}
-          </CardContent>
-        </details>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Repro History</CardTitle>
-          {detail.latestReproRun?.outcome && <div className="pt-2"><OutcomeBadge outcome={detail.latestReproRun.outcome} /></div>}
+        <CardHeader className="flex flex-row items-center justify-between gap-3">
+          <CardTitle>Findings</CardTitle>
+          <Link className="text-sm font-medium text-slate-600 hover:text-slate-950" to="/">
+            All
+          </Link>
         </CardHeader>
-        <CardContent>
-          {detail.reproRuns.length === 0 ? (
-            <EmptyState>No repro runs yet.</EmptyState>
+        <CardContent className="max-h-[calc(100vh-9rem)] space-y-2 overflow-auto p-2">
+          {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+          {findings.length === 0 && !error ? (
+            <EmptyState>No findings yet.</EmptyState>
           ) : (
-            <div className="overflow-x-auto">
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Run time</Th>
-                    <Th>Outcome</Th>
-                    <Th>Summary</Th>
-                    <Th>Duration</Th>
-                    <Th>Exit code</Th>
-                    <Th>Artifacts</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {detail.reproRuns.map((run) => (
-                    <tr key={run.id}>
-                      <Td>{formatDate(run.startedAt)}</Td>
-                      <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Running"}</Td>
-                      <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
-                      <Td>{duration(run.startedAt, run.finishedAt)}</Td>
-                      <Td>{run.exitCode ?? "N/A"}</Td>
-                      <Td>{run.artifacts?.length || 0}</Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
-            </div>
+            findings.map((finding) => (
+              <Link
+                key={finding.id}
+                to={`/findings/${finding.id}`}
+                className={cn(
+                  "block rounded-md border p-3 text-sm transition hover:border-slate-300 hover:bg-slate-50",
+                  finding.id === currentId ? "border-slate-900 bg-slate-50" : "border-transparent"
+                )}
+              >
+                <div className="line-clamp-2 font-medium text-slate-950">{finding.title}</div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <StatusBadge status={finding.status} />
+                  <SeverityBadge severity={finding.severity} />
+                  {finding.latestOutcome && <OutcomeBadge outcome={finding.latestOutcome} />}
+                </div>
+                <div className="mt-2 truncate text-xs text-slate-500">{finding.url || "No URL"}</div>
+              </Link>
+            ))
           )}
         </CardContent>
       </Card>
-    </div>
+    </aside>
   );
 }
 
