@@ -53,6 +53,21 @@ If `QA_SUITE_TOKEN` is set, add:
 -H "Authorization: Bearer $QA_SUITE_TOKEN"
 ```
 
+## Linear
+
+Set these before starting the server to enable **Open as Linear ticket** on finding detail pages:
+
+```bash
+LINEAR_API_KEY=lin_api_...
+LINEAR_TEAM_ID=...
+```
+
+Optional, used for links back from Linear to bugspray:
+
+```bash
+QA_SUITE_PUBLIC_URL=http://localhost:3737
+```
+
 ## Metadata Schema
 
 Agents can discover the live ingestion contract from the running server:

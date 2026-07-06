@@ -7,6 +7,7 @@ import type {
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
+  LinearIssueLink,
   NetworkLogEntry,
   ReproOutcome,
   Settings
@@ -272,12 +273,15 @@ function FindingPage() {
   const [findingsError, setFindingsError] = useState("");
   const [debugTab, setDebugTab] = useState("console");
   const [theaterMode, setTheaterMode] = useState(false);
+  const [linearBusy, setLinearBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
 
   async function load() {
     if (!id) return;
     try {
       setDetail(await api<FindingDetail>(`/api/findings/${id}`));
       setError("");
+      setActionError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -335,6 +339,35 @@ function FindingPage() {
     await loadFindings();
   }
 
+  async function openLinearTicket() {
+    if (!detail) return;
+    if (detail.linearIssueUrl) {
+      window.open(detail.linearIssueUrl, "_blank", "noopener");
+      return;
+    }
+    const popup = window.open("about:blank", "_blank");
+    setLinearBusy(true);
+    setActionError("");
+    try {
+      const result = await api<{ created: boolean; issue: LinearIssueLink }>(`/api/findings/${detail.id}/linear`, {
+        method: "POST"
+      });
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = result.issue.url;
+      } else {
+        window.open(result.issue.url, "_blank", "noopener");
+      }
+      await load();
+      await loadFindings();
+    } catch (err) {
+      popup?.close();
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLinearBusy(false);
+    }
+  }
+
   return (
     <div className="grid gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
       <FindingsSideNav findings={findings} currentId={detail.id} error={findingsError} />
@@ -358,6 +391,10 @@ function FindingPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" disabled={linearBusy} onClick={() => void openLinearTicket()}>
+              <ExternalLink className="h-4 w-4" />
+              {detail.linearIssueUrl ? "Open Linear ticket" : linearBusy ? "Creating Linear ticket" : "Open as Linear ticket"}
+            </Button>
             <Button onClick={() => void runRepro()}>
               <Play className="h-4 w-4" />
               Run repro
@@ -376,6 +413,7 @@ function FindingPage() {
             </Button>
           </div>
         </div>
+        {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
 
         <div
           className={cn(

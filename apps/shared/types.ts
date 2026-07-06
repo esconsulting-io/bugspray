@@ -28,8 +28,17 @@ export type Finding = {
   createdAt: string;
   updatedAt: string;
   lastReproRunId: string | null;
+  linearIssueId: string | null;
+  linearIssueIdentifier: string | null;
+  linearIssueUrl: string | null;
   latestOutcome?: ReproOutcome | null;
   artifactCount?: number;
+};
+
+export type LinearIssueLink = {
+  id: string;
+  identifier: string;
+  url: string;
 };
 
 export type Artifact = {

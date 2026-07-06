@@ -8,6 +8,7 @@ import type {
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
+  LinearIssueLink,
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
@@ -37,6 +38,7 @@ const RUN_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "runs");
 const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
 const PORT = Number(process.env.PORT || 3737);
 const HOST = process.env.HOST || "127.0.0.1";
+const LINEAR_API_URL = "https://api.linear.app/graphql";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const CONDENSED_VIDEO_FILTER = "mpdecimate=max=14:hi=0:lo=0:frac=0,setpts=N/FRAME_RATE/TB";
 const CONDENSED_VIDEO_TIMEOUT_MS = 90_000;
@@ -220,6 +222,15 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS ingestion_events_created_at_idx ON ingestion_events(created_at);
   CREATE INDEX IF NOT EXISTS ingestion_events_outcome_idx ON ingestion_events(outcome);
 `);
+
+function ensureColumn(table: string, column: string, definition: string) {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!rows.some((row) => row.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
+ensureColumn("findings", "linear_issue_id", "TEXT");
+ensureColumn("findings", "linear_issue_identifier", "TEXT");
+ensureColumn("findings", "linear_issue_url", "TEXT");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 
 function nowIso() {
@@ -254,6 +265,9 @@ function asFinding(row: Record<string, unknown>): Finding {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     lastReproRunId: row.last_repro_run_id ? String(row.last_repro_run_id) : null,
+    linearIssueId: row.linear_issue_id ? String(row.linear_issue_id) : null,
+    linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
+    linearIssueUrl: row.linear_issue_url ? String(row.linear_issue_url) : null,
     latestOutcome: row.latest_outcome ? (String(row.latest_outcome) as ReproOutcome) : null,
     artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count)
   };
@@ -347,6 +361,79 @@ function tryLogIngestionEvent(input: Parameters<typeof logIngestionEvent>[0]) {
 function getFinding(id: string) {
   const row = db.prepare("SELECT * FROM findings WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   return row ? asFinding(row) : null;
+}
+
+function findingPublicUrl(req: express.Request, findingId: string) {
+  const configuredBase = process.env.QA_SUITE_PUBLIC_URL?.trim().replace(/\/$/, "");
+  const base = configuredBase || `${req.protocol}://${req.get("host")}`;
+  return `${base}/findings/${findingId}`;
+}
+
+function linearDescription(finding: Finding, bugsprayUrl: string) {
+  return [
+    `Created from bugspray: ${bugsprayUrl}`,
+    "",
+    "## Description",
+    finding.description,
+    "",
+    "## Repro steps",
+    ...finding.reproSteps.map((step, index) => `${index + 1}. ${step}`),
+    "",
+    "## Metadata",
+    `- Severity: ${finding.severity}`,
+    `- Status: ${finding.status}`,
+    `- Agent: ${finding.agentName || "unknown"}`,
+    finding.url ? `- URL: ${finding.url}` : null,
+    finding.sourceRunId ? `- Source run: ${finding.sourceRunId}` : null
+  ].filter(Boolean).join("\n");
+}
+
+async function createLinearIssue(finding: Finding, bugsprayUrl: string): Promise<LinearIssueLink> {
+  const apiKey = process.env.LINEAR_API_KEY?.trim();
+  const teamId = process.env.LINEAR_TEAM_ID?.trim();
+  if (!apiKey || !teamId) {
+    throw badRequest("Linear is not configured. Set LINEAR_API_KEY and LINEAR_TEAM_ID, then restart bugspray.");
+  }
+
+  const response = await fetch(LINEAR_API_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: apiKey
+    },
+    body: JSON.stringify({
+      query: `
+        mutation CreateIssue($input: IssueCreateInput!) {
+          issueCreate(input: $input) {
+            success
+            issue { id identifier url }
+          }
+        }
+      `,
+      variables: {
+        input: {
+          teamId,
+          title: finding.title,
+          description: linearDescription(finding, bugsprayUrl)
+        }
+      }
+    }),
+    signal: AbortSignal.timeout(15_000)
+  });
+  const body = (await response.json().catch(() => null)) as
+    | { data?: { issueCreate?: { success?: boolean; issue?: LinearIssueLink } }; errors?: Array<{ message?: string }> }
+    | null;
+  if (!response.ok) throw Object.assign(new Error(`Linear request failed with HTTP ${response.status}.`), { status: 502 });
+  if (body?.errors?.length) {
+    throw Object.assign(new Error(`Linear rejected the issue: ${body.errors.map((error) => error.message).filter(Boolean).join("; ")}`), {
+      status: 502
+    });
+  }
+  const issue = body?.data?.issueCreate?.issue;
+  if (!body?.data?.issueCreate?.success || !issue?.url) {
+    throw Object.assign(new Error("Linear did not return a created issue."), { status: 502 });
+  }
+  return issue;
 }
 
 function getSettings(): Settings {
@@ -881,6 +968,32 @@ app.patch("/api/findings/:id", (req, res, next) => {
     params.push(nowIso(), req.params.id);
     db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?`).run(...params);
     res.json(getFinding(req.params.id));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/findings/:id/linear", async (req, res, next) => {
+  try {
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (finding.linearIssueUrl) {
+      return res.json({
+        created: false,
+        issue: {
+          id: finding.linearIssueId || "",
+          identifier: finding.linearIssueIdentifier || "",
+          url: finding.linearIssueUrl
+        }
+      });
+    }
+    const issue = await createLinearIssue(finding, findingPublicUrl(req, finding.id));
+    db.prepare(
+      `UPDATE findings
+       SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(issue.id, issue.identifier, issue.url, nowIso(), finding.id);
+    res.status(201).json({ created: true, issue });
   } catch (error) {
     next(error);
   }
