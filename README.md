@@ -1,4 +1,4 @@
-# Agent QA
+# bugspray
 
 Local-first inbox for QA agents to submit bug findings with browser videos, repro steps, logs, traces, and Playwright repro scripts.
 
