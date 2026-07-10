@@ -21,6 +21,7 @@ export type Finding = {
   url: string | null;
   severity: number;
   status: FindingStatus;
+  falsePositiveFeedback: string | null;
   reproSteps: string[];
   tags: string[];
   agentName: string | null;

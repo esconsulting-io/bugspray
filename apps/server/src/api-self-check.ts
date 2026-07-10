@@ -137,9 +137,10 @@ try {
   clearedDb.close();
   assert.equal(clearedKey.linear_api_key, null);
 
-  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean }> }>(`${baseUrl}/api/findings`);
+  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null }> }>(`${baseUrl}/api/findings`);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.hasReproScript, false);
+  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.falsePositiveFeedback, null);
 
   const form = new FormData();
   form.append("metadata", JSON.stringify({
@@ -186,6 +187,19 @@ try {
     body: JSON.stringify({ tags: [" updated "] })
   });
   assert.deepEqual(updated.tags, ["updated"]);
+
+  await json(`${baseUrl}/api/findings/${created.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "dismissed" })
+  }, 400);
+  const dismissed = await json<{ status: string; falsePositiveFeedback: string }>(`${baseUrl}/api/findings/${created.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "dismissed", falsePositiveFeedback: "  The reported state is expected here.  " })
+  });
+  assert.equal(dismissed.status, "dismissed");
+  assert.equal(dismissed.falsePositiveFeedback, "The reported state is expected here.");
 
   const invalid = await json<{ details: string[] }>(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",

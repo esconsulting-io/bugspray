@@ -169,6 +169,7 @@ db.exec(`
     url TEXT,
     severity REAL NOT NULL CHECK (severity >= 1.0 AND severity <= 10.0),
     status TEXT NOT NULL,
+    false_positive_feedback TEXT,
     repro_steps TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '[]',
     agent_name TEXT,
@@ -248,6 +249,7 @@ ensureColumn("findings", "linear_issue_id", "TEXT");
 ensureColumn("findings", "linear_issue_identifier", "TEXT");
 ensureColumn("findings", "linear_issue_url", "TEXT");
 ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
@@ -280,6 +282,7 @@ function asFinding(row: Record<string, unknown>): Finding {
     url: row.url ? String(row.url) : null,
     severity: Number(row.severity),
     status: String(row.status) as FindingStatus,
+    falsePositiveFeedback: row.false_positive_feedback ? String(row.false_positive_feedback) : null,
     reproSteps: parseJson<string[]>(row.repro_steps, []),
     tags: parseJson<string[]>(row.tags, []),
     agentName: row.agent_name ? String(row.agent_name) : null,
@@ -1019,9 +1022,11 @@ app.get("/api/findings/:id", (req, res, next) => {
 
 app.patch("/api/findings/:id", (req, res, next) => {
   try {
-    if (!getFinding(req.params.id)) return res.status(404).json({ error: "Finding not found." });
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
     const updates: string[] = [];
     const params: SQLInputValue[] = [];
+    let falsePositiveFeedback = finding.falsePositiveFeedback;
 
     if (req.body.status !== undefined) {
       if (typeof req.body.status !== "string" || !statuses.has(req.body.status as FindingStatus)) {
@@ -1029,6 +1034,17 @@ app.patch("/api/findings/:id", (req, res, next) => {
       }
       updates.push("status = ?");
       params.push(req.body.status);
+    }
+    if (req.body.falsePositiveFeedback !== undefined) {
+      if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
+        throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
+      }
+      falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
+      updates.push("false_positive_feedback = ?");
+      params.push(falsePositiveFeedback);
+    }
+    if (req.body.status === "dismissed" && !falsePositiveFeedback) {
+      throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
     }
     if (req.body.severity !== undefined) {
       const severity = Number(req.body.severity);

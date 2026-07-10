@@ -27,7 +27,7 @@ import {
   Trash2
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
@@ -76,6 +76,7 @@ function Dashboard() {
   const [sortMode, setSortMode] = useState("newest");
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
+  const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const navigate = useNavigate();
 
   async function load() {
@@ -102,8 +103,12 @@ function Dashboard() {
     void load();
   }, [sortMode, status]);
 
-  async function updateStatus(id: string, nextStatus: FindingStatus) {
-    await api<Finding>(`/api/findings/${id}`, {
+  async function updateStatus(finding: Finding, nextStatus: FindingStatus) {
+    if (nextStatus === "dismissed") {
+      setFalsePositiveFinding(finding);
+      return;
+    }
+    await api<Finding>(`/api/findings/${finding.id}`, {
       method: "PATCH",
       body: JSON.stringify({ status: nextStatus })
     });
@@ -226,7 +231,7 @@ function Dashboard() {
                         </Button>
                         <Select
                           value={finding.status}
-                          onChange={(event) => void updateStatus(finding.id, event.target.value as FindingStatus)}
+                          onChange={(event) => void updateStatus(finding, event.target.value as FindingStatus)}
                           aria-label={`Update ${finding.title} status`}
                         >
                           {statuses.map((item) => (
@@ -243,6 +248,18 @@ function Dashboard() {
           {findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
         </Card>
       )}
+      <FalsePositiveDialog
+        finding={falsePositiveFinding}
+        onClose={() => setFalsePositiveFinding(null)}
+        onSubmit={async (feedback) => {
+          if (!falsePositiveFinding) return;
+          await api<Finding>(`/api/findings/${falsePositiveFinding.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ status: "dismissed", falsePositiveFeedback: feedback })
+          });
+          await load();
+        }}
+      />
     </div>
   );
 }
@@ -257,6 +274,7 @@ function FindingPage() {
   const [theaterMode, setTheaterMode] = useState(false);
   const [linearBusy, setLinearBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [falsePositiveOpen, setFalsePositiveOpen] = useState(false);
 
   async function load() {
     if (!id) return;
@@ -390,7 +408,11 @@ function FindingPage() {
             <Select
               className="border-slate-300"
               value={detail.status}
-              onChange={(event) => void patch({ status: event.target.value as FindingStatus })}
+              onChange={(event) => {
+                const nextStatus = event.target.value as FindingStatus;
+                if (nextStatus === "dismissed") setFalsePositiveOpen(true);
+                else void patch({ status: nextStatus });
+              }}
               aria-label="Update finding status"
             >
               {statuses.map((status) => (
@@ -400,6 +422,12 @@ function FindingPage() {
           </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
+        {detail.falsePositiveFeedback && (
+          <Card>
+            <CardHeader><CardTitle>False positive feedback</CardTitle></CardHeader>
+            <CardContent><p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.falsePositiveFeedback}</p></CardContent>
+          </Card>
+        )}
 
         <div
           className={cn(
@@ -530,7 +558,99 @@ function FindingPage() {
           </CardContent>
         </Card>
       </div>
+      <FalsePositiveDialog
+        finding={falsePositiveOpen ? detail : null}
+        onClose={() => setFalsePositiveOpen(false)}
+        onSubmit={(feedback) => patch({ status: "dismissed", falsePositiveFeedback: feedback })}
+      />
     </div>
+  );
+}
+
+function FalsePositiveDialog({
+  finding,
+  onClose,
+  onSubmit
+}: {
+  finding: Finding | null;
+  onClose: () => void;
+  onSubmit: (feedback: string) => Promise<void>;
+}) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [feedback, setFeedback] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!finding) return;
+    setFeedback(finding.falsePositiveFeedback || "");
+    setError("");
+    if (!dialogRef.current?.open) dialogRef.current?.showModal();
+  }, [finding?.id]);
+
+  function close() {
+    dialogRef.current?.close();
+    onClose();
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = feedback.trim();
+    if (!value) {
+      setError("Feedback is required.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      await onSubmit(value);
+      close();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="w-[min(32rem,calc(100%-2rem))] rounded-lg border border-slate-200 p-0 shadow-xl backdrop:bg-slate-950/50"
+      aria-labelledby="false-positive-title"
+      aria-describedby="false-positive-description"
+      onCancel={(event) => {
+        if (saving) event.preventDefault();
+        else onClose();
+      }}
+    >
+      <form onSubmit={(event) => void submit(event)}>
+        <div className="space-y-4 p-5">
+          <div>
+            <h2 id="false-positive-title" className="text-lg font-semibold text-slate-950">Mark as false positive</h2>
+            <p id="false-positive-description" className="mt-1 text-sm text-slate-600">
+              Explain why “{finding?.title}” is not a bug so future reviews can avoid the same false positive.
+            </p>
+          </div>
+          <label className="block text-sm font-medium text-slate-900" htmlFor="false-positive-feedback">
+            Feedback
+          </label>
+          <textarea
+            id="false-positive-feedback"
+            className="min-h-32 w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+            value={feedback}
+            onChange={(event) => setFeedback(event.target.value)}
+            placeholder="What made this finding incorrect?"
+            autoFocus
+            required
+          />
+          {error && <div className="text-sm text-red-700" role="alert">{error}</div>}
+        </div>
+        <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
+          <Button type="button" variant="secondary" disabled={saving} onClick={close}>Cancel</Button>
+          <Button type="submit" disabled={saving}>{saving ? "Saving" : "Save feedback"}</Button>
+        </div>
+      </form>
+    </dialog>
   );
 }
 
