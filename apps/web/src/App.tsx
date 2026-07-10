@@ -118,27 +118,8 @@ function Dashboard() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <Input
-            className="w-72 pl-9"
-            value={q}
-            onChange={(event) => setQ(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") void load();
-            }}
-            placeholder="Search findings or tags"
-          />
-        </div>
-        <Button variant="secondary" onClick={() => void load()}>
-          <Search className="h-4 w-4" />
-          Search
-        </Button>
-      </div>
-
       <Card>
-        <CardContent className="flex flex-wrap gap-2">
+        <CardContent className="flex flex-wrap items-center gap-2">
           <Select value={sortMode} onChange={(event) => setSortMode(event.target.value)} aria-label="Sort findings">
             <option value="newest">Newest</option>
             <option value="oldest">Oldest</option>
@@ -151,6 +132,24 @@ function Dashboard() {
               <option key={item} value={item}>{statusLabel(item)}</option>
             ))}
           </Select>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <Input
+                className="w-72 pl-9"
+                value={q}
+                onChange={(event) => setQ(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") void load();
+                }}
+                placeholder="Search findings or tags"
+              />
+            </div>
+            <Button variant="secondary" onClick={() => void load()}>
+              <Search className="h-4 w-4" />
+              Search
+            </Button>
+          </div>
         </CardContent>
       </Card>
 
