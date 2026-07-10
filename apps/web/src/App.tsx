@@ -17,6 +17,7 @@ import type {
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -36,7 +37,7 @@ import {
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, videoShortcut } from "@shared/video";
@@ -217,17 +218,11 @@ function Dashboard() {
                     onKeyDown={(event) => openFindingFromKeyboard(event, finding.id)}
                   >
                     <Td className="whitespace-nowrap">
-                      <Select
-                        className={statusColor(finding.status)}
+                      <StatusSelect
                         value={finding.status}
-                        onClick={(event) => event.stopPropagation()}
-                        onChange={(event) => void updateStatus(finding, event.target.value as FindingStatus)}
+                        onChange={(status) => void updateStatus(finding, status)}
                         aria-label={`Update ${finding.title} status`}
-                      >
-                        {statuses.map((item) => (
-                          <option className={statusColor(item)} key={item} value={item}>{statusLabel(item)}</option>
-                        ))}
-                      </Select>
+                      />
                     </Td>
                     <Td className="whitespace-nowrap"><SeverityBadge severity={finding.severity} /></Td>
                     <Td>
@@ -494,20 +489,15 @@ function FindingPage() {
               <Play className="h-4 w-4" />
               Run repro
             </Button>
-            <Select
-              className={statusColor(detail.status)}
+            <StatusSelect
+              align="right"
               value={detail.status}
-              onChange={(event) => {
-                const nextStatus = event.target.value as FindingStatus;
+              onChange={(nextStatus) => {
                 if (nextStatus === "dismissed") setFalsePositiveMode("mark");
                 else void patch({ status: nextStatus });
               }}
               aria-label="Update finding status"
-            >
-              {statuses.map((status) => (
-                <option className={statusColor(status)} key={status} value={status}>{statusLabel(status)}</option>
-              ))}
-            </Select>
+            />
           </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
@@ -1533,6 +1523,85 @@ function SeverityBadge({ severity }: { severity: number }) {
 
 function StatusBadge({ status }: { status: FindingStatus }) {
   return <Badge className={statusColor(status)}>{statusLabel(status)}</Badge>;
+}
+
+function StatusSelect({
+  value,
+  onChange,
+  align = "left",
+  "aria-label": ariaLabel
+}: {
+  value: FindingStatus;
+  onChange: (status: FindingStatus) => void;
+  align?: "left" | "right";
+  "aria-label": string;
+}) {
+  const menuId = `status-menu-${useId().replaceAll(":", "")}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <div onClick={(event) => event.stopPropagation()}>
+      <button
+        ref={triggerRef}
+        type="button"
+        popoverTarget={menuId}
+        className={cn(
+          "inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border px-3 text-sm font-medium outline-none transition hover:brightness-95 focus:ring-2 focus:ring-slate-300",
+          statusColor(value)
+        )}
+        aria-label={ariaLabel}
+      >
+        <span>{statusLabel(value)}</span>
+        <ChevronDown className="h-4 w-4 opacity-60" aria-hidden="true" />
+      </button>
+      <div
+        id={menuId}
+        popover="auto"
+        role="menu"
+        aria-label="Finding status"
+        className="fixed m-0 w-48 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
+        onToggle={(event) => {
+          const menu = event.currentTarget;
+          const trigger = triggerRef.current;
+          if (!trigger || !menu.matches(":popover-open")) return;
+
+          const triggerRect = trigger.getBoundingClientRect();
+          const menuRect = menu.getBoundingClientRect();
+          const gap = 4;
+          const viewportPadding = 8;
+          const preferredLeft = align === "right" ? triggerRect.right - menuRect.width : triggerRect.left;
+          const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - menuRect.width - viewportPadding);
+          const below = triggerRect.bottom + gap;
+          const top = below + menuRect.height <= window.innerHeight - viewportPadding
+            ? below
+            : Math.max(viewportPadding, triggerRect.top - menuRect.height - gap);
+
+          menu.style.left = `${left}px`;
+          menu.style.top = `${top}px`;
+        }}
+      >
+        {statuses.map((status) => (
+          <button
+            key={status}
+            type="button"
+            role="menuitemradio"
+            aria-checked={status === value}
+            className={cn(
+              "mb-1 flex h-9 w-full items-center rounded-md border px-2.5 text-left text-sm font-medium outline-none transition last:mb-0 hover:brightness-95 focus:ring-2 focus:ring-slate-300",
+              statusColor(status)
+            )}
+            onClick={() => {
+              if (status !== value) onChange(status);
+              document.getElementById(menuId)?.hidePopover();
+            }}
+          >
+            <span>{statusLabel(status)}</span>
+            {status === value && <Check className="ml-auto h-4 w-4" aria-hidden="true" />}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function statusColor(status: FindingStatus) {
