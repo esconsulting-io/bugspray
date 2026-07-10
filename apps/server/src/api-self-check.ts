@@ -41,6 +41,7 @@ try {
   const initialSettings = await json<{
     appBaseUrl: string;
     trustedReproExecution: boolean;
+    condenseVideos: boolean;
     reproTimeoutSeconds: number;
     linearApiKeyConfigured: boolean;
     linearTeamId: string;
@@ -48,6 +49,7 @@ try {
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
     trustedReproExecution: false,
+    condenseVideos: true,
     reproTimeoutSeconds: 90,
     linearApiKeyConfigured: false,
     linearTeamId: ""
@@ -81,6 +83,7 @@ try {
   const configuredSettings = await json<{
     appBaseUrl: string;
     trustedReproExecution: boolean;
+    condenseVideos: boolean;
     reproTimeoutSeconds: number;
     linearApiKeyConfigured: boolean;
     linearTeamId: string;
@@ -88,13 +91,14 @@ try {
   }>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ linearApiKey: "lin_api_test-secret", linearTeamId: "team_test" })
+    body: JSON.stringify({ linearApiKey: "lin_api_test-secret", linearTeamId: "team_test", condenseVideos: false })
   });
   assert.equal(configuredSettings.linearApiKeyConfigured, true);
   assert.equal(configuredSettings.linearTeamId, "team_test");
+  assert.equal(configuredSettings.condenseVideos, false);
   assert.equal("linearApiKey" in configuredSettings, false);
 
-  for (const invalidSettings of [{ linearApiKey: " " }, { linearTeamId: 123 }]) {
+  for (const invalidSettings of [{ linearApiKey: " " }, { linearTeamId: 123 }, { condenseVideos: "yes" }]) {
     await json(`${baseUrl}/api/settings`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -111,10 +115,11 @@ try {
   assert.equal("linearApiKey" in resavedSettings, false);
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, condense_videos FROM settings WHERE id = 1").get() as Record<string, unknown>;
   settingsDb.close();
   assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
   assert.equal(storedSettings.linear_team_id, "team_test");
+  assert.equal(storedSettings.condense_videos, 0);
   for (const suffix of ["", "-shm", "-wal"]) {
     const databasePath = path.join(dataDir, `qa.sqlite${suffix}`);
     assert.equal((await stat(databasePath)).mode & 0o777, 0o600);
@@ -130,6 +135,7 @@ try {
   assert.equal("linearApiKey" in clearedSettings, false);
   assert.equal(clearedSettings.appBaseUrl, "http://localhost:3000");
   assert.equal(clearedSettings.trustedReproExecution, false);
+  assert.equal(clearedSettings.condenseVideos, false);
   assert.equal(clearedSettings.reproTimeoutSeconds, 90);
   assert.equal(clearedSettings.linearTeamId, "team_test");
   const clearedDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));

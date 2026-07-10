@@ -959,6 +959,14 @@ function SettingsPage() {
             />
             Trusted repro execution
           </label>
+          <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={settings.condenseVideos}
+              onChange={(event) => setSettings({ ...settings, condenseVideos: event.target.checked })}
+            />
+            Condense uploaded videos
+          </label>
           <label className="block space-y-1 text-sm">
             <span className="font-medium text-slate-700">Repro timeout seconds</span>
             <Input

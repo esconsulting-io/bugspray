@@ -146,7 +146,7 @@ function ingestionGuide() {
     },
     derivedArtifacts: {
       condensed_video:
-        "When ffmpeg is available, uploaded video files also get a condensed WebM artifact with exact duplicate frames thinned, keeping a small static-frame buffer."
+        "When enabled in Settings and ffmpeg is available, uploaded video files also get a condensed WebM artifact with exact duplicate frames thinned, keeping a small static-frame buffer."
     },
     exampleCurl:
       "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"url\":\"http://localhost:3000/settings/profile\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
@@ -211,6 +211,7 @@ db.exec(`
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_base_url TEXT NOT NULL DEFAULT '',
     trusted_repro_execution INTEGER NOT NULL DEFAULT 1,
+    condense_videos INTEGER NOT NULL DEFAULT 1,
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
     linear_api_key TEXT,
     linear_team_id TEXT NOT NULL DEFAULT ''
@@ -252,6 +253,7 @@ ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("settings", "condense_videos", "INTEGER NOT NULL DEFAULT 1");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 for (const filename of [DB_PATH, `${DB_PATH}-shm`, `${DB_PATH}-wal`]) {
   if (fs.existsSync(filename)) fs.chmodSync(filename, 0o600);
@@ -470,6 +472,7 @@ function getSettings(): Settings {
   return {
     appBaseUrl: String(row.app_base_url || ""),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
+    condenseVideos: Number(row.condense_videos) === 1,
     reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearTeamId: String(row.linear_team_id || "")
@@ -759,6 +762,11 @@ app.patch("/api/settings", (req, res, next) => {
       typeof req.body.trustedReproExecution === "boolean"
         ? req.body.trustedReproExecution
         : current.trustedReproExecution;
+    if (req.body.condenseVideos !== undefined && typeof req.body.condenseVideos !== "boolean") {
+      throw badRequest("condenseVideos must be a boolean.");
+    }
+    const condenseVideos =
+      typeof req.body.condenseVideos === "boolean" ? req.body.condenseVideos : current.condenseVideos;
     const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
@@ -780,12 +788,13 @@ app.patch("/api/settings", (req, res, next) => {
       typeof req.body.linearTeamId === "string" ? req.body.linearTeamId.trim() : current.linearTeamId;
     db.prepare(
       `UPDATE settings
-       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, trusted_repro_execution = ?, condense_videos = ?, repro_timeout_seconds = ?,
            linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?
        WHERE id = 1`
     ).run(
       appBaseUrl,
       trustedReproExecution ? 1 : 0,
+      condenseVideos ? 1 : 0,
       Math.floor(timeout),
       linearApiKey === undefined ? 0 : 1,
       linearApiKey ?? null,
@@ -902,7 +911,7 @@ app.post(
             storagePath: toStoragePath(targetPath)
           });
           artifactCount += 1;
-          if (rule.kind === "video" && (await insertCondensedVideoArtifact(findingId, targetPath))) {
+          if (rule.kind === "video" && getSettings().condenseVideos && (await insertCondensedVideoArtifact(findingId, targetPath))) {
             artifactCount += 1;
           }
         }

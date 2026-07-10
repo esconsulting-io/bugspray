@@ -107,6 +107,7 @@ export type FindingDetail = Finding & {
 export type Settings = {
   appBaseUrl: string;
   trustedReproExecution: boolean;
+  condenseVideos: boolean;
   reproTimeoutSeconds: number;
   linearApiKeyConfigured: boolean;
   linearTeamId: string;
