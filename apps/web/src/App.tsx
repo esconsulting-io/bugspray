@@ -278,7 +278,6 @@ function FindingPage() {
   const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
   const condensedVideo = detail.artifacts.find((artifact) => artifact.kind === "condensed_video");
   const video = condensedVideo || originalVideo;
-  const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
 
   async function patch(update: Partial<Finding>) {
     if (!detail) return;
@@ -403,7 +402,6 @@ function FindingPage() {
                       Open URL
                     </Button>
                   )}
-                  {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
                 </div>
               </CardContent>
             </Card>
