@@ -924,7 +924,23 @@ function TagFilter({
     <details ref={detailsRef} className="relative" onToggle={(event) => event.currentTarget.open && event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()}>
       <summary className="flex h-9 min-w-40 cursor-pointer list-none items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200">
         {label}
-        {selected.length > 0 && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{selected.length}</Badge>}
+        {selected.length > 0 && (
+          <>
+            <Badge className="border-slate-200 bg-slate-50 text-slate-700">{selected.length}</Badge>
+            <button
+              type="button"
+              className="inline-flex h-5 w-5 items-center justify-center rounded text-base leading-none text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onChange([]);
+              }}
+              aria-label={`Clear ${label.toLowerCase()}`}
+            >
+              ×
+            </button>
+          </>
+        )}
         <span className="ml-auto text-slate-400" aria-hidden="true">▾</span>
       </summary>
       <div className="absolute left-0 z-30 mt-1 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-lg">
