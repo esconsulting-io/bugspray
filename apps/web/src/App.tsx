@@ -534,9 +534,9 @@ function FindingPage() {
                 <div className="space-y-3">
                   <FindingVideo artifact={video} onToggleTheater={toggleTheaterMode} />
                   <div className="flex flex-wrap items-center gap-2">
-                    {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" />}
+                    {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" iconOnly />}
                     {originalVideo && (
-                      <ArtifactButton artifact={originalVideo} label={condensedVideo ? "Download original video" : "Download video"} />
+                      <ArtifactButton artifact={originalVideo} label={condensedVideo ? "Download original video" : "Download video"} iconOnly />
                     )}
                     <Button
                       className="ml-auto w-9 !px-0"
@@ -1632,11 +1632,16 @@ function NetworkStatus({ entry }: { entry: NetworkLogEntry }) {
   return <Badge className={bad ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}>{entry.failed ? "failed" : entry.status || "pending"}</Badge>;
 }
 
-function ArtifactButton({ artifact, label, icon }: { artifact: Artifact; label: string; icon?: ReactNode }) {
+function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact: Artifact; label: string; icon?: ReactNode; iconOnly?: boolean }) {
   return (
-    <a href={`${artifact.url}?download=1`} className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 hover:bg-slate-50">
+    <a
+      href={`${artifact.url}?download=1`}
+      className={cn("inline-flex h-9 items-center justify-center rounded-md border border-slate-200 bg-white text-sm font-medium text-slate-900 hover:bg-slate-50", iconOnly ? "w-9" : "gap-2 px-3")}
+      aria-label={iconOnly ? label : undefined}
+      title={iconOnly ? label : undefined}
+    >
       {icon || <Download className="h-4 w-4" />}
-      {label}
+      {!iconOnly && label}
     </a>
   );
 }
