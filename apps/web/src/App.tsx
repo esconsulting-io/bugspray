@@ -185,7 +185,7 @@ function Dashboard() {
                   <Th>Found at</Th>
                   <Th>Agent</Th>
                   <Th>Last repro</Th>
-                  <Th>Actions</Th>
+                  <Th aria-label="Run repro" />
                 </tr>
               </thead>
               <tbody>
@@ -207,7 +207,19 @@ function Dashboard() {
                     onClick={() => navigate(`/findings/${finding.id}`)}
                     onKeyDown={(event) => openFindingFromKeyboard(event, finding.id)}
                   >
-                    <Td className="whitespace-nowrap"><StatusBadge status={finding.status} /></Td>
+                    <Td className="whitespace-nowrap">
+                      <Select
+                        className={statusColor(finding.status)}
+                        value={finding.status}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={(event) => void updateStatus(finding, event.target.value as FindingStatus)}
+                        aria-label={`Update ${finding.title} status`}
+                      >
+                        {statuses.map((item) => (
+                          <option key={item} value={item}>{statusLabel(item)}</option>
+                        ))}
+                      </Select>
+                    </Td>
                     <Td className="whitespace-nowrap"><SeverityBadge severity={finding.severity} /></Td>
                     <Td>
                       <Link
@@ -235,15 +247,6 @@ function Dashboard() {
                           <Play className="h-4 w-4" />
                           Run repro
                         </Button>
-                        <Select
-                          value={finding.status}
-                          onChange={(event) => void updateStatus(finding, event.target.value as FindingStatus)}
-                          aria-label={`Update ${finding.title} status`}
-                        >
-                          {statuses.map((item) => (
-                            <option key={item} value={item}>{statusLabel(item)}</option>
-                          ))}
-                        </Select>
                       </div>
                     </Td>
                   </tr>
@@ -411,7 +414,7 @@ function FindingPage() {
               Run repro
             </Button>
             <Select
-              className="border-slate-300"
+              className={statusColor(detail.status)}
               value={detail.status}
               onChange={(event) => {
                 const nextStatus = event.target.value as FindingStatus;
@@ -1143,7 +1146,17 @@ function SeverityBadge({ severity }: { severity: number }) {
 }
 
 function StatusBadge({ status }: { status: FindingStatus }) {
-  return <Badge className="border-slate-200 bg-slate-50 text-slate-700">{statusLabel(status)}</Badge>;
+  return <Badge className={statusColor(status)}>{statusLabel(status)}</Badge>;
+}
+
+function statusColor(status: FindingStatus) {
+  return {
+    needs_review: "!border-amber-200 !bg-amber-50 !text-amber-800",
+    open: "!border-red-200 !bg-red-50 !text-red-800",
+    addressed: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
+    dismissed: "!border-violet-200 !bg-violet-50 !text-violet-800",
+    duplicate: "!border-sky-200 !bg-sky-50 !text-sky-800"
+  }[status];
 }
 
 function TagFilter({
