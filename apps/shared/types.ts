@@ -33,6 +33,8 @@ export type Finding = {
   linearIssueId: string | null;
   linearIssueIdentifier: string | null;
   linearIssueUrl: string | null;
+  githubIssueNumber: number | null;
+  githubIssueUrl: string | null;
   latestOutcome?: ReproOutcome | null;
   artifactCount?: number;
   hasReproScript?: boolean;
@@ -41,6 +43,11 @@ export type Finding = {
 export type LinearIssueLink = {
   id: string;
   identifier: string;
+  url: string;
+};
+
+export type GitHubIssueLink = {
+  number: number;
   url: string;
 };
 
@@ -111,6 +118,7 @@ export type Settings = {
   reproTimeoutSeconds: number;
   linearApiKeyConfigured: boolean;
   linearTeamId: string;
+  githubTokenConfigured: boolean;
   githubRepository: string;
 };
 

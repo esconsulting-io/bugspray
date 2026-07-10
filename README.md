@@ -66,7 +66,7 @@ QA_SUITE_PUBLIC_URL=http://localhost:3737
 
 ## GitHub
 
-Enter a repository in `owner/repository` format on the bugspray **Settings** page to enable **Draft GitHub issue** on finding detail pages. The button opens a prefilled GitHub issue form for review and does not store GitHub credentials.
+Enter a fine-grained personal access token and repository in `owner/repository` format on the bugspray **Settings** page to enable **Open as GitHub issue** on finding detail pages. The token needs repository access with **Issues: write**, is stored locally, and is never returned by the settings API.
 
 ## Metadata Schema
 

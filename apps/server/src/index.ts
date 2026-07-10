@@ -5,6 +5,7 @@ import type {
   Finding,
   FindingDetail,
   FindingStatus,
+  GitHubIssueLink,
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
@@ -45,6 +46,8 @@ const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
 const PORT = Number(process.env.PORT || 3737);
 const HOST = process.env.HOST || "127.0.0.1";
 const LINEAR_API_URL = "https://api.linear.app/graphql";
+const GITHUB_API_URL = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
+const GITHUB_API_VERSION = "2026-03-10";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const CONDENSED_VIDEO_FILTER = "mpdecimate=max=14:hi=0:lo=0:frac=0,setpts=N/FRAME_RATE/TB";
 const CONDENSED_VIDEO_TIMEOUT_MS = 90_000;
@@ -217,6 +220,7 @@ db.exec(`
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
     linear_api_key TEXT,
     linear_team_id TEXT NOT NULL DEFAULT '',
+    github_token TEXT,
     github_repository TEXT NOT NULL DEFAULT ''
   );
 
@@ -252,11 +256,14 @@ function ensureColumn(table: string, column: string, definition: string) {
 ensureColumn("findings", "linear_issue_id", "TEXT");
 ensureColumn("findings", "linear_issue_identifier", "TEXT");
 ensureColumn("findings", "linear_issue_url", "TEXT");
+ensureColumn("findings", "github_issue_number", "INTEGER");
+ensureColumn("findings", "github_issue_url", "TEXT");
 ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "condense_videos", "INTEGER NOT NULL DEFAULT 1");
+ensureColumn("settings", "github_token", "TEXT");
 ensureColumn("settings", "github_repository", "TEXT NOT NULL DEFAULT ''");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 for (const filename of [DB_PATH, `${DB_PATH}-shm`, `${DB_PATH}-wal`]) {
@@ -300,6 +307,8 @@ function asFinding(row: Record<string, unknown>): Finding {
     linearIssueId: row.linear_issue_id ? String(row.linear_issue_id) : null,
     linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
     linearIssueUrl: row.linear_issue_url ? String(row.linear_issue_url) : null,
+    githubIssueNumber: row.github_issue_number === null || row.github_issue_number === undefined ? null : Number(row.github_issue_number),
+    githubIssueUrl: row.github_issue_url ? String(row.github_issue_url) : null,
     latestOutcome: row.latest_outcome ? (String(row.latest_outcome) as ReproOutcome) : null,
     artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
     hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
@@ -451,6 +460,38 @@ async function createLinearIssue(finding: Finding, bugsprayUrl: string): Promise
   return issue;
 }
 
+async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
+  const row = db.prepare("SELECT github_token, github_repository FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const token = String(row.github_token || "").trim();
+  const repository = String(row.github_repository || "").trim();
+  if (!token || !repository) {
+    throw badRequest("GitHub is not configured. Add a token and repository in Settings.");
+  }
+
+  const response = await fetch(`${GITHUB_API_URL}/repos/${repository}/issues`, {
+    method: "POST",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
+    },
+    body: JSON.stringify({ title: finding.title, body: issueDescription(finding, bugsprayUrl) }),
+    signal: AbortSignal.timeout(15_000)
+  });
+  const body = (await response.json().catch(() => null)) as
+    | { number?: number; html_url?: string; message?: string }
+    | null;
+  if (!response.ok) {
+    const detail = body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`;
+    throw Object.assign(new Error(`GitHub rejected the issue${detail}.`), { status: 502 });
+  }
+  if (!Number.isInteger(body?.number) || !body?.html_url) {
+    throw Object.assign(new Error("GitHub did not return a created issue."), { status: 502 });
+  }
+  return { number: body.number!, url: body.html_url };
+}
+
 function getSettings(): Settings {
   const row = db.prepare("SELECT * FROM settings WHERE id = 1").get() as Record<string, unknown>;
   return {
@@ -460,6 +501,7 @@ function getSettings(): Settings {
     reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearTeamId: String(row.linear_team_id || ""),
+    githubTokenConfigured: Boolean(row.github_token),
     githubRepository: String(row.github_repository || "")
   };
 }
@@ -771,6 +813,16 @@ app.patch("/api/settings", (req, res, next) => {
     }
     const linearTeamId =
       typeof req.body.linearTeamId === "string" ? req.body.linearTeamId.trim() : current.linearTeamId;
+    let githubToken: string | null | undefined;
+    if (req.body.githubToken !== undefined) {
+      if (req.body.githubToken === null) {
+        githubToken = null;
+      } else if (typeof req.body.githubToken === "string" && req.body.githubToken.trim()) {
+        githubToken = req.body.githubToken.trim();
+      } else {
+        throw badRequest("githubToken must be a non-empty string or null when provided.");
+      }
+    }
     if (req.body.githubRepository !== undefined && typeof req.body.githubRepository !== "string") {
       throw badRequest("githubRepository must be a string.");
     }
@@ -782,7 +834,8 @@ app.patch("/api/settings", (req, res, next) => {
     db.prepare(
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, condense_videos = ?, repro_timeout_seconds = ?,
-           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?, github_repository = ?
+           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?,
+           github_token = CASE WHEN ? = 1 THEN ? ELSE github_token END, github_repository = ?
        WHERE id = 1`
     ).run(
       appBaseUrl,
@@ -792,6 +845,8 @@ app.patch("/api/settings", (req, res, next) => {
       linearApiKey === undefined ? 0 : 1,
       linearApiKey ?? null,
       linearTeamId,
+      githubToken === undefined ? 0 : 1,
+      githubToken ?? null,
       githubRepository
     );
     res.json(getSettings());
@@ -1109,6 +1164,28 @@ app.post("/api/findings/:id/linear", async (req, res, next) => {
        SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ?
        WHERE id = ?`
     ).run(issue.id, issue.identifier, issue.url, nowIso(), finding.id);
+    res.status(201).json({ created: true, issue });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/findings/:id/github", async (req, res, next) => {
+  try {
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (finding.githubIssueUrl) {
+      return res.json({
+        created: false,
+        issue: { number: finding.githubIssueNumber || 0, url: finding.githubIssueUrl }
+      });
+    }
+    const issue = await createGitHubIssue(finding, findingPublicUrl(req, finding.id));
+    db.prepare(
+      `UPDATE findings
+       SET github_issue_number = ?, github_issue_url = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(issue.number, issue.url, nowIso(), finding.id);
     res.status(201).json({ created: true, issue });
   } catch (error) {
     next(error);

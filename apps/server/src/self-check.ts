@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { descriptionSectionLabel, missingDescriptionSections } from "../../shared/descriptions.js";
-import { GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH, githubIssueDraftUrl, issueDescription } from "../../shared/issues.js";
+import { issueDescription } from "../../shared/issues.js";
 import { formatVideoTime, videoShortcut } from "../../shared/video.js";
 import { escapeLikePattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
@@ -29,30 +29,6 @@ assert.equal(issueDescription({
   "- URL: http://localhost:3737/settings"
 ].join("\n"));
 
-const githubFinding = {
-  title: "Save opens an empty modal",
-  description: "Save opens an empty modal",
-  reproSteps: ["Click Save"],
-  severity: 7.5,
-  status: "open" as const,
-  tags: ["settings"],
-  agentName: "codex-cli",
-  url: "http://localhost:3737/settings",
-  sourceRunId: null
-};
-const githubDraft = new URL(githubIssueDraftUrl("acme/widgets", githubFinding, "http://localhost:3737/findings/example"));
-assert.equal(githubDraft.pathname, "/acme/widgets/issues/new");
-assert.equal(githubDraft.searchParams.get("title"), githubFinding.title);
-assert.equal(githubDraft.searchParams.get("body"), issueDescription(githubFinding, "http://localhost:3737/findings/example"));
-
-const oversizedGithubDraft = new URL(githubIssueDraftUrl(
-  "acme/widgets",
-  { ...githubFinding, description: "x".repeat(GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH) },
-  "http://localhost:3737/findings/example"
-));
-assert.ok(oversizedGithubDraft.toString().length < GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH);
-assert.match(oversizedGithubDraft.searchParams.get("body") || "", /details were omitted/);
-assert.match(oversizedGithubDraft.searchParams.get("body") || "", /http:\/\/localhost:3737\/findings\/example/);
 assert.equal(formatVideoTime(65.9), "1:05");
 assert.equal(formatVideoTime(3661), "1:01:01");
 assert.equal(formatVideoTime(Infinity), "0:00");

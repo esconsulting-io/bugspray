@@ -4,6 +4,7 @@ import type {
   Finding,
   FindingDetail,
   FindingStatus,
+  GitHubIssueLink,
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
@@ -13,7 +14,6 @@ import type {
   Settings,
   SubmissionSkill
 } from "@shared/types";
-import { githubIssueDraftUrl } from "@shared/issues";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
@@ -289,7 +289,7 @@ function FindingPage() {
   const [debugTab, setDebugTab] = useState("console");
   const [theaterMode, setTheaterMode] = useState(false);
   const [linearBusy, setLinearBusy] = useState(false);
-  const [githubRepository, setGithubRepository] = useState("");
+  const [githubBusy, setGithubBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
 
@@ -314,25 +314,12 @@ function FindingPage() {
     }
   }
 
-  async function loadGithubRepository() {
-    try {
-      const settings = await api<Settings>("/api/settings");
-      setGithubRepository(settings.githubRepository);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   useEffect(() => {
     void load();
   }, [id]);
 
   useEffect(() => {
     void loadFindings();
-    void loadGithubRepository();
-    const refreshGithubRepository = () => void loadGithubRepository();
-    window.addEventListener("focus", refreshGithubRepository);
-    return () => window.removeEventListener("focus", refreshGithubRepository);
   }, []);
 
   useEffect(() => {
@@ -398,9 +385,33 @@ function FindingPage() {
     }
   }
 
-  function openGitHubIssueDraft() {
-    if (!detail || !githubRepository) return;
-    window.open(githubIssueDraftUrl(githubRepository, detail, window.location.href), "_blank", "noopener");
+  async function openGitHubIssue() {
+    if (!detail) return;
+    if (detail.githubIssueUrl) {
+      window.open(detail.githubIssueUrl, "_blank", "noopener");
+      return;
+    }
+    const popup = window.open("about:blank", "_blank");
+    setGithubBusy(true);
+    setActionError("");
+    try {
+      const result = await api<{ created: boolean; issue: GitHubIssueLink }>(`/api/findings/${detail.id}/github`, {
+        method: "POST"
+      });
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = result.issue.url;
+      } else {
+        window.open(result.issue.url, "_blank", "noopener");
+      }
+      await load();
+      await loadFindings();
+    } catch (err) {
+      popup?.close();
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setGithubBusy(false);
+    }
   }
 
   return (
@@ -433,13 +444,11 @@ function FindingPage() {
             </Button>
             <Button
               variant="secondary"
-              disabled={!githubRepository}
-              title={githubRepository ? undefined : "Set a GitHub repository in Settings"}
-              aria-label={githubRepository ? "Draft GitHub issue" : "Draft GitHub issue unavailable: Set a GitHub repository in Settings"}
-              onClick={openGitHubIssueDraft}
+              disabled={githubBusy}
+              onClick={() => void openGitHubIssue()}
             >
               <ExternalLink className="h-4 w-4" />
-              Draft GitHub issue
+              {detail.githubIssueUrl ? "Open GitHub issue" : githubBusy ? "Creating GitHub issue" : "Open as GitHub issue"}
             </Button>
             <Button
               disabled={!reproScript}
@@ -1134,6 +1143,7 @@ function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [submissionSkill, setSubmissionSkill] = useState<SubmissionSkill | null>(null);
   const [linearApiKey, setLinearApiKey] = useState("");
+  const [githubToken, setGithubToken] = useState("");
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -1161,6 +1171,7 @@ function SettingsPage() {
         body: JSON.stringify(body)
       }));
       setLinearApiKey("");
+      setGithubToken("");
       setError("");
       setSuccess("Settings saved.");
     } catch (err) {
@@ -1170,7 +1181,11 @@ function SettingsPage() {
 
   async function save() {
     if (!settings) return;
-    await updateSettings({ ...settings, ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}) });
+    await updateSettings({
+      ...settings,
+      ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}),
+      ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {})
+    });
   }
 
   async function saveSubmissionSkill() {
@@ -1289,8 +1304,24 @@ function SettingsPage() {
           <div className="space-y-4 border-t border-slate-200 pt-5">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Opens a prefilled issue draft for review without storing GitHub credentials.</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Used when opening a finding as a GitHub issue.</p>
             </div>
+            <label className="block space-y-2">
+              <span className="flex items-center justify-between gap-3 text-sm font-medium text-slate-700">
+                GitHub token
+                <Badge className={settings.githubTokenConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.githubTokenConfigured ? "Configured" : "Not configured"}
+                </Badge>
+              </span>
+              <Input
+                className="w-full"
+                type="password"
+                autoComplete="new-password"
+                value={githubToken}
+                placeholder={settings.githubTokenConfigured ? "Saved" : "github_pat_..."}
+                onChange={(event) => setGithubToken(event.target.value)}
+              />
+            </label>
             <label className="block space-y-2">
               <span className="text-sm font-medium text-slate-700">GitHub repository</span>
               <Input
@@ -1306,7 +1337,12 @@ function SettingsPage() {
             <Button onClick={() => void save()}>Save settings</Button>
             {settings.linearApiKeyConfigured && (
               <Button variant="danger" onClick={() => void updateSettings({ linearApiKey: null })}>
-                <Trash2 className="h-4 w-4" /> Remove key
+                <Trash2 className="h-4 w-4" /> Remove Linear key
+              </Button>
+            )}
+            {settings.githubTokenConfigured && (
+              <Button variant="danger" onClick={() => void updateSettings({ githubToken: null })}>
+                <Trash2 className="h-4 w-4" /> Remove GitHub token
               </Button>
             )}
             {success && <span role="status" className="self-center text-sm text-emerald-700">{success}</span>}

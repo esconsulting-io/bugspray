@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Settings } from "../../shared/types.js";
@@ -14,6 +14,19 @@ const codexHome = path.join(dataDir, ".codex");
 const submissionSkillPath = path.join(codexHome, "skills", "agent-qa-suite", "SKILL.md");
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
+const githubPort = await availablePort();
+const githubRequests: Array<{ headers: Record<string, string | string[] | undefined>; body: unknown }> = [];
+const githubServer = createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  githubRequests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
+  res.writeHead(201, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ number: 42, html_url: "https://github.com/acme/widgets/issues/42" }));
+});
+await new Promise<void>((resolve, reject) => {
+  githubServer.once("error", reject);
+  githubServer.listen(githubPort, "127.0.0.1", resolve);
+});
 const validDescription = [
   "What happened:\nThe finding was submitted.",
   "Expected behavior:\nThe finding is stored.",
@@ -36,7 +49,8 @@ const server = spawn("pnpm", ["exec", "tsx", "apps/server/src/index.ts"], {
     LINEAR_TEAM_ID: "team_ignored",
     PORT: String(port),
     QA_SUITE_DATA_DIR: dataDir,
-    CODEX_HOME: codexHome
+    CODEX_HOME: codexHome,
+    GITHUB_API_URL: `http://127.0.0.1:${githubPort}`
   },
   stdio: ["ignore", "pipe", "pipe"]
 });
@@ -54,6 +68,7 @@ try {
     reproTimeoutSeconds: 90,
     linearApiKeyConfigured: false,
     linearTeamId: "",
+    githubTokenConfigured: false,
     githubRepository: ""
   });
 
@@ -81,26 +96,34 @@ try {
     method: "POST"
   }, 400);
   assert.match(unconfiguredLinear.error, /Settings/);
+  const unconfiguredGithub = await json<{ error: string }>(`${baseUrl}/api/findings/finding_legacy/github`, {
+    method: "POST"
+  }, 400);
+  assert.match(unconfiguredGithub.error, /Settings/);
 
-  const configuredSettings = await json<Settings & { linearApiKey?: string }>(`${baseUrl}/api/settings`, {
+  const configuredSettings = await json<Settings & { linearApiKey?: string; githubToken?: string }>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       linearApiKey: "lin_api_test-secret",
       linearTeamId: "team_test",
+      githubToken: "github_test-secret",
       githubRepository: "acme/widgets",
       condenseVideos: false
     })
   });
   assert.equal(configuredSettings.linearApiKeyConfigured, true);
   assert.equal(configuredSettings.linearTeamId, "team_test");
+  assert.equal(configuredSettings.githubTokenConfigured, true);
   assert.equal(configuredSettings.githubRepository, "acme/widgets");
   assert.equal(configuredSettings.condenseVideos, false);
   assert.equal("linearApiKey" in configuredSettings, false);
+  assert.equal("githubToken" in configuredSettings, false);
 
   for (const invalidSettings of [
     { linearApiKey: " " },
     { linearTeamId: 123 },
+    { githubToken: " " },
     { githubRepository: "https://github.com/acme/widgets" },
     { condenseVideos: "yes" }
   ]) {
@@ -117,11 +140,13 @@ try {
     body: JSON.stringify({ appBaseUrl: "http://localhost:3000" })
   });
   assert.equal(resavedSettings.linearApiKeyConfigured, true);
+  assert.equal(resavedSettings.githubTokenConfigured, true);
   assert.equal(resavedSettings.githubRepository, "acme/widgets");
   assert.equal("linearApiKey" in resavedSettings, false);
+  assert.equal("githubToken" in resavedSettings, false);
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, github_repository, condense_videos FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, github_token, github_repository, condense_videos FROM settings WHERE id = 1").get() as Record<string, unknown>;
   settingsDb.exec(`
     INSERT INTO artifacts (id, finding_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
     VALUES
@@ -131,10 +156,46 @@ try {
   settingsDb.close();
   assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
   assert.equal(storedSettings.linear_team_id, "team_test");
+  assert.equal(storedSettings.github_token, "github_test-secret");
   assert.equal(storedSettings.github_repository, "acme/widgets");
   assert.equal(storedSettings.condense_videos, 0);
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
+
+  const createdGithub = await json<{ created: boolean; issue: { number: number; url: string } }>(
+    `${baseUrl}/api/findings/finding_legacy/github`,
+    { method: "POST" },
+    201
+  );
+  assert.deepEqual(createdGithub, {
+    created: true,
+    issue: { number: 42, url: "https://github.com/acme/widgets/issues/42" }
+  });
+  const existingGithub = await json<typeof createdGithub>(`${baseUrl}/api/findings/finding_legacy/github`, {
+    method: "POST"
+  });
+  assert.equal(existingGithub.created, false);
+  assert.equal(githubRequests.length, 1);
+  assert.equal(githubRequests[0]?.headers.authorization, "Bearer github_test-secret");
+  assert.equal(githubRequests[0]?.headers.accept, "application/vnd.github+json");
+  assert.equal(githubRequests[0]?.headers["x-github-api-version"], "2026-03-10");
+  assert.deepEqual(githubRequests[0]?.body, {
+    title: "Legacy finding",
+    body: [
+      `Created from bugspray: ${baseUrl}/findings/finding_legacy`,
+      "## Description",
+      "Created before tags existed.",
+      "## Repro steps",
+      "1. Open page",
+      "## Metadata",
+      "- Severity: 5",
+      "- Status: open",
+      "- Agent: unknown"
+    ].join("\n")
+  });
+  const linkedGithub = await json<{ githubIssueNumber: number; githubIssueUrl: string }>(`${baseUrl}/api/findings/finding_legacy`);
+  assert.equal(linkedGithub.githubIssueNumber, 42);
+  assert.equal(linkedGithub.githubIssueUrl, "https://github.com/acme/widgets/issues/42");
   for (const suffix of ["", "-shm", "-wal"]) {
     const databasePath = path.join(dataDir, `qa.sqlite${suffix}`);
     assert.equal((await stat(databasePath)).mode & 0o777, 0o600);
@@ -144,9 +205,10 @@ try {
   const clearedSettings = await json<typeof configuredSettings>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ linearApiKey: null })
+    body: JSON.stringify({ linearApiKey: null, githubToken: null })
   });
   assert.equal(clearedSettings.linearApiKeyConfigured, false);
+  assert.equal(clearedSettings.githubTokenConfigured, false);
   assert.equal("linearApiKey" in clearedSettings, false);
   assert.equal(clearedSettings.appBaseUrl, "http://localhost:3000");
   assert.equal(clearedSettings.trustedReproExecution, false);
@@ -155,9 +217,10 @@ try {
   assert.equal(clearedSettings.linearTeamId, "team_test");
   assert.equal(clearedSettings.githubRepository, "acme/widgets");
   const clearedDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const clearedKey = clearedDb.prepare("SELECT linear_api_key FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const clearedKey = clearedDb.prepare("SELECT linear_api_key, github_token FROM settings WHERE id = 1").get() as Record<string, unknown>;
   clearedDb.close();
   assert.equal(clearedKey.linear_api_key, null);
+  assert.equal(clearedKey.github_token, null);
 
   const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null }> }>(`${baseUrl}/api/findings`);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
@@ -236,6 +299,7 @@ try {
     server.kill();
     await once(server, "exit");
   }
+  await new Promise<void>((resolve, reject) => githubServer.close((error) => error ? reject(error) : resolve()));
   await rm(dataDir, { recursive: true, force: true });
 }
 
