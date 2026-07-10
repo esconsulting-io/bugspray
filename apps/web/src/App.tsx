@@ -431,7 +431,7 @@ function FindingPage() {
 
         <div
           className={cn(
-            "grid gap-4",
+            "grid items-start gap-4",
             theaterMode
               ? "lg:grid-cols-1"
               : "lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]"
