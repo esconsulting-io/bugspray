@@ -433,27 +433,26 @@ function FindingPage() {
           )}
         >
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-3">
-              <CardTitle>Video Review</CardTitle>
-              <Button
-                className="w-9 px-0"
-                variant="secondary"
-                onClick={() => setTheaterMode((enabled) => !enabled)}
-                aria-pressed={theaterMode}
-                aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
-                title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
-              >
-                {theaterMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-              </Button>
-            </CardHeader>
             <CardContent>
               {video ? (
                 <div className="space-y-3">
                   <FindingVideo artifact={video} />
-                  {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" />}
-                  {originalVideo && (
-                    <ArtifactButton artifact={originalVideo} label={condensedVideo ? "Download original video" : "Download video"} />
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" />}
+                    {originalVideo && (
+                      <ArtifactButton artifact={originalVideo} label={condensedVideo ? "Download original video" : "Download video"} />
+                    )}
+                    <Button
+                      className="ml-auto w-9 px-0"
+                      variant="secondary"
+                      onClick={() => setTheaterMode((enabled) => !enabled)}
+                      aria-pressed={theaterMode}
+                      aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
+                      title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
+                    >
+                      {theaterMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <EmptyState>No video was uploaded for this finding.</EmptyState>
