@@ -14,3 +14,11 @@ code,
 pre {
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
+
+.video-progress::-webkit-slider-thumb {
+  transform: scale(0.85);
+}
+
+.video-progress::-moz-range-thumb {
+  transform: scale(0.85);
+}

@@ -885,7 +885,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
         <input
-          className="h-1 w-full cursor-pointer accent-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+          className="video-progress h-1 w-full cursor-pointer accent-red-500 disabled:cursor-not-allowed disabled:opacity-50"
           type="range"
           min="0"
           max={videoDuration || 0}
