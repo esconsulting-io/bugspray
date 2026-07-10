@@ -1,0 +1,143 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { strict as assert } from "node:assert";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const rootDir = path.resolve(import.meta.dirname, "../../..");
+const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
+const screenshotPath = path.join(tempDir, "final-state.png");
+await writeFile(screenshotPath, "verified screenshot");
+
+let submittedBody = "";
+const apiServer = createServer((request, response) => {
+  const url = new URL(request.url || "/", "http://127.0.0.1");
+  response.setHeader("Content-Type", "application/json");
+  if (request.headers.authorization !== "Bearer test-token") {
+    response.writeHead(401).end(JSON.stringify({ error: "bad token" }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/findings/schema") {
+    response.end(JSON.stringify({ endpoint: "POST /api/findings" }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/findings") {
+    response.end(JSON.stringify({ findings: [{ id: "finding_1", title: "Existing modal bug" }] }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/findings/finding_1") {
+    response.end(JSON.stringify({ id: "finding_1", title: "Existing modal bug", artifacts: [] }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/ingestion-stats") {
+    response.end(JSON.stringify({ total: 1, successes: 1, errors: 0 }));
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/findings") {
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => response.writeHead(201).end(JSON.stringify({ id: "finding_2", status: "needs_review" })));
+    return;
+  }
+  response.writeHead(404).end(JSON.stringify({ error: "not found" }));
+});
+
+await new Promise<void>((resolve) => apiServer.listen(0, "127.0.0.1", resolve));
+const address = apiServer.address();
+assert.ok(address && typeof address === "object");
+
+const transport = new StdioClientTransport({
+  command: "pnpm",
+  args: ["exec", "tsx", "apps/server/src/mcp.ts"],
+  cwd: rootDir,
+  env: {
+    ...getDefaultEnvironment(),
+    BUGSPRAY_URL: `http://127.0.0.1:${address.port}`,
+    QA_SUITE_TOKEN: "test-token"
+  },
+  stderr: "pipe"
+});
+const client = new Client({ name: "bugspray-mcp-self-check", version: "1.0.0" });
+
+try {
+  await client.connect(transport);
+  assert.match(client.getInstructions() || "", /never report a transient loading state/i);
+
+  const tools = await client.listTools();
+  assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
+    "get_finding",
+    "get_ingestion_stats",
+    "get_reporting_guide",
+    "search_findings",
+    "submit_finding"
+  ]);
+  const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
+  assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
+  assert.ok(submitTool?.inputSchema.required?.includes("screenshotPaths"));
+
+  const resources = await client.listResources();
+  assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
+    "bugspray://ingestion-schema",
+    "bugspray://reporting-guide"
+  ]);
+  const guide = await client.readResource({ uri: "bugspray://reporting-guide" });
+  assert.match(JSON.stringify(guide.contents), /Never use waitForTimeout/);
+  const liveSchema = await client.readResource({ uri: "bugspray://ingestion-schema" });
+  assert.match(JSON.stringify(liveSchema.contents), /POST \/api\/findings/);
+
+  const prompts = await client.listPrompts();
+  assert.deepEqual(prompts.prompts.map((prompt) => prompt.name), ["report_verified_bug"]);
+  const prompt = await client.getPrompt({ name: "report_verified_bug", arguments: { candidate: "Save opens an empty modal." } });
+  assert.match(JSON.stringify(prompt.messages), /settled final state/);
+
+  const search = await client.callTool({ name: "search_findings", arguments: { query: "modal" } });
+  assert.match(JSON.stringify(search.content), /finding_1/);
+  const finding = await client.callTool({ name: "get_finding", arguments: { id: "finding_1" } });
+  assert.match(JSON.stringify(finding.content), /Existing modal bug/);
+  const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.match(JSON.stringify(reportingGuide.content), /deterministic Playwright/i);
+  const ingestionStats = await client.callTool({ name: "get_ingestion_stats", arguments: {} });
+  assert.match(JSON.stringify(ingestionStats.content), /successes/);
+
+  const invalidLoadingFinding = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ failureToLoad: true })
+  });
+  assert.equal(invalidLoadingFinding.isError, true);
+
+  const submitted = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission()
+  });
+  assert.match(JSON.stringify(submitted.content), /finding_2/);
+  assert.match(submittedBody, /final-state\.png/);
+  assert.match(submittedBody, /MCP self-check finding/);
+  assert.doesNotMatch(submittedBody, /finalStateVerified/);
+} finally {
+  await client.close();
+  await new Promise<void>((resolve, reject) => apiServer.close((error) => error ? reject(error) : resolve()));
+  await rm(tempDir, { recursive: true, force: true });
+}
+
+console.log("mcp self-check passed");
+
+function validSubmission(overrides: Record<string, unknown> = {}) {
+  return {
+    title: "MCP self-check finding",
+    description: [
+      "What happened:\nSave opened an empty modal.",
+      "Expected behavior:\nThe modal explains the save result.",
+      "Actual behavior:\nThe modal was empty.",
+      "User impact:\nUsers cannot confirm the save.",
+      "Evidence:\nSee final-state.png."
+    ].join("\n\n"),
+    url: "http://localhost:8080/settings",
+    severity: 7.5,
+    reproSteps: ["Open Settings", "Click Save", "Wait for the modal"],
+    finalStateVerified: true,
+    screenshotPaths: [screenshotPath],
+    ...overrides
+  };
+}

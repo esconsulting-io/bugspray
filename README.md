@@ -25,6 +25,38 @@ API:
 http://localhost:3737/api
 ```
 
+## MCP Server
+
+bugspray includes a self-describing local MCP server with typed tools, reporting resources, and a guided prompt. It contains the complete submission and deterministic Playwright guidance, so MCP clients do not need a separate bugspray skill file.
+
+Start bugspray with `pnpm dev`, then configure the client to spawn:
+
+```json
+{
+  "mcpServers": {
+    "bugspray": {
+      "command": "pnpm",
+      "args": ["--dir", "/absolute/path/to/qa-suite", "run", "mcp"],
+      "env": {
+        "BUGSPRAY_URL": "http://127.0.0.1:3737"
+      }
+    }
+  }
+}
+```
+
+If `QA_SUITE_TOKEN` protects ingestion, pass the same variable in the MCP server environment. For a skill-free evaluation, disable the `agent-qa-suite` skill in the test client and connect only this MCP server.
+
+Available tools:
+
+- `get_reporting_guide`
+- `search_findings`
+- `get_finding`
+- `get_ingestion_stats`
+- `submit_finding`
+
+The submit tool requires final-state verification and at least one absolute screenshot path. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 
 ```bash
