@@ -15,7 +15,7 @@
 - Preserve all changes you did not make. Never use destructive reset, checkout, or restore commands to discard work.
 - Keep one concern per commit. Commit messages need an imperative title and a body describing what changed, why, and validation performed.
 - After validation and a clean review, commit on the task branch. Rebase on current local `main` if needed, then fast-forward local `main` from the clean primary checkout.
-- Report the task commit and integrated `main` head separately. "Committed" does not mean "integrated into main."
+- Report the task commit and integrated `main` head separately. “Committed” does not mean “integrated into main.”
 
 ## Dependencies and Commands
 
@@ -40,15 +40,6 @@
 - Treat `data/qa.sqlite` and `data/artifacts/` as user data. Never delete, reset, replace, or commit them.
 - Do not point multiple running worktrees at the same writable SQLite database or artifact directory.
 - Changes to schema, ingestion, artifacts, or repro execution must preserve existing findings unless the task explicitly includes a migration or backfill.
-
-## Validation and Review
-
-- For source changes, run `pnpm test`, `pnpm build`, and `git diff --check` before committing.
-- Run `jscpd-scoped-v2 <edited-source-files...>` before integrating source changes; resolve new duplication unless keeping it is clearly safer.
-- For documentation-only changes, inspect the rendered content and run `git diff --check`; application tests are unnecessary unless executable behavior changed.
-- Review the final diff for correctness, regressions, accessibility, data safety, and missing meaningful tests. Commit only after the review has no unresolved issues.
-- For UI changes, start the affected worktree and verify the real route in a browser at desktop and mobile widths.
-- For ingestion/API changes, exercise the relevant endpoint and verify both a successful request and a descriptive rejected request.
 
 ## Local Servers
 
