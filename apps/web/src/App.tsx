@@ -14,8 +14,6 @@ import type {
 } from "@shared/types";
 import {
   Bug,
-  CheckCircle2,
-  CircleAlert,
   Clipboard,
   Download,
   ExternalLink,
@@ -24,8 +22,7 @@ import {
   Minimize2,
   Play,
   Search,
-  Settings as SettingsIcon,
-  XCircle
+  Settings as SettingsIcon
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import type { KeyboardEvent, ReactNode } from "react";
@@ -401,18 +398,16 @@ function FindingPage() {
               <Play className="h-4 w-4" />
               Run repro
             </Button>
-            <Button variant="secondary" onClick={() => void patch({ status: "addressed" })}>
-              <CheckCircle2 className="h-4 w-4" />
-              Mark addressed
-            </Button>
-            <Button variant="secondary" onClick={() => void patch({ status: "open" })}>
-              <CircleAlert className="h-4 w-4" />
-              Mark open
-            </Button>
-            <Button variant="danger" onClick={() => void patch({ status: "dismissed" })}>
-              <XCircle className="h-4 w-4" />
-              Dismiss
-            </Button>
+            <Select
+              className="border-slate-300"
+              value={detail.status}
+              onChange={(event) => void patch({ status: event.target.value as FindingStatus })}
+              aria-label="Update finding status"
+            >
+              {statuses.map((status) => (
+                <option key={status} value={status}>{statusLabel(status)}</option>
+              ))}
+            </Select>
           </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
@@ -429,12 +424,14 @@ function FindingPage() {
             <CardHeader className="flex flex-row items-center justify-between gap-3">
               <CardTitle>Video Review</CardTitle>
               <Button
+                className="w-9 px-0"
                 variant="secondary"
                 onClick={() => setTheaterMode((enabled) => !enabled)}
                 aria-pressed={theaterMode}
+                aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
+                title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
               >
                 {theaterMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-                {theaterMode ? "Exit theater" : "Theater"}
               </Button>
             </CardHeader>
             <CardContent>
