@@ -12,7 +12,8 @@ import type {
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
-  Settings
+  Settings,
+  SubmissionSkill
 } from "../../shared/types.js";
 import express from "express";
 import multer from "multer";
@@ -20,6 +21,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -44,6 +46,13 @@ const LINEAR_API_URL = "https://api.linear.app/graphql";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const CONDENSED_VIDEO_FILTER = "mpdecimate=max=14:hi=0:lo=0:frac=0,setpts=N/FRAME_RATE/TB";
 const CONDENSED_VIDEO_TIMEOUT_MS = 90_000;
+const SUBMISSION_SKILL_PATH = path.join(
+  process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : path.join(os.homedir(), ".codex"),
+  "skills",
+  "agent-qa-suite",
+  "SKILL.md"
+);
+const MAX_SUBMISSION_SKILL_BYTES = 256 * 1024;
 
 const statuses = new Set<FindingStatus>([
   "open",
@@ -464,6 +473,13 @@ function getSettings(): Settings {
   };
 }
 
+function getSubmissionSkill(): SubmissionSkill {
+  return {
+    path: SUBMISSION_SKILL_PATH,
+    markdown: fs.readFileSync(SUBMISSION_SKILL_PATH, "utf8")
+  };
+}
+
 function sanitizeFilename(filename: string) {
   const base = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
   return base || "artifact";
@@ -705,6 +721,30 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/settings", (_req, res) => {
   res.json(getSettings());
+});
+
+app.get("/api/settings/submission-skill", (_req, res, next) => {
+  try {
+    res.json(getSubmissionSkill());
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch("/api/settings/submission-skill", (req, res, next) => {
+  try {
+    const markdown = req.body.markdown;
+    if (typeof markdown !== "string" || !markdown.trim()) {
+      throw badRequest("markdown must be a non-empty string.");
+    }
+    if (Buffer.byteLength(markdown, "utf8") > MAX_SUBMISSION_SKILL_BYTES) {
+      throw badRequest("markdown must be 256 KB or smaller.");
+    }
+    fs.writeFileSync(SUBMISSION_SKILL_PATH, markdown, "utf8");
+    res.json(getSubmissionSkill());
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.patch("/api/settings", (req, res, next) => {

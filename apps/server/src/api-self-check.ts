@@ -2,16 +2,20 @@ import { strict as assert } from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", ".api-check-"));
+const codexHome = path.join(dataDir, ".codex");
+const submissionSkillPath = path.join(codexHome, "skills", "agent-qa-suite", "SKILL.md");
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 
+await mkdir(path.dirname(submissionSkillPath), { recursive: true });
+await writeFile(submissionSkillPath, "# Initial submission skill\n", "utf8");
 seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
 let output = "";
@@ -23,7 +27,8 @@ const server = spawn("pnpm", ["exec", "tsx", "apps/server/src/index.ts"], {
     LINEAR_API_KEY: "lin_api_ignored",
     LINEAR_TEAM_ID: "team_ignored",
     PORT: String(port),
-    QA_SUITE_DATA_DIR: dataDir
+    QA_SUITE_DATA_DIR: dataDir,
+    CODEX_HOME: codexHome
   },
   stdio: ["ignore", "pipe", "pipe"]
 });
@@ -47,6 +52,27 @@ try {
     linearApiKeyConfigured: false,
     linearTeamId: ""
   });
+
+  const initialSubmissionSkill = await json<{ path: string; markdown: string }>(`${baseUrl}/api/settings/submission-skill`);
+  assert.deepEqual(initialSubmissionSkill, {
+    path: submissionSkillPath,
+    markdown: "# Initial submission skill\n"
+  });
+  const updatedMarkdown = "---\nname: agent-qa-suite\n---\n\n# Updated submission skill\n";
+  const updatedSubmissionSkill = await json<typeof initialSubmissionSkill>(`${baseUrl}/api/settings/submission-skill`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ markdown: updatedMarkdown })
+  });
+  assert.equal(updatedSubmissionSkill.markdown, updatedMarkdown);
+  assert.equal(await readFile(submissionSkillPath, "utf8"), updatedMarkdown);
+  for (const markdown of [" ", 123, "x".repeat(256 * 1024 + 1)]) {
+    await json(`${baseUrl}/api/settings/submission-skill`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown })
+    }, 400);
+  }
   const unconfiguredLinear = await json<{ error: string }>(`${baseUrl}/api/findings/finding_legacy/linear`, {
     method: "POST"
   }, 400);

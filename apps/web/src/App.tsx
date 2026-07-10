@@ -10,7 +10,8 @@ import type {
   LinearIssueLink,
   NetworkLogEntry,
   ReproOutcome,
-  Settings
+  Settings,
+  SubmissionSkill
 } from "@shared/types";
 import {
   Bug,
@@ -753,10 +754,14 @@ function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
 
 function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [submissionSkill, setSubmissionSkill] = useState<SubmissionSkill | null>(null);
   const [linearApiKey, setLinearApiKey] = useState("");
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [skillError, setSkillError] = useState("");
+  const [skillSuccess, setSkillSuccess] = useState("");
+  const [skillSaving, setSkillSaving] = useState(false);
 
   useEffect(() => {
     void Promise.all([api<Settings>("/api/settings"), api<IngestionStats>("/api/ingestion-stats")])
@@ -765,6 +770,9 @@ function SettingsPage() {
         setIngestionStats(ingestionResponse);
       })
       .catch((err) => setError(err.message));
+    void api<SubmissionSkill>("/api/settings/submission-skill")
+      .then(setSubmissionSkill)
+      .catch((err) => setSkillError(err instanceof Error ? err.message : String(err)));
   }, []);
 
   async function updateSettings(body: object) {
@@ -785,6 +793,24 @@ function SettingsPage() {
   async function save() {
     if (!settings) return;
     await updateSettings({ ...settings, ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}) });
+  }
+
+  async function saveSubmissionSkill() {
+    if (!submissionSkill) return;
+    setSkillSaving(true);
+    setSkillSuccess("");
+    try {
+      setSubmissionSkill(await api<SubmissionSkill>("/api/settings/submission-skill", {
+        method: "PATCH",
+        body: JSON.stringify({ markdown: submissionSkill.markdown })
+      }));
+      setSkillError("");
+      setSkillSuccess("Submission skill saved.");
+    } catch (err) {
+      setSkillError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSkillSaving(false);
+    }
   }
 
   if (!settings) return <Skeleton className="h-72" />;
@@ -849,6 +875,37 @@ function SettingsPage() {
             )}
             {success && <span role="status" className="self-center text-sm text-emerald-700">{success}</span>}
           </div>
+        </CardContent>
+      </Card>
+
+      <Card className="max-w-4xl">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2"><FileCode2 className="h-4 w-4" /> Agent submission skill</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {skillError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{skillError}</div>}
+          {submissionSkill ? (
+            <>
+              <p className="text-sm text-slate-500">
+                Agents read <code className="rounded bg-slate-100 px-1 py-0.5 text-xs text-slate-700">{submissionSkill.path}</code> before submitting findings.
+              </p>
+              <label className="block space-y-1 text-sm">
+                <span className="font-medium text-slate-700">SKILL.md</span>
+                <textarea
+                  className="min-h-[32rem] w-full resize-y rounded-md border border-slate-200 bg-white p-3 font-mono text-xs leading-5 outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                  value={submissionSkill.markdown}
+                  onChange={(event) => setSubmissionSkill({ ...submissionSkill, markdown: event.target.value })}
+                  spellCheck={false}
+                />
+              </label>
+              <div className="flex items-center gap-2">
+                <Button disabled={skillSaving} onClick={() => void saveSubmissionSkill()}>
+                  {skillSaving ? "Saving skill" : "Save skill"}
+                </Button>
+                {skillSuccess && <span role="status" className="text-sm text-emerald-700">{skillSuccess}</span>}
+              </div>
+            </>
+          ) : !skillError && <Skeleton className="h-96" />}
         </CardContent>
       </Card>
 
