@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { descriptionSectionLabel, missingDescriptionSections } from "../../shared/descriptions.js";
 import { GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH, githubIssueDraftUrl, issueDescription } from "../../shared/issues.js";
 import { formatVideoTime } from "../../shared/video.js";
 import { escapeLikePattern } from "./utils.js";
@@ -55,10 +56,19 @@ assert.match(oversizedGithubDraft.searchParams.get("body") || "", /http:\/\/loca
 assert.equal(formatVideoTime(65.9), "1:05");
 assert.equal(formatVideoTime(3661), "1:01:01");
 assert.equal(formatVideoTime(Infinity), "0:00");
+assert.equal(descriptionSectionLabel("  EXPECTED BEHAVIOR: The modal explains the result."), "Expected behavior");
+
+const validDescription = [
+  "What happened:\nSave opens an empty modal.",
+  "Expected behavior:\nThe modal explains the result.",
+  "User impact:\nUsers cannot confirm the save.",
+  "Evidence:\nSee the attached video."
+].join("\n\n");
+assert.deepEqual(missingDescriptionSections(validDescription), []);
 
 const baseMetadata = {
   title: "Blank modal",
-  description: "Save opens an empty modal",
+  description: validDescription,
   url: "http://localhost:3737/settings",
   severity: 7.5,
   reproSteps: ["Click Save"]
@@ -78,6 +88,19 @@ assert.equal(valid.url, "http://localhost:3737/settings");
 assert.equal(valid.severity, 7.5);
 assert.deepEqual(valid.reproSteps, ["Open settings", "Click Save"]);
 assert.deepEqual(valid.tags, ["UI", "settings"]);
+
+assert.throws(
+  () => parseFindingMetadata(JSON.stringify({
+    ...baseMetadata,
+    description: validDescription.replace(/\n\nEvidence:[\s\S]*$/, "")
+  })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.description must include the \"Evidence:\" section."
+    ]);
+    return true;
+  }
+);
 
 assert.throws(() => parseFindingMetadata("{bad json"), /metadata must be valid JSON/);
 for (const url of [

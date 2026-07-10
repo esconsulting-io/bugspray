@@ -33,7 +33,7 @@ pnpm exec playwright install chromium
 curl -X POST http://localhost:3737/api/findings \
   -F 'metadata={
     "title":"[Settings] Save button opens blank modal",
-    "description":"What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nActual behavior:\nThe modal body is empty.\n\nUser impact:\nUsers cannot tell whether their profile was saved.",
+    "description":"What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nUser impact:\nUsers cannot tell whether their profile was saved.\n\nEvidence:\nSee the attached video and console log.",
     "url":"http://localhost:3000/settings/profile",
     "severity":7.5,
     "reproSteps":["Open /settings/profile","Change Display Name","Click Save","Observe blank modal"],
@@ -81,7 +81,7 @@ The `metadata` multipart field must be a JSON object with only these fields:
 ```ts
 {
   title: string;           // required, non-empty
-  description: string;     // required, non-empty
+  description: string;     // required; sections: What happened, Expected behavior, User impact, Evidence
   url: string;             // required, absolute http(s) URL where the bug occurred
   severity: number;        // required, 1.0 through 10.0
   reproSteps: string[];    // required, at least one non-empty step

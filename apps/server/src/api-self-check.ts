@@ -14,6 +14,12 @@ const codexHome = path.join(dataDir, ".codex");
 const submissionSkillPath = path.join(codexHome, "skills", "agent-qa-suite", "SKILL.md");
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
+const validDescription = [
+  "What happened:\nThe finding was submitted.",
+  "Expected behavior:\nThe finding is stored.",
+  "User impact:\nThe finding remains available for triage.",
+  "Evidence:\nThe API response and stored record agree."
+].join("\n\n");
 
 await mkdir(path.dirname(submissionSkillPath), { recursive: true });
 await writeFile(submissionSkillPath, "# Initial submission skill\n", "utf8");
@@ -160,7 +166,7 @@ try {
   const form = new FormData();
   form.append("metadata", JSON.stringify({
     title: "Tagged API smoke",
-    description: "Tags should survive the full API lifecycle.",
+    description: validDescription,
     url: `${baseUrl}/settings`,
     severity: 6.5,
     reproSteps: ["Submit finding", "Search tags"],
@@ -173,7 +179,7 @@ try {
   const missingUrlForm = new FormData();
   missingUrlForm.append("metadata", JSON.stringify({
     title: "Missing URL",
-    description: "The exact bug page should be required.",
+    description: validDescription,
     severity: 5,
     reproSteps: ["Open the page"]
   }));

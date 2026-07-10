@@ -1,3 +1,5 @@
+import { missingDescriptionSections } from "../../shared/descriptions.js";
+
 type FindingMetadata = {
   title: string;
   description: string;
@@ -70,6 +72,11 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
 
   const title = requiredString(metadata, "title", details);
   const description = requiredString(metadata, "description", details);
+  if (description) {
+    for (const section of missingDescriptionSections(description)) {
+      details.push(`metadata.description must include the "${section}:" section.`);
+    }
+  }
   const url = requiredUrl(metadata, details);
   const severity = requiredSeverity(metadata, details);
   const reproSteps = requiredSteps(metadata, details);

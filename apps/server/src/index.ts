@@ -16,6 +16,7 @@ import type {
   SubmissionSkill
 } from "../../shared/types.js";
 import { issueDescription } from "../../shared/issues.js";
+import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import express from "express";
 import multer from "multer";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -112,7 +113,7 @@ function ingestionGuide() {
     },
     metadataSchema: {
       title: "string, required, non-empty",
-      description: "string, required, non-empty",
+      description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
       url: "string, required, absolute http or https URL for the page where the bug occurred",
       severity: "number, required, 1.0 through 10.0",
       reproSteps: "string[], required, at least one non-empty step",
@@ -136,7 +137,7 @@ function ingestionGuide() {
     exampleMetadata: {
       title: "[Settings] Save button opens blank modal",
       description:
-        "What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nActual behavior:\nThe modal body is empty.\n\nUser impact:\nUsers cannot tell whether their profile was saved.",
+        "What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nUser impact:\nUsers cannot tell whether their profile was saved.\n\nEvidence:\nSee the attached video and console log.",
       url: "http://localhost:3000/settings/profile",
       severity: 7.5,
       reproSteps: ["Open /settings/profile", "Change Display Name", "Click Save", "Observe blank modal"],
@@ -150,7 +151,7 @@ function ingestionGuide() {
         "When enabled in Settings and ffmpeg is available, uploaded video files also get a condensed WebM artifact with exact duplicate frames thinned, keeping a small static-frame buffer."
     },
     exampleCurl:
-      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"url\":\"http://localhost:3000/settings/profile\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
+      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\\n\\nExpected behavior:\\nThe modal explains the save result and offers actions.\\n\\nUser impact:\\nUsers cannot tell whether their profile was saved.\\n\\nEvidence:\\nSee the attached video.\",\"url\":\"http://localhost:3000/settings/profile\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
   };
 }
 

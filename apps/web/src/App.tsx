@@ -14,6 +14,7 @@ import type {
   SubmissionSkill
 } from "@shared/types";
 import { githubIssueDraftUrl } from "@shared/issues";
+import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
   Clipboard,
@@ -514,7 +515,7 @@ function FindingPage() {
             <Card>
               <CardHeader><CardTitle>Description</CardTitle></CardHeader>
               <CardContent>
-                <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.description}</p>
+                <FindingDescription description={detail.description} />
               </CardContent>
             </Card>
             <Card>
@@ -611,6 +612,30 @@ function FindingPage() {
           : { falsePositiveFeedback: feedback })}
       />
     </div>
+  );
+}
+
+function FindingDescription({ description }: { description: string }) {
+  return (
+    <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">
+      {description.split(/\r?\n/).map((line, index) => {
+        const label = descriptionSectionLabel(line);
+        const sectionStart = line.length - line.trimStart().length;
+        const sectionEnd = sectionStart + (label?.length || 0) + 1;
+        return (
+          <span key={index}>
+            {index > 0 && "\n"}
+            {label ? (
+              <>
+                {line.slice(0, sectionStart)}
+                <strong className="font-semibold text-slate-950">{line.slice(sectionStart, sectionEnd)}</strong>
+                {line.slice(sectionEnd)}
+              </>
+            ) : line}
+          </span>
+        );
+      })}
+    </p>
   );
 }
 
