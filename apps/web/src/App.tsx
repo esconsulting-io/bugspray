@@ -1013,7 +1013,7 @@ function rankNetwork(entry: NetworkLogEntry) {
 }
 
 function statusLabel(status: FindingStatus) {
-  return status.replaceAll("_", " ");
+  return status === "dismissed" ? "false positive" : status.replaceAll("_", " ");
 }
 
 function outcomeLabel(outcome: ReproOutcome) {
