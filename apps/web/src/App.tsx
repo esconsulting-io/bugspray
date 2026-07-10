@@ -784,6 +784,17 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
   }, [artifact.url]);
 
   useEffect(() => {
+    if (!playing) return;
+    let frame = 0;
+    const updateProgress = () => {
+      if (videoRef.current) setCurrentTime(videoRef.current.currentTime);
+      frame = window.requestAnimationFrame(updateProgress);
+    };
+    frame = window.requestAnimationFrame(updateProgress);
+    return () => window.cancelAnimationFrame(frame);
+  }, [playing]);
+
+  useEffect(() => {
     const updateFullscreen = () => setFullscreen(document.fullscreenElement === playerRef.current);
     const handleShortcut = (event: globalThis.KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey) return;
