@@ -367,7 +367,7 @@ function FindingPage() {
   }
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
       <FindingsSideNav findings={findings} currentId={detail.id} error={findingsError} />
       <div className="min-w-0 space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
