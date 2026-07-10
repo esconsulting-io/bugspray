@@ -781,6 +781,7 @@ function SettingsPage() {
   const [linearApiKey, setLinearApiKey] = useState("");
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
 
   useEffect(() => {
     void Promise.all([api<Settings>("/api/settings"), api<IngestionStats>("/api/ingestion-stats")])
@@ -792,6 +793,7 @@ function SettingsPage() {
   }, []);
 
   async function updateSettings(body: object) {
+    setSuccess("");
     try {
       setSettings(await api<Settings>("/api/settings", {
         method: "PATCH",
@@ -799,6 +801,7 @@ function SettingsPage() {
       }));
       setLinearApiKey("");
       setError("");
+      setSuccess("Settings saved.");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -869,6 +872,7 @@ function SettingsPage() {
                 <Trash2 className="h-4 w-4" /> Remove key
               </Button>
             )}
+            {success && <span role="status" className="self-center text-sm text-emerald-700">{success}</span>}
           </div>
         </CardContent>
       </Card>
