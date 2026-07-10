@@ -56,7 +56,7 @@ If `QA_SUITE_TOKEN` is set, add:
 
 ## Linear
 
-Enter a Linear personal API key and team ID on the bugspray **Settings** page to enable **Open issue** on finding detail pages. The saved key is never returned by the settings API.
+Enter a Linear personal API key and team ID on the bugspray **Settings** page to enable **Create issue** on finding detail pages. The saved key is never returned by the settings API.
 
 Optional, used for links back from Linear to bugspray:
 
@@ -66,7 +66,7 @@ QA_SUITE_PUBLIC_URL=http://localhost:3737
 
 ## GitHub
 
-Enter a fine-grained personal access token and repository in `owner/repository` format on the bugspray **Settings** page to enable **Open issue** on finding detail pages. The token needs repository access with **Issues: write**, is stored locally, and is never returned by the settings API.
+Enter a fine-grained personal access token and repository in `owner/repository` format on the bugspray **Settings** page to enable **Create issue** on finding detail pages. The token needs repository access with **Issues: write**, is stored locally, and is never returned by the settings API.
 
 ## Metadata Schema
 
