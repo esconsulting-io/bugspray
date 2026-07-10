@@ -116,10 +116,18 @@ try {
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, condense_videos FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  settingsDb.exec(`
+    INSERT INTO artifacts (id, finding_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
+    VALUES
+      ('artifact_original', 'finding_legacy', 'video', 'original.webm', 'video/webm', 1, 'data/artifacts/original.webm', '2026-01-01T00:00:00.000Z'),
+      ('artifact_condensed', 'finding_legacy', 'condensed_video', 'original.condensed.webm', 'video/webm', 1, 'data/artifacts/original.condensed.webm', '2026-01-02T00:00:00.000Z')
+  `);
   settingsDb.close();
   assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
   assert.equal(storedSettings.linear_team_id, "team_test");
   assert.equal(storedSettings.condense_videos, 0);
+  const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
+  assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
   for (const suffix of ["", "-shm", "-wal"]) {
     const databasePath = path.join(dataDir, `qa.sqlite${suffix}`);
     assert.equal((await stat(databasePath)).mode & 0o777, 0o600);

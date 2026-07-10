@@ -1007,7 +1007,10 @@ app.get("/api/findings/:id", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
-    const artifacts = listArtifacts("finding_id = ?", [finding.id]);
+    const condenseVideos = getSettings().condenseVideos;
+    const artifacts = listArtifacts("finding_id = ?", [finding.id]).filter(
+      (artifact) => condenseVideos || artifact.kind !== "condensed_video"
+    );
     const reproRuns = getReproRuns(finding.id);
     const consoleEntries = artifacts
       .filter((artifact) => artifact.kind === "console_log")
