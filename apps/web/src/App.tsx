@@ -71,8 +71,8 @@ function Dashboard() {
   const [sortMode, setSortMode] = useState("newest");
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
-  const [includeTag, setIncludeTag] = useState("");
-  const [excludeTag, setExcludeTag] = useState("");
+  const [includedTags, setIncludedTags] = useState<string[]>([]);
+  const [excludedTags, setExcludedTags] = useState<string[]>([]);
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const navigate = useNavigate();
 
@@ -118,8 +118,8 @@ function Dashboard() {
     navigate(`/findings/${id}`);
   }
 
-  const tags = [...new Set([...findings.flatMap((finding) => finding.tags), includeTag, excludeTag].filter(Boolean))].sort();
-  const visibleFindings = findings.filter((finding) => (!includeTag || finding.tags.includes(includeTag)) && (!excludeTag || !finding.tags.includes(excludeTag)));
+  const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
+  const visibleFindings = findings.filter((finding) => includedTags.every((tag) => finding.tags.includes(tag)) && excludedTags.every((tag) => !finding.tags.includes(tag)));
 
   return (
     <div className="space-y-4">
@@ -137,14 +137,8 @@ function Dashboard() {
               <option key={item} value={item}>{statusLabel(item)}</option>
             ))}
           </Select>
-          <Select value={includeTag} onChange={(event) => setIncludeTag(event.target.value)} aria-label="Include tag">
-            <option value="">Include tag</option>
-            {tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
-          </Select>
-          <Select value={excludeTag} onChange={(event) => setExcludeTag(event.target.value)} aria-label="Exclude tag">
-            <option value="">Exclude tag</option>
-            {tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
-          </Select>
+          <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={setIncludedTags} />
+          <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={setExcludedTags} />
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -900,6 +894,55 @@ function SeverityBadge({ severity }: { severity: number }) {
 
 function StatusBadge({ status }: { status: FindingStatus }) {
   return <Badge className="border-slate-200 bg-slate-50 text-slate-700">{statusLabel(status)}</Badge>;
+}
+
+function TagFilter({
+  label,
+  tags,
+  selected,
+  onChange
+}: {
+  label: string;
+  tags: string[];
+  selected: string[];
+  onChange: (tags: string[]) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const visibleTags = tags.filter((tag) => tag.toLowerCase().includes(search.trim().toLowerCase()));
+
+  return (
+    <details className="relative">
+      <summary className="flex h-9 min-w-40 cursor-pointer list-none items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200">
+        {label}
+        {selected.length > 0 && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{selected.length}</Badge>}
+        <span className="ml-auto text-slate-400" aria-hidden="true">▾</span>
+      </summary>
+      <div className="absolute left-0 z-30 mt-1 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-lg">
+        <Input
+          className="w-full"
+          type="search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search tags"
+          aria-label={`Search ${label.toLowerCase()}`}
+        />
+        <div className="mt-2 max-h-64 space-y-1 overflow-auto">
+          {visibleTags.map((tag) => (
+            <label key={tag} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-slate-50">
+              <input
+                type="checkbox"
+                checked={selected.includes(tag)}
+                onChange={() => onChange(selected.includes(tag) ? selected.filter((item) => item !== tag) : [...selected, tag])}
+                aria-label={`${label} ${tag}`}
+              />
+              <span>{tag}</span>
+            </label>
+          ))}
+          {visibleTags.length === 0 && <p className="px-2 py-1.5 text-sm text-slate-500">No tags match.</p>}
+        </div>
+      </div>
+    </details>
+  );
 }
 
 function FindingTags({ tags, limit, className }: { tags: string[]; limit?: number; className?: string }) {
