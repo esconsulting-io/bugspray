@@ -515,14 +515,14 @@ function FindingPage() {
                       <ArtifactButton artifact={originalVideo} label={condensedVideo ? "Download original video" : "Download video"} />
                     )}
                     <Button
-                      className="ml-auto w-9 px-0"
+                      className="ml-auto w-9 !px-0"
                       variant="secondary"
                       onClick={() => setTheaterMode((enabled) => !enabled)}
                       aria-pressed={theaterMode}
                       aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                       title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                     >
-                      <span className="flex h-4 w-8 items-center justify-center rounded-md border border-current">
+                      <span className="flex h-4 w-8 shrink-0 items-center justify-center rounded-md border border-current">
                         <ChevronsLeftRight className="h-3 w-3" />
                       </span>
                     </Button>
