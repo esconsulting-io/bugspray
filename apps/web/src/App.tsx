@@ -704,7 +704,9 @@ function FalsePositiveDialog({
 function FindingVideo({ artifact }: { artifact: Artifact }) {
   const playerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const controlsTimerRef = useRef<number | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
   const [volume, setVolume] = useState(1);
@@ -758,12 +760,22 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
   useEffect(() => {
     const updateFullscreen = () => setFullscreen(document.fullscreenElement === playerRef.current);
     document.addEventListener("fullscreenchange", updateFullscreen);
-    return () => document.removeEventListener("fullscreenchange", updateFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", updateFullscreen);
+      if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
+    };
   }, []);
+
+  function showControls() {
+    setControlsVisible(true);
+    if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
+    controlsTimerRef.current = window.setTimeout(() => setControlsVisible(false), 3000);
+  }
 
   function togglePlayback() {
     const video = videoRef.current;
     if (!video) return;
+    showControls();
     if (video.paused) void video.play().catch(() => setPlaying(false));
     else video.pause();
   }
@@ -791,7 +803,14 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
   const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-white hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-white/70";
 
   return (
-    <div ref={playerRef} className="relative overflow-hidden rounded-md bg-black">
+    <div
+      ref={playerRef}
+      className="relative overflow-hidden rounded-md bg-black"
+      onPointerMove={showControls}
+      onPointerDown={showControls}
+      onFocusCapture={showControls}
+      onKeyDownCapture={showControls}
+    >
       <video
         ref={videoRef}
         className={cn("aspect-video w-full bg-black", fullscreen && "h-full aspect-auto object-contain")}
@@ -810,7 +829,10 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
         }}
         onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
       />
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-3 pb-3 pt-10 text-white">
+      <div className={cn(
+        "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-3 pb-3 pt-10 text-white transition-opacity duration-200",
+        controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
+      )}>
         <input
           className="h-1 w-full cursor-pointer accent-red-500 disabled:cursor-not-allowed disabled:opacity-50"
           type="range"
