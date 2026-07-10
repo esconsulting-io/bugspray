@@ -74,8 +74,6 @@ function Dashboard() {
   const [error, setError] = useState("");
   const [sortMode, setSortMode] = useState("newest");
   const [status, setStatus] = useState("");
-  const [minSeverity, setMinSeverity] = useState("");
-  const [maxSeverity, setMaxSeverity] = useState("");
   const [q, setQ] = useState("");
   const navigate = useNavigate();
 
@@ -89,8 +87,6 @@ function Dashboard() {
       params.set("sort", sort);
       params.set("direction", direction);
       if (status) params.set("status", status);
-      if (minSeverity) params.set("minSeverity", minSeverity);
-      if (maxSeverity) params.set("maxSeverity", maxSeverity);
       if (q.trim()) params.set("q", q.trim());
       const data = await api<{ findings: Finding[] }>(`/api/findings?${params.toString()}`);
       setFindings(data.findings);
@@ -103,7 +99,7 @@ function Dashboard() {
 
   useEffect(() => {
     void load();
-  }, [sortMode, status, minSeverity, maxSeverity]);
+  }, [sortMode, status]);
 
   async function updateStatus(id: string, nextStatus: FindingStatus) {
     await api<Finding>(`/api/findings/${id}`, {
@@ -165,26 +161,6 @@ function Dashboard() {
               <option key={item} value={item}>{statusLabel(item)}</option>
             ))}
           </Select>
-          <Input
-            className="w-28"
-            type="number"
-            min="1"
-            max="10"
-            step="0.1"
-            value={minSeverity}
-            onChange={(event) => setMinSeverity(event.target.value)}
-            placeholder="Min sev"
-          />
-          <Input
-            className="w-28"
-            type="number"
-            min="1"
-            max="10"
-            step="0.1"
-            value={maxSeverity}
-            onChange={(event) => setMaxSeverity(event.target.value)}
-            placeholder="Max sev"
-          />
         </CardContent>
       </Card>
 
