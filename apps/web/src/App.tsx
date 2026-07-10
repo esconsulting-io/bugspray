@@ -26,6 +26,7 @@ import {
   Minimize2,
   Pause,
   Play,
+  RectangleHorizontal,
   Search,
   Settings as SettingsIcon,
   Trash2,
@@ -502,7 +503,7 @@ function FindingPage() {
                       aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                       title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                     >
-                      {theaterMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+                      <RectangleHorizontal className="h-4 w-4" />
                     </Button>
                   </div>
                 </div>
