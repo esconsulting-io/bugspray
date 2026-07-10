@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH, githubIssueDraftUrl, issueDescription } from "../../shared/issues.js";
+import { formatVideoTime } from "../../shared/video.js";
 import { escapeLikePattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
@@ -51,6 +52,9 @@ const oversizedGithubDraft = new URL(githubIssueDraftUrl(
 assert.ok(oversizedGithubDraft.toString().length < GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH);
 assert.match(oversizedGithubDraft.searchParams.get("body") || "", /details were omitted/);
 assert.match(oversizedGithubDraft.searchParams.get("body") || "", /http:\/\/localhost:3737\/findings\/example/);
+assert.equal(formatVideoTime(65.9), "1:05");
+assert.equal(formatVideoTime(3661), "1:01:01");
+assert.equal(formatVideoTime(Infinity), "0:00");
 
 const baseMetadata = {
   title: "Blank modal",
