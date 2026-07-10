@@ -15,6 +15,7 @@ import type {
   Settings,
   SubmissionSkill
 } from "../../shared/types.js";
+import { issueDescription } from "../../shared/issues.js";
 import express from "express";
 import multer from "multer";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -214,7 +215,8 @@ db.exec(`
     condense_videos INTEGER NOT NULL DEFAULT 1,
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
     linear_api_key TEXT,
-    linear_team_id TEXT NOT NULL DEFAULT ''
+    linear_team_id TEXT NOT NULL DEFAULT '',
+    github_repository TEXT NOT NULL DEFAULT ''
   );
 
   CREATE TABLE IF NOT EXISTS ingestion_events (
@@ -254,6 +256,7 @@ ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "condense_videos", "INTEGER NOT NULL DEFAULT 1");
+ensureColumn("settings", "github_repository", "TEXT NOT NULL DEFAULT ''");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 for (const filename of [DB_PATH, `${DB_PATH}-shm`, `${DB_PATH}-wal`]) {
   if (fs.existsSync(filename)) fs.chmodSync(filename, 0o600);
@@ -398,26 +401,6 @@ function findingPublicUrl(req: express.Request, findingId: string) {
   return `${base}/findings/${findingId}`;
 }
 
-function linearDescription(finding: Finding, bugsprayUrl: string) {
-  return [
-    `Created from bugspray: ${bugsprayUrl}`,
-    "",
-    "## Description",
-    finding.description,
-    "",
-    "## Repro steps",
-    ...finding.reproSteps.map((step, index) => `${index + 1}. ${step}`),
-    "",
-    "## Metadata",
-    `- Severity: ${finding.severity}`,
-    `- Status: ${finding.status}`,
-    finding.tags.length ? `- Tags: ${finding.tags.join(", ")}` : null,
-    `- Agent: ${finding.agentName || "unknown"}`,
-    finding.url ? `- URL: ${finding.url}` : null,
-    finding.sourceRunId ? `- Source run: ${finding.sourceRunId}` : null
-  ].filter(Boolean).join("\n");
-}
-
 async function createLinearIssue(finding: Finding, bugsprayUrl: string): Promise<LinearIssueLink> {
   const row = db.prepare("SELECT linear_api_key, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
   const apiKey = String(row.linear_api_key || "").trim();
@@ -445,7 +428,7 @@ async function createLinearIssue(finding: Finding, bugsprayUrl: string): Promise
         input: {
           teamId,
           title: finding.title,
-          description: linearDescription(finding, bugsprayUrl)
+          description: issueDescription(finding, bugsprayUrl)
         }
       }
     }),
@@ -475,7 +458,8 @@ function getSettings(): Settings {
     condenseVideos: Number(row.condense_videos) === 1,
     reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
-    linearTeamId: String(row.linear_team_id || "")
+    linearTeamId: String(row.linear_team_id || ""),
+    githubRepository: String(row.github_repository || "")
   };
 }
 
@@ -786,10 +770,18 @@ app.patch("/api/settings", (req, res, next) => {
     }
     const linearTeamId =
       typeof req.body.linearTeamId === "string" ? req.body.linearTeamId.trim() : current.linearTeamId;
+    if (req.body.githubRepository !== undefined && typeof req.body.githubRepository !== "string") {
+      throw badRequest("githubRepository must be a string.");
+    }
+    const githubRepository =
+      typeof req.body.githubRepository === "string" ? req.body.githubRepository.trim() : current.githubRepository;
+    if (githubRepository && !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/.test(githubRepository)) {
+      throw badRequest("githubRepository must use the owner/repository format.");
+    }
     db.prepare(
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, condense_videos = ?, repro_timeout_seconds = ?,
-           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?
+           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?, github_repository = ?
        WHERE id = 1`
     ).run(
       appBaseUrl,
@@ -798,7 +790,8 @@ app.patch("/api/settings", (req, res, next) => {
       Math.floor(timeout),
       linearApiKey === undefined ? 0 : 1,
       linearApiKey ?? null,
-      linearTeamId
+      linearTeamId,
+      githubRepository
     );
     res.json(getSettings());
   } catch (error) {

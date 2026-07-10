@@ -64,6 +64,10 @@ Optional, used for links back from Linear to bugspray:
 QA_SUITE_PUBLIC_URL=http://localhost:3737
 ```
 
+## GitHub
+
+Enter a repository in `owner/repository` format on the bugspray **Settings** page to enable **Draft GitHub issue** on finding detail pages. The button opens a prefilled GitHub issue form for review and does not store GitHub credentials.
+
 ## Metadata Schema
 
 Agents can discover the live ingestion contract from the running server:

@@ -111,6 +111,7 @@ export type Settings = {
   reproTimeoutSeconds: number;
   linearApiKeyConfigured: boolean;
   linearTeamId: string;
+  githubRepository: string;
 };
 
 export type SubmissionSkill = {

@@ -15,6 +15,7 @@ import type {
 } from "@shared/types";
 import Plyr from "plyr";
 import "plyr/dist/plyr.css";
+import { githubIssueDraftUrl } from "@shared/issues";
 import {
   Bug,
   Clipboard,
@@ -283,6 +284,7 @@ function FindingPage() {
   const [debugTab, setDebugTab] = useState("console");
   const [theaterMode, setTheaterMode] = useState(false);
   const [linearBusy, setLinearBusy] = useState(false);
+  const [githubRepository, setGithubRepository] = useState("");
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
 
@@ -307,12 +309,25 @@ function FindingPage() {
     }
   }
 
+  async function loadGithubRepository() {
+    try {
+      const settings = await api<Settings>("/api/settings");
+      setGithubRepository(settings.githubRepository);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   useEffect(() => {
     void load();
   }, [id]);
 
   useEffect(() => {
     void loadFindings();
+    void loadGithubRepository();
+    const refreshGithubRepository = () => void loadGithubRepository();
+    window.addEventListener("focus", refreshGithubRepository);
+    return () => window.removeEventListener("focus", refreshGithubRepository);
   }, []);
 
   useEffect(() => {
@@ -378,6 +393,11 @@ function FindingPage() {
     }
   }
 
+  function openGitHubIssueDraft() {
+    if (!detail || !githubRepository) return;
+    window.open(githubIssueDraftUrl(githubRepository, detail, window.location.href), "_blank", "noopener");
+  }
+
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
       <FindingsSideNav findings={findings} currentId={detail.id} error={findingsError} />
@@ -405,6 +425,16 @@ function FindingPage() {
             <Button variant="secondary" disabled={linearBusy} onClick={() => void openLinearTicket()}>
               <ExternalLink className="h-4 w-4" />
               {detail.linearIssueUrl ? "Open Linear ticket" : linearBusy ? "Creating Linear ticket" : "Open as Linear ticket"}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={!githubRepository}
+              title={githubRepository ? undefined : "Set a GitHub repository in Settings"}
+              aria-label={githubRepository ? "Draft GitHub issue" : "Draft GitHub issue unavailable: Set a GitHub repository in Settings"}
+              onClick={openGitHubIssueDraft}
+            >
+              <ExternalLink className="h-4 w-4" />
+              Draft GitHub issue
             </Button>
             <Button
               disabled={!reproScript}
@@ -1064,6 +1094,22 @@ function SettingsPage() {
                 className="w-full"
                 value={settings.linearTeamId}
                 onChange={(event) => setSettings({ ...settings, linearTeamId: event.target.value })}
+              />
+            </label>
+          </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Opens a prefilled issue draft for review without storing GitHub credentials.</p>
+            </div>
+            <label className="block space-y-2">
+              <span className="text-sm font-medium text-slate-700">GitHub repository</span>
+              <Input
+                className="w-full"
+                value={settings.githubRepository}
+                placeholder="owner/repository"
+                onChange={(event) => setSettings({ ...settings, githubRepository: event.target.value })}
               />
             </label>
           </div>

@@ -1,8 +1,56 @@
 import { strict as assert } from "node:assert";
+import { GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH, githubIssueDraftUrl, issueDescription } from "../../shared/issues.js";
 import { escapeLikePattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
 assert.equal(escapeLikePattern("100%_done\\ok"), "100\\%\\_done\\\\ok");
+assert.equal(issueDescription({
+  description: "Save opens an empty modal",
+  reproSteps: ["Click Save"],
+  severity: 7.5,
+  status: "open",
+  tags: ["settings"],
+  agentName: "codex-cli",
+  url: "http://localhost:3737/settings",
+  sourceRunId: null
+}, "http://localhost:3737/findings/example"), [
+  "Created from bugspray: http://localhost:3737/findings/example",
+  "## Description",
+  "Save opens an empty modal",
+  "## Repro steps",
+  "1. Click Save",
+  "## Metadata",
+  "- Severity: 7.5",
+  "- Status: open",
+  "- Tags: settings",
+  "- Agent: codex-cli",
+  "- URL: http://localhost:3737/settings"
+].join("\n"));
+
+const githubFinding = {
+  title: "Save opens an empty modal",
+  description: "Save opens an empty modal",
+  reproSteps: ["Click Save"],
+  severity: 7.5,
+  status: "open" as const,
+  tags: ["settings"],
+  agentName: "codex-cli",
+  url: "http://localhost:3737/settings",
+  sourceRunId: null
+};
+const githubDraft = new URL(githubIssueDraftUrl("acme/widgets", githubFinding, "http://localhost:3737/findings/example"));
+assert.equal(githubDraft.pathname, "/acme/widgets/issues/new");
+assert.equal(githubDraft.searchParams.get("title"), githubFinding.title);
+assert.equal(githubDraft.searchParams.get("body"), issueDescription(githubFinding, "http://localhost:3737/findings/example"));
+
+const oversizedGithubDraft = new URL(githubIssueDraftUrl(
+  "acme/widgets",
+  { ...githubFinding, description: "x".repeat(GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH) },
+  "http://localhost:3737/findings/example"
+));
+assert.ok(oversizedGithubDraft.toString().length < GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH);
+assert.match(oversizedGithubDraft.searchParams.get("body") || "", /details were omitted/);
+assert.match(oversizedGithubDraft.searchParams.get("body") || "", /http:\/\/localhost:3737\/findings\/example/);
 
 const baseMetadata = {
   title: "Blank modal",

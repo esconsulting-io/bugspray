@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import type { Settings } from "../../shared/types.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", ".api-check-"));
@@ -38,21 +39,15 @@ server.stderr?.on("data", (chunk) => { output += chunk; });
 try {
   await waitForServer(server, baseUrl);
 
-  const initialSettings = await json<{
-    appBaseUrl: string;
-    trustedReproExecution: boolean;
-    condenseVideos: boolean;
-    reproTimeoutSeconds: number;
-    linearApiKeyConfigured: boolean;
-    linearTeamId: string;
-  }>(`${baseUrl}/api/settings`);
+  const initialSettings = await json<Settings>(`${baseUrl}/api/settings`);
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
     trustedReproExecution: false,
     condenseVideos: true,
     reproTimeoutSeconds: 90,
     linearApiKeyConfigured: false,
-    linearTeamId: ""
+    linearTeamId: "",
+    githubRepository: ""
   });
 
   const initialSubmissionSkill = await json<{ path: string; markdown: string }>(`${baseUrl}/api/settings/submission-skill`);
@@ -80,25 +75,28 @@ try {
   }, 400);
   assert.match(unconfiguredLinear.error, /Settings/);
 
-  const configuredSettings = await json<{
-    appBaseUrl: string;
-    trustedReproExecution: boolean;
-    condenseVideos: boolean;
-    reproTimeoutSeconds: number;
-    linearApiKeyConfigured: boolean;
-    linearTeamId: string;
-    linearApiKey?: string;
-  }>(`${baseUrl}/api/settings`, {
+  const configuredSettings = await json<Settings & { linearApiKey?: string }>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ linearApiKey: "lin_api_test-secret", linearTeamId: "team_test", condenseVideos: false })
+    body: JSON.stringify({
+      linearApiKey: "lin_api_test-secret",
+      linearTeamId: "team_test",
+      githubRepository: "acme/widgets",
+      condenseVideos: false
+    })
   });
   assert.equal(configuredSettings.linearApiKeyConfigured, true);
   assert.equal(configuredSettings.linearTeamId, "team_test");
+  assert.equal(configuredSettings.githubRepository, "acme/widgets");
   assert.equal(configuredSettings.condenseVideos, false);
   assert.equal("linearApiKey" in configuredSettings, false);
 
-  for (const invalidSettings of [{ linearApiKey: " " }, { linearTeamId: 123 }, { condenseVideos: "yes" }]) {
+  for (const invalidSettings of [
+    { linearApiKey: " " },
+    { linearTeamId: 123 },
+    { githubRepository: "https://github.com/acme/widgets" },
+    { condenseVideos: "yes" }
+  ]) {
     await json(`${baseUrl}/api/settings`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -112,10 +110,11 @@ try {
     body: JSON.stringify({ appBaseUrl: "http://localhost:3000" })
   });
   assert.equal(resavedSettings.linearApiKeyConfigured, true);
+  assert.equal(resavedSettings.githubRepository, "acme/widgets");
   assert.equal("linearApiKey" in resavedSettings, false);
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, condense_videos FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, github_repository, condense_videos FROM settings WHERE id = 1").get() as Record<string, unknown>;
   settingsDb.exec(`
     INSERT INTO artifacts (id, finding_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
     VALUES
@@ -125,6 +124,7 @@ try {
   settingsDb.close();
   assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
   assert.equal(storedSettings.linear_team_id, "team_test");
+  assert.equal(storedSettings.github_repository, "acme/widgets");
   assert.equal(storedSettings.condense_videos, 0);
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
@@ -146,6 +146,7 @@ try {
   assert.equal(clearedSettings.condenseVideos, false);
   assert.equal(clearedSettings.reproTimeoutSeconds, 90);
   assert.equal(clearedSettings.linearTeamId, "team_test");
+  assert.equal(clearedSettings.githubRepository, "acme/widgets");
   const clearedDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const clearedKey = clearedDb.prepare("SELECT linear_api_key FROM settings WHERE id = 1").get() as Record<string, unknown>;
   clearedDb.close();
