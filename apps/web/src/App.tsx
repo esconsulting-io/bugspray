@@ -274,7 +274,7 @@ function FindingPage() {
   const [theaterMode, setTheaterMode] = useState(false);
   const [linearBusy, setLinearBusy] = useState(false);
   const [actionError, setActionError] = useState("");
-  const [falsePositiveOpen, setFalsePositiveOpen] = useState(false);
+  const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
 
   async function load() {
     if (!id) return;
@@ -410,7 +410,7 @@ function FindingPage() {
               value={detail.status}
               onChange={(event) => {
                 const nextStatus = event.target.value as FindingStatus;
-                if (nextStatus === "dismissed") setFalsePositiveOpen(true);
+                if (nextStatus === "dismissed") setFalsePositiveMode("mark");
                 else void patch({ status: nextStatus });
               }}
               aria-label="Update finding status"
@@ -424,7 +424,10 @@ function FindingPage() {
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
         {detail.falsePositiveFeedback && (
           <Card>
-            <CardHeader><CardTitle>False positive feedback</CardTitle></CardHeader>
+            <CardHeader className="flex items-center justify-between gap-3">
+              <CardTitle>False positive feedback</CardTitle>
+              <Button variant="secondary" onClick={() => setFalsePositiveMode("edit")}>Edit</Button>
+            </CardHeader>
             <CardContent><p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.falsePositiveFeedback}</p></CardContent>
           </Card>
         )}
@@ -559,9 +562,11 @@ function FindingPage() {
         </Card>
       </div>
       <FalsePositiveDialog
-        finding={falsePositiveOpen ? detail : null}
-        onClose={() => setFalsePositiveOpen(false)}
-        onSubmit={(feedback) => patch({ status: "dismissed", falsePositiveFeedback: feedback })}
+        finding={falsePositiveMode ? detail : null}
+        onClose={() => setFalsePositiveMode(null)}
+        onSubmit={(feedback) => patch(falsePositiveMode === "mark"
+          ? { status: "dismissed", falsePositiveFeedback: feedback }
+          : { falsePositiveFeedback: feedback })}
       />
     </div>
   );
@@ -626,7 +631,7 @@ function FalsePositiveDialog({
       <form onSubmit={(event) => void submit(event)}>
         <div className="space-y-4 p-5">
           <div>
-            <h2 id="false-positive-title" className="text-lg font-semibold text-slate-950">Mark as false positive</h2>
+            <h2 id="false-positive-title" className="text-lg font-semibold text-slate-950">False positive feedback</h2>
             <p id="false-positive-description" className="mt-1 text-sm text-slate-600">
               Explain why “{finding?.title}” is not a bug so future reviews can avoid the same false positive.
             </p>
