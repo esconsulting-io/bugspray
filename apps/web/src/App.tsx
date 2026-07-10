@@ -808,6 +808,10 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
       className="relative overflow-hidden rounded-md bg-black"
       onPointerMove={showControls}
       onPointerDown={showControls}
+      onPointerLeave={() => {
+        if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
+        setControlsVisible(false);
+      }}
       onFocusCapture={showControls}
       onKeyDownCapture={showControls}
     >
