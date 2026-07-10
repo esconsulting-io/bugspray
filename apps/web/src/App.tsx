@@ -11,8 +11,7 @@ import type {
   LinearIssueLink,
   NetworkLogEntry,
   ReproOutcome,
-  Settings,
-  SubmissionSkill
+  Settings
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
@@ -1470,15 +1469,11 @@ function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
 
 function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [submissionSkill, setSubmissionSkill] = useState<SubmissionSkill | null>(null);
   const [linearApiKey, setLinearApiKey] = useState("");
   const [githubToken, setGithubToken] = useState("");
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [skillError, setSkillError] = useState("");
-  const [skillSuccess, setSkillSuccess] = useState("");
-  const [skillSaving, setSkillSaving] = useState(false);
 
   useEffect(() => {
     void Promise.all([api<Settings>("/api/settings"), api<IngestionStats>("/api/ingestion-stats")])
@@ -1487,9 +1482,6 @@ function SettingsPage() {
         setIngestionStats(ingestionResponse);
       })
       .catch((err) => setError(err.message));
-    void api<SubmissionSkill>("/api/settings/submission-skill")
-      .then(setSubmissionSkill)
-      .catch((err) => setSkillError(err instanceof Error ? err.message : String(err)));
   }, []);
 
   async function updateSettings(body: object) {
@@ -1517,27 +1509,9 @@ function SettingsPage() {
     });
   }
 
-  async function saveSubmissionSkill() {
-    if (!submissionSkill) return;
-    setSkillSaving(true);
-    setSkillSuccess("");
-    try {
-      setSubmissionSkill(await api<SubmissionSkill>("/api/settings/submission-skill", {
-        method: "PATCH",
-        body: JSON.stringify({ markdown: submissionSkill.markdown })
-      }));
-      setSkillError("");
-      setSkillSuccess("Submission skill saved.");
-    } catch (err) {
-      setSkillError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSkillSaving(false);
-    }
-  }
-
   if (!settings) return <Skeleton className="h-72" />;
   return (
-    <div className="content-reveal grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+    <div className="content-reveal space-y-4">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
@@ -1666,38 +1640,7 @@ function SettingsPage() {
         </CardContent>
       </Card>
 
-      <Card className="min-w-0">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2"><FileCode2 className="h-4 w-4" /> Agent submission skill</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {skillError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{skillError}</div>}
-          {submissionSkill ? (
-            <>
-              <p className="text-sm text-slate-500">
-                Agents read this skill before submitting findings.
-              </p>
-              <label className="block space-y-1 text-sm">
-                <span className="font-medium text-slate-700">SKILL.md</span>
-                <textarea
-                  className="min-h-[32rem] w-full resize-y rounded-md border border-slate-200 bg-white p-3 font-mono text-xs leading-5 outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                  value={submissionSkill.markdown}
-                  onChange={(event) => setSubmissionSkill({ ...submissionSkill, markdown: event.target.value })}
-                  spellCheck={false}
-                />
-              </label>
-              <div className="flex items-center gap-2">
-                <Button disabled={skillSaving} onClick={() => void saveSubmissionSkill()}>
-                  {skillSaving ? "Saving skill" : "Save skill"}
-                </Button>
-                {skillSuccess && <span role="status" className="text-sm text-emerald-700">{skillSuccess}</span>}
-              </div>
-            </>
-          ) : !skillError && <Skeleton className="h-96" />}
-        </CardContent>
-      </Card>
-
-      {ingestionStats && <div className="xl:col-span-2"><IngestionStatsCard stats={ingestionStats} /></div>}
+      {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
     </div>
   );
 }

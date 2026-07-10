@@ -121,11 +121,6 @@ export type Settings = {
   githubRepository: string;
 };
 
-export type SubmissionSkill = {
-  path: string;
-  markdown: string;
-};
-
 export type IngestionOutcome = "success" | "schema_error" | "upload_error" | "server_error";
 
 export type IngestionEvent = {

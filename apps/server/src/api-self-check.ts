@@ -10,8 +10,6 @@ import type { Settings } from "../../shared/types.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", "api-check-"));
-const codexHome = path.join(dataDir, ".codex");
-const submissionSkillPath = path.join(codexHome, "skills", "agent-qa-suite", "SKILL.md");
 const ffmpegBinDir = path.join(dataDir, "bin");
 const ffmpegArgsPath = path.join(dataDir, "ffmpeg-args.txt");
 const port = await availablePort();
@@ -37,8 +35,6 @@ const validDescription = [
   "Evidence:\nThe API response and stored record agree."
 ].join("\n\n");
 
-await mkdir(path.dirname(submissionSkillPath), { recursive: true });
-await writeFile(submissionSkillPath, "# Initial submission skill\n", "utf8");
 await mkdir(ffmpegBinDir);
 await writeFile(path.join(ffmpegBinDir, "ffmpeg"), `#!/bin/sh
 source=
@@ -63,7 +59,6 @@ const server = spawn("pnpm", ["exec", "tsx", "apps/server/src/index.ts"], {
     LINEAR_TEAM_ID: "team_ignored",
     PORT: String(port),
     QA_SUITE_DATA_DIR: dataDir,
-    CODEX_HOME: codexHome,
     PATH: `${ffmpegBinDir}${path.delimiter}${process.env.PATH || ""}`,
     FFMPEG_ARGS_PATH: ffmpegArgsPath,
     GITHUB_API_URL: `http://127.0.0.1:${githubPort}`
@@ -87,26 +82,7 @@ try {
     githubRepository: ""
   });
 
-  const initialSubmissionSkill = await json<{ path: string; markdown: string }>(`${baseUrl}/api/settings/submission-skill`);
-  assert.deepEqual(initialSubmissionSkill, {
-    path: submissionSkillPath,
-    markdown: "# Initial submission skill\n"
-  });
-  const updatedMarkdown = "---\nname: agent-qa-suite\n---\n\n# Updated submission skill\n";
-  const updatedSubmissionSkill = await json<typeof initialSubmissionSkill>(`${baseUrl}/api/settings/submission-skill`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ markdown: updatedMarkdown })
-  });
-  assert.equal(updatedSubmissionSkill.markdown, updatedMarkdown);
-  assert.equal(await readFile(submissionSkillPath, "utf8"), updatedMarkdown);
-  for (const markdown of [" ", 123, "x".repeat(256 * 1024 + 1)]) {
-    await json(`${baseUrl}/api/settings/submission-skill`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ markdown })
-    }, 400);
-  }
+  await json(`${baseUrl}/api/settings/submission-skill`, undefined, 404);
   const unconfiguredLinear = await json<{ error: string }>(`${baseUrl}/api/findings/finding_legacy/linear`, {
     method: "POST"
   }, 400);
