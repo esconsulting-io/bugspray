@@ -18,7 +18,8 @@ import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
   ChevronDown,
-  ChevronsLeftRight,
+  ChevronLeft,
+  ChevronRight,
   Clipboard,
   Download,
   ExternalLink,
@@ -522,8 +523,9 @@ function FindingPage() {
                       aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                       title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                     >
-                      <span className="flex h-4 w-6 shrink-0 items-center justify-center rounded border border-current">
-                        <ChevronsLeftRight className="h-3 w-3" />
+                      <span className="flex h-4 w-6 shrink-0 items-center justify-center gap-0.5 rounded border border-current">
+                        <ChevronLeft className="h-3 w-2.5" />
+                        <ChevronRight className="h-3 w-2.5" />
                       </span>
                     </Button>
                   </div>
