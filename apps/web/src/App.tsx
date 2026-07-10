@@ -218,8 +218,8 @@ function Dashboard() {
                     onClick={() => navigate(`/findings/${finding.id}`)}
                     onKeyDown={(event) => openFindingFromKeyboard(event, finding.id)}
                   >
-                    <Td><StatusBadge status={finding.status} /></Td>
-                    <Td><SeverityBadge severity={finding.severity} /></Td>
+                    <Td className="w-min text-center"><StatusBadge status={finding.status} /></Td>
+                    <Td className="w-min text-center"><SeverityBadge severity={finding.severity} /></Td>
                     <Td>
                       <Link
                         className="font-medium text-slate-950 hover:underline"
