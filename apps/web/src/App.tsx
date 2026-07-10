@@ -908,10 +908,20 @@ function TagFilter({
   onChange: (tags: string[]) => void;
 }) {
   const [search, setSearch] = useState("");
+  const detailsRef = useRef<HTMLDetailsElement>(null);
   const visibleTags = tags.filter((tag) => tag.toLowerCase().includes(search.trim().toLowerCase()));
 
+  useEffect(() => {
+    function closeOnOutsideClick(event: PointerEvent) {
+      const details = detailsRef.current;
+      if (details && !details.contains(event.target as Node)) details.open = false;
+    }
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
+  }, []);
+
   return (
-    <details className="relative" onToggle={(event) => event.currentTarget.open && event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()}>
+    <details ref={detailsRef} className="relative" onToggle={(event) => event.currentTarget.open && event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()}>
       <summary className="flex h-9 min-w-40 cursor-pointer list-none items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200">
         {label}
         {selected.length > 0 && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{selected.length}</Badge>}
