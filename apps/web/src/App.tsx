@@ -71,6 +71,8 @@ function Dashboard() {
   const [sortMode, setSortMode] = useState("newest");
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
+  const [includeTag, setIncludeTag] = useState("");
+  const [excludeTag, setExcludeTag] = useState("");
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const navigate = useNavigate();
 
@@ -116,6 +118,9 @@ function Dashboard() {
     navigate(`/findings/${id}`);
   }
 
+  const tags = [...new Set([...findings.flatMap((finding) => finding.tags), includeTag, excludeTag].filter(Boolean))].sort();
+  const visibleFindings = findings.filter((finding) => (!includeTag || finding.tags.includes(includeTag)) && (!excludeTag || !finding.tags.includes(excludeTag)));
+
   return (
     <div className="space-y-4">
       <Card>
@@ -131,6 +136,14 @@ function Dashboard() {
             {statuses.map((item) => (
               <option key={item} value={item}>{statusLabel(item)}</option>
             ))}
+          </Select>
+          <Select value={includeTag} onChange={(event) => setIncludeTag(event.target.value)} aria-label="Include tag">
+            <option value="">Include tag</option>
+            {tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+          </Select>
+          <Select value={excludeTag} onChange={(event) => setExcludeTag(event.target.value)} aria-label="Exclude tag">
+            <option value="">Exclude tag</option>
+            {tags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
           </Select>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <div className="relative">
@@ -172,7 +185,7 @@ function Dashboard() {
                 </tr>
               </thead>
               <tbody>
-                {findings.map((finding) => (
+                {visibleFindings.map((finding) => (
                   <tr
                     key={finding.id}
                     className="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300"
@@ -215,7 +228,7 @@ function Dashboard() {
               </tbody>
             </Table>
           </div>
-          {findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
+          {visibleFindings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
         </Card>
       )}
       <FalsePositiveDialog
