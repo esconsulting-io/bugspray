@@ -1,12 +1,8 @@
 import { strict as assert } from "node:assert";
-import { formatVideoTime } from "../../shared/video.js";
 import { escapeLikePattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
 assert.equal(escapeLikePattern("100%_done\\ok"), "100\\%\\_done\\\\ok");
-assert.equal(formatVideoTime(65.9), "1:05");
-assert.equal(formatVideoTime(3661), "1:01:01");
-assert.equal(formatVideoTime(Infinity), "0:00");
 
 const baseMetadata = {
   title: "Blank modal",

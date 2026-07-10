@@ -13,6 +13,8 @@ import type {
   Settings,
   SubmissionSkill
 } from "@shared/types";
+import Plyr from "plyr";
+import "plyr/dist/plyr.css";
 import {
   Bug,
   Clipboard,
@@ -21,20 +23,16 @@ import {
   FileCode2,
   Maximize2,
   Minimize2,
-  Pause,
   Play,
   Search,
   Settings as SettingsIcon,
-  Trash2,
-  Volume2,
-  VolumeX
+  Trash2
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
-import { formatVideoTime } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "addressed", "dismissed", "duplicate"];
 
@@ -456,7 +454,7 @@ function FindingPage() {
             <CardContent>
               {video ? (
                 <div className="space-y-3">
-                  <FindingVideo artifact={video} />
+                  <FindingVideo key={video.id} artifact={video} />
                   <div className="flex flex-wrap items-center gap-2">
                     {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" />}
                     {originalVideo && (
@@ -672,22 +670,11 @@ function FalsePositiveDialog({
 }
 
 function FindingVideo({ artifact }: { artifact: Artifact }) {
-  const playerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [videoDuration, setVideoDuration] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
-  const [fullscreen, setFullscreen] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    setPlaying(false);
-    setCurrentTime(0);
-    setVideoDuration(0);
     let removeDurationListener: (() => void) | null = null;
 
     const discoverDuration = () => {
@@ -726,120 +713,35 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
   }, [artifact.url]);
 
   useEffect(() => {
-    const updateFullscreen = () => setFullscreen(document.fullscreenElement === playerRef.current);
-    document.addEventListener("fullscreenchange", updateFullscreen);
-    return () => document.removeEventListener("fullscreenchange", updateFullscreen);
-  }, []);
-
-  function togglePlayback() {
-    const video = videoRef.current;
-    if (!video) return;
-    if (video.paused) void video.play().catch(() => setPlaying(false));
-    else video.pause();
-  }
-
-  function toggleMute() {
-    const video = videoRef.current;
-    if (!video) return;
-    if (video.muted || video.volume === 0) {
-      video.muted = false;
-      if (video.volume === 0) video.volume = 1;
-    } else {
-      video.muted = true;
-    }
-  }
-
-  async function toggleFullscreen() {
-    try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await playerRef.current?.requestFullscreen();
-    } catch {
-      // Fullscreen can be denied by the browser or host environment.
-    }
-  }
-
-  const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-white hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-white/70";
+    let player: Plyr | null = null;
+    // Let React StrictMode finish its setup/cleanup probe before Plyr mutates the video DOM.
+    const timer = window.setTimeout(() => {
+      if (!videoRef.current) return;
+      player = new Plyr(videoRef.current, {
+        controls: ["play-large", "play", "progress", "current-time", "duration", "mute", "volume", "settings", "pip", "fullscreen"],
+        iconUrl: "/plyr.svg",
+        keyboard: { focused: true, global: false },
+        settings: ["speed"],
+        speed: { selected: 1, options: [0.5, 1, 1.5, 2] },
+        tooltips: { controls: true, seek: true }
+      });
+    });
+    return () => {
+      window.clearTimeout(timer);
+      player?.destroy();
+    };
+  }, [artifact.url]);
 
   return (
-    <div ref={playerRef} className="relative overflow-hidden rounded-md bg-black">
+    <div className="overflow-hidden rounded-md [--plyr-color-main:#dc2626]">
       <video
         ref={videoRef}
-        className={cn("aspect-video w-full bg-black", fullscreen && "h-full aspect-auto object-contain")}
+        className="aspect-video w-full bg-black"
         src={artifact.url}
+        controls
         preload="metadata"
         playsInline
-        onClick={togglePlayback}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
-        onLoadedMetadata={(event) => setVideoDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
-        onDurationChange={(event) => setVideoDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
-        onVolumeChange={(event) => {
-          setVolume(event.currentTarget.volume);
-          setMuted(event.currentTarget.muted);
-        }}
-        onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
       />
-      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-3 pb-3 pt-10 text-white">
-        <input
-          className="h-1 w-full cursor-pointer accent-red-500 disabled:cursor-not-allowed disabled:opacity-50"
-          type="range"
-          min="0"
-          max={videoDuration || 0}
-          step="0.01"
-          value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
-          disabled={!videoDuration}
-          onChange={(event) => {
-            const time = Number(event.target.value);
-            if (videoRef.current) videoRef.current.currentTime = time;
-            setCurrentTime(time);
-          }}
-          aria-label="Video progress"
-        />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button type="button" className={controlButtonClass} onClick={togglePlayback} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause" : "Play"}>
-            {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-          </button>
-          <span className="whitespace-nowrap text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
-          <div className="ml-auto flex items-center gap-2">
-            <button type="button" className={controlButtonClass} onClick={toggleMute} aria-label={muted || volume === 0 ? "Unmute video" : "Mute video"} title={muted || volume === 0 ? "Unmute" : "Mute"}>
-              {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-            </button>
-            <input
-              className="h-1 w-20 cursor-pointer accent-white"
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
-              value={volume}
-              onChange={(event) => {
-                const nextVolume = Number(event.target.value);
-                if (videoRef.current) {
-                  videoRef.current.volume = nextVolume;
-                  videoRef.current.muted = nextVolume === 0;
-                }
-                setVolume(nextVolume);
-              }}
-              aria-label="Video volume"
-            />
-            <select
-              className="h-8 rounded border border-white/30 bg-black/40 px-2 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
-              value={playbackRate}
-              onChange={(event) => {
-                const rate = Number(event.target.value);
-                if (videoRef.current) videoRef.current.playbackRate = rate;
-                setPlaybackRate(rate);
-              }}
-              aria-label="Playback speed"
-            >
-              {[0.5, 1, 1.5, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
-            </select>
-            <button type="button" className={controlButtonClass} onClick={() => void toggleFullscreen()} aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
-              {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-            </button>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }
