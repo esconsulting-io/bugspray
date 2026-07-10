@@ -17,6 +17,7 @@ const baseUrl = `http://127.0.0.1:${port}`;
 const validDescription = [
   "What happened:\nThe finding was submitted.",
   "Expected behavior:\nThe finding is stored.",
+  "Actual behavior:\nThe API stored the finding.",
   "User impact:\nThe finding remains available for triage.",
   "Evidence:\nThe API response and stored record agree."
 ].join("\n\n");

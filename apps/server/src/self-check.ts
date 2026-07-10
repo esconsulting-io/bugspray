@@ -56,11 +56,12 @@ assert.match(oversizedGithubDraft.searchParams.get("body") || "", /http:\/\/loca
 assert.equal(formatVideoTime(65.9), "1:05");
 assert.equal(formatVideoTime(3661), "1:01:01");
 assert.equal(formatVideoTime(Infinity), "0:00");
-assert.equal(descriptionSectionLabel("  EXPECTED BEHAVIOR: The modal explains the result."), "Expected behavior");
+assert.equal(descriptionSectionLabel("  ACTUAL BEHAVIOR: The modal is empty."), "Actual behavior");
 
 const validDescription = [
   "What happened:\nSave opens an empty modal.",
   "Expected behavior:\nThe modal explains the result.",
+  "Actual behavior:\nThe modal is empty.",
   "User impact:\nUsers cannot confirm the save.",
   "Evidence:\nSee the attached video."
 ].join("\n\n");

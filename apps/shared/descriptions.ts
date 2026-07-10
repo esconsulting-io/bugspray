@@ -1,6 +1,7 @@
 export const DESCRIPTION_SECTION_LABELS = [
   "What happened",
   "Expected behavior",
+  "Actual behavior",
   "User impact",
   "Evidence"
 ] as const;
