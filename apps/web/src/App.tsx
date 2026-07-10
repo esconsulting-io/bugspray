@@ -830,7 +830,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
         onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
       />
       <div className={cn(
-        "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-3 pb-3 pt-10 text-white transition-opacity duration-200",
+        "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
         <input
