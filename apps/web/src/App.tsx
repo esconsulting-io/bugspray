@@ -291,6 +291,7 @@ function FindingPage() {
   const [theaterMode, setTheaterMode] = useState(false);
   const [linearBusy, setLinearBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
+  const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
 
@@ -315,12 +316,24 @@ function FindingPage() {
     }
   }
 
+  async function loadIntegrationSettings() {
+    try {
+      setIntegrationSettings(await api<Settings>("/api/settings"));
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   useEffect(() => {
     void load();
   }, [id]);
 
   useEffect(() => {
     void loadFindings();
+    void loadIntegrationSettings();
+    const refreshIntegrations = () => void loadIntegrationSettings();
+    window.addEventListener("focus", refreshIntegrations);
+    return () => window.removeEventListener("focus", refreshIntegrations);
   }, []);
 
   useEffect(() => {
@@ -339,6 +352,8 @@ function FindingPage() {
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
   const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
   const networkEntries = [...detail.networkEntries].sort(networkRank);
+  const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
+  const githubUnavailable = !detail.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository);
 
   async function patch(update: Partial<Finding>) {
     if (!detail) return;
@@ -443,28 +458,32 @@ function FindingPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="secondary"
-              disabled={linearBusy}
-              aria-label={linearBusy ? "Creating Linear issue" : detail.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue"}
-              onClick={() => void openLinearIssue()}
-            >
-              <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 100 100" fill="currentColor">
-                <path d="M1.22541 61.5228c-.2225-.9485.90748-1.5459 1.59638-.857L39.3342 97.1782c.6889.6889.0915 1.8189-.857 1.5964C20.0515 94.4522 5.54779 79.9485 1.22541 61.5228ZM.00189135 46.8891c-.01764375.2833.08887215.5599.28957165.7606L52.3503 99.7085c.2007.2007.4773.3075.7606.2896 2.3692-.1476 4.6938-.46 6.9624-.9259.7645-.157 1.0301-1.0963.4782-1.6481L2.57595 39.4485c-.55186-.5519-1.49117-.2863-1.648174.4782-.465915 2.2686-.77832 4.5932-.92588465 6.9624ZM4.21093 29.7054c-.16649.3738-.08169.8106.20765 1.1l64.77602 64.776c.2894.2894.7262.3742 1.1.2077 1.7861-.7956 3.5171-1.6927 5.1855-2.684.5521-.328.6373-1.0867.1832-1.5407L8.43566 24.3367c-.45409-.4541-1.21271-.3689-1.54074.1832-.99132 1.6684-1.88843 3.3994-2.68399 5.1855ZM12.6587 18.074c-.3701-.3701-.393-.9637-.0443-1.3541C21.7795 6.45931 35.1114 0 49.9519 0 77.5927 0 100 22.4073 100 50.0481c0 14.8405-6.4593 28.1724-16.7199 37.3375-.3903.3487-.984.3258-1.3542-.0443L12.6587 18.074Z" />
-              </svg>
-              {linearBusy ? "Creating issue…" : detail.linearIssueUrl ? "Go to issue" : "Create issue"}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={githubBusy}
-              aria-label={githubBusy ? "Creating GitHub issue" : detail.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue"}
-              onClick={() => void openGitHubIssue()}
-            >
-              <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 98 96" fill="currentColor">
-                <path d="M41.4395 69.3848C28.8066 67.8535 19.9062 58.7617 19.9062 46.9902C19.9062 42.2051 21.6289 37.0371 24.5 33.5918C23.2559 30.4336 23.4473 23.7344 24.8828 20.959C28.7109 20.4805 33.8789 22.4902 36.9414 25.2656C40.5781 24.1172 44.4062 23.543 49.0957 23.543C53.7852 23.543 57.6133 24.1172 61.0586 25.1699C64.0254 22.4902 69.2891 20.4805 73.1172 20.959C74.457 23.543 74.6484 30.2422 73.4043 33.4961C76.4668 37.1328 78.0937 42.0137 78.0937 46.9902C78.0937 58.7617 69.1934 67.6621 56.3691 69.2891C59.623 71.3945 61.8242 75.9883 61.8242 81.252V91.2051C61.8242 94.0762 64.2168 95.7031 67.0879 94.5547C84.4102 87.9512 98 70.6289 98 49.1914C98 22.1074 75.9883 0 48.9043 0C21.8203 0 0 22.1074 0 49.1914C0 70.4375 13.4941 88.0469 31.6777 94.6504C34.2617 95.6074 36.75 93.8848 36.75 91.3008V83.6445C35.4102 84.2188 33.6875 84.6016 32.1562 84.6016C25.8398 84.6016 22.1074 81.1563 19.4277 74.7441C18.375 72.1602 17.2266 70.6289 15.0254 70.3418C13.877 70.2461 13.4941 69.7676 13.4941 69.1934C13.4941 68.0449 15.4082 67.1836 17.3223 67.1836C20.0977 67.1836 22.4902 68.9063 24.9785 72.4473C26.8926 75.2227 28.9023 76.4668 31.2949 76.4668C33.6875 76.4668 35.2187 75.6055 37.4199 73.4043C39.0469 71.7773 40.291 70.3418 41.4395 69.3848Z" />
-              </svg>
-              {githubBusy ? "Creating issue…" : detail.githubIssueUrl ? "Go to issue" : "Create issue"}
-            </Button>
+            <span title={linearUnavailable ? "Connect Linear in Settings to create an issue" : undefined}>
+              <Button
+                variant="secondary"
+                disabled={linearBusy || linearUnavailable}
+                aria-label={linearUnavailable ? "Create Linear issue unavailable: Connect Linear in Settings" : linearBusy ? "Creating Linear issue" : detail.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue"}
+                onClick={() => void openLinearIssue()}
+              >
+                <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 100 100" fill="currentColor">
+                  <path d="M1.22541 61.5228c-.2225-.9485.90748-1.5459 1.59638-.857L39.3342 97.1782c.6889.6889.0915 1.8189-.857 1.5964C20.0515 94.4522 5.54779 79.9485 1.22541 61.5228ZM.00189135 46.8891c-.01764375.2833.08887215.5599.28957165.7606L52.3503 99.7085c.2007.2007.4773.3075.7606.2896 2.3692-.1476 4.6938-.46 6.9624-.9259.7645-.157 1.0301-1.0963.4782-1.6481L2.57595 39.4485c-.55186-.5519-1.49117-.2863-1.648174.4782-.465915 2.2686-.77832 4.5932-.92588465 6.9624ZM4.21093 29.7054c-.16649.3738-.08169.8106.20765 1.1l64.77602 64.776c.2894.2894.7262.3742 1.1.2077 1.7861-.7956 3.5171-1.6927 5.1855-2.684.5521-.328.6373-1.0867.1832-1.5407L8.43566 24.3367c-.45409-.4541-1.21271-.3689-1.54074.1832-.99132 1.6684-1.88843 3.3994-2.68399 5.1855ZM12.6587 18.074c-.3701-.3701-.393-.9637-.0443-1.3541C21.7795 6.45931 35.1114 0 49.9519 0 77.5927 0 100 22.4073 100 50.0481c0 14.8405-6.4593 28.1724-16.7199 37.3375-.3903.3487-.984.3258-1.3542-.0443L12.6587 18.074Z" />
+                </svg>
+                {linearBusy ? "Creating issue…" : detail.linearIssueUrl ? "Go to issue" : "Create issue"}
+              </Button>
+            </span>
+            <span title={githubUnavailable ? "Connect GitHub in Settings to create an issue" : undefined}>
+              <Button
+                variant="secondary"
+                disabled={githubBusy || githubUnavailable}
+                aria-label={githubUnavailable ? "Create GitHub issue unavailable: Connect GitHub in Settings" : githubBusy ? "Creating GitHub issue" : detail.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue"}
+                onClick={() => void openGitHubIssue()}
+              >
+                <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 98 96" fill="currentColor">
+                  <path d="M41.4395 69.3848C28.8066 67.8535 19.9062 58.7617 19.9062 46.9902C19.9062 42.2051 21.6289 37.0371 24.5 33.5918C23.2559 30.4336 23.4473 23.7344 24.8828 20.959C28.7109 20.4805 33.8789 22.4902 36.9414 25.2656C40.5781 24.1172 44.4062 23.543 49.0957 23.543C53.7852 23.543 57.6133 24.1172 61.0586 25.1699C64.0254 22.4902 69.2891 20.4805 73.1172 20.959C74.457 23.543 74.6484 30.2422 73.4043 33.4961C76.4668 37.1328 78.0937 42.0137 78.0937 46.9902C78.0937 58.7617 69.1934 67.6621 56.3691 69.2891C59.623 71.3945 61.8242 75.9883 61.8242 81.252V91.2051C61.8242 94.0762 64.2168 95.7031 67.0879 94.5547C84.4102 87.9512 98 70.6289 98 49.1914C98 22.1074 75.9883 0 48.9043 0C21.8203 0 0 22.1074 0 49.1914C0 70.4375 13.4941 88.0469 31.6777 94.6504C34.2617 95.6074 36.75 93.8848 36.75 91.3008V83.6445C35.4102 84.2188 33.6875 84.6016 32.1562 84.6016C25.8398 84.6016 22.1074 81.1563 19.4277 74.7441C18.375 72.1602 17.2266 70.6289 15.0254 70.3418C13.877 70.2461 13.4941 69.7676 13.4941 69.1934C13.4941 68.0449 15.4082 67.1836 17.3223 67.1836C20.0977 67.1836 22.4902 68.9063 24.9785 72.4473C26.8926 75.2227 28.9023 76.4668 31.2949 76.4668C33.6875 76.4668 35.2187 75.6055 37.4199 73.4043C39.0469 71.7773 40.291 70.3418 41.4395 69.3848Z" />
+                </svg>
+                {githubBusy ? "Creating issue…" : detail.githubIssueUrl ? "Go to issue" : "Create issue"}
+              </Button>
+            </span>
             <Button
               disabled={!reproScript}
               title={reproScript ? undefined : "No Playwright test attached"}
