@@ -1546,7 +1546,7 @@ function StatusSelect({
         type="button"
         popoverTarget={menuId}
         className={cn(
-          "inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border px-3 text-sm font-medium outline-none transition hover:brightness-95 focus:ring-2 focus:ring-slate-300",
+          "inline-flex h-9 w-40 items-center justify-between gap-3 rounded-md border px-3 text-sm font-medium outline-none transition hover:brightness-95 focus:ring-2 focus:ring-slate-300",
           statusColor(value)
         )}
         aria-label={ariaLabel}
@@ -1559,7 +1559,7 @@ function StatusSelect({
         popover="auto"
         role="menu"
         aria-label="Finding status"
-        className="fixed m-0 w-48 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
+        className="fixed m-0 w-40 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
         onToggle={(event) => {
           const menu = event.currentTarget;
           const trigger = triggerRef.current;
