@@ -18,6 +18,7 @@ import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
   ChevronDown,
+  ChevronsLeftRight,
   Clipboard,
   Download,
   ExternalLink,
@@ -26,7 +27,6 @@ import {
   Minimize2,
   Pause,
   Play,
-  RectangleHorizontal,
   Search,
   Settings as SettingsIcon,
   Trash2,
@@ -503,7 +503,9 @@ function FindingPage() {
                       aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                       title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                     >
-                      <RectangleHorizontal className="h-5 w-5" />
+                      <span className="flex h-5 w-6 items-center justify-center rounded-sm border border-current">
+                        <ChevronsLeftRight className="h-4 w-4" />
+                      </span>
                     </Button>
                   </div>
                 </div>
