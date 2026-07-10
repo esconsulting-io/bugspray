@@ -956,6 +956,8 @@ function SettingsPage() {
           <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
             <input
               type="checkbox"
+              role="switch"
+              className="relative !ml-0 h-6 w-11 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
               checked={settings.trustedReproExecution}
               onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
             />
@@ -964,6 +966,8 @@ function SettingsPage() {
           <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
             <input
               type="checkbox"
+              role="switch"
+              className="relative !ml-0 h-6 w-11 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
               checked={settings.condenseVideos}
               onChange={(event) => setSettings({ ...settings, condenseVideos: event.target.checked })}
             />
