@@ -1284,7 +1284,7 @@ function SettingsPage() {
           {submissionSkill ? (
             <>
               <p className="text-sm text-slate-500">
-                Agents read <code className="rounded bg-slate-100 px-1 py-0.5 text-xs text-slate-700">{submissionSkill.path}</code> before submitting findings.
+                Agents read this skill before submitting findings.
               </p>
               <label className="block space-y-1 text-sm">
                 <span className="font-medium text-slate-700">SKILL.md</span>
