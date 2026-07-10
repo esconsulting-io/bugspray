@@ -229,7 +229,7 @@ function Dashboard() {
                         {finding.title}
                       </Link>
                       <div className="mt-1 text-xs text-slate-500">{finding.artifactCount || 0} artifacts</div>
-                      <FindingTags tags={finding.tags} limit={3} className="mt-2" />
+                      <FindingTags tags={finding.tags} limit={7} className="mt-2" />
                     </Td>
                     <Td className="max-w-xs truncate">{finding.url || "No URL"}</Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
