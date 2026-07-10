@@ -348,6 +348,7 @@ function FindingPage() {
   const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
   const condensedVideo = detail.artifacts.find((artifact) => artifact.kind === "condensed_video");
   const video = condensedVideo || originalVideo;
+  const videoDownloads = [condensedVideo, originalVideo].filter((artifact): artifact is Artifact => Boolean(artifact));
   const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
   const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
@@ -531,28 +532,7 @@ function FindingPage() {
           <Card>
             <CardContent>
               {video ? (
-                <div className="space-y-3">
-                  <FindingVideo artifact={video} onToggleTheater={toggleTheaterMode} />
-                  <div className="flex flex-wrap items-center gap-2">
-                    {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" iconOnly />}
-                    {originalVideo && (
-                      <ArtifactButton artifact={originalVideo} label={condensedVideo ? "Download original video" : "Download video"} iconOnly />
-                    )}
-                    <Button
-                      className="ml-auto w-9 !px-0"
-                      variant="secondary"
-                      onClick={toggleTheaterMode}
-                      aria-pressed={theaterMode}
-                      aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
-                      title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
-                    >
-                      <span className="flex h-4 w-6 shrink-0 items-center justify-center gap-0.5 rounded border border-current">
-                        <ChevronLeft className="h-3 w-2.5" />
-                        <ChevronRight className="h-3 w-2.5" />
-                      </span>
-                    </Button>
-                  </div>
-                </div>
+                <FindingVideo artifact={video} downloadArtifacts={videoDownloads} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
               ) : (
                 <EmptyState>No video was uploaded for this finding.</EmptyState>
               )}
@@ -774,7 +754,17 @@ function FalsePositiveDialog({
   );
 }
 
-function FindingVideo({ artifact, onToggleTheater }: { artifact: Artifact; onToggleTheater: () => void }) {
+function FindingVideo({
+  artifact,
+  downloadArtifacts,
+  theaterMode,
+  onToggleTheater
+}: {
+  artifact: Artifact;
+  downloadArtifacts: Artifact[];
+  theaterMode: boolean;
+  onToggleTheater: () => void;
+}) {
   const playerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
@@ -999,6 +989,29 @@ function FindingVideo({ artifact, onToggleTheater }: { artifact: Artifact; onTog
               </select>
               <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2" />
             </div>
+            {downloadArtifacts.map((downloadArtifact) => {
+              const label = downloadArtifact.kind === "condensed_video"
+                ? "Download condensed video"
+                : downloadArtifacts.length > 1 ? "Download original video" : "Download video";
+              return (
+                <a key={downloadArtifact.id} href={`${downloadArtifact.url}?download=1`} className={controlButtonClass} aria-label={label} title={label}>
+                  <Download className="h-4 w-4" />
+                </a>
+              );
+            })}
+            <button
+              type="button"
+              className={controlButtonClass}
+              onClick={onToggleTheater}
+              aria-pressed={theaterMode}
+              aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
+              title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
+            >
+              <span className="flex h-4 w-6 shrink-0 items-center justify-center gap-0.5 rounded border border-current">
+                <ChevronLeft className="h-3 w-2.5" />
+                <ChevronRight className="h-3 w-2.5" />
+              </span>
+            </button>
             <button type="button" className={controlButtonClass} onClick={() => void toggleFullscreen()} aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
               {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
@@ -1632,16 +1645,14 @@ function NetworkStatus({ entry }: { entry: NetworkLogEntry }) {
   return <Badge className={bad ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}>{entry.failed ? "failed" : entry.status || "pending"}</Badge>;
 }
 
-function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact: Artifact; label: string; icon?: ReactNode; iconOnly?: boolean }) {
+function ArtifactButton({ artifact, label, icon }: { artifact: Artifact; label: string; icon?: ReactNode }) {
   return (
     <a
       href={`${artifact.url}?download=1`}
-      className={cn("inline-flex h-9 items-center justify-center rounded-md border border-slate-200 bg-white text-sm font-medium text-slate-900 hover:bg-slate-50", iconOnly ? "w-9" : "gap-2 px-3")}
-      aria-label={iconOnly ? label : undefined}
-      title={iconOnly ? label : undefined}
+      className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 hover:bg-slate-50"
     >
       {icon || <Download className="h-4 w-4" />}
-      {!iconOnly && label}
+      {label}
     </a>
   );
 }
