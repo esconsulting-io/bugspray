@@ -71,6 +71,7 @@ function Dashboard() {
   const [sortMode, setSortMode] = useState("newest");
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
+  const lastSearch = useRef(q);
   const [includedTags, setIncludedTags] = useState<string[]>([]);
   const [excludedTags, setExcludedTags] = useState<string[]>([]);
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
@@ -99,6 +100,13 @@ function Dashboard() {
   useEffect(() => {
     void load();
   }, [sortMode, status]);
+
+  useEffect(() => {
+    if (q === lastSearch.current) return;
+    lastSearch.current = q;
+    const timer = window.setTimeout(() => void load(), 1000);
+    return () => window.clearTimeout(timer);
+  }, [q]);
 
   async function updateStatus(finding: Finding, nextStatus: FindingStatus) {
     if (nextStatus === "dismissed") {
