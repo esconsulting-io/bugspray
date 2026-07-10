@@ -107,6 +107,8 @@ export type Settings = {
   appBaseUrl: string;
   trustedReproExecution: boolean;
   reproTimeoutSeconds: number;
+  linearApiKeyConfigured: boolean;
+  linearTeamId: string;
 };
 
 export type IngestionOutcome = "success" | "schema_error" | "upload_error" | "server_error";

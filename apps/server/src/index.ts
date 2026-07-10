@@ -201,7 +201,9 @@ db.exec(`
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_base_url TEXT NOT NULL DEFAULT '',
     trusted_repro_execution INTEGER NOT NULL DEFAULT 1,
-    repro_timeout_seconds INTEGER NOT NULL DEFAULT 120
+    repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
+    linear_api_key TEXT,
+    linear_team_id TEXT NOT NULL DEFAULT ''
   );
 
   CREATE TABLE IF NOT EXISTS ingestion_events (
@@ -237,7 +239,12 @@ ensureColumn("findings", "linear_issue_id", "TEXT");
 ensureColumn("findings", "linear_issue_identifier", "TEXT");
 ensureColumn("findings", "linear_issue_url", "TEXT");
 ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn("settings", "linear_api_key", "TEXT");
+ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
+for (const filename of [DB_PATH, `${DB_PATH}-shm`, `${DB_PATH}-wal`]) {
+  if (fs.existsSync(filename)) fs.chmodSync(filename, 0o600);
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -398,10 +405,11 @@ function linearDescription(finding: Finding, bugsprayUrl: string) {
 }
 
 async function createLinearIssue(finding: Finding, bugsprayUrl: string): Promise<LinearIssueLink> {
-  const apiKey = process.env.LINEAR_API_KEY?.trim();
-  const teamId = process.env.LINEAR_TEAM_ID?.trim();
+  const row = db.prepare("SELECT linear_api_key, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const apiKey = String(row.linear_api_key || "").trim();
+  const teamId = String(row.linear_team_id || "").trim();
   if (!apiKey || !teamId) {
-    throw badRequest("Linear is not configured. Set LINEAR_API_KEY and LINEAR_TEAM_ID, then restart bugspray.");
+    throw badRequest("Linear is not configured. Add an API key and team ID in Settings.");
   }
 
   const response = await fetch(LINEAR_API_URL, {
@@ -450,7 +458,9 @@ function getSettings(): Settings {
   return {
     appBaseUrl: String(row.app_base_url || ""),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
-    reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120)
+    reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
+    linearApiKeyConfigured: Boolean(row.linear_api_key),
+    linearTeamId: String(row.linear_team_id || "")
   };
 }
 
@@ -710,11 +720,34 @@ app.patch("/api/settings", (req, res, next) => {
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
+    let linearApiKey: string | null | undefined;
+    if (req.body.linearApiKey !== undefined) {
+      if (req.body.linearApiKey === null) {
+        linearApiKey = null;
+      } else if (typeof req.body.linearApiKey === "string" && req.body.linearApiKey.trim()) {
+        linearApiKey = req.body.linearApiKey.trim();
+      } else {
+        throw badRequest("linearApiKey must be a non-empty string or null when provided.");
+      }
+    }
+    if (req.body.linearTeamId !== undefined && typeof req.body.linearTeamId !== "string") {
+      throw badRequest("linearTeamId must be a string.");
+    }
+    const linearTeamId =
+      typeof req.body.linearTeamId === "string" ? req.body.linearTeamId.trim() : current.linearTeamId;
     db.prepare(
       `UPDATE settings
-       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?
+       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
+           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?
        WHERE id = 1`
-    ).run(appBaseUrl, trustedReproExecution ? 1 : 0, Math.floor(timeout));
+    ).run(
+      appBaseUrl,
+      trustedReproExecution ? 1 : 0,
+      Math.floor(timeout),
+      linearApiKey === undefined ? 0 : 1,
+      linearApiKey ?? null,
+      linearTeamId
+    );
     res.json(getSettings());
   } catch (error) {
     next(error);
@@ -1330,7 +1363,14 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
 } else {
   const vite = await createViteServer({
     configFile: path.join(ROOT_DIR, "vite.config.ts"),
-    server: { middlewareMode: true },
+    server: {
+      middlewareMode: true,
+      fs: {
+        allow: [path.join(ROOT_DIR, "apps")],
+        // Setting deny replaces Vite's defaults, so preserve them before adding SQLite.
+        deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/qa.sqlite*"]
+      }
+    },
     appType: "spa"
   });
   app.use(vite.middlewares);

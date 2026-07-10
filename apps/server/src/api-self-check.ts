@@ -2,18 +2,17 @@ import { strict as assert } from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
-const dataDir = await mkdtemp(path.join(tmpdir(), "bugspray-api-check-"));
+const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", ".api-check-"));
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 
-seedLegacyFinding(path.join(dataDir, "qa.sqlite"));
+seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
 let output = "";
 const server = spawn("pnpm", ["exec", "tsx", "apps/server/src/index.ts"], {
@@ -21,8 +20,9 @@ const server = spawn("pnpm", ["exec", "tsx", "apps/server/src/index.ts"], {
   env: {
     ...process.env,
     HOST: "127.0.0.1",
+    LINEAR_API_KEY: "lin_api_ignored",
+    LINEAR_TEAM_ID: "team_ignored",
     PORT: String(port),
-    QA_SUITE_API_ONLY: "1",
     QA_SUITE_DATA_DIR: dataDir
   },
   stdio: ["ignore", "pipe", "pipe"]
@@ -32,6 +32,84 @@ server.stderr?.on("data", (chunk) => { output += chunk; });
 
 try {
   await waitForServer(server, baseUrl);
+
+  const initialSettings = await json<{
+    appBaseUrl: string;
+    trustedReproExecution: boolean;
+    reproTimeoutSeconds: number;
+    linearApiKeyConfigured: boolean;
+    linearTeamId: string;
+  }>(`${baseUrl}/api/settings`);
+  assert.deepEqual(initialSettings, {
+    appBaseUrl: "http://legacy.local",
+    trustedReproExecution: false,
+    reproTimeoutSeconds: 90,
+    linearApiKeyConfigured: false,
+    linearTeamId: ""
+  });
+  const unconfiguredLinear = await json<{ error: string }>(`${baseUrl}/api/findings/finding_legacy/linear`, {
+    method: "POST"
+  }, 400);
+  assert.match(unconfiguredLinear.error, /Settings/);
+
+  const configuredSettings = await json<{
+    appBaseUrl: string;
+    trustedReproExecution: boolean;
+    reproTimeoutSeconds: number;
+    linearApiKeyConfigured: boolean;
+    linearTeamId: string;
+    linearApiKey?: string;
+  }>(`${baseUrl}/api/settings`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ linearApiKey: "lin_api_test-secret", linearTeamId: "team_test" })
+  });
+  assert.equal(configuredSettings.linearApiKeyConfigured, true);
+  assert.equal(configuredSettings.linearTeamId, "team_test");
+  assert.equal("linearApiKey" in configuredSettings, false);
+
+  for (const invalidSettings of [{ linearApiKey: " " }, { linearTeamId: 123 }]) {
+    await json(`${baseUrl}/api/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(invalidSettings)
+    }, 400);
+  }
+
+  const resavedSettings = await json<typeof configuredSettings>(`${baseUrl}/api/settings`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ appBaseUrl: "http://localhost:3000" })
+  });
+  assert.equal(resavedSettings.linearApiKeyConfigured, true);
+  assert.equal("linearApiKey" in resavedSettings, false);
+
+  const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  settingsDb.close();
+  assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
+  assert.equal(storedSettings.linear_team_id, "team_test");
+  for (const suffix of ["", "-shm", "-wal"]) {
+    const databasePath = path.join(dataDir, `qa.sqlite${suffix}`);
+    assert.equal((await stat(databasePath)).mode & 0o777, 0o600);
+    assert.equal((await fetch(`${baseUrl}/@fs/${databasePath}`)).status, 403);
+  }
+
+  const clearedSettings = await json<typeof configuredSettings>(`${baseUrl}/api/settings`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ linearApiKey: null })
+  });
+  assert.equal(clearedSettings.linearApiKeyConfigured, false);
+  assert.equal("linearApiKey" in clearedSettings, false);
+  assert.equal(clearedSettings.appBaseUrl, "http://localhost:3000");
+  assert.equal(clearedSettings.trustedReproExecution, false);
+  assert.equal(clearedSettings.reproTimeoutSeconds, 90);
+  assert.equal(clearedSettings.linearTeamId, "team_test");
+  const clearedDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const clearedKey = clearedDb.prepare("SELECT linear_api_key FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  clearedDb.close();
+  assert.equal(clearedKey.linear_api_key, null);
 
   const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean }> }>(`${baseUrl}/api/findings`);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
@@ -118,7 +196,7 @@ async function json<T>(url: string, init?: RequestInit, expectedStatus = 200) {
   return body;
 }
 
-function seedLegacyFinding(dbPath: string) {
+function seedLegacyDatabase(dbPath: string) {
   const db = new DatabaseSync(dbPath);
   db.exec(`
     CREATE TABLE findings (
@@ -141,6 +219,17 @@ function seedLegacyFinding(dbPath: string) {
     VALUES
       ('finding_legacy', 'Legacy finding', 'Created before tags existed.', 5, 'open', '["Open page"]',
        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+
+    CREATE TABLE settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      app_base_url TEXT NOT NULL DEFAULT '',
+      trusted_repro_execution INTEGER NOT NULL DEFAULT 1,
+      repro_timeout_seconds INTEGER NOT NULL DEFAULT 120
+    );
+    INSERT INTO settings
+      (id, app_base_url, trusted_repro_execution, repro_timeout_seconds)
+    VALUES
+      (1, 'http://legacy.local', 0, 90);
   `);
   db.close();
 }

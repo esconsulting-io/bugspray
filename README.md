@@ -56,12 +56,7 @@ If `QA_SUITE_TOKEN` is set, add:
 
 ## Linear
 
-Set these before starting the server to enable **Open as Linear ticket** on finding detail pages:
-
-```bash
-LINEAR_API_KEY=lin_api_...
-LINEAR_TEAM_ID=...
-```
+Enter a Linear personal API key and team ID on the bugspray **Settings** page to enable **Open as Linear ticket** on finding detail pages. The saved key is never returned by the settings API.
 
 Optional, used for links back from Linear to bugspray:
 

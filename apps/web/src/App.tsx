@@ -22,7 +22,8 @@ import {
   Minimize2,
   Play,
   Search,
-  Settings as SettingsIcon
+  Settings as SettingsIcon,
+  Trash2
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import type { KeyboardEvent, ReactNode } from "react";
@@ -777,6 +778,7 @@ function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
 
 function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [linearApiKey, setLinearApiKey] = useState("");
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
 
@@ -789,14 +791,22 @@ function SettingsPage() {
       .catch((err) => setError(err.message));
   }, []);
 
-  async function save() {
-    if (!settings) return;
+  async function updateSettings(body: object) {
     try {
-      setSettings(await api<Settings>("/api/settings", { method: "PATCH", body: JSON.stringify(settings) }));
+      setSettings(await api<Settings>("/api/settings", {
+        method: "PATCH",
+        body: JSON.stringify(body)
+      }));
+      setLinearApiKey("");
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  async function save() {
+    if (!settings) return;
+    await updateSettings({ ...settings, ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}) });
   }
 
   if (!settings) return <Skeleton className="h-72" />;
@@ -830,7 +840,36 @@ function SettingsPage() {
               onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
             />
           </label>
-          <Button onClick={() => void save()}>Save settings</Button>
+          <label className="block space-y-1 text-sm">
+            <span className="flex items-center justify-between font-medium text-slate-700">
+              Linear API key
+              <Badge className={settings.linearApiKeyConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                {settings.linearApiKeyConfigured ? "Configured" : "Not configured"}
+              </Badge>
+            </span>
+            <Input
+              type="password"
+              autoComplete="new-password"
+              value={linearApiKey}
+              placeholder={settings.linearApiKeyConfigured ? "Saved" : "lin_api_..."}
+              onChange={(event) => setLinearApiKey(event.target.value)}
+            />
+          </label>
+          <label className="block space-y-1 text-sm">
+            <span className="font-medium text-slate-700">Linear team ID</span>
+            <Input
+              value={settings.linearTeamId}
+              onChange={(event) => setSettings({ ...settings, linearTeamId: event.target.value })}
+            />
+          </label>
+          <div className="flex gap-2">
+            <Button onClick={() => void save()}>Save settings</Button>
+            {settings.linearApiKeyConfigured && (
+              <Button variant="danger" onClick={() => void updateSettings({ linearApiKey: null })}>
+                <Trash2 className="h-4 w-4" /> Remove key
+              </Button>
+            )}
+          </div>
         </CardContent>
       </Card>
 
