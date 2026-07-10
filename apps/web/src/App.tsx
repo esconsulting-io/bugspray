@@ -43,7 +43,7 @@ function App() {
           </Link>
           <nav className="flex items-center gap-1 text-sm">
             <NavLink className={navClass} to="/">Findings</NavLink>
-            <NavLink className={navClass} to="/sessions">Sessions</NavLink>
+            {/* <NavLink className={navClass} to="/sessions">Sessions</NavLink> */}
             <NavLink className={navClass} to="/settings">Settings</NavLink>
           </nav>
         </div>
