@@ -17,6 +17,7 @@ import { githubIssueDraftUrl } from "@shared/issues";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
+  ChevronDown,
   Clipboard,
   Download,
   ExternalLink,
@@ -903,18 +904,21 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
               }}
               aria-label="Video volume"
             />
-            <select
-              className="h-8 rounded-md border border-white/30 bg-transparent px-2 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
-              value={playbackRate}
-              onChange={(event) => {
-                const rate = Number(event.target.value);
-                if (videoRef.current) videoRef.current.playbackRate = rate;
-                setPlaybackRate(rate);
-              }}
-              aria-label="Playback speed"
-            >
-              {[0.5, 1, 1.5, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
-            </select>
+            <div className="relative">
+              <select
+                className="h-8 appearance-none bg-transparent pl-2 pr-6 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
+                value={playbackRate}
+                onChange={(event) => {
+                  const rate = Number(event.target.value);
+                  if (videoRef.current) videoRef.current.playbackRate = rate;
+                  setPlaybackRate(rate);
+                }}
+                aria-label="Playback speed"
+              >
+                {[0.5, 1, 1.5, 2].map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2" />
+            </div>
             <button type="button" className={controlButtonClass} onClick={() => void toggleFullscreen()} aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
               {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
