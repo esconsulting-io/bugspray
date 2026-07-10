@@ -948,7 +948,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
                 }}
                 aria-label="Playback speed"
               >
-                {[0.5, 1, 1.5, 2].map((rate) => <option className="bg-slate-900 text-white" key={rate} value={rate}>{rate}×</option>)}
+                {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => <option className="bg-slate-900 text-white" key={rate} value={rate}>{rate}×</option>)}
               </select>
               <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2" />
             </div>
