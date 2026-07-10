@@ -826,7 +826,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
     }
   }
 
-  const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-white hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-white/70";
+  const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-white/70";
 
   return (
     <div
@@ -882,8 +882,8 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
           <button type="button" className={cn(controlButtonClass, "bg-black/50 hover:bg-black/70")} onClick={togglePlayback} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause" : "Play"}>
             {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
-          <span className="whitespace-nowrap rounded-md bg-black/50 px-2 py-1 text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
-          <div className="ml-auto flex items-center gap-2 rounded-md bg-black/50">
+          <span className="whitespace-nowrap rounded-full bg-black/50 px-2 py-1 text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
+          <div className="ml-auto flex items-center gap-2 rounded-full bg-black/50">
             <button type="button" className={controlButtonClass} onClick={toggleMute} aria-label={muted || volume === 0 ? "Unmute video" : "Mute video"} title={muted || volume === 0 ? "Unmute" : "Mute"}>
               {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
