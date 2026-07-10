@@ -236,7 +236,13 @@ function Dashboard() {
                     <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : "None"}</Td>
                     <Td>
                       <div className="flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
-                        <Button variant="secondary" onClick={() => void runRepro(finding)}>
+                        <Button
+                          variant="secondary"
+                          disabled={!finding.hasReproScript}
+                          title={finding.hasReproScript ? undefined : "No Playwright test attached"}
+                          aria-label={finding.hasReproScript ? "Run repro" : "Run repro unavailable: No Playwright test attached"}
+                          onClick={() => void runRepro(finding)}
+                        >
                           <Play className="h-4 w-4" />
                           Run repro
                         </Button>
@@ -394,7 +400,12 @@ function FindingPage() {
               <ExternalLink className="h-4 w-4" />
               {detail.linearIssueUrl ? "Open Linear ticket" : linearBusy ? "Creating Linear ticket" : "Open as Linear ticket"}
             </Button>
-            <Button onClick={() => void runRepro()}>
+            <Button
+              disabled={!reproScript}
+              title={reproScript ? undefined : "No Playwright test attached"}
+              aria-label={reproScript ? "Run repro" : "Run repro unavailable: No Playwright test attached"}
+              onClick={() => void runRepro()}
+            >
               <Play className="h-4 w-4" />
               Run repro
             </Button>

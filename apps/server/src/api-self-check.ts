@@ -33,8 +33,9 @@ server.stderr?.on("data", (chunk) => { output += chunk; });
 try {
   await waitForServer(server, baseUrl);
 
-  const initialList = await json<{ findings: Array<{ id: string; tags: string[] }> }>(`${baseUrl}/api/findings`);
+  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean }> }>(`${baseUrl}/api/findings`);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
+  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.hasReproScript, false);
 
   const form = new FormData();
   form.append("metadata", JSON.stringify({
@@ -45,7 +46,11 @@ try {
     tags: ["settings", "needs\"review", "windows\\path"],
     agentName: "api-self-check"
   }));
+  form.append("reproScript", new Blob(["// API self-check repro"], { type: "text/plain" }), "repro.spec.ts");
   const created = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
+
+  const list = await json<{ findings: Array<{ id: string; hasReproScript: boolean }> }>(`${baseUrl}/api/findings`);
+  assert.equal(list.findings.find((finding) => finding.id === created.id)?.hasReproScript, true);
 
   const detail = await json<{ tags: string[] }>(`${baseUrl}/api/findings/${created.id}`);
   assert.deepEqual(detail.tags, ["settings", "needs\"review", "windows\\path"]);

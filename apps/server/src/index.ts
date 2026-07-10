@@ -276,7 +276,8 @@ function asFinding(row: Record<string, unknown>): Finding {
     linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
     linearIssueUrl: row.linear_issue_url ? String(row.linear_issue_url) : null,
     latestOutcome: row.latest_outcome ? (String(row.latest_outcome) as ReproOutcome) : null,
-    artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count)
+    artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
+    hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
   };
 }
 
@@ -901,7 +902,8 @@ app.get("/api/findings", (req, res, next) => {
       .prepare(
         `SELECT f.*,
           latest.outcome AS latest_outcome,
-          (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count
+          (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
+          EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script
          FROM findings f
          LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
          ${where.length ? `WHERE ${where.join(" AND ")}` : ""}

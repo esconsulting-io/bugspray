@@ -34,6 +34,7 @@ export type Finding = {
   linearIssueUrl: string | null;
   latestOutcome?: ReproOutcome | null;
   artifactCount?: number;
+  hasReproScript?: boolean;
 };
 
 export type LinearIssueLink = {
