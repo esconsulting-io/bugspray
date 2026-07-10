@@ -218,7 +218,7 @@ function Dashboard() {
                     <Td>{finding.agentName || "Unknown"}</Td>
                     <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : "None"}</Td>
                     <Td>
-                      <div className="flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
+                      <div className="flex gap-2" onClick={(event) => event.stopPropagation()}>
                         <Button
                           variant="secondary"
                           disabled={!finding.hasReproScript}
