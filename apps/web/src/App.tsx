@@ -109,7 +109,7 @@ function Dashboard() {
   useEffect(() => {
     if (q === lastSearch.current) return;
     lastSearch.current = q;
-    const timer = window.setTimeout(() => void load(), 1000);
+    const timer = window.setTimeout(() => void load(), 500);
     return () => window.clearTimeout(timer);
   }, [q]);
 
@@ -173,10 +173,7 @@ function Dashboard() {
       </Card>
 
       {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-      {loading ? (
-        <Skeleton className="h-72" />
-      ) : (
-        <Card>
+      <Card>
           <div className="overflow-x-auto">
             <Table>
               <thead>
@@ -192,7 +189,15 @@ function Dashboard() {
                 </tr>
               </thead>
               <tbody>
-                {visibleFindings.map((finding) => (
+                {loading ? (
+                  <tr>
+                    <td colSpan={8} className="border-t border-slate-100">
+                      <div className="flex h-72 items-center justify-center" role="status" aria-label="Loading findings">
+                        <span className="h-6 w-6 animate-spin rounded-full border-2 border-slate-200 border-t-slate-700" aria-hidden="true" />
+                      </div>
+                    </td>
+                  </tr>
+                ) : visibleFindings.map((finding) => (
                   <tr
                     key={finding.id}
                     className="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300"
@@ -246,9 +251,8 @@ function Dashboard() {
               </tbody>
             </Table>
           </div>
-          {visibleFindings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
-        </Card>
-      )}
+          {!loading && visibleFindings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
+      </Card>
       <FalsePositiveDialog
         finding={falsePositiveFinding}
         onClose={() => setFalsePositiveFinding(null)}
