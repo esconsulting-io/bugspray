@@ -1078,65 +1078,95 @@ function SettingsPage() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4 [&_input]:ml-4">
+        <CardContent className="space-y-6">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium text-slate-700">App base URL</span>
-            <Input value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
-          </label>
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-            <input
-              type="checkbox"
-              role="switch"
-              className="relative !ml-0 h-6 w-11 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-              checked={settings.trustedReproExecution}
-              onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
-            />
-            Trusted repro execution
-          </label>
-          <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
-            <input
-              type="checkbox"
-              role="switch"
-              className="relative !ml-0 h-6 w-11 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-              checked={settings.condenseVideos}
-              onChange={(event) => setSettings({ ...settings, condenseVideos: event.target.checked })}
-            />
-            Condense uploaded videos
-          </label>
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium text-slate-700">Repro timeout seconds</span>
-            <Input
-              type="number"
-              min="1"
-              max="600"
-              value={settings.reproTimeoutSeconds}
-              onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
-            />
-          </label>
-          <label className="block space-y-1 text-sm">
-            <span className="flex items-center justify-between font-medium text-slate-700">
-              Linear API key
-              <Badge className={settings.linearApiKeyConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                {settings.linearApiKeyConfigured ? "Configured" : "Not configured"}
-              </Badge>
-            </span>
-            <Input
-              type="password"
-              autoComplete="new-password"
-              value={linearApiKey}
-              placeholder={settings.linearApiKeyConfigured ? "Saved" : "lin_api_..."}
-              onChange={(event) => setLinearApiKey(event.target.value)}
-            />
-          </label>
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium text-slate-700">Linear team ID</span>
-            <Input
-              value={settings.linearTeamId}
-              onChange={(event) => setSettings({ ...settings, linearTeamId: event.target.value })}
-            />
-          </label>
-          <div className="flex gap-2">
+          <div className="space-y-4">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">General</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Defaults used when a finding does not provide its own value.</p>
+            </div>
+            <label className="block space-y-2">
+              <span className="text-sm font-medium text-slate-700">App base URL</span>
+              <Input className="w-full" value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
+            </label>
+          </div>
+
+          <div className="space-y-3 border-t border-slate-200 pt-5">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Processing</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Control local repro runs and uploaded video handling.</p>
+            </div>
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-slate-800">Trusted repro execution</span>
+                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">Allow attached Playwright scripts to run locally.</span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                checked={settings.trustedReproExecution}
+                onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
+              />
+            </label>
+            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
+              <span className="min-w-0">
+                <span className="block text-sm font-medium text-slate-800">Condense uploaded videos</span>
+                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">Create and show condensed videos when available.</span>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                checked={settings.condenseVideos}
+                onChange={(event) => setSettings({ ...settings, condenseVideos: event.target.checked })}
+              />
+            </label>
+            <label className="block space-y-2 pt-1">
+              <span className="text-sm font-medium text-slate-700">Repro timeout (seconds)</span>
+              <Input
+                className="w-32"
+                type="number"
+                min="1"
+                max="600"
+                value={settings.reproTimeoutSeconds}
+                onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
+              />
+            </label>
+          </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Used when opening a finding as a Linear ticket.</p>
+            </div>
+            <label className="block space-y-2">
+              <span className="flex items-center justify-between gap-3 text-sm font-medium text-slate-700">
+                Linear API key
+                <Badge className={settings.linearApiKeyConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.linearApiKeyConfigured ? "Configured" : "Not configured"}
+                </Badge>
+              </span>
+              <Input
+                className="w-full"
+                type="password"
+                autoComplete="new-password"
+                value={linearApiKey}
+                placeholder={settings.linearApiKeyConfigured ? "Saved" : "lin_api_..."}
+                onChange={(event) => setLinearApiKey(event.target.value)}
+              />
+            </label>
+            <label className="block space-y-2">
+              <span className="text-sm font-medium text-slate-700">Linear team ID</span>
+              <Input
+                className="w-full"
+                value={settings.linearTeamId}
+                onChange={(event) => setSettings({ ...settings, linearTeamId: event.target.value })}
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-5">
             <Button onClick={() => void save()}>Save settings</Button>
             {settings.linearApiKeyConfigured && (
               <Button variant="danger" onClick={() => void updateSettings({ linearApiKey: null })}>
