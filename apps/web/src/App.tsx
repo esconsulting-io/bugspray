@@ -1,11 +1,15 @@
 import type {
   Artifact,
+  ConsoleLogEntry,
   Finding,
   FindingDetail,
   FindingStatus,
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
+  LinearIssueLink,
+  NetworkLogEntry,
+  ReproOutcome,
   Settings,
   SubmissionSkill
 } from "@shared/types";
@@ -17,6 +21,7 @@ import {
   FileCode2,
   Maximize2,
   Minimize2,
+  Play,
   Search,
   Settings as SettingsIcon,
   Trash2
@@ -120,6 +125,11 @@ function Dashboard() {
     await load();
   }
 
+  async function runRepro(finding: Finding) {
+    await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
+    navigate(`/findings/${finding.id}`);
+  }
+
   function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, id: string) {
     if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
     event.preventDefault();
@@ -177,6 +187,7 @@ function Dashboard() {
                   <Th>Page/URL</Th>
                   <Th>Found at</Th>
                   <Th>Agent</Th>
+                  <Th>Last repro</Th>
                   <Th>Actions</Th>
                 </tr>
               </thead>
@@ -206,8 +217,19 @@ function Dashboard() {
                     <Td className="max-w-xs truncate">{finding.url || "No URL"}</Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>{finding.agentName || "Unknown"}</Td>
+                    <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : "None"}</Td>
                     <Td>
                       <div className="flex gap-2" onClick={(event) => event.stopPropagation()}>
+                        <Button
+                          variant="secondary"
+                          disabled={!finding.hasReproScript}
+                          title={finding.hasReproScript ? undefined : "No Playwright test attached"}
+                          aria-label={finding.hasReproScript ? "Run repro" : "Run repro unavailable: No Playwright test attached"}
+                          onClick={() => void runRepro(finding)}
+                        >
+                          <Play className="h-4 w-4" />
+                          Run repro
+                        </Button>
                         <Select
                           value={finding.status}
                           onChange={(event) => void updateStatus(finding, event.target.value as FindingStatus)}
@@ -249,7 +271,10 @@ function FindingPage() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [error, setError] = useState("");
   const [findingsError, setFindingsError] = useState("");
+  const [debugTab, setDebugTab] = useState("console");
   const [theaterMode, setTheaterMode] = useState(false);
+  const [linearBusy, setLinearBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
 
   async function load() {
@@ -257,6 +282,7 @@ function FindingPage() {
     try {
       setDetail(await api<FindingDetail>(`/api/findings/${id}`));
       setError("");
+      setActionError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -280,12 +306,22 @@ function FindingPage() {
     void loadFindings();
   }, []);
 
+  useEffect(() => {
+    if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
+    const timer = window.setInterval(() => void load(), 2000);
+    return () => window.clearInterval(timer);
+  }, [detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
+
   if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
   if (!detail) return <Skeleton className="h-96" />;
 
   const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
   const condensedVideo = detail.artifacts.find((artifact) => artifact.kind === "condensed_video");
   const video = condensedVideo || originalVideo;
+  const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
+  const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
+  const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
+  const networkEntries = [...detail.networkEntries].sort(networkRank);
 
   async function patch(update: Partial<Finding>) {
     if (!detail) return;
@@ -295,6 +331,42 @@ function FindingPage() {
     });
     await load();
     await loadFindings();
+  }
+
+  async function runRepro() {
+    if (!detail) return;
+    await api<{ reproRunId: string }>(`/api/findings/${detail.id}/repro`, { method: "POST" });
+    await load();
+    await loadFindings();
+  }
+
+  async function openLinearTicket() {
+    if (!detail) return;
+    if (detail.linearIssueUrl) {
+      window.open(detail.linearIssueUrl, "_blank", "noopener");
+      return;
+    }
+    const popup = window.open("about:blank", "_blank");
+    setLinearBusy(true);
+    setActionError("");
+    try {
+      const result = await api<{ created: boolean; issue: LinearIssueLink }>(`/api/findings/${detail.id}/linear`, {
+        method: "POST"
+      });
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = result.issue.url;
+      } else {
+        window.open(result.issue.url, "_blank", "noopener");
+      }
+      await load();
+      await loadFindings();
+    } catch (err) {
+      popup?.close();
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLinearBusy(false);
+    }
   }
 
   return (
@@ -321,6 +393,19 @@ function FindingPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" disabled={linearBusy} onClick={() => void openLinearTicket()}>
+              <ExternalLink className="h-4 w-4" />
+              {detail.linearIssueUrl ? "Open Linear ticket" : linearBusy ? "Creating Linear ticket" : "Open as Linear ticket"}
+            </Button>
+            <Button
+              disabled={!reproScript}
+              title={reproScript ? undefined : "No Playwright test attached"}
+              aria-label={reproScript ? "Run repro" : "Run repro unavailable: No Playwright test attached"}
+              onClick={() => void runRepro()}
+            >
+              <Play className="h-4 w-4" />
+              Run repro
+            </Button>
             <Select
               className="border-slate-300"
               value={detail.status}
@@ -337,6 +422,7 @@ function FindingPage() {
             </Select>
           </div>
         </div>
+        {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
         {detail.falsePositiveFeedback && (
           <Card>
             <CardHeader className="flex items-center justify-between gap-3">
@@ -410,12 +496,71 @@ function FindingPage() {
                       Open URL
                     </Button>
                   )}
+                  {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
                 </div>
               </CardContent>
             </Card>
           </div>
         </div>
 
+        <Card>
+          <details>
+            <summary className="cursor-pointer border-b border-slate-200 px-4 py-3 text-base font-semibold text-slate-950">Debug</summary>
+            <CardContent>
+              <div className="mb-4 flex flex-wrap gap-2">
+                {["console", "network", "trace", "screenshots", "raw"].map((tab) => (
+                  <Button key={tab} variant={debugTab === tab ? "primary" : "secondary"} onClick={() => setDebugTab(tab)}>
+                    {tabLabel(tab)}
+                  </Button>
+                ))}
+              </div>
+              {debugTab === "console" && <ConsoleTab entries={detail.consoleEntries} />}
+              {debugTab === "network" && <NetworkTab entries={networkEntries} />}
+              {debugTab === "trace" && <TraceTab trace={trace} />}
+              {debugTab === "screenshots" && <ScreenshotsTab screenshots={screenshots} />}
+              {debugTab === "raw" && <ArtifactsTable artifacts={detail.artifacts} />}
+            </CardContent>
+          </details>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Repro History</CardTitle>
+            {detail.latestReproRun?.outcome && <div className="pt-2"><OutcomeBadge outcome={detail.latestReproRun.outcome} /></div>}
+          </CardHeader>
+          <CardContent>
+            {detail.reproRuns.length === 0 ? (
+              <EmptyState>No repro runs yet.</EmptyState>
+            ) : (
+              <div className="overflow-x-auto">
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Run time</Th>
+                      <Th>Outcome</Th>
+                      <Th>Summary</Th>
+                      <Th>Duration</Th>
+                      <Th>Exit code</Th>
+                      <Th>Artifacts</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.reproRuns.map((run) => (
+                      <tr key={run.id}>
+                        <Td>{formatDate(run.startedAt)}</Td>
+                        <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Running"}</Td>
+                        <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
+                        <Td>{duration(run.startedAt, run.finishedAt)}</Td>
+                        <Td>{run.exitCode ?? "N/A"}</Td>
+                        <Td>{run.artifacts?.length || 0}</Td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
       <FalsePositiveDialog
         finding={falsePositiveMode ? detail : null}
@@ -608,6 +753,7 @@ function FindingsSideNav({
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   <StatusBadge status={finding.status} />
                   <SeverityBadge severity={finding.severity} />
+                  {finding.latestOutcome && <OutcomeBadge outcome={finding.latestOutcome} />}
                 </div>
                 <FindingTags tags={finding.tags} limit={2} className="mt-2" />
                 <div className="mt-2 truncate text-xs text-slate-500">{finding.url || "No URL"}</div>
@@ -626,6 +772,104 @@ function sortSideFinding(a: Finding, b: Finding, sortMode: string) {
   if (sortMode === "severity_asc") return a.severity - b.severity;
   if (sortMode === "status") return statuses.indexOf(a.status) - statuses.indexOf(b.status);
   return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+}
+
+function ConsoleTab({ entries }: { entries: ConsoleLogEntry[] }) {
+  if (entries.length === 0) return <EmptyState>No console log artifact was uploaded.</EmptyState>;
+  return (
+    <div className="max-h-[460px] space-y-2 overflow-auto rounded-md border border-slate-200 p-3">
+      {entries.map((entry, index) => (
+        <div key={index} className={cn("rounded-md border p-3 text-sm", entry.level === "error" ? "border-red-200 bg-red-50" : "border-slate-200 bg-white")}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge className={entry.level === "error" ? "border-red-200 bg-red-100 text-red-800" : "border-slate-200 bg-slate-50 text-slate-700"}>{entry.level}</Badge>
+            {entry.timestamp && <span className="text-xs text-slate-500">{entry.timestamp}</span>}
+          </div>
+          <pre className="mt-2 whitespace-pre-wrap text-slate-800">{entry.text}</pre>
+          {entry.location?.url && (
+            <div className="mt-2 text-xs text-slate-500">
+              {entry.location.url}:{entry.location.lineNumber || 0}:{entry.location.columnNumber || 0}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function NetworkTab({ entries }: { entries: NetworkLogEntry[] }) {
+  if (entries.length === 0) return <EmptyState>No network log artifact was uploaded.</EmptyState>;
+  return (
+    <div className="space-y-2">
+      {entries.map((entry, index) => (
+        <details key={index} className="rounded-md border border-slate-200 bg-white p-3 text-sm">
+          <summary className="cursor-pointer">
+            <span className="mr-2 font-medium">{entry.method}</span>
+            <span className="mr-2 text-slate-700">{entry.url}</span>
+            <NetworkStatus entry={entry} />
+            {entry.durationMs !== undefined && <span className="ml-2 text-xs text-slate-500">{entry.durationMs}ms</span>}
+          </summary>
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            <CodeBlock title="Request">{JSON.stringify({ headers: entry.requestHeaders, body: entry.requestBody }, null, 2)}</CodeBlock>
+            <CodeBlock title="Response">{JSON.stringify({ statusText: entry.statusText, headers: entry.responseHeaders, body: entry.responseBodyPreview, failure: entry.failureText }, null, 2)}</CodeBlock>
+          </div>
+        </details>
+      ))}
+    </div>
+  );
+}
+
+function TraceTab({ trace }: { trace?: Artifact }) {
+  if (!trace) return <EmptyState>No Playwright trace artifact was uploaded.</EmptyState>;
+  return (
+    <div className="space-y-3 text-sm text-slate-700">
+      <p>Open the downloaded trace with Playwright Trace Viewer.</p>
+      <ArtifactButton artifact={trace} label="Download trace" />
+    </div>
+  );
+}
+
+function ScreenshotsTab({ screenshots }: { screenshots: Artifact[] }) {
+  if (screenshots.length === 0) return <EmptyState>No screenshots were uploaded.</EmptyState>;
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {screenshots.map((screenshot) => (
+        <a key={screenshot.id} href={screenshot.url} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 bg-white p-2">
+          <img className="aspect-video w-full rounded object-contain" src={screenshot.url} alt={screenshot.filename} />
+          <div className="mt-2 truncate text-xs text-slate-600">{screenshot.filename}</div>
+        </a>
+      ))}
+    </div>
+  );
+}
+
+function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
+  if (artifacts.length === 0) return <EmptyState>No artifacts were uploaded.</EmptyState>;
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <thead>
+          <tr>
+            <Th>Kind</Th>
+            <Th>Filename</Th>
+            <Th>Size</Th>
+            <Th>Created</Th>
+            <Th>Open</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {artifacts.map((artifact) => (
+            <tr key={artifact.id}>
+              <Td>{artifact.kind}</Td>
+              <Td>{artifact.filename}</Td>
+              <Td>{fileSize(artifact.sizeBytes)}</Td>
+              <Td>{formatDate(artifact.createdAt)}</Td>
+              <Td><ArtifactButton artifact={artifact} label="Open" /></Td>
+            </tr>
+          ))}
+        </tbody>
+      </Table>
+    </div>
+  );
 }
 
 function SettingsPage() {
@@ -988,6 +1232,16 @@ function FindingTags({ tags, limit, className }: { tags: string[]; limit?: numbe
   );
 }
 
+function OutcomeBadge({ outcome }: { outcome: ReproOutcome }) {
+  const color = outcome === "reproduced" ? "border-red-200 bg-red-50 text-red-800" : outcome === "not_reproduced" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800";
+  return <Badge className={color}>{outcomeLabel(outcome)}</Badge>;
+}
+
+function NetworkStatus({ entry }: { entry: NetworkLogEntry }) {
+  const bad = entry.failed || (entry.status || 0) >= 400;
+  return <Badge className={bad ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}>{entry.failed ? "failed" : entry.status || "pending"}</Badge>;
+}
+
 function ArtifactButton({ artifact, label, icon }: { artifact: Artifact; label: string; icon?: ReactNode }) {
   return (
     <a href={`${artifact.url}?download=1`} className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-900 hover:bg-slate-50">
@@ -997,8 +1251,38 @@ function ArtifactButton({ artifact, label, icon }: { artifact: Artifact; label: 
   );
 }
 
+function CodeBlock({ title, children }: { title: string; children: string }) {
+  return (
+    <div>
+      <div className="mb-1 text-xs font-medium uppercase text-slate-500">{title}</div>
+      <pre className="max-h-72 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100">{children}</pre>
+    </div>
+  );
+}
+
+function networkRank(a: NetworkLogEntry, b: NetworkLogEntry) {
+  return rankNetwork(a) - rankNetwork(b);
+}
+
+function rankNetwork(entry: NetworkLogEntry) {
+  if (entry.failed) return 0;
+  if ((entry.status || 0) >= 500) return 1;
+  if ((entry.status || 0) >= 400) return 2;
+  if ((entry.durationMs || 0) > 1000) return 3;
+  return 4;
+}
+
 function statusLabel(status: FindingStatus) {
   return status === "dismissed" ? "false positive" : status.replaceAll("_", " ");
+}
+
+function outcomeLabel(outcome: ReproOutcome) {
+  return {
+    reproduced: "Still failing",
+    not_reproduced: "Looks fixed",
+    inconclusive: "Needs manual review",
+    failed_to_run: "Runner failed"
+  }[outcome];
 }
 
 function ingestionOutcomeLabel(outcome: IngestionOutcome) {
@@ -1010,8 +1294,24 @@ function ingestionOutcomeLabel(outcome: IngestionOutcome) {
   }[outcome];
 }
 
+function tabLabel(tab: string) {
+  return tab === "raw" ? "Raw Artifacts" : tab[0].toUpperCase() + tab.slice(1);
+}
+
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function duration(start: string, finished: string | null) {
+  if (!finished) return "Running";
+  const seconds = Math.max(0, Math.round((new Date(finished).getTime() - new Date(start).getTime()) / 1000));
+  return `${seconds}s`;
+}
+
+function fileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 export default App;
