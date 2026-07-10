@@ -935,8 +935,8 @@ function SettingsPage() {
 
   if (!settings) return <Skeleton className="h-72" />;
   return (
-    <div className="space-y-4">
-      <Card className="max-w-2xl">
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
         </CardHeader>
@@ -998,7 +998,7 @@ function SettingsPage() {
         </CardContent>
       </Card>
 
-      <Card className="max-w-4xl">
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><FileCode2 className="h-4 w-4" /> Agent submission skill</CardTitle>
         </CardHeader>
@@ -1029,7 +1029,7 @@ function SettingsPage() {
         </CardContent>
       </Card>
 
-      {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+      {ingestionStats && <div className="xl:col-span-2"><IngestionStatsCard stats={ingestionStats} /></div>}
     </div>
   );
 }
