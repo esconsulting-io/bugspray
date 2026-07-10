@@ -848,6 +848,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
         preload="metadata"
         playsInline
         onClick={togglePlayback}
+        onDoubleClick={() => void toggleFullscreen()}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
