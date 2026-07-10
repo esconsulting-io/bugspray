@@ -5,3 +5,15 @@ export function formatVideoTime(value: number) {
   const remainder = String(seconds % 60).padStart(2, "0");
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${remainder}` : `${minutes}:${remainder}`;
 }
+
+const videoShortcuts: Record<string, number | "toggle"> = {
+  j: -10,
+  k: "toggle",
+  l: 10,
+  arrowleft: -5,
+  arrowright: 5
+};
+
+export function videoShortcut(key: string) {
+  return videoShortcuts[key.toLowerCase()] ?? null;
+}

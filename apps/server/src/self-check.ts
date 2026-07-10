@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { descriptionSectionLabel, missingDescriptionSections } from "../../shared/descriptions.js";
 import { GITHUB_ISSUE_DRAFT_URL_MAX_LENGTH, githubIssueDraftUrl, issueDescription } from "../../shared/issues.js";
-import { formatVideoTime } from "../../shared/video.js";
+import { formatVideoTime, videoShortcut } from "../../shared/video.js";
 import { escapeLikePattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
@@ -56,6 +56,12 @@ assert.match(oversizedGithubDraft.searchParams.get("body") || "", /http:\/\/loca
 assert.equal(formatVideoTime(65.9), "1:05");
 assert.equal(formatVideoTime(3661), "1:01:01");
 assert.equal(formatVideoTime(Infinity), "0:00");
+assert.equal(videoShortcut("j"), -10);
+assert.equal(videoShortcut("K"), "toggle");
+assert.equal(videoShortcut("l"), 10);
+assert.equal(videoShortcut("ArrowLeft"), -5);
+assert.equal(videoShortcut("ArrowRight"), 5);
+assert.equal(videoShortcut("x"), null);
 assert.equal(descriptionSectionLabel("  ACTUAL BEHAVIOR: The modal is empty."), "Actual behavior");
 
 const validDescription = [

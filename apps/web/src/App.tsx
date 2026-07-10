@@ -37,7 +37,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
-import { formatVideoTime } from "@shared/video";
+import { formatVideoTime, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "addressed", "dismissed", "duplicate"];
 
@@ -785,9 +785,20 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
 
   useEffect(() => {
     const updateFullscreen = () => setFullscreen(document.fullscreenElement === playerRef.current);
+    const handleShortcut = (event: globalThis.KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
+      const shortcut = videoShortcut(event.key);
+      if (shortcut === null) return;
+      event.preventDefault();
+      if (shortcut === "toggle") togglePlayback();
+      else seekBy(shortcut);
+    };
     document.addEventListener("fullscreenchange", updateFullscreen);
+    window.addEventListener("keydown", handleShortcut);
     return () => {
       document.removeEventListener("fullscreenchange", updateFullscreen);
+      window.removeEventListener("keydown", handleShortcut);
       if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
     };
   }, []);
@@ -804,6 +815,15 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
     showControls();
     if (video.paused) void video.play().catch(() => setPlaying(false));
     else video.pause();
+  }
+
+  function seekBy(seconds: number) {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(video.duration)) return;
+    const time = Math.min(video.duration, Math.max(0, video.currentTime + seconds));
+    video.currentTime = time;
+    setCurrentTime(time);
+    showControls();
   }
 
   function toggleMute() {
