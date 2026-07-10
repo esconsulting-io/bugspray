@@ -900,7 +900,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
           type="range"
           min="0"
           max={videoDuration || 0}
-          step="0.01"
+          step="any"
           value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
           disabled={!videoDuration}
           onChange={(event) => {
