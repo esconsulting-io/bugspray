@@ -225,7 +225,7 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} status`}
                       >
                         {statuses.map((item) => (
-                          <option key={item} value={item}>{statusLabel(item)}</option>
+                          <option className={statusColor(item)} key={item} value={item}>{statusLabel(item)}</option>
                         ))}
                       </Select>
                     </Td>
@@ -485,7 +485,7 @@ function FindingPage() {
               aria-label="Update finding status"
             >
               {statuses.map((status) => (
-                <option key={status} value={status}>{statusLabel(status)}</option>
+                <option className={statusColor(status)} key={status} value={status}>{statusLabel(status)}</option>
               ))}
             </Select>
           </div>
