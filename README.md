@@ -78,10 +78,10 @@ The `metadata` multipart field must be a JSON object with only these fields:
 {
   title: string;           // required, non-empty
   description: string;     // required, non-empty
+  url: string;             // required, absolute http(s) URL where the bug occurred
   severity: number;        // required, 1.0 through 10.0
   reproSteps: string[];    // required, at least one non-empty step
   tags?: string[];         // optional, up to 10 unique non-empty tags, 32 characters each
-  url?: string | null;
   agentName?: string | null;
   sourceRunId?: string | null;
   appBaseUrl?: string | null;

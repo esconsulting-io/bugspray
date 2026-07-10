@@ -119,6 +119,7 @@ try {
   form.append("metadata", JSON.stringify({
     title: "Tagged API smoke",
     description: "Tags should survive the full API lifecycle.",
+    url: `${baseUrl}/settings`,
     severity: 6.5,
     reproSteps: ["Submit finding", "Search tags"],
     tags: ["settings", "needs\"review", "windows\\path"],
@@ -126,6 +127,19 @@ try {
   }));
   form.append("reproScript", new Blob(["// API self-check repro"], { type: "text/plain" }), "repro.spec.ts");
   const created = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
+
+  const missingUrlForm = new FormData();
+  missingUrlForm.append("metadata", JSON.stringify({
+    title: "Missing URL",
+    description: "The exact bug page should be required.",
+    severity: 5,
+    reproSteps: ["Open the page"]
+  }));
+  const missingUrl = await json<{ details: string[] }>(`${baseUrl}/api/findings`, {
+    method: "POST",
+    body: missingUrlForm
+  }, 400);
+  assert.deepEqual(missingUrl.details, ["metadata.url is required and must be a non-empty string."]);
 
   const list = await json<{ findings: Array<{ id: string; hasReproScript: boolean }> }>(`${baseUrl}/api/findings`);
   assert.equal(list.findings.find((finding) => finding.id === created.id)?.hasReproScript, true);

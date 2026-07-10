@@ -35,7 +35,7 @@ async function appendFile(form: FormData, field: string, filePath?: string) {
 const metadata = {
   title: required("title"),
   description: await fileOrText(required("description")),
-  url: args.get("url") || null,
+  url: required("url"),
   severity: Number(required("severity")),
   reproSteps: JSON.parse(await fileOrText(required("steps"))) as string[],
   tags: args.get("tags") ? JSON.parse(await fileOrText(args.get("tags")!)) as string[] : [],

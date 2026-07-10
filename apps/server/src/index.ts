@@ -103,10 +103,10 @@ function ingestionGuide() {
     metadataSchema: {
       title: "string, required, non-empty",
       description: "string, required, non-empty",
+      url: "string, required, absolute http or https URL for the page where the bug occurred",
       severity: "number, required, 1.0 through 10.0",
       reproSteps: "string[], required, at least one non-empty step",
       tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
-      url: "string | null, optional",
       agentName: "string | null, optional",
       sourceRunId: "string | null, optional",
       appBaseUrl: "string | null, optional"
@@ -140,7 +140,7 @@ function ingestionGuide() {
         "When ffmpeg is available, uploaded video files also get a condensed WebM artifact with exact duplicate frames thinned, keeping a small static-frame buffer."
     },
     exampleCurl:
-      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
+      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"url\":\"http://localhost:3000/settings/profile\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
   };
 }
 

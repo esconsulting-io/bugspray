@@ -7,6 +7,7 @@ assert.equal(escapeLikePattern("100%_done\\ok"), "100\\%\\_done\\\\ok");
 const baseMetadata = {
   title: "Blank modal",
   description: "Save opens an empty modal",
+  url: "http://localhost:3737/settings",
   severity: 7.5,
   reproSteps: ["Click Save"]
 };
@@ -17,16 +18,34 @@ const valid = parseFindingMetadata(
     title: "  Blank modal  ",
     reproSteps: [" Open settings ", "Click Save"],
     tags: [" UI ", "settings"],
-    url: "http://localhost:3737/settings",
     agentName: "codex-cli"
   })
 );
 assert.equal(valid.title, "Blank modal");
+assert.equal(valid.url, "http://localhost:3737/settings");
 assert.equal(valid.severity, 7.5);
 assert.deepEqual(valid.reproSteps, ["Open settings", "Click Save"]);
 assert.deepEqual(valid.tags, ["UI", "settings"]);
 
 assert.throws(() => parseFindingMetadata("{bad json"), /metadata must be valid JSON/);
+for (const url of [
+  "/settings",
+  "ftp://example.com/settings",
+  "https:example.com/settings",
+  "http:/settings",
+  "http:///settings",
+  "http://:8080/settings"
+]) {
+  assert.throws(
+    () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, url })),
+    (error: unknown) => {
+      assert.deepEqual((error as { details?: string[] }).details, [
+        "metadata.url must be a valid absolute http or https URL."
+      ]);
+      return true;
+    }
+  );
+}
 assert.throws(
   () => parseFindingMetadata(JSON.stringify({
     ...baseMetadata,
@@ -82,6 +101,7 @@ try {
     "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl.",
     "metadata.title must not be empty.",
     "metadata.description is required and must be a non-empty string.",
+    "metadata.url is required and must be a non-empty string.",
     "metadata.severity must be a number from 1.0 to 10.0.",
     "metadata.reproSteps[0] must be a string."
   ]);

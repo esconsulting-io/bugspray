@@ -1,7 +1,7 @@
 type FindingMetadata = {
   title: string;
   description: string;
-  url: string | null;
+  url: string;
   severity: number;
   reproSteps: string[];
   tags: string[];
@@ -70,13 +70,14 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
 
   const title = requiredString(metadata, "title", details);
   const description = requiredString(metadata, "description", details);
+  const url = requiredUrl(metadata, details);
   const severity = requiredSeverity(metadata, details);
   const reproSteps = requiredSteps(metadata, details);
 
   const normalized = {
     title,
     description,
-    url: optionalString(metadata, "url", details),
+    url,
     severity,
     reproSteps,
     tags: validateTags(metadata.tags, details),
@@ -107,6 +108,15 @@ function requiredString(metadata: Record<string, unknown>, key: string, details:
     details.push(`metadata.${key} must not be empty.`);
   }
   return trimmed;
+}
+
+function requiredUrl(metadata: Record<string, unknown>, details: string[]) {
+  const value = requiredString(metadata, "url", details);
+  if (!value) return value;
+  if (!/^https?:\/\/[^\s/?#\\]+/i.test(value) || !URL.canParse(value)) {
+    details.push("metadata.url must be a valid absolute http or https URL.");
+  }
+  return value;
 }
 
 function optionalString(metadata: Record<string, unknown>, key: string, details: string[]) {
