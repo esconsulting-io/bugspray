@@ -966,7 +966,7 @@ function FindingVideo({
             />
             <div className="relative">
               <select
-                className="h-8 appearance-none bg-transparent pl-2 pr-6 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
+                className="h-8 w-14 appearance-none bg-transparent pl-2 pr-5 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
                 value={playbackRate}
                 onChange={(event) => {
                   const rate = Number(event.target.value);
