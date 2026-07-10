@@ -119,7 +119,7 @@ function Dashboard() {
   }
 
   const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
-  const visibleFindings = findings.filter((finding) => includedTags.every((tag) => finding.tags.includes(tag)) && excludedTags.every((tag) => !finding.tags.includes(tag)));
+  const visibleFindings = findings.filter((finding) => (includedTags.length === 0 || includedTags.some((tag) => finding.tags.includes(tag))) && !excludedTags.some((tag) => finding.tags.includes(tag)));
 
   return (
     <div className="space-y-4">
