@@ -800,7 +800,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
     }
   }
 
-  const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded text-white hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-white/70";
+  const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-black/50 text-white hover:bg-black/70 focus:outline-none focus:ring-2 focus:ring-white/70";
 
   return (
     <div
@@ -856,7 +856,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
           <button type="button" className={controlButtonClass} onClick={togglePlayback} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause" : "Play"}>
             {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
-          <span className="whitespace-nowrap text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
+          <span className="whitespace-nowrap rounded-md bg-black/50 px-2 py-1 text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
           <div className="ml-auto flex items-center gap-2">
             <button type="button" className={controlButtonClass} onClick={toggleMute} aria-label={muted || volume === 0 ? "Unmute video" : "Mute video"} title={muted || volume === 0 ? "Unmute" : "Mute"}>
               {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
@@ -879,7 +879,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
               aria-label="Video volume"
             />
             <select
-              className="h-8 rounded border border-white/30 bg-black/40 px-2 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
+              className="h-8 rounded-md border border-white/30 bg-black/50 px-2 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
               value={playbackRate}
               onChange={(event) => {
                 const rate = Number(event.target.value);
