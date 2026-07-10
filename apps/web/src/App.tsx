@@ -816,10 +816,10 @@ function SettingsPage() {
   return (
     <div className="space-y-4">
       <Card className="max-w-2xl">
-        <CardHeader className="pr-8">
+        <CardHeader>
           <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4 pr-8">
+        <CardContent className="space-y-4 [&_input]:ml-4">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
           <label className="block space-y-1 text-sm">
             <span className="font-medium text-slate-700">App base URL</span>
