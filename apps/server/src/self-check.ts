@@ -35,6 +35,7 @@ assert.equal(formatVideoTime(Infinity), "0:00");
 assert.equal(videoShortcut("j"), -10);
 assert.equal(videoShortcut("K"), "toggle");
 assert.equal(videoShortcut("l"), 10);
+assert.equal(videoShortcut("T"), "theater");
 assert.equal(videoShortcut("ArrowLeft"), -5);
 assert.equal(videoShortcut("ArrowRight"), 5);
 assert.equal(videoShortcut("x"), null);

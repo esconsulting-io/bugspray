@@ -415,6 +415,10 @@ function FindingPage() {
     }
   }
 
+  function toggleTheaterMode() {
+    setTheaterMode((enabled) => !enabled);
+  }
+
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
       <FindingsSideNav findings={findings} currentId={detail.id} error={findingsError} />
@@ -509,7 +513,7 @@ function FindingPage() {
             <CardContent>
               {video ? (
                 <div className="space-y-3">
-                  <FindingVideo artifact={video} />
+                  <FindingVideo artifact={video} onToggleTheater={toggleTheaterMode} />
                   <div className="flex flex-wrap items-center gap-2">
                     {condensedVideo && <ArtifactButton artifact={condensedVideo} label="Download condensed video" />}
                     {originalVideo && (
@@ -518,7 +522,7 @@ function FindingPage() {
                     <Button
                       className="ml-auto w-9 !px-0"
                       variant="secondary"
-                      onClick={() => setTheaterMode((enabled) => !enabled)}
+                      onClick={toggleTheaterMode}
                       aria-pressed={theaterMode}
                       aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                       title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
@@ -751,7 +755,7 @@ function FalsePositiveDialog({
   );
 }
 
-function FindingVideo({ artifact }: { artifact: Artifact }) {
+function FindingVideo({ artifact, onToggleTheater }: { artifact: Artifact; onToggleTheater: () => void }) {
   const playerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
@@ -827,6 +831,7 @@ function FindingVideo({ artifact }: { artifact: Artifact }) {
       if (shortcut === null) return;
       event.preventDefault();
       if (shortcut === "toggle") togglePlayback();
+      else if (shortcut === "theater") onToggleTheater();
       else seekBy(shortcut);
     };
     document.addEventListener("fullscreenchange", updateFullscreen);
