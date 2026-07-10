@@ -503,8 +503,8 @@ function FindingPage() {
                       aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                       title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
                     >
-                      <span className="flex h-5 w-6 items-center justify-center rounded-sm border border-current">
-                        <ChevronsLeftRight className="h-4 w-4" />
+                      <span className="flex h-4 w-6 items-center justify-center rounded-sm border border-current">
+                        <ChevronsLeftRight className="h-3 w-3" />
                       </span>
                     </Button>
                   </div>
