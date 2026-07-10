@@ -26,12 +26,14 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { escapeLikePattern } from "./utils.js";
-import { badRequest, parseFindingMetadata } from "./validation.js";
+import { badRequest, parseFindingMetadata, validateTags } from "./validation.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "../../..");
-const DATA_DIR = path.join(ROOT_DIR, "data");
+const DATA_DIR = process.env.QA_SUITE_DATA_DIR
+  ? path.resolve(process.env.QA_SUITE_DATA_DIR)
+  : path.join(ROOT_DIR, "data");
 const TMP_DIR = path.join(DATA_DIR, "tmp");
 const FINDING_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "findings");
 const RUN_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "runs");
@@ -103,6 +105,7 @@ function ingestionGuide() {
       description: "string, required, non-empty",
       severity: "number, required, 1.0 through 10.0",
       reproSteps: "string[], required, at least one non-empty step",
+      tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
       url: "string | null, optional",
       agentName: "string | null, optional",
       sourceRunId: "string | null, optional",
@@ -127,6 +130,7 @@ function ingestionGuide() {
       url: "http://localhost:3000/settings/profile",
       severity: 7.5,
       reproSteps: ["Open /settings/profile", "Change Display Name", "Click Save", "Observe blank modal"],
+      tags: ["settings", "modal", "save"],
       agentName: "codex-cli",
       sourceRunId: "qa-run-001",
       appBaseUrl: "http://localhost:3000"
@@ -136,7 +140,7 @@ function ingestionGuide() {
         "When ffmpeg is available, uploaded video files also get a condensed WebM artifact with exact duplicate frames thinned, keeping a small static-frame buffer."
     },
     exampleCurl:
-      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
+      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
   };
 }
 
@@ -157,6 +161,7 @@ db.exec(`
     severity REAL NOT NULL CHECK (severity >= 1.0 AND severity <= 10.0),
     status TEXT NOT NULL,
     repro_steps TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '[]',
     agent_name TEXT,
     source_run_id TEXT,
     app_base_url TEXT,
@@ -231,6 +236,7 @@ function ensureColumn(table: string, column: string, definition: string) {
 ensureColumn("findings", "linear_issue_id", "TEXT");
 ensureColumn("findings", "linear_issue_identifier", "TEXT");
 ensureColumn("findings", "linear_issue_url", "TEXT");
+ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 
 function nowIso() {
@@ -259,6 +265,7 @@ function asFinding(row: Record<string, unknown>): Finding {
     severity: Number(row.severity),
     status: String(row.status) as FindingStatus,
     reproSteps: parseJson<string[]>(row.repro_steps, []),
+    tags: parseJson<string[]>(row.tags, []),
     agentName: row.agent_name ? String(row.agent_name) : null,
     sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
     appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
@@ -382,6 +389,7 @@ function linearDescription(finding: Finding, bugsprayUrl: string) {
     "## Metadata",
     `- Severity: ${finding.severity}`,
     `- Status: ${finding.status}`,
+    finding.tags.length ? `- Tags: ${finding.tags.join(", ")}` : null,
     `- Agent: ${finding.agentName || "unknown"}`,
     finding.url ? `- URL: ${finding.url}` : null,
     finding.sourceRunId ? `- Source run: ${finding.sourceRunId}` : null
@@ -780,9 +788,9 @@ app.post(
       const timestamp = nowIso();
       db.prepare(
         `INSERT INTO findings
-          (id, title, description, url, severity, status, repro_steps, agent_name, source_run_id,
+          (id, title, description, url, severity, status, repro_steps, tags, agent_name, source_run_id,
            app_base_url, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         findingId,
         metadata.title,
@@ -790,6 +798,7 @@ app.post(
         metadata.url,
         metadata.severity,
         JSON.stringify(metadata.reproSteps),
+        JSON.stringify(metadata.tags),
         metadata.agentName,
         metadata.sourceRunId,
         metadata.appBaseUrl,
@@ -880,9 +889,12 @@ app.get("/api/findings", (req, res, next) => {
       params.push(value);
     }
     if (typeof req.query.q === "string" && req.query.q.trim()) {
-      const pattern = `%${escapeLikePattern(req.query.q.trim())}%`;
-      where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\')");
-      params.push(pattern, pattern, pattern);
+      const query = req.query.q.trim().replace(/^#/, "");
+      if (query) {
+        const pattern = `%${escapeLikePattern(query)}%`;
+        where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
+        params.push(pattern, pattern, pattern, pattern);
+      }
     }
 
     const rows = db
@@ -962,6 +974,13 @@ app.patch("/api/findings/:id", (req, res, next) => {
       }
       updates.push("description = ?");
       params.push(req.body.description.trim());
+    }
+    if (req.body.tags !== undefined) {
+      const details: string[] = [];
+      const tags = validateTags(req.body.tags, details, "tags");
+      if (details.length) throw badRequest("tags do not match the finding schema.", details);
+      updates.push("tags = ?");
+      params.push(JSON.stringify(tags));
     }
     if (updates.length === 0) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
@@ -1301,7 +1320,9 @@ app.use((error: unknown, req: express.Request, res: express.Response, _next: exp
   res.status(status).json({ error: message, ...(details ? { details } : {}), ...ingestionHelp });
 });
 
-if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(ROOT_DIR, "dist", "web"))) {
+if (process.env.QA_SUITE_API_ONLY === "1") {
+  // API self-checks do not need Vite or static assets.
+} else if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(ROOT_DIR, "dist", "web"))) {
   app.use(express.static(path.join(ROOT_DIR, "dist", "web")));
   app.get("*", (_req, res) => res.sendFile(path.join(ROOT_DIR, "dist", "web", "index.html")));
 } else {

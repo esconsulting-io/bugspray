@@ -22,6 +22,7 @@ export type Finding = {
   severity: number;
   status: FindingStatus;
   reproSteps: string[];
+  tags: string[];
   agentName: string | null;
   sourceRunId: string | null;
   appBaseUrl: string | null;

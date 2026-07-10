@@ -38,6 +38,7 @@ const metadata = {
   url: args.get("url") || null,
   severity: Number(required("severity")),
   reproSteps: JSON.parse(await fileOrText(required("steps"))) as string[],
+  tags: args.get("tags") ? JSON.parse(await fileOrText(args.get("tags")!)) as string[] : [],
   agentName: args.get("agent") || "qa-submit",
   sourceRunId: args.get("sourceRunId") || null,
   appBaseUrl: args.get("appBaseUrl") || null

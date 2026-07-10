@@ -37,6 +37,7 @@ curl -X POST http://localhost:3737/api/findings \
     "url":"http://localhost:3000/settings/profile",
     "severity":7.5,
     "reproSteps":["Open /settings/profile","Change Display Name","Click Save","Observe blank modal"],
+    "tags":["settings","modal","save"],
     "agentName":"codex-cli",
     "appBaseUrl":"http://localhost:3000"
   }' \
@@ -84,6 +85,7 @@ The `metadata` multipart field must be a JSON object with only these fields:
   description: string;     // required, non-empty
   severity: number;        // required, 1.0 through 10.0
   reproSteps: string[];    // required, at least one non-empty step
+  tags?: string[];         // optional, up to 10 unique non-empty tags, 32 characters each
   url?: string | null;
   agentName?: string | null;
   sourceRunId?: string | null;
@@ -123,6 +125,7 @@ pnpm qa-submit \
   --url "http://localhost:3000/settings/profile" \
   --severity 7.5 \
   --steps ./steps.json \
+  --tags '["settings","modal","save"]' \
   --video ./video.webm \
   --trace ./trace.zip \
   --console ./console.json \
@@ -130,7 +133,7 @@ pnpm qa-submit \
   --repro ./repro.spec.ts
 ```
 
-`steps.json` must be a JSON string array.
+`steps.json` and `--tags` values must be JSON string arrays. Either value can also point to a JSON file.
 
 ## Repro Script Contract
 

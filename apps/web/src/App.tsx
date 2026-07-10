@@ -143,7 +143,7 @@ function Dashboard() {
               onKeyDown={(event) => {
                 if (event.key === "Enter") void load();
               }}
-              placeholder="Search title, description, URL"
+              placeholder="Search findings or tags"
             />
           </div>
           <Button variant="secondary" onClick={() => void load()}>
@@ -231,6 +231,7 @@ function Dashboard() {
                         {finding.title}
                       </Link>
                       <div className="mt-1 text-xs text-slate-500">{finding.artifactCount || 0} artifacts</div>
+                      <FindingTags tags={finding.tags} limit={3} className="mt-2" />
                     </Td>
                     <Td className="max-w-xs truncate">{finding.url || "No URL"}</Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
@@ -379,6 +380,7 @@ function FindingPage() {
               <SeverityBadge severity={detail.severity} />
               <StatusBadge status={detail.status} />
             </div>
+            <FindingTags tags={detail.tags} />
             <div className="flex flex-wrap gap-3 text-sm text-slate-500">
               <span>{formatDate(detail.createdAt)}</span>
               <span>{detail.agentName || "Unknown agent"}</span>
@@ -648,6 +650,7 @@ function FindingsSideNav({
                   <SeverityBadge severity={finding.severity} />
                   {finding.latestOutcome && <OutcomeBadge outcome={finding.latestOutcome} />}
                 </div>
+                <FindingTags tags={finding.tags} limit={2} className="mt-2" />
                 <div className="mt-2 truncate text-xs text-slate-500">{finding.url || "No URL"}</div>
               </Link>
             ))
@@ -926,6 +929,21 @@ function SeverityBadge({ severity }: { severity: number }) {
 
 function StatusBadge({ status }: { status: FindingStatus }) {
   return <Badge className="border-slate-200 bg-slate-50 text-slate-700">{statusLabel(status)}</Badge>;
+}
+
+function FindingTags({ tags, limit, className }: { tags: string[]; limit?: number; className?: string }) {
+  if (tags.length === 0) return null;
+  const visibleTags = limit ? tags.slice(0, limit) : tags;
+  return (
+    <div className={cn("flex flex-wrap gap-1.5", className)} data-testid="finding-tags">
+      {visibleTags.map((tag) => (
+        <Badge key={tag} className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
+      ))}
+      {limit && tags.length > limit && (
+        <Badge className="border-slate-200 bg-slate-50 text-slate-600">+{tags.length - limit}</Badge>
+      )}
+    </div>
+  );
 }
 
 function OutcomeBadge({ outcome }: { outcome: ReproOutcome }) {

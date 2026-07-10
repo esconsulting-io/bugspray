@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx apps/server/src/index.ts",
     "build": "tsc --noEmit && vite build",
-    "test": "tsx apps/server/src/self-check.ts",
+    "test": "tsx apps/server/src/self-check.ts && tsx apps/server/src/api-self-check.ts",
     "qa-submit": "tsx apps/server/src/qa-submit.ts"
   },
   "dependencies": {

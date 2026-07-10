@@ -4,6 +4,7 @@ type FindingMetadata = {
   url: string | null;
   severity: number;
   reproSteps: string[];
+  tags: string[];
   agentName: string | null;
   sourceRunId: string | null;
   appBaseUrl: string | null;
@@ -15,6 +16,7 @@ const findingMetadataKeys = [
   "url",
   "severity",
   "reproSteps",
+  "tags",
   "agentName",
   "sourceRunId",
   "appBaseUrl"
@@ -53,7 +55,7 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw badRequest("metadata must be a JSON object.", [
-      "Expected fields: title, description, severity, reproSteps, url, agentName, sourceRunId, appBaseUrl."
+      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl."
     ]);
   }
 
@@ -77,6 +79,7 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
     url: optionalString(metadata, "url", details),
     severity,
     reproSteps,
+    tags: validateTags(metadata.tags, details),
     agentName: optionalString(metadata, "agentName", details),
     sourceRunId: optionalString(metadata, "sourceRunId", details),
     appBaseUrl: optionalString(metadata, "appBaseUrl", details)
@@ -152,4 +155,33 @@ function requiredSteps(metadata: Record<string, unknown>, details: string[]) {
     }
     return trimmed;
   });
+}
+
+export function validateTags(value: unknown, details: string[], field = "metadata.tags") {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    details.push(`${field} must be an array of strings when provided.`);
+    return [];
+  }
+  if (value.length > 10) details.push(`${field} must include at most 10 tags.`);
+
+  const tags = value.map((tag, index) => {
+    if (typeof tag !== "string") {
+      details.push(`${field}[${index}] must be a string.`);
+      return "";
+    }
+    const trimmed = tag.trim();
+    if (!trimmed) details.push(`${field}[${index}] must not be empty.`);
+    if (trimmed.length > 32) details.push(`${field}[${index}] must be 32 characters or fewer.`);
+    if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+      details.push(`${field}[${index}] must not contain control characters.`);
+    }
+    return trimmed;
+  });
+
+  const comparableTags = tags.filter(Boolean).map((tag) => tag.toLowerCase());
+  if (new Set(comparableTags).size !== comparableTags.length) {
+    details.push(`${field} must not include duplicates.`);
+  }
+  return tags;
 }
