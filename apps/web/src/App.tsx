@@ -118,29 +118,23 @@ function Dashboard() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-normal text-slate-950">Findings</h1>
-          <p className="text-sm text-slate-500">Local agent bug inbox</p>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <Input
+            className="w-72 pl-9"
+            value={q}
+            onChange={(event) => setQ(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void load();
+            }}
+            placeholder="Search findings or tags"
+          />
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <Input
-              className="w-72 pl-9"
-              value={q}
-              onChange={(event) => setQ(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void load();
-              }}
-              placeholder="Search findings or tags"
-            />
-          </div>
-          <Button variant="secondary" onClick={() => void load()}>
-            <Search className="h-4 w-4" />
-            Search
-          </Button>
-        </div>
+        <Button variant="secondary" onClick={() => void load()}>
+          <Search className="h-4 w-4" />
+          Search
+        </Button>
       </div>
 
       <Card>
@@ -576,13 +570,7 @@ function FindingsSideNav({
   return (
     <aside className="xl:sticky xl:top-6 xl:self-start">
       <Card>
-        <CardHeader className="space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <CardTitle>Findings</CardTitle>
-            <Link className="text-sm font-medium text-slate-600 hover:text-slate-950" to="/">
-              All
-            </Link>
-          </div>
+        <CardHeader>
           <Select
             className="w-full"
             value={sideSortMode}
