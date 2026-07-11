@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { Settings } from "../../shared/types.js";
+import type { AuthProfile, Settings } from "../../shared/types.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", "api-check-"));
@@ -187,6 +187,47 @@ try {
     assert.equal((await stat(databasePath)).mode & 0o777, 0o600);
     assert.equal((await fetch(`${baseUrl}/@fs/${databasePath}`)).status, 403);
   }
+  assert.equal((await stat(path.join(dataDir, "auth-profiles"))).mode & 0o777, 0o700);
+
+  const authProfile = await json<AuthProfile>(`${baseUrl}/api/auth-profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Dev member",
+      loginUrl: `${baseUrl}/login`,
+      verifyUrl: `${baseUrl}/settings`
+    })
+  }, 201);
+  assert.equal(authProfile.status, "not_authenticated");
+  assert.equal("statePath" in authProfile, false);
+  const authProfileList = await json<{ authProfiles: AuthProfile[] }>(`${baseUrl}/api/auth-profiles`);
+  assert.deepEqual(authProfileList.authProfiles.map(({ id }) => id), [authProfile.id]);
+  await json(`${baseUrl}/api/auth-profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "dev member", loginUrl: `${baseUrl}/login`, verifyUrl: `${baseUrl}/settings` })
+  }, 409);
+  await json(`${baseUrl}/api/auth-profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Bad URL", loginUrl: "javascript:alert(1)", verifyUrl: `${baseUrl}/settings` })
+  }, 400);
+  await json(`${baseUrl}/api/auth-profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Embedded credentials", loginUrl: "https://user:secret@example.com/login", verifyUrl: `${baseUrl}/settings` })
+  }, 400);
+  const unusedProfile = await json<AuthProfile>(`${baseUrl}/api/auth-profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Unused", loginUrl: `${baseUrl}/login`, verifyUrl: `${baseUrl}/settings` })
+  }, 201);
+  const unusedStatePath = path.join(dataDir, "auth-profiles", `${unusedProfile.id}.json`);
+  await writeFile(unusedStatePath, "{}", { mode: 0o600 });
+  assert.equal((await stat(unusedStatePath)).mode & 0o777, 0o600);
+  assert.equal((await fetch(`${baseUrl}/@fs/${unusedStatePath}`)).status, 403);
+  await json(`${baseUrl}/api/auth-profiles/${unusedProfile.id}`, { method: "DELETE" });
+  await assert.rejects(() => stat(unusedStatePath), { code: "ENOENT" });
 
   const clearedSettings = await json<typeof configuredSettings>(`${baseUrl}/api/settings`, {
     method: "PATCH",
@@ -207,10 +248,12 @@ try {
   assert.equal(clearedKey.linear_api_key, null);
   assert.equal(clearedKey.github_token, null);
 
-  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null }> }>(`${baseUrl}/api/findings`);
+  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null; requiresAuth: boolean; authProfileId: string | null }> }>(`${baseUrl}/api/findings`);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.hasReproScript, false);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.falsePositiveFeedback, null);
+  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.requiresAuth, false);
+  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.authProfileId, null);
 
   const form = new FormData();
   form.append("metadata", JSON.stringify({
@@ -220,7 +263,9 @@ try {
     severity: 6.5,
     reproSteps: ["Submit finding", "Search tags"],
     tags: ["settings", "needs\"review", "windows\\path"],
-    agentName: "api-self-check"
+    agentName: "api-self-check",
+    requiresAuth: true,
+    authProfileId: authProfile.id
   }));
   form.append("reproScript", new Blob(["// API self-check repro"], { type: "text/plain" }), "repro.spec.ts");
   const created = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
@@ -238,11 +283,43 @@ try {
   }, 400);
   assert.deepEqual(missingUrl.details, ["metadata.url is required and must be a non-empty string."]);
 
+  const missingProfileForm = new FormData();
+  missingProfileForm.append("metadata", JSON.stringify({
+    title: "Missing profile",
+    description: validDescription,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Open Settings"],
+    requiresAuth: true,
+    authProfileId: "auth_missing"
+  }));
+  const missingProfile = await json<{ error: string }>(`${baseUrl}/api/findings`, {
+    method: "POST",
+    body: missingProfileForm
+  }, 400);
+  assert.match(missingProfile.error, /configured authentication profile/);
+
   const list = await json<{ findings: Array<{ id: string; hasReproScript: boolean }> }>(`${baseUrl}/api/findings`);
   assert.equal(list.findings.find((finding) => finding.id === created.id)?.hasReproScript, true);
 
-  const detail = await json<{ tags: string[] }>(`${baseUrl}/api/findings/${created.id}`);
+  const detail = await json<{ tags: string[]; requiresAuth: boolean; authProfileId: string | null }>(`${baseUrl}/api/findings/${created.id}`);
   assert.deepEqual(detail.tags, ["settings", "needs\"review", "windows\\path"]);
+  assert.equal(detail.requiresAuth, true);
+  assert.equal(detail.authProfileId, authProfile.id);
+  await json(`${baseUrl}/api/auth-profiles/${authProfile.id}`, { method: "DELETE" }, 409);
+  const unassigned = await json<{ requiresAuth: boolean; authProfileId: string | null }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { requiresAuth: true, authProfileId: null })
+  );
+  assert.equal(unassigned.requiresAuth, true);
+  assert.equal(unassigned.authProfileId, null);
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: "auth_missing" }), 400);
+  const loggedOut = await json<{ requiresAuth: boolean; authProfileId: string | null }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { requiresAuth: false })
+  );
+  assert.equal(loggedOut.requiresAuth, false);
+  assert.equal(loggedOut.authProfileId, null);
 
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({
@@ -308,17 +385,22 @@ try {
   }, 400);
   assert.deepEqual(invalid.details, ["tags[0] must not contain control characters."]);
 
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: authProfile.id }));
+
   const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" });
   assert.equal(archived.archived, true);
   await json(`${baseUrl}/api/findings/${created.id}`, undefined, 404);
   await json(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" }, 404);
+  await json(`${baseUrl}/api/auth-profiles/${authProfile.id}`, { method: "DELETE" });
   const afterArchive = await json<{ findings: Array<{ id: string }> }>(`${baseUrl}/api/findings`);
   assert.equal(afterArchive.findings.some((finding) => finding.id === created.id), false);
   const archiveDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const archivedRow = archiveDb.prepare("SELECT archived_at FROM findings WHERE id = ?").get(created.id) as Record<string, unknown>;
+  const archivedRow = archiveDb.prepare("SELECT archived_at, requires_auth, auth_profile_id FROM findings WHERE id = ?").get(created.id) as Record<string, unknown>;
   const archivedArtifactCount = archiveDb.prepare("SELECT COUNT(*) AS count FROM artifacts WHERE finding_id = ?").get(created.id) as Record<string, unknown>;
   archiveDb.close();
   assert.equal(typeof archivedRow.archived_at, "string");
+  assert.equal(archivedRow.requires_auth, 1);
+  assert.equal(archivedRow.auth_profile_id, null);
   assert.equal(archivedArtifactCount.count, 1);
 
   console.log("api self-check passed");
@@ -362,6 +444,14 @@ async function json<T>(url: string, init?: RequestInit, expectedStatus = 200) {
   const body = await response.json() as T;
   assert.equal(response.status, expectedStatus, JSON.stringify(body));
   return body;
+}
+
+function jsonRequest(method: "POST" | "PATCH", body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  };
 }
 
 function seedLegacyDatabase(dbPath: string) {

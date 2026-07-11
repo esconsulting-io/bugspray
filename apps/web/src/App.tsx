@@ -1,5 +1,6 @@
 import type {
   Artifact,
+  AuthProfile,
   ConsoleLogEntry,
   Finding,
   FindingDetail,
@@ -163,6 +164,7 @@ function Dashboard() {
   const [excludedTags, setExcludedTags] = useState<string[]>([]);
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
+  const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
   const navigate = useNavigate();
 
   async function load() {
@@ -197,7 +199,13 @@ function Dashboard() {
   }, [q]);
 
   useEffect(() => {
-    const loadSettings = () => void api<Settings>("/api/settings").then(setIntegrationSettings).catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    const loadSettings = () => void Promise.all([
+      api<Settings>("/api/settings"),
+      api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
+    ]).then(([settings, profiles]) => {
+      setIntegrationSettings(settings);
+      setAuthProfiles(profiles.authProfiles);
+    }).catch((err) => setError(err instanceof Error ? err.message : String(err)));
     loadSettings();
     window.addEventListener("focus", loadSettings);
     return () => window.removeEventListener("focus", loadSettings);
@@ -364,6 +372,7 @@ function Dashboard() {
                     <Td>
                       <FindingActionsMenu
                         finding={finding}
+                        reproUnavailableReason={reproUnavailableReason(finding, authProfiles)}
                         githubUnavailable={!finding.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository)}
                         linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId)}
                         onRunRepro={() => void runRepro(finding)}
@@ -411,6 +420,7 @@ function FindingPage() {
   const [linearBusy, setLinearBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
+  const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
   const [reproStarting, setReproStarting] = useState(false);
@@ -419,8 +429,12 @@ function FindingPage() {
     if (!id) return;
     const requestVersion = ++detailRequestVersion.current;
     try {
-      const nextDetail = await api<FindingDetail>(`/api/findings/${id}`);
+      const [nextDetail, profiles] = await Promise.all([
+        api<FindingDetail>(`/api/findings/${id}`),
+        api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
+      ]);
       if (requestVersion !== detailRequestVersion.current) return;
+      setAuthProfiles(profiles.authProfiles);
 
       if (detail && detail.id !== nextDetail.id && document.startViewTransition) {
         const transitionVersion = ++detailTransitionVersion.current;
@@ -456,7 +470,12 @@ function FindingPage() {
 
   async function loadIntegrationSettings() {
     try {
-      setIntegrationSettings(await api<Settings>("/api/settings"));
+      const [settings, profiles] = await Promise.all([
+        api<Settings>("/api/settings"),
+        api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
+      ]);
+      setIntegrationSettings(settings);
+      setAuthProfiles(profiles.authProfiles);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     }
@@ -504,6 +523,20 @@ function FindingPage() {
   const reproRunning = reproStarting || Boolean(detail.latestReproRun && !detail.latestReproRun.finishedAt);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository);
+  const authUnavailableReason = reproUnavailableReason(detail, authProfiles);
+  const authenticationValue = !detail.requiresAuth
+    ? "none"
+    : detail.authProfileId
+      ? `profile:${detail.authProfileId}`
+      : "required";
+  const authenticationOptions = [
+    { value: "none", label: "Logged out" },
+    { value: "required", label: "Authentication required — unassigned" },
+    ...authProfiles.filter((profile) => profile.status === "ready" || profile.id === detail.authProfileId).map((profile) => ({
+      value: `profile:${profile.id}`,
+      label: `${profile.name} — ${authStatusLabel(profile.status)}`
+    }))
+  ];
 
   async function patch(update: Partial<Finding>) {
     if (!detail) return;
@@ -524,6 +557,16 @@ function FindingPage() {
       await loadFindings();
     } finally {
       setReproStarting(false);
+    }
+  }
+
+  async function updateAuthentication(value: string) {
+    try {
+      if (value === "none") await patch({ requiresAuth: false, authProfileId: null });
+      else if (value === "required") await patch({ requiresAuth: true, authProfileId: null });
+      else await patch({ requiresAuth: true, authProfileId: value.replace(/^profile:/, "") });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -631,6 +674,14 @@ function FindingPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <MenuSelect
+              className="w-64"
+              menuClassName="w-64"
+              value={authenticationValue}
+              options={authenticationOptions}
+              onValueChange={(value) => void updateAuthentication(value)}
+              aria-label="Authentication for this finding"
+            />
             <span title={linearUnavailable ? "Connect Linear in Settings to create an issue" : undefined}>
               <Button
                 variant="secondary"
@@ -658,9 +709,9 @@ function FindingPage() {
               </Button>
             </span>
             <Button
-              disabled={!reproScript || reproRunning}
-              title={!reproScript ? "No Playwright test attached" : undefined}
-              aria-label={!reproScript ? "Run repro unavailable: No Playwright test attached" : reproRunning ? "Repro running" : "Run repro"}
+              disabled={!reproScript || reproRunning || Boolean(authUnavailableReason)}
+              title={!reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
+              aria-label={!reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproRunning ? "Repro running" : "Run repro"}
               onClick={() => void runRepro()}
             >
               {reproRunning ? <span className="repro-running-dot" aria-hidden="true" /> : <Play className="h-4 w-4" />}
@@ -1469,6 +1520,11 @@ function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
 
 function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
+  const [authName, setAuthName] = useState("");
+  const [authLoginUrl, setAuthLoginUrl] = useState("");
+  const [authVerifyUrl, setAuthVerifyUrl] = useState("");
+  const [authBusy, setAuthBusy] = useState("");
   const [linearApiKey, setLinearApiKey] = useState("");
   const [githubToken, setGithubToken] = useState("");
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
@@ -1476,13 +1532,42 @@ function SettingsPage() {
   const [success, setSuccess] = useState("");
 
   useEffect(() => {
-    void Promise.all([api<Settings>("/api/settings"), api<IngestionStats>("/api/ingestion-stats")])
-      .then(([settingsResponse, ingestionResponse]) => {
+    void Promise.all([
+      api<Settings>("/api/settings"),
+      api<IngestionStats>("/api/ingestion-stats"),
+      api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
+    ])
+      .then(([settingsResponse, ingestionResponse, profileResponse]) => {
         setSettings(settingsResponse);
         setIngestionStats(ingestionResponse);
+        setAuthProfiles(profileResponse.authProfiles);
       })
       .catch((err) => setError(err.message));
   }, []);
+
+  useEffect(() => {
+    const refreshProfiles = () => void api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
+      .then((response) => setAuthProfiles(response.authProfiles))
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    window.addEventListener("focus", refreshProfiles);
+    return () => window.removeEventListener("focus", refreshProfiles);
+  }, []);
+
+  useEffect(() => {
+    if (!authProfiles.some((profile) => profile.status === "authenticating")) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles", { signal: controller.signal })
+        .then((response) => setAuthProfiles(response.authProfiles))
+        .catch((err) => {
+          if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
+        });
+    }, 1000);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [authProfiles]);
 
   async function updateSettings(body: object) {
     setSuccess("");
@@ -1507,6 +1592,61 @@ function SettingsPage() {
       ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}),
       ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {})
     });
+  }
+
+  async function createAuthProfile(event: FormEvent) {
+    event.preventDefault();
+    setAuthBusy("create");
+    setSuccess("");
+    try {
+      const profile = await api<AuthProfile>("/api/auth-profiles", {
+        method: "POST",
+        body: JSON.stringify({ name: authName, loginUrl: authLoginUrl, verifyUrl: authVerifyUrl })
+      });
+      setAuthProfiles((current) => [...current, profile].sort((left, right) => left.name.localeCompare(right.name)));
+      setAuthName("");
+      setAuthLoginUrl("");
+      setAuthVerifyUrl("");
+      setError("");
+      setSuccess("Authentication profile created.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthBusy("");
+    }
+  }
+
+  async function runAuthAction(profile: AuthProfile, action: "authenticate" | "validate") {
+    setAuthBusy(profile.id);
+    setSuccess("");
+    try {
+      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/${action}`, { method: "POST" });
+      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
+      setError("");
+      setSuccess(action === "authenticate"
+        ? "Authentication browser opened. Complete sign-in, then close the browser window."
+        : `Checked ${profile.name}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthBusy("");
+    }
+  }
+
+  async function removeAuthProfile(profile: AuthProfile) {
+    if (!window.confirm(`Remove authentication profile "${profile.name}"?`)) return;
+    setAuthBusy(profile.id);
+    setSuccess("");
+    try {
+      await api<{ deleted: boolean }>(`/api/auth-profiles/${profile.id}`, { method: "DELETE" });
+      setAuthProfiles((current) => current.filter((candidate) => candidate.id !== profile.id));
+      setError("");
+      setSuccess("Authentication profile removed.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthBusy("");
+    }
   }
 
   if (!settings) return <Skeleton className="h-72" />;
@@ -1558,6 +1698,103 @@ function SettingsPage() {
                 onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
               />
             </label>
+          </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Authentication profiles</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window.
+              </p>
+            </div>
+            <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
+              <label className="block space-y-2">
+                <span className="block text-sm font-medium text-slate-700">Profile name</span>
+                <Input
+                  data-testid="auth-profile-name"
+                  className="w-full"
+                  required
+                  maxLength={80}
+                  value={authName}
+                  placeholder="Syncly dev-next member"
+                  onChange={(event) => setAuthName(event.target.value)}
+                />
+              </label>
+              <label className="block space-y-2">
+                <span className="block text-sm font-medium text-slate-700">Login URL</span>
+                <Input
+                  data-testid="auth-profile-login-url"
+                  className="w-full"
+                  required
+                  type="url"
+                  value={authLoginUrl}
+                  placeholder="https://example.com/login"
+                  onChange={(event) => setAuthLoginUrl(event.target.value)}
+                />
+              </label>
+              <label className="block space-y-2">
+                <span className="block text-sm font-medium text-slate-700">Protected verification URL</span>
+                <Input
+                  data-testid="auth-profile-verify-url"
+                  className="w-full"
+                  required
+                  type="url"
+                  value={authVerifyUrl}
+                  placeholder="https://example.com/settings"
+                  onChange={(event) => setAuthVerifyUrl(event.target.value)}
+                />
+              </label>
+              <div className="md:col-span-3">
+                <Button data-testid="create-auth-profile" type="submit" disabled={authBusy === "create"}>
+                  {authBusy === "create" ? "Creating…" : "Create profile"}
+                </Button>
+              </div>
+            </form>
+            {authProfiles.length === 0 ? (
+              <EmptyState>No authentication profiles configured.</EmptyState>
+            ) : (
+              <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
+                {authProfiles.map((profile) => (
+                  <div key={profile.id} className="flex flex-col gap-3 p-3 lg:flex-row lg:items-center lg:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium text-slate-900">{profile.name}</span>
+                        <Badge className={authStatusColor(profile.status)}>{authStatusLabel(profile.status)}</Badge>
+                      </div>
+                      <p className="truncate text-xs text-slate-500">Login: {profile.loginUrl}</p>
+                      <p className="truncate text-xs text-slate-500">Verify: {profile.verifyUrl}</p>
+                      {profile.error && <p className="text-xs text-red-700">{profile.error}</p>}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        data-testid={`authenticate-${profile.id}`}
+                        type="button"
+                        disabled={authBusy === profile.id || profile.status === "authenticating"}
+                        onClick={() => void runAuthAction(profile, "authenticate")}
+                      >
+                        {profile.status === "authenticating" ? "Authenticating…" : profile.status === "not_authenticated" ? "Authenticate" : "Reauthenticate"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        disabled={authBusy === profile.id || profile.status === "authenticating" || profile.status === "not_authenticated"}
+                        onClick={() => void runAuthAction(profile, "validate")}
+                      >
+                        Check session
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        disabled={authBusy === profile.id || profile.status === "authenticating"}
+                        onClick={() => void removeAuthProfile(profile)}
+                      >
+                        <Trash2 className="h-4 w-4" /> Remove
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
@@ -1770,6 +2007,7 @@ function StatusSelect({
 
 function FindingActionsMenu({
   finding,
+  reproUnavailableReason,
   githubUnavailable,
   linearUnavailable,
   onRunRepro,
@@ -1778,6 +2016,7 @@ function FindingActionsMenu({
   onLinear
 }: {
   finding: Finding;
+  reproUnavailableReason: string | null;
   githubUnavailable: boolean;
   linearUnavailable: boolean;
   onRunRepro: () => void;
@@ -1789,7 +2028,12 @@ function FindingActionsMenu({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const actions = [
-    { label: "Run repro", disabled: !finding.hasReproScript, title: "No Playwright test attached", onClick: onRunRepro },
+    {
+      label: "Run repro",
+      disabled: !finding.hasReproScript || Boolean(reproUnavailableReason),
+      title: !finding.hasReproScript ? "No Playwright test attached" : reproUnavailableReason || undefined,
+      onClick: onRunRepro
+    },
     { label: finding.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue", disabled: githubUnavailable, title: "Connect GitHub in Settings", onClick: onGitHub },
     { label: finding.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue", disabled: linearUnavailable, title: "Connect Linear in Settings", onClick: onLinear },
     { label: "Archive", disabled: false, title: undefined, onClick: onArchive, className: "text-red-700" }
@@ -1862,6 +2106,35 @@ function statusColor(status: FindingStatus) {
     addressed: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
     dismissed: "!border-violet-200 !bg-violet-50 !text-violet-800",
     duplicate: "!border-sky-200 !bg-sky-50 !text-sky-800"
+  }[status];
+}
+
+function reproUnavailableReason(finding: Finding, profiles: AuthProfile[]) {
+  if (!finding.requiresAuth) return null;
+  if (!finding.authProfileId) return "Assign an authentication profile";
+  const profile = profiles.find((candidate) => candidate.id === finding.authProfileId);
+  if (!profile) return "Assigned authentication profile is missing";
+  if (profile.status !== "ready") return `${profile.name} is ${authStatusLabel(profile.status).toLowerCase()}`;
+  return null;
+}
+
+function authStatusLabel(status: AuthProfile["status"]) {
+  return {
+    not_authenticated: "Not authenticated",
+    authenticating: "Authenticating",
+    ready: "Ready",
+    expired: "Expired",
+    invalid: "Invalid"
+  }[status];
+}
+
+function authStatusColor(status: AuthProfile["status"]) {
+  return {
+    not_authenticated: "border-slate-200 bg-slate-50 text-slate-600",
+    authenticating: "border-sky-200 bg-sky-50 text-sky-700",
+    ready: "border-emerald-200 bg-emerald-50 text-emerald-700",
+    expired: "border-amber-200 bg-amber-50 text-amber-700",
+    invalid: "border-red-200 bg-red-50 text-red-700"
   }[status];
 }
 

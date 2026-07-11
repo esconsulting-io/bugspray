@@ -35,6 +35,18 @@ const apiServer = createServer((request, response) => {
     response.end(JSON.stringify({ total: 1, successes: 1, errors: 0 }));
     return;
   }
+  if (request.method === "GET" && url.pathname === "/api/auth-profiles") {
+    response.end(JSON.stringify({
+      authProfiles: [{
+        id: "auth_member",
+        name: "Dev member",
+        verifyUrl: "https://app.example.com/settings",
+        status: "ready",
+        statePath: "/secret/auth.json"
+      }]
+    }));
+    return;
+  }
   if (request.method === "POST" && url.pathname === "/api/findings") {
     request.setEncoding("utf8");
     request.on("data", (chunk) => { submittedBody += chunk; });
@@ -70,12 +82,14 @@ try {
     "get_finding",
     "get_ingestion_stats",
     "get_reporting_guide",
+    "list_auth_profiles",
     "search_findings",
     "submit_finding"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(submitTool?.inputSchema.required?.includes("screenshotPaths"));
+  assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
   assert.match(JSON.stringify(submitTool?.inputSchema), /shortest deterministic sequence/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
 
@@ -112,6 +126,9 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /deterministic Playwright/i);
   const ingestionStats = await client.callTool({ name: "get_ingestion_stats", arguments: {} });
   assert.match(JSON.stringify(ingestionStats.content), /successes/);
+  const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
+  assert.match(JSON.stringify(authProfiles.content), /auth_member/);
+  assert.doesNotMatch(JSON.stringify(authProfiles.content), /statePath|secret\/auth/);
 
   const invalidLoadingFinding = await client.callTool({
     name: "submit_finding",
@@ -126,6 +143,8 @@ try {
   assert.match(JSON.stringify(submitted.content), /finding_2/);
   assert.match(submittedBody, /final-state\.png/);
   assert.match(submittedBody, /MCP self-check finding/);
+  assert.match(submittedBody, /requiresAuth/);
+  assert.match(submittedBody, /auth_member/);
   assert.doesNotMatch(submittedBody, /finalStateVerified/);
 } finally {
   await client.close();
@@ -150,6 +169,7 @@ function validSubmission(overrides: Record<string, unknown> = {}) {
     reproSteps: ["Open Settings", "Click Save", "Wait for the modal"],
     finalStateVerified: true,
     screenshotPaths: [screenshotPath],
+    authentication: { mode: "profile", profileId: "auth_member" },
     ...overrides
   };
 }
