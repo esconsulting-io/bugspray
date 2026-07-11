@@ -4,6 +4,8 @@ Local-first inbox for QA agents to submit bug findings with browser videos, repr
 
 ## Run
 
+Requires Node.js 22.12+ and pnpm.
+
 ```bash
 pnpm install
 pnpm dev
@@ -26,6 +28,10 @@ For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 ```bash
 pnpm exec playwright install chromium
 ```
+
+## Review Findings
+
+The findings inbox supports search, sorting, status filtering, and include/exclude tag filters. Findings can be triaged through their status, marked as false positives with required feedback, reproduced from an attached Playwright script, or opened as Linear and GitHub issues after those integrations are configured.
 
 ## Submit a Finding
 
@@ -53,6 +59,10 @@ If `QA_SUITE_TOKEN` is set, add:
 ```bash
 -H "Authorization: Bearer $QA_SUITE_TOKEN"
 ```
+
+## Video Review
+
+Uploaded WebM videos remain the browser playback source. When `ffmpeg` is available, bugspray also creates an H.264 MP4 for the download action; if conversion is unavailable, the original WebM is downloaded instead. Uploaded MP4 videos are used directly.
 
 ## Linear
 
@@ -135,6 +145,8 @@ pnpm qa-submit \
 `steps.json` and `--tags` values must be JSON string arrays. Either value can also point to a JSON file.
 
 ## Repro Script Contract
+
+Repro scripts execute locally only while **Trusted repro execution** is enabled in Settings. Treat uploaded scripts as trusted code. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
 
 Uploaded Playwright repro scripts receive:
 
