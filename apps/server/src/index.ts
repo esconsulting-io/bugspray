@@ -1465,7 +1465,7 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
   // API self-checks do not need Vite or static assets.
 } else if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(ROOT_DIR, "dist", "web"))) {
   app.use(express.static(path.join(ROOT_DIR, "dist", "web")));
-  app.get("*", (_req, res) => res.sendFile(path.join(ROOT_DIR, "dist", "web", "index.html")));
+  app.get("/{*splat}", (_req, res) => res.sendFile(path.join(ROOT_DIR, "dist", "web", "index.html")));
 } else {
   const vite = await createViteServer({
     configFile: path.join(ROOT_DIR, "vite.config.ts"),
