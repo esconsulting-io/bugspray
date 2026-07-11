@@ -21,7 +21,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clipboard,
   Download,
   ExternalLink,
   FileCode2,
@@ -652,27 +651,22 @@ function FindingPage() {
               </CardContent>
             </Card>
             <Card>
-              <CardHeader><CardTitle>Repro Steps</CardTitle></CardHeader>
               <CardContent>
-                <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-700">
+                <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
+                <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700">
                   {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
                 </ol>
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <Button
-                    variant="secondary"
-                    onClick={() => void navigator.clipboard.writeText(detail.reproSteps.map((step, index) => `${index + 1}. ${step}`).join("\n"))}
-                  >
-                    <Clipboard className="h-4 w-4" />
-                    Copy repro steps
-                  </Button>
-                  {detail.url && (
-                    <Button variant="secondary" onClick={() => window.open(detail.url!, "_blank", "noopener")}>
-                      <ExternalLink className="h-4 w-4" />
-                      Open URL
-                    </Button>
-                  )}
-                  {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
-                </div>
+                {(detail.url || reproScript) && (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    {detail.url && (
+                      <Button variant="secondary" onClick={() => window.open(detail.url!, "_blank", "noopener")}>
+                        <ExternalLink className="h-4 w-4" />
+                        Open URL
+                      </Button>
+                    )}
+                    {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>
