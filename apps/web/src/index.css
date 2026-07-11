@@ -144,10 +144,24 @@ main {
   animation: content-reveal 140ms ease-out both;
 }
 
+.findings-skeleton-row {
+  animation: finding-row-in 90ms ease-out both;
+}
+
+.finding-row-reveal {
+  animation: finding-row-in 120ms ease-out both;
+}
+
 @keyframes content-reveal {
   from {
     opacity: 0;
     transform: translateY(2px);
+  }
+}
+
+@keyframes finding-row-in {
+  from {
+    opacity: 0;
   }
 }
 
@@ -329,6 +343,8 @@ pre {
   ::view-transition-old(theater-video-panel),
   ::view-transition-new(theater-video-panel),
   .content-reveal,
+  .findings-skeleton-row,
+  .finding-row-reveal,
   .repro-running-dot {
     animation: none;
   }
