@@ -57,6 +57,7 @@ const statusMenuOptions = statuses.map((status) => ({
   className: cn(statusColor(status), "hover:brightness-95")
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
+const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
 function App() {
   return (
@@ -881,7 +882,8 @@ function FindingVideo({
     const triggerRect = trigger.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
     const padding = 8;
-    panel.style.left = `${Math.min(Math.max(padding, triggerRect.right - panelRect.width), window.innerWidth - panelRect.width - padding)}px`;
+    const centeredLeft = triggerRect.left + (triggerRect.width - panelRect.width) / 2;
+    panel.style.left = `${Math.min(Math.max(padding, centeredLeft), window.innerWidth - panelRect.width - padding)}px`;
     panel.style.top = `${Math.max(padding, triggerRect.top - panelRect.height - 8)}px`;
   }
 
@@ -1024,30 +1026,39 @@ function FindingVideo({
               popover="auto"
               role="dialog"
               aria-label="Playback speed"
-              className="fixed m-0 w-48 rounded-md border border-white/15 bg-slate-950 p-3 text-white shadow-xl"
+              className="fixed m-0 w-64 rounded-md border border-white/15 bg-slate-950 p-3 text-white shadow-xl"
               onToggle={(event) => handleSpeedSliderToggle(event.currentTarget)}
             >
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium">Playback speed</span>
                 <span className="tabular-nums">{playbackRate}x</span>
               </div>
-              <input
-                className="mt-3 h-1 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-                type="range"
-                min="0.5"
-                max="2"
-                step="0.25"
-                value={playbackRate}
-                onChange={(event) => {
-                  const rate = Number(event.target.value);
-                  if (videoRef.current) videoRef.current.playbackRate = rate;
-                  setPlaybackRate(rate);
-                }}
-                aria-label="Playback speed slider"
-              />
-              <div className="mt-2 flex justify-between text-[10px] text-slate-400">
-                <span>0.5x</span>
-                <span>2x</span>
+              <div className="relative mt-3 h-4">
+                <input
+                  className="absolute inset-0 h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                  type="range"
+                  min="0.5"
+                  max="2"
+                  step="0.25"
+                  value={playbackRate}
+                  onChange={(event) => {
+                    const rate = Number(event.target.value);
+                    if (videoRef.current) videoRef.current.playbackRate = rate;
+                    setPlaybackRate(rate);
+                  }}
+                  aria-label="Playback speed slider"
+                />
+                <div className="pointer-events-none absolute inset-x-2 top-1/2 flex -translate-y-1/2 justify-between">
+                  {playbackRates.map((rate) => (
+                    <span key={rate} className="h-1.5 w-1.5 rounded-full border border-slate-950 bg-white" />
+                  ))}
+                </div>
+              </div>
+              <div className="relative mt-1 h-3 text-[10px] text-slate-400">
+                <span className="absolute left-0">0.5x</span>
+                <span className="absolute left-1/3 -translate-x-1/2">1x</span>
+                <span className="absolute left-2/3 -translate-x-1/2">1.5x</span>
+                <span className="absolute right-0">2x</span>
               </div>
             </div>
             {downloadArtifacts.map((downloadArtifact) => {
