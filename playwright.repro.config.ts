@@ -9,12 +9,13 @@ const executablePath =
   );
 
 export default defineConfig({
-  testDir: ".",
+  testDir: process.env.QA_REPRO_TEST_DIR || ".",
   timeout: timeoutSeconds * 1000,
   reporter: "line",
   outputDir: process.env.QA_REPRO_OUTPUT_DIR || "data/artifacts/runs/playwright-output",
   use: {
     launchOptions: executablePath ? { executablePath } : undefined,
+    storageState: process.env.PLAYWRIGHT_STORAGE_STATE || undefined,
     trace: "on",
     video: "on"
   }

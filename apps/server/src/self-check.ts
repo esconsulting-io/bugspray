@@ -77,6 +77,16 @@ assert.equal(valid.url, "http://localhost:3737/settings");
 assert.equal(valid.severity, 7.5);
 assert.deepEqual(valid.reproSteps, ["Open settings", "Click Save"]);
 assert.deepEqual(valid.tags, ["UI", "settings"]);
+assert.equal(valid.requiresAuth, false);
+assert.equal(valid.authProfileId, null);
+
+const protectedFinding = parseFindingMetadata(JSON.stringify({
+  ...baseMetadata,
+  requiresAuth: true,
+  authProfileId: "auth_member"
+}));
+assert.equal(protectedFinding.requiresAuth, true);
+assert.equal(protectedFinding.authProfileId, "auth_member");
 
 assert.throws(
   () => parseFindingMetadata(JSON.stringify({
@@ -133,6 +143,15 @@ assert.throws(
   }
 );
 assert.throws(
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, requiresAuth: false, authProfileId: "auth_member" })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.authProfileId requires metadata.requiresAuth to be true."
+    ]);
+    return true;
+  }
+);
+assert.throws(
   () => parseFindingMetadata(JSON.stringify({
     ...baseMetadata,
     tags: [1, "x".repeat(33), ...Array.from({ length: 9 }, (_, index) => `tag-${index}`)]
@@ -162,7 +181,7 @@ try {
 } catch (error) {
   assert.equal((error as { status?: number }).status, 400);
   assert.deepEqual((error as { details?: string[] }).details, [
-    "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl.",
+    "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId.",
     "metadata.title must not be empty.",
     "metadata.description is required and must be a non-empty string.",
     "metadata.url is required and must be a non-empty string.",

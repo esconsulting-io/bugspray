@@ -19,7 +19,8 @@ Use this sequence:
 3. Capture and inspect a screenshot of the settled final state. Submit only when it still shows the symptom.
 4. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Omit diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.
 5. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-6. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
+6. For protected pages, call list_auth_profiles and select a matching ready profile. If none matches, declare authentication required without inventing or uploading state.
+7. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -27,7 +28,7 @@ Supported artifacts are WebM or MP4 video, Playwright trace zip, PNG/JPEG/WebP s
 
 ## Deterministic Playwright repros
 
-Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not import target-repository helpers because bugspray stores and runs the uploaded file independently. The runner supplies APP_BASE_URL, QA_FINDING_ID, QA_REPRO_RUN_ID, QA_REPRO_RESULT_PATH, QA_REPRO_OUTPUT_DIR, and QA_REPRO_TIMEOUT_SECONDS.
+Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not import target-repository helpers because bugspray stores and runs the uploaded file independently. The runner supplies APP_BASE_URL, QA_FINDING_ID, QA_REPRO_RUN_ID, QA_REPRO_RESULT_PATH, QA_REPRO_OUTPUT_DIR, and QA_REPRO_TIMEOUT_SECONDS. BugSpray loads the selected authentication profile through Playwright configuration; repro scripts must not contain credentials or perform login.
 
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
 - Never use waitForTimeout. Wait for the real ready state and the specific final-state signal for each action.
@@ -76,6 +77,16 @@ const httpUrl = z.string().url().refine(
   "Must use http or https."
 );
 
+const authenticationSchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("none") }).describe("The finding must run logged out."),
+  z.object({ mode: z.literal("required") }).describe("The finding needs authentication, but no configured profile matches yet."),
+  z.object({
+    mode: z.literal("profile"),
+    profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles.")
+  }).describe("Run with a specific server-managed authentication profile.")
+]);
+const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
+
 const submitSchema = z.object({
   title: z.string().trim().min(1).describe("Short user-visible symptom, preferably [Area] Symptom."),
   description: z.string().trim().min(1).describe(
@@ -92,6 +103,9 @@ const submitSchema = z.object({
   agentName: z.string().trim().min(1).optional(),
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
+  authentication: authenticationSchema.describe(
+    "Declare whether the finding runs logged out, needs an unassigned profile, or uses a configured profile."
+  ),
   finalStateVerified: z.literal(true).describe(
     "Set true only after waiting for and inspecting the settled final state."
   ),
@@ -138,7 +152,7 @@ server.registerTool(
     description:
       "Return the complete bugspray workflow, deterministic Playwright guidance, and live ingestion schema. Call this before reporting a finding.",
     inputSchema: z.object({}),
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+    annotations: readOnlyAnnotations
   },
   async () => {
     try {
@@ -167,7 +181,7 @@ server.registerTool(
       sort: z.enum(["createdAt", "severity", "status"]).default("createdAt"),
       direction: z.enum(["asc", "desc"]).default("desc")
     }),
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+    annotations: readOnlyAnnotations
   },
   async (input) => {
     const query = new URLSearchParams();
@@ -188,7 +202,7 @@ server.registerTool(
     description:
       "Get one finding with its artifacts, logs, and repro history. Use this to inspect possible duplicates returned by search_findings.",
     inputSchema: z.object({ id: z.string().trim().min(1) }),
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+    annotations: readOnlyAnnotations
   },
   async ({ id }) => toolResult(await api(`/findings/${encodeURIComponent(id)}`))
 );
@@ -199,9 +213,31 @@ server.registerTool(
     title: "Get bugspray ingestion stats",
     description: "Inspect recent submission successes and descriptive schema, upload, or server errors.",
     inputSchema: z.object({}),
-    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+    annotations: readOnlyAnnotations
   },
   async () => toolResult(await api("/ingestion-stats"))
+);
+
+server.registerTool(
+  "list_auth_profiles",
+  {
+    title: "List bugspray authentication profiles",
+    description:
+      "List safe authentication profile metadata before submitting a protected finding. State files, cookies, credentials, and server paths are never returned.",
+    inputSchema: z.object({}),
+    annotations: readOnlyAnnotations
+  },
+  async () => {
+    const result = await api("/auth-profiles") as { authProfiles?: Array<Record<string, unknown>> };
+    return toolResult({
+      authProfiles: (result.authProfiles || []).map((profile) => ({
+        id: profile.id,
+        name: profile.name,
+        origin: typeof profile.verifyUrl === "string" ? new URL(profile.verifyUrl).origin : null,
+        status: profile.status
+      }))
+    });
+  }
 );
 
 server.registerTool(
@@ -224,7 +260,9 @@ server.registerTool(
       tags: input.tags || [],
       agentName: input.agentName || "bugspray-mcp",
       sourceRunId: input.sourceRunId || null,
-      appBaseUrl: input.appBaseUrl || null
+      appBaseUrl: input.appBaseUrl || null,
+      requiresAuth: input.authentication.mode !== "none",
+      authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null
     }));
     await appendFiles(form, "screenshot", input.screenshotPaths);
     await appendFiles(form, "video", input.videoPath ? [input.videoPath] : []);

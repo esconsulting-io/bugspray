@@ -1,6 +1,8 @@
 import type {
   Artifact,
   ArtifactKind,
+  AuthProfile,
+  AuthProfileStatus,
   ConsoleLogEntry,
   Finding,
   FindingDetail,
@@ -15,6 +17,7 @@ import type {
   ReproRun,
   Settings
 } from "../../shared/types.js";
+import { chromium } from "@playwright/test";
 import { issueDescription } from "../../shared/issues.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import express from "express";
@@ -24,12 +27,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { escapeLikePattern } from "./utils.js";
-import { badRequest, parseFindingMetadata, validateTags } from "./validation.js";
+import { badRequest, HttpError, parseFindingMetadata, validateTags } from "./validation.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -40,6 +43,7 @@ const DATA_DIR = process.env.QA_SUITE_DATA_DIR
 const TMP_DIR = path.join(DATA_DIR, "tmp");
 const FINDING_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "findings");
 const RUN_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "runs");
+const AUTH_PROFILE_DIR = path.join(DATA_DIR, "auth-profiles");
 const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
 const PORT = Number(process.env.PORT || 3737);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -48,6 +52,8 @@ const GITHUB_API_URL = (process.env.GITHUB_API_URL || "https://api.github.com").
 const GITHUB_API_VERSION = "2026-03-10";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
+const AUTH_VERIFY_TIMEOUT_MS = 15_000;
+const authProcesses = new Map<string, ChildProcess>();
 
 const statuses = new Set<FindingStatus>([
   "open",
@@ -113,7 +119,9 @@ function ingestionGuide() {
       tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
       agentName: "string | null, optional",
       sourceRunId: "string | null, optional",
-      appBaseUrl: "string | null, optional"
+      appBaseUrl: "string | null, optional",
+      requiresAuth: "boolean, optional; true for protected findings",
+      authProfileId: "string | null, optional; requires requiresAuth and must identify a configured profile"
     },
     fileFields: Object.fromEntries(
       Object.entries(uploadRules).map(([field, rule]) => [
@@ -137,7 +145,9 @@ function ingestionGuide() {
       tags: ["settings", "modal", "save"],
       agentName: "codex-cli",
       sourceRunId: "qa-run-001",
-      appBaseUrl: "http://localhost:3000"
+      appBaseUrl: "http://localhost:3000",
+      requiresAuth: false,
+      authProfileId: null
     },
     derivedArtifacts: {
       download_video:
@@ -148,14 +158,27 @@ function ingestionGuide() {
   };
 }
 
-for (const dir of [DATA_DIR, TMP_DIR, FINDING_ARTIFACT_DIR, RUN_ARTIFACT_DIR]) {
+for (const dir of [DATA_DIR, TMP_DIR, FINDING_ARTIFACT_DIR, RUN_ARTIFACT_DIR, AUTH_PROFILE_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
+fs.chmodSync(AUTH_PROFILE_DIR, 0o700);
 
 const db = new DatabaseSync(DB_PATH);
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS auth_profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    login_url TEXT NOT NULL,
+    verify_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'not_authenticated',
+    last_validated_at TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
 
   CREATE TABLE IF NOT EXISTS findings (
     id TEXT PRIMARY KEY,
@@ -170,10 +193,13 @@ db.exec(`
     agent_name TEXT,
     source_run_id TEXT,
     app_base_url TEXT,
+    requires_auth INTEGER NOT NULL DEFAULT 0,
+    auth_profile_id TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_repro_run_id TEXT,
-    archived_at TEXT
+    archived_at TEXT,
+    FOREIGN KEY (auth_profile_id) REFERENCES auth_profiles(id)
   );
 
   CREATE TABLE IF NOT EXISTS artifacts (
@@ -251,11 +277,18 @@ ensureColumn("findings", "github_issue_url", "TEXT");
 ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("findings", "archived_at", "TEXT");
+ensureColumn("findings", "requires_auth", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("findings", "auth_profile_id", "TEXT REFERENCES auth_profiles(id)");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "github_token", "TEXT");
 ensureColumn("settings", "github_repository", "TEXT NOT NULL DEFAULT ''");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
+db.prepare(
+  `UPDATE auth_profiles
+   SET status = 'invalid', error = 'Authentication was interrupted by a server restart.', updated_at = ?
+   WHERE status = 'authenticating'`
+).run(nowIso());
 for (const filename of [DB_PATH, `${DB_PATH}-shm`, `${DB_PATH}-wal`]) {
   if (fs.existsSync(filename)) fs.chmodSync(filename, 0o600);
 }
@@ -291,6 +324,8 @@ function asFinding(row: Record<string, unknown>): Finding {
     agentName: row.agent_name ? String(row.agent_name) : null,
     sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
     appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
+    requiresAuth: Number(row.requires_auth) === 1,
+    authProfileId: row.auth_profile_id ? String(row.auth_profile_id) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     lastReproRunId: row.last_repro_run_id ? String(row.last_repro_run_id) : null,
@@ -302,6 +337,20 @@ function asFinding(row: Record<string, unknown>): Finding {
     latestOutcome: row.latest_outcome ? (String(row.latest_outcome) as ReproOutcome) : null,
     artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
     hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
+  };
+}
+
+function asAuthProfile(row: Record<string, unknown>): AuthProfile {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    loginUrl: String(row.login_url),
+    verifyUrl: String(row.verify_url),
+    status: String(row.status) as AuthProfileStatus,
+    lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
+    error: row.error ? String(row.error) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
   };
 }
 
@@ -493,6 +542,172 @@ function getSettings(): Settings {
     githubTokenConfigured: Boolean(row.github_token),
     githubRepository: String(row.github_repository || "")
   };
+}
+
+function getAuthProfile(id: string) {
+  const row = db.prepare("SELECT * FROM auth_profiles WHERE id = ?").get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? asAuthProfile(row) : null;
+}
+
+function validateAuthSelection(requiresAuth: boolean, authProfileId: string | null) {
+  if (!requiresAuth && authProfileId) throw badRequest("authProfileId requires authentication.");
+  if (authProfileId && !getAuthProfile(authProfileId)) {
+    throw badRequest("authProfileId does not identify a configured authentication profile.");
+  }
+}
+
+function listAuthProfiles() {
+  return (db.prepare("SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE").all() as Record<string, unknown>[])
+    .map(asAuthProfile);
+}
+
+function authStatePath(id: string) {
+  return path.join(AUTH_PROFILE_DIR, `${id}.json`);
+}
+
+function setAuthProfileStatus(
+  id: string,
+  status: AuthProfileStatus,
+  error: string | null,
+  lastValidatedAt: string | null = null
+) {
+  db.prepare(
+    `UPDATE auth_profiles
+     SET status = ?, error = ?, last_validated_at = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(status, error, lastValidatedAt, nowIso(), id);
+}
+
+function requiredHttpUrl(value: unknown, field: string) {
+  if (typeof value !== "string" || !value.trim()) throw badRequest(`${field} is required.`);
+  const trimmed = value.trim();
+  if (!URL.canParse(trimmed)) {
+    throw badRequest(`${field} must be an absolute http or https URL.`);
+  }
+  const url = new URL(trimmed);
+  if (!["http:", "https:"].includes(url.protocol)) throw badRequest(`${field} must be an absolute http or https URL.`);
+  if (url.username || url.password) throw badRequest(`${field} must not include credentials.`);
+  return trimmed;
+}
+
+function chromiumExecutablePath() {
+  return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ||
+    ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/snap/bin/chromium"]
+      .find((candidate) => fs.existsSync(candidate));
+}
+
+function isLoginUrl(currentUrl: string, profile: AuthProfile) {
+  const current = new URL(currentUrl);
+  const login = new URL(profile.loginUrl);
+  const verify = new URL(profile.verifyUrl);
+  if (current.origin !== verify.origin) return true;
+  const loginPath = login.pathname.replace(/\/+$/, "") || "/";
+  return current.origin === login.origin &&
+    (current.pathname === loginPath || (loginPath !== "/" && current.pathname.startsWith(`${loginPath}/`)));
+}
+
+async function inspectAuthState(profile: AuthProfile, statePath = authStatePath(profile.id)) {
+  if (!fs.existsSync(statePath)) {
+    return { status: "not_authenticated" as const, error: "Authenticate this profile before using it." };
+  }
+  fs.chmodSync(statePath, 0o600);
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  try {
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: chromiumExecutablePath()
+    });
+    const context = await browser.newContext({ storageState: statePath });
+    const page = await context.newPage();
+    const response = await page.goto(profile.verifyUrl, { waitUntil: "domcontentloaded", timeout: AUTH_VERIFY_TIMEOUT_MS });
+    // ponytail: URL redirects are the readiness contract; add an app-specific marker only when a target does not redirect on logout.
+    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+    if (isLoginUrl(page.url(), profile)) {
+      return { status: "expired" as const, error: "The saved session redirected to the login flow." };
+    }
+    if (response && !response.ok()) {
+      return { status: "invalid" as const, error: `The verification URL returned HTTP ${response.status()}.` };
+    }
+    return { status: "ready" as const, error: null };
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : String(error))
+      .replaceAll(DATA_DIR, "[data]")
+      .replaceAll(ROOT_DIR, "[bugspray]");
+    return { status: "invalid" as const, error: `Could not verify the saved session: ${message}` };
+  } finally {
+    await browser?.close().catch(() => {});
+  }
+}
+
+async function validateAuthProfile(profile: AuthProfile) {
+  const result = await inspectAuthState(profile);
+  const validatedAt = result.status === "ready" || result.status === "expired" ? nowIso() : null;
+  setAuthProfileStatus(profile.id, result.status, result.error, validatedAt);
+  return getAuthProfile(profile.id)!;
+}
+
+function startAuthProfileAuthentication(profile: AuthProfile) {
+  if (authProcesses.has(profile.id)) throw new HttpError(409, "Authentication is already in progress.");
+  const statePath = authStatePath(profile.id);
+  const temporaryPath = path.join(AUTH_PROFILE_DIR, `.${profile.id}-${crypto.randomUUID()}.json`);
+  const args = ["exec", "playwright", "open"];
+  if (chromiumExecutablePath()?.includes("google-chrome")) args.push("--channel", "chrome");
+  if (fs.existsSync(statePath)) {
+    fs.chmodSync(statePath, 0o600);
+    args.push("--load-storage", statePath);
+  }
+  args.push("--save-storage", temporaryPath, profile.loginUrl);
+  fs.writeFileSync(temporaryPath, "", { mode: 0o600 });
+  setAuthProfileStatus(profile.id, "authenticating", null);
+
+  const child = spawn("pnpm", args, {
+    cwd: ROOT_DIR,
+    env: process.env,
+    stdio: "ignore"
+  });
+  authProcesses.set(profile.id, child);
+  let settled = false;
+  const finish = async (exitCode: number | null, launchError?: Error) => {
+    if (settled) return;
+    settled = true;
+    try {
+      const latest = getAuthProfile(profile.id);
+      if (!latest) return;
+      if (launchError || exitCode !== 0 || !fs.existsSync(temporaryPath)) {
+        setAuthProfileStatus(
+          profile.id,
+          "invalid",
+          launchError ? "Could not open the authentication browser." : "Authentication closed before a session was saved."
+        );
+        return;
+      }
+      fs.chmodSync(temporaryPath, 0o600);
+      const result = await inspectAuthState(latest, temporaryPath);
+      if (result.status !== "ready") {
+        setAuthProfileStatus(
+          profile.id,
+          result.status,
+          result.error,
+          result.status === "expired" ? nowIso() : null
+        );
+        return;
+      }
+      await fsp.rename(temporaryPath, statePath);
+      fs.chmodSync(statePath, 0o600);
+      setAuthProfileStatus(profile.id, "ready", null, nowIso());
+    } catch {
+      setAuthProfileStatus(profile.id, "invalid", "Could not save the authenticated browser session.");
+    } finally {
+      await fsp.rm(temporaryPath, { force: true }).catch(() => {
+        setAuthProfileStatus(profile.id, "invalid", "Could not remove the temporary authentication state.");
+      });
+      authProcesses.delete(profile.id);
+    }
+  };
+  child.once("error", (error) => void finish(null, error));
+  child.once("close", (code) => void finish(code));
 }
 
 function sanitizeFilename(filename: string) {
@@ -739,6 +954,90 @@ app.get("/api/health", (_req, res) => {
   res.json({ ok: true });
 });
 
+app.get("/api/auth-profiles", (_req, res) => {
+  res.json({ authProfiles: listAuthProfiles() });
+});
+
+app.post("/api/auth-profiles", (req, res, next) => {
+  try {
+    if (typeof req.body.name !== "string" || !req.body.name.trim()) throw badRequest("name is required.");
+    const name = req.body.name.trim();
+    if (name.length > 80) throw badRequest("name must be 80 characters or fewer.");
+    if (/[\u0000-\u001f\u007f]/.test(name)) throw badRequest("name must not contain control characters.");
+    if (db.prepare("SELECT 1 FROM auth_profiles WHERE name = ? COLLATE NOCASE").get(name)) {
+      throw new HttpError(409, "An authentication profile with that name already exists.");
+    }
+    const id = makeId("auth");
+    const timestamp = nowIso();
+    db.prepare(
+      `INSERT INTO auth_profiles
+        (id, name, login_url, verify_url, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'not_authenticated', ?, ?)`
+    ).run(
+      id,
+      name,
+      requiredHttpUrl(req.body.loginUrl, "loginUrl"),
+      requiredHttpUrl(req.body.verifyUrl, "verifyUrl"),
+      timestamp,
+      timestamp
+    );
+    res.status(201).json(getAuthProfile(id));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete("/api/auth-profiles/:id", async (req, res, next) => {
+  try {
+    const profile = getAuthProfile(req.params.id);
+    if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
+    if (authProcesses.has(profile.id)) throw new HttpError(409, "Close the authentication browser before removing this profile.");
+    const references = db.prepare(
+      "SELECT COUNT(*) AS count FROM findings WHERE auth_profile_id = ? AND archived_at IS NULL"
+    ).get(profile.id) as { count: number };
+    if (Number(references.count) > 0) {
+      throw new HttpError(409, "Remove this profile from its findings before deleting it.");
+    }
+    await fsp.rm(authStatePath(profile.id), { force: true });
+    db.exec("BEGIN");
+    try {
+      db.prepare(
+        "UPDATE findings SET auth_profile_id = NULL, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NOT NULL"
+      ).run(nowIso(), profile.id);
+      db.prepare("DELETE FROM auth_profiles WHERE id = ?").run(profile.id);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    res.json({ deleted: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth-profiles/:id/authenticate", (req, res, next) => {
+  try {
+    const profile = getAuthProfile(req.params.id);
+    if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
+    startAuthProfileAuthentication(profile);
+    res.status(202).json(getAuthProfile(profile.id));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth-profiles/:id/validate", async (req, res, next) => {
+  try {
+    const profile = getAuthProfile(req.params.id);
+    if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
+    if (authProcesses.has(profile.id)) throw new HttpError(409, "Authentication is still in progress.");
+    res.json(await validateAuthProfile(profile));
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/api/settings", (_req, res) => {
   res.json(getSettings());
 });
@@ -872,6 +1171,7 @@ app.post(
     let findingId: string | null = null;
     try {
       const metadata = parseFindingMetadata(req.body.metadata);
+      validateAuthSelection(metadata.requiresAuth, metadata.authProfileId);
       for (const [field, fileList] of Object.entries(files || {})) {
         for (const file of fileList) validateUploadedFile(field, file);
       }
@@ -881,8 +1181,8 @@ app.post(
       db.prepare(
         `INSERT INTO findings
           (id, title, description, url, severity, status, repro_steps, tags, agent_name, source_run_id,
-           app_base_url, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?)`
+           app_base_url, requires_auth, auth_profile_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         findingId,
         metadata.title,
@@ -894,6 +1194,8 @@ app.post(
         metadata.agentName,
         metadata.sourceRunId,
         metadata.appBaseUrl,
+        metadata.requiresAuth ? 1 : 0,
+        metadata.authProfileId,
         timestamp,
         timestamp
       );
@@ -1042,6 +1344,27 @@ app.patch("/api/findings/:id", (req, res, next) => {
     const updates: string[] = [];
     const params: SQLInputValue[] = [];
     let falsePositiveFeedback = finding.falsePositiveFeedback;
+
+    if (req.body.requiresAuth !== undefined || req.body.authProfileId !== undefined) {
+      let requiresAuth = finding.requiresAuth;
+      let authProfileId = finding.authProfileId;
+      if (req.body.requiresAuth !== undefined) {
+        if (typeof req.body.requiresAuth !== "boolean") throw badRequest("requiresAuth must be a boolean.");
+        requiresAuth = req.body.requiresAuth;
+        if (!requiresAuth) authProfileId = null;
+      }
+      if (req.body.authProfileId !== undefined) {
+        if (req.body.authProfileId !== null &&
+          (typeof req.body.authProfileId !== "string" || !req.body.authProfileId.trim())) {
+          throw badRequest("authProfileId must be a non-empty string or null.");
+        }
+        authProfileId = typeof req.body.authProfileId === "string" ? req.body.authProfileId.trim() : null;
+        if (authProfileId) requiresAuth = true;
+      }
+      validateAuthSelection(requiresAuth, authProfileId);
+      updates.push("requires_auth = ?", "auth_profile_id = ?");
+      params.push(requiresAuth ? 1 : 0, authProfileId);
+    }
 
     if (req.body.status !== undefined) {
       if (typeof req.body.status !== "string" || !statuses.has(req.body.status as FindingStatus)) {
@@ -1257,6 +1580,53 @@ async function runRepro(reproRunId: string) {
       return;
     }
 
+    let storageState = "";
+    if (finding.requiresAuth) {
+      if (!finding.authProfileId) {
+        finishRepro(reproRunId, {
+          outcome: "failed_to_run",
+          summary: "Authentication is required but no profile is assigned.",
+          exitCode: null,
+          error: "Assign a ready authentication profile to this finding.",
+          artifactIds: []
+        });
+        return;
+      }
+      const profile = getAuthProfile(finding.authProfileId);
+      if (!profile) {
+        finishRepro(reproRunId, {
+          outcome: "failed_to_run",
+          summary: "The assigned authentication profile no longer exists.",
+          exitCode: null,
+          error: "Assign another authentication profile to this finding.",
+          artifactIds: []
+        });
+        return;
+      }
+      if (authProcesses.has(profile.id)) {
+        finishRepro(reproRunId, {
+          outcome: "failed_to_run",
+          summary: "Authentication is still in progress.",
+          exitCode: null,
+          error: "Close the authentication browser and wait for validation before running this repro.",
+          artifactIds: []
+        });
+        return;
+      }
+      const validatedProfile = await validateAuthProfile(profile);
+      if (validatedProfile.status !== "ready") {
+        finishRepro(reproRunId, {
+          outcome: "failed_to_run",
+          summary: validatedProfile.status === "expired" ? "Authentication has expired." : "Authentication is not ready.",
+          exitCode: null,
+          error: validatedProfile.error || "Reauthenticate the assigned profile.",
+          artifactIds: []
+        });
+        return;
+      }
+      storageState = authStatePath(profile.id);
+    }
+
     const scriptArtifact = asArtifact(script);
     const timeoutSeconds = Math.min(settings.reproTimeoutSeconds, MAX_REPRO_TIMEOUT_SECONDS);
     const runDir = path.join(RUN_ARTIFACT_DIR, reproRunId);
@@ -1288,8 +1658,10 @@ async function runRepro(reproRunId: string) {
             QA_REPRO_RUN_ID: reproRunId,
             QA_REPRO_RESULT_PATH: resultPath,
             QA_REPRO_OUTPUT_DIR: outputDir,
+            QA_REPRO_TEST_DIR: path.dirname(resolveStoragePath(scriptArtifact.storagePath)),
             QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
-            APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || ""
+            APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
+            PLAYWRIGHT_STORAGE_STATE: storageState
           },
           timeout: (timeoutSeconds + 10) * 1000,
           maxBuffer: 25 * 1024 * 1024
@@ -1474,7 +1846,7 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
       fs: {
         allow: [path.join(ROOT_DIR, "apps")],
         // Setting deny replaces Vite's defaults, so preserve them before adding SQLite.
-        deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/qa.sqlite*"]
+        deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/qa.sqlite*", "**/auth-profiles/**"]
       }
     },
     appType: "spa"

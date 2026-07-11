@@ -53,9 +53,10 @@ Available tools:
 - `search_findings`
 - `get_finding`
 - `get_ingestion_stats`
+- `list_auth_profiles`
 - `submit_finding`
 
-The submit tool requires final-state verification and at least one absolute screenshot path. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The submit tool requires final-state verification, at least one absolute screenshot path, and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 
@@ -66,6 +67,12 @@ pnpm exec playwright install chromium
 ## Review Findings
 
 The findings inbox supports search, sorting, status filtering, and include/exclude tag filters. Findings can be triaged through their status, marked as false positives with required feedback, reproduced from an attached Playwright script, or opened as Linear and GitHub issues after those integrations are configured.
+
+## Authenticated Repros
+
+Create authentication profiles in **Settings** with a login URL and a protected verification URL. **Authenticate** opens a visible Chrome window through Playwright; complete the login, including Google OAuth if needed, then close the window. bugspray saves the session under `data/auth-profiles/`, validates it in a fresh context, and loads it before running findings assigned to that profile.
+
+Authentication state is sensitive and is never returned by the API, exposed through MCP, or stored as a finding artifact. Use dedicated low-privilege test accounts. Login-page findings should remain explicitly logged out.
 
 ## Submit a Finding
 
@@ -133,6 +140,8 @@ The `metadata` multipart field must be a JSON object with only these fields:
   agentName?: string | null;
   sourceRunId?: string | null;
   appBaseUrl?: string | null;
+  requiresAuth?: boolean;  // true for protected findings
+  authProfileId?: string | null; // configured profile; requires requiresAuth
 }
 ```
 
@@ -188,8 +197,12 @@ Uploaded Playwright repro scripts receive:
 QA_FINDING_ID
 QA_REPRO_RUN_ID
 QA_REPRO_RESULT_PATH
+QA_REPRO_OUTPUT_DIR
+QA_REPRO_TIMEOUT_SECONDS
 APP_BASE_URL
 ```
+
+When a finding selects an authentication profile, bugspray loads its saved state through Playwright configuration before the script starts. Repro scripts should contain product actions only and must not perform login or include credentials.
 
 The script must write structured JSON to `QA_REPRO_RESULT_PATH`:
 

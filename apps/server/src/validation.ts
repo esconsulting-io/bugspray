@@ -1,15 +1,20 @@
 import { missingDescriptionSections } from "../../shared/descriptions.js";
+import type { Finding } from "../../shared/types.js";
 
-type FindingMetadata = {
-  title: string;
-  description: string;
+type FindingMetadata = Pick<
+  Finding,
+  | "title"
+  | "description"
+  | "severity"
+  | "reproSteps"
+  | "tags"
+  | "agentName"
+  | "sourceRunId"
+  | "appBaseUrl"
+  | "requiresAuth"
+  | "authProfileId"
+> & {
   url: string;
-  severity: number;
-  reproSteps: string[];
-  tags: string[];
-  agentName: string | null;
-  sourceRunId: string | null;
-  appBaseUrl: string | null;
 };
 
 const findingMetadataKeys = [
@@ -21,7 +26,9 @@ const findingMetadataKeys = [
   "tags",
   "agentName",
   "sourceRunId",
-  "appBaseUrl"
+  "appBaseUrl",
+  "requiresAuth",
+  "authProfileId"
 ] as const;
 const allowedFindingMetadataKeys = new Set<string>(findingMetadataKeys);
 
@@ -57,7 +64,7 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw badRequest("metadata must be a JSON object.", [
-      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl."
+      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId."
     ]);
   }
 
@@ -81,6 +88,12 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
   const severity = requiredSeverity(metadata, details);
   const reproSteps = requiredSteps(metadata, details);
 
+  const authProfileId = optionalString(metadata, "authProfileId", details);
+  const requiresAuth = optionalBoolean(metadata, "requiresAuth", details) ?? Boolean(authProfileId);
+  if (!requiresAuth && authProfileId) {
+    details.push("metadata.authProfileId requires metadata.requiresAuth to be true.");
+  }
+
   const normalized = {
     title,
     description,
@@ -90,7 +103,9 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
     tags: validateTags(metadata.tags, details),
     agentName: optionalString(metadata, "agentName", details),
     sourceRunId: optionalString(metadata, "sourceRunId", details),
-    appBaseUrl: optionalString(metadata, "appBaseUrl", details)
+    appBaseUrl: optionalString(metadata, "appBaseUrl", details),
+    requiresAuth,
+    authProfileId
   };
 
   if (details.length > 0) {
@@ -134,6 +149,16 @@ function optionalString(metadata: Record<string, unknown>, key: string, details:
     return null;
   }
   return value.trim() || null;
+}
+
+function optionalBoolean(metadata: Record<string, unknown>, key: string, details: string[]) {
+  const value = metadata[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "boolean") {
+    details.push(`metadata.${key} must be a boolean when provided.`);
+    return null;
+  }
+  return value;
 }
 
 function requiredSeverity(metadata: Record<string, unknown>, details: string[]) {

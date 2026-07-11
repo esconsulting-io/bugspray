@@ -2,6 +2,20 @@ export type FindingStatus = "open" | "addressed" | "dismissed" | "duplicate" | "
 
 export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
 
+export type AuthProfileStatus = "not_authenticated" | "authenticating" | "ready" | "expired" | "invalid";
+
+export type AuthProfile = {
+  id: string;
+  name: string;
+  loginUrl: string;
+  verifyUrl: string;
+  status: AuthProfileStatus;
+  lastValidatedAt: string | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type ArtifactKind =
   | "video"
   | "download_video"
@@ -27,6 +41,8 @@ export type Finding = {
   agentName: string | null;
   sourceRunId: string | null;
   appBaseUrl: string | null;
+  requiresAuth: boolean;
+  authProfileId: string | null;
   createdAt: string;
   updatedAt: string;
   lastReproRunId: string | null;
