@@ -112,17 +112,17 @@ html.finding-switch .finding-detail-panel {
 }
 
 ::view-transition-group(finding-detail-panel) {
-  animation-duration: 120ms;
+  animation-duration: 135ms;
   animation-timing-function: ease-out;
 }
 
 ::view-transition-old(finding-detail-panel) {
-  animation: finding-panel-out 60ms ease-out both;
+  animation: finding-panel-out 55ms ease-in both;
   mix-blend-mode: normal;
 }
 
 ::view-transition-new(finding-detail-panel) {
-  animation: finding-panel-in 120ms ease-out both;
+  animation: finding-panel-in 80ms 55ms ease-out both;
   mix-blend-mode: normal;
 }
 
@@ -166,13 +166,13 @@ html.finding-switch .finding-detail-panel {
 
 @keyframes finding-panel-out {
   to {
-    opacity: 0.88;
+    opacity: 0;
   }
 }
 
 @keyframes finding-panel-in {
   from {
-    opacity: 0.88;
+    opacity: 0;
   }
 }
 
