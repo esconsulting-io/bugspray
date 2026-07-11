@@ -1035,7 +1035,7 @@ function FindingVideo({
               </div>
               <div className="relative mt-3 h-4">
                 <input
-                  className="absolute inset-0 h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                  className="absolute inset-0 z-10 h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                   type="range"
                   min="0.5"
                   max="2"
@@ -1048,9 +1048,12 @@ function FindingVideo({
                   }}
                   aria-label="Playback speed slider"
                 />
-                <div className="pointer-events-none absolute inset-x-2 top-1/2 flex -translate-y-1/2 justify-between">
+                <div className="pointer-events-none absolute inset-x-2 top-1/2 z-20 flex -translate-y-1/2 justify-between" aria-hidden="true">
                   {playbackRates.map((rate) => (
-                    <span key={rate} className="h-1.5 w-1.5 rounded-full border border-slate-950 bg-white" />
+                    <span key={rate} className={cn("relative h-4 w-2", rate === playbackRate && "opacity-0")}>
+                      <span className="absolute left-0 top-1 h-[3px] w-2 rounded-t-full border-x border-t border-slate-950 bg-white" />
+                      <span className="absolute bottom-1 left-0 h-[3px] w-2 rounded-b-full border-x border-b border-slate-950 bg-white" />
+                    </span>
                   ))}
                 </div>
               </div>
