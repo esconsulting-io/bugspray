@@ -891,7 +891,7 @@ function FindingVideo({
     }
   }
 
-  const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 focus:outline-none focus:ring-2 focus:ring-white/70";
+  const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70";
 
   return (
     <div
@@ -930,7 +930,7 @@ function FindingVideo({
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
         <input
-          className="video-progress h-1 w-full cursor-pointer accent-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+          className="video-progress h-1 w-full cursor-pointer accent-red-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
           type="range"
           min="0"
           max={videoDuration || 0}
@@ -954,7 +954,7 @@ function FindingVideo({
               {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
             <input
-              className="h-1 w-16 cursor-pointer accent-white"
+              className="h-1 w-16 cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
               type="range"
               min="0"
               max="1"
@@ -972,7 +972,7 @@ function FindingVideo({
             />
             <div className="relative">
               <select
-                className="h-8 w-14 appearance-none bg-transparent pl-2 pr-5 text-xs text-transparent outline-none focus:ring-2 focus:ring-white/70"
+                className="h-8 w-14 appearance-none bg-transparent pl-2 pr-5 text-xs text-transparent outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                 value={playbackRate}
                 onChange={(event) => {
                   const rate = Number(event.target.value);
