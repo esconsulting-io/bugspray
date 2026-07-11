@@ -255,7 +255,6 @@ function Dashboard() {
       {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
       <Card>
           <div className="overflow-x-auto">
-            {loading && <span className="sr-only" role="status">Loading findings</span>}
             <Table>
               <thead>
                 <tr className="bg-slate-50">
@@ -270,13 +269,10 @@ function Dashboard() {
                 </tr>
               </thead>
               <tbody aria-busy={loading}>
-                {loading ? (
-                  <FindingsTableSkeleton />
-                ) : visibleFindings.map((finding, index) => (
+                {visibleFindings.map((finding) => (
                   <tr
                     key={finding.id}
-                    className="finding-row-reveal cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300"
-                    style={{ animationDelay: `${Math.min(index, 7) * 12}ms` }}
+                    className="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300"
                     role="link"
                     tabIndex={0}
                     aria-label={`Open finding ${finding.title}`}
@@ -348,24 +344,6 @@ function Dashboard() {
       />
     </div>
   );
-}
-
-function FindingsTableSkeleton() {
-  return Array.from({ length: 5 }, (_, index) => (
-    <tr key={index} className="findings-skeleton-row" aria-hidden="true">
-      <Td><Skeleton className="h-9 w-40 rounded-md" /></Td>
-      <Td><Skeleton className="h-5 w-24 rounded-full" /></Td>
-      <Td>
-        <Skeleton className="h-4 w-56" />
-        <Skeleton className="mt-2 h-3 w-32" />
-      </Td>
-      <Td><Skeleton className="h-4 w-40" /></Td>
-      <Td><Skeleton className="h-4 w-24" /></Td>
-      <Td><Skeleton className="h-4 w-20" /></Td>
-      <Td><Skeleton className="h-5 w-20 rounded-full" /></Td>
-      <Td><Skeleton className="h-9 w-28 rounded-md" /></Td>
-    </tr>
-  ));
 }
 
 function FindingPage() {
