@@ -91,18 +91,42 @@ export function MenuSelect({
 }) {
   const menuId = `select-menu-${useId().replaceAll(":", "")}`;
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const selected = options.find((option) => option.value === value);
 
+  function positionMenu() {
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+
+    const triggerRect = trigger.getBoundingClientRect();
+    const menuWidth = triggerRect.width;
+    const menuHeight = options.length * 40 + 10;
+    const gap = 4;
+    const viewportPadding = 8;
+    const preferredLeft = align === "right" ? triggerRect.right - menuWidth : triggerRect.left;
+    const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - menuWidth - viewportPadding);
+    const below = triggerRect.bottom + gap;
+    const opensBelow = below + menuHeight <= window.innerHeight - viewportPadding;
+    const top = opensBelow ? below : Math.max(viewportPadding, triggerRect.top - menuHeight - gap);
+
+    menu.style.width = `${menuWidth}px`;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.dataset.placement = opensBelow ? "bottom" : "top";
+  }
+
   return (
-    <div onClick={(event) => event.stopPropagation()}>
+    <div className="menu-select-root" onClick={(event) => event.stopPropagation()}>
       <button
         ref={triggerRef}
         type="button"
         popoverTarget={menuId}
         className={cn(
-          "inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200",
+          "menu-select-trigger inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200",
           className
         )}
+        onClick={positionMenu}
         aria-label={ariaLabel}
         aria-haspopup="menu"
       >
@@ -110,31 +134,12 @@ export function MenuSelect({
         <ChevronDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
       </button>
       <div
+        ref={menuRef}
         id={menuId}
         popover="auto"
         role="menu"
         aria-label={ariaLabel}
-        className={cn("fixed m-0 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl", menuClassName)}
-        onToggle={(event) => {
-          const menu = event.currentTarget;
-          const trigger = triggerRef.current;
-          if (!trigger || !menu.matches(":popover-open")) return;
-
-          const triggerRect = trigger.getBoundingClientRect();
-          menu.style.width = `${triggerRect.width}px`;
-          const menuRect = menu.getBoundingClientRect();
-          const gap = 4;
-          const viewportPadding = 8;
-          const preferredLeft = align === "right" ? triggerRect.right - menuRect.width : triggerRect.left;
-          const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - menuRect.width - viewportPadding);
-          const below = triggerRect.bottom + gap;
-          const top = below + menuRect.height <= window.innerHeight - viewportPadding
-            ? below
-            : Math.max(viewportPadding, triggerRect.top - menuRect.height - gap);
-
-          menu.style.left = `${left}px`;
-          menu.style.top = `${top}px`;
-        }}
+        className={cn("menu-select-popover fixed m-0 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl", menuClassName)}
       >
         {options.map((option) => (
           <button
@@ -148,7 +153,7 @@ export function MenuSelect({
             )}
             onClick={() => {
               if (option.value !== value) onValueChange(option.value);
-              document.getElementById(menuId)?.hidePopover();
+              menuRef.current?.hidePopover();
             }}
           >
             <span className="truncate">{option.label}</span>

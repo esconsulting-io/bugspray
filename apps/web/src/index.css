@@ -22,3 +22,50 @@ pre {
 .video-progress::-moz-range-thumb {
   transform: scale(0.85);
 }
+
+.menu-select-trigger > svg {
+  transition: transform 100ms ease-out;
+}
+
+.menu-select-root:has(.menu-select-popover:popover-open) .menu-select-trigger > svg {
+  transform: rotate(180deg);
+}
+
+.menu-select-popover {
+  opacity: 0;
+  transform: translateY(-2px) scale(0.99);
+  transform-origin: top;
+  transition:
+    opacity 90ms ease-out,
+    transform 90ms ease-out,
+    display 90ms allow-discrete,
+    overlay 90ms allow-discrete;
+}
+
+.menu-select-popover[data-placement="top"] {
+  transform: translateY(2px) scale(0.99);
+  transform-origin: bottom;
+}
+
+.menu-select-popover:popover-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@starting-style {
+  .menu-select-popover:popover-open {
+    opacity: 0;
+    transform: translateY(-2px) scale(0.99);
+  }
+
+  .menu-select-popover[data-placement="top"]:popover-open {
+    transform: translateY(2px) scale(0.99);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu-select-trigger > svg,
+  .menu-select-popover {
+    transition: none;
+  }
+}
