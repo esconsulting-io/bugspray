@@ -1,14 +1,24 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { openAsBlob } from "node:fs";
-import { stat } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, openAsBlob } from "node:fs";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import type { AuthProfile } from "../../shared/types.js";
 
 const bugsprayUrl = new URL(process.env.BUGSPRAY_URL || "http://127.0.0.1:3737");
 if (!["http:", "https:"].includes(bugsprayUrl.protocol)) {
   throw new Error("BUGSPRAY_URL must use http or https.");
 }
+const cfAccessClientId = process.env.CF_ACCESS_CLIENT_ID || "";
+const cfAccessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET || "";
+if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
+  throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be configured together.");
+}
+const rootDir = path.resolve(import.meta.dirname, "../../..");
+const localAuthProcesses = new Map<string, ChildProcess>();
 
 const reportingGuide = `# Reporting findings with bugspray
 
@@ -19,7 +29,7 @@ Use this sequence:
 3. Capture and inspect a screenshot of the settled final state. Submit only when it still shows the symptom.
 4. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Omit diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.
 5. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-6. For protected pages, call list_auth_profiles and select a matching ready profile. If none matches, declare authentication required without inventing or uploading state.
+6. For protected pages, call list_auth_profiles and select a matching ready profile. If a configured profile needs a session and the user agrees to an interactive sign-in, call authenticate_profile while they are present, then list profiles again. Otherwise declare authentication required without inventing state.
 7. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
@@ -234,8 +244,83 @@ server.registerTool(
         id: profile.id,
         name: profile.name,
         origin: typeof profile.verifyUrl === "string" ? new URL(profile.verifyUrl).origin : null,
-        status: profile.status
+        status: profile.status,
+        localAuthenticationInProgress: localAuthProcesses.has(String(profile.id))
       }))
+    });
+  }
+);
+
+server.registerTool(
+  "authenticate_profile",
+  {
+    title: "Authenticate a bugspray profile",
+    description:
+      "Open visible Chrome on this machine for a configured profile. Use only while the user is present and agrees to complete sign-in. When they close Chrome, the local MCP server uploads the session to bugspray over its protected API.",
+    inputSchema: z.object({ profileId: z.string().trim().min(1) }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+  },
+  async ({ profileId }) => {
+    if (localAuthProcesses.has(profileId)) throw new Error("Authentication is already running for this profile.");
+    if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+      throw new Error("Visible browser authentication requires a desktop session (DISPLAY or WAYLAND_DISPLAY).");
+    }
+
+    const profile = await api(`/auth-profiles/${encodeURIComponent(profileId)}`) as AuthProfile;
+    const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-auth-"));
+    const statePath = path.join(tempDir, "storage-state.json");
+    await writeFile(statePath, "", { mode: 0o600 });
+    const args = ["exec", "playwright", "open"];
+    if (localChromeChannel()) args.push("--channel", "chrome");
+    args.push("--save-storage", statePath, profile.loginUrl);
+
+    const child = spawn("pnpm", args, {
+      cwd: rootDir,
+      env: process.env,
+      stdio: "ignore"
+    });
+    localAuthProcesses.set(profile.id, child);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => reject(error);
+        child.once("error", onError);
+        child.once("spawn", () => {
+          child.off("error", onError);
+          resolve();
+        });
+      });
+    } catch (error) {
+      localAuthProcesses.delete(profile.id);
+      await rm(tempDir, { recursive: true, force: true });
+      throw new Error("Could not open the local authentication browser.", { cause: error });
+    }
+    let settled = false;
+    const finish = async (exitCode: number | null, launchError?: Error) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (launchError) throw launchError;
+        if (exitCode !== 0) throw new Error("The authentication browser closed before saving a session.");
+        const storageState = JSON.parse(await readFile(statePath, "utf8")) as unknown;
+        await api(`/auth-profiles/${encodeURIComponent(profile.id)}/storage-state`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(storageState)
+        });
+      } catch (error) {
+        console.error(`Could not authenticate bugspray profile ${profile.id}:`, error instanceof Error ? error.message : error);
+      } finally {
+        localAuthProcesses.delete(profile.id);
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    };
+    child.once("error", (error) => void finish(null, error));
+    child.once("close", (code) => void finish(code));
+
+    return toolResult({
+      profileId: profile.id,
+      status: "authentication_started",
+      instructions: "Complete sign-in in the visible Chrome window, then close it. Call list_auth_profiles again after the session is uploaded."
     });
   }
 );
@@ -321,6 +406,10 @@ async function api(pathname: string, init?: RequestInit) {
   const url = new URL(`api${pathname}`, bugsprayUrl.href.endsWith("/") ? bugsprayUrl : `${bugsprayUrl.href}/`);
   const headers = new Headers(init?.headers);
   if (process.env.QA_SUITE_TOKEN) headers.set("Authorization", `Bearer ${process.env.QA_SUITE_TOKEN}`);
+  if (cfAccessClientId) {
+    headers.set("CF-Access-Client-Id", cfAccessClientId);
+    headers.set("CF-Access-Client-Secret", cfAccessClientSecret);
+  }
   let response: Response;
   try {
     response = await fetch(url, { ...init, headers });
@@ -338,6 +427,11 @@ async function api(pathname: string, init?: RequestInit) {
     throw new Error(`bugspray ${response.status}: ${typeof body === "string" ? body : JSON.stringify(body)}`);
   }
   return body;
+}
+
+function localChromeChannel() {
+  return process.env.BUGSPRAY_PLAYWRIGHT_CHANNEL === "chrome" ||
+    ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome"].some(existsSync);
 }
 
 function toolResult(data: unknown) {

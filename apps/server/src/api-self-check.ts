@@ -1,12 +1,11 @@
 import { strict as assert } from "node:assert";
-import { spawn, type ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import type { AuthProfile, Settings } from "../../shared/types.js";
+import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", "api-check-"));
@@ -49,32 +48,27 @@ cp "$source" "$target"
 `, { mode: 0o755 });
 seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
-let output = "";
-const server = spawn("pnpm", ["exec", "tsx", "apps/server/src/index.ts"], {
-  cwd: rootDir,
-  env: {
-    ...process.env,
-    HOST: "127.0.0.1",
-    LINEAR_API_KEY: "lin_api_ignored",
-    LINEAR_TEAM_ID: "team_ignored",
-    PORT: String(port),
-    QA_SUITE_DATA_DIR: dataDir,
-    PATH: `${ffmpegBinDir}${path.delimiter}${process.env.PATH || ""}`,
-    FFMPEG_ARGS_PATH: ffmpegArgsPath,
-    GITHUB_API_URL: `http://127.0.0.1:${githubPort}`
-  },
-  stdio: ["ignore", "pipe", "pipe"]
+const testServer = startTestServer(rootDir, {
+  HOST: "127.0.0.1",
+  LINEAR_API_KEY: "lin_api_ignored",
+  LINEAR_TEAM_ID: "team_ignored",
+  PORT: String(port),
+  QA_SUITE_DATA_DIR: dataDir,
+  PATH: `${ffmpegBinDir}${path.delimiter}${process.env.PATH || ""}`,
+  FFMPEG_ARGS_PATH: ffmpegArgsPath,
+  GITHUB_API_URL: `http://127.0.0.1:${githubPort}`
 });
-server.stdout?.on("data", (chunk) => { output += chunk; });
-server.stderr?.on("data", (chunk) => { output += chunk; });
+const server = testServer.child;
 
 try {
-  await waitForServer(server, baseUrl);
+  await waitForServer(server, baseUrl, testServer.output);
 
   const initialSettings = await json<Settings>(`${baseUrl}/api/settings`);
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
     trustedReproExecution: false,
+    reproExecutionAvailable: true,
+    localAuthBrowserAvailable: true,
     reproTimeoutSeconds: 90,
     linearApiKeyConfigured: false,
     linearTeamId: "",
@@ -200,6 +194,12 @@ try {
   }, 201);
   assert.equal(authProfile.status, "not_authenticated");
   assert.equal("statePath" in authProfile, false);
+  assert.equal((await json<AuthProfile>(`${baseUrl}/api/auth-profiles/${authProfile.id}`)).id, authProfile.id);
+  await json(`${baseUrl}/api/auth-profiles/${authProfile.id}/storage-state`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cookies: [] })
+  }, 400);
   const authProfileList = await json<{ authProfiles: AuthProfile[] }>(`${baseUrl}/api/auth-profiles`);
   assert.deepEqual(authProfileList.authProfiles.map(({ id }) => id), [authProfile.id]);
   await json(`${baseUrl}/api/auth-profiles`, {
@@ -413,45 +413,11 @@ try {
   await rm(dataDir, { recursive: true, force: true });
 }
 
-async function availablePort() {
-  const probe = createServer();
-  await new Promise<void>((resolve, reject) => {
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", resolve);
-  });
-  const address = probe.address();
-  assert(address && typeof address === "object");
-  await new Promise<void>((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
-  return address.port;
-}
-
-async function waitForServer(server: ChildProcess, baseUrl: string) {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (server.exitCode !== null || server.signalCode !== null) throw new Error(`Server exited early.\n${output}`);
-    try {
-      const response = await fetch(`${baseUrl}/api/health`);
-      if (response.ok) return;
-    } catch {
-      // Startup connection failures are expected while the child process initializes.
-    }
-    await delay(50);
-  }
-  throw new Error(`Server did not start.\n${output}`);
-}
-
 async function json<T>(url: string, init?: RequestInit, expectedStatus = 200) {
   const response = await fetch(url, init);
   const body = await response.json() as T;
   assert.equal(response.status, expectedStatus, JSON.stringify(body));
   return body;
-}
-
-function jsonRequest(method: "POST" | "PATCH", body: unknown): RequestInit {
-  return {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  };
 }
 
 function seedLegacyDatabase(dbPath: string) {

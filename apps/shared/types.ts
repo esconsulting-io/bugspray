@@ -130,6 +130,8 @@ export type FindingDetail = Finding & {
 export type Settings = {
   appBaseUrl: string;
   trustedReproExecution: boolean;
+  reproExecutionAvailable: boolean;
+  localAuthBrowserAvailable: boolean;
   reproTimeoutSeconds: number;
   linearApiKeyConfigured: boolean;
   linearTeamId: string;

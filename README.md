@@ -4,6 +4,10 @@ QA inbox for agents to submit bug findings with browser videos, reproduction ste
 
 bugspray provides both the self-describing MCP server and HTTP API documented below. Agents can connect through MCP without a separate bugspray skill file.
 
+## Deploy
+
+bugspray ships as a production container for a private, single-team deployment with password-protected UI access, bearer-token agent access, and persistent SQLite/artifact storage. See [the deployment guide](docs/deployment.md) for the runtime contract, hosted OAuth flow, runner safety boundary, backups, and DNS/TLS checklist.
+
 ## Run Locally
 
 Requires Node.js 22.12+ and pnpm.
@@ -45,7 +49,7 @@ Start bugspray with `pnpm dev`, then configure the client to spawn:
 }
 ```
 
-If `QA_SUITE_TOKEN` protects ingestion, pass the same variable in the MCP server environment. For a skill-free evaluation, disable the `agent-qa-suite` skill in the test client and connect only this MCP server.
+For a deployed server, set `BUGSPRAY_URL` to its HTTPS origin and pass `QA_SUITE_TOKEN` in the MCP environment. The token authenticates the MCP's read, submission, artifact, and authentication-state calls; administrator mutations still require a signed-in UI session. For a skill-free evaluation, disable the `agent-qa-suite` skill in the test client and connect only this MCP server.
 
 Available tools:
 
@@ -54,9 +58,10 @@ Available tools:
 - `get_finding`
 - `get_ingestion_stats`
 - `list_auth_profiles`
+- `authenticate_profile`
 - `submit_finding`
 
-The submit tool requires final-state verification, at least one absolute screenshot path, and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The submit tool requires final-state verification, at least one absolute screenshot path, and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. On hosted bugspray, `authenticate_profile` opens visible Chrome on the local MCP machine and securely uploads the resulting session after the user closes the browser. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 
@@ -70,7 +75,7 @@ The findings inbox supports search, sorting, status filtering, and include/exclu
 
 ## Authenticated Repros
 
-Create authentication profiles in **Settings** with a login URL and a protected verification URL. **Authenticate** opens a visible Chrome window through Playwright; complete the login, including Google OAuth if needed, then close the window. bugspray saves the session under `data/auth-profiles/`, validates it in a fresh context, and loads it before running findings assigned to that profile.
+Create authentication profiles in **Settings** with a login URL and a protected verification URL. During local development, **Authenticate** opens a visible Chrome window through Playwright. In a hosted deployment, call the MCP `authenticate_profile` tool so the visible browser opens on the trusted local workstation instead. Complete the login, including Google OAuth if needed, then close the window. bugspray validates the session in a fresh context and loads it before running findings assigned to that profile.
 
 Authentication state is sensitive and is never returned by the API, exposed through MCP, or stored as a finding artifact. Use dedicated low-privilege test accounts. Login-page findings should remain explicitly logged out.
 
@@ -109,10 +114,10 @@ Uploaded WebM videos remain the browser playback source. When `ffmpeg` is availa
 
 Enter a Linear personal API key and team ID on the bugspray **Settings** page to enable **Create issue** on finding detail pages. The saved key is never returned by the settings API.
 
-Optional, used for links back from Linear to bugspray:
+Used for links back from Linear to bugspray, and required in production:
 
 ```bash
-QA_SUITE_PUBLIC_URL=http://localhost:3737
+QA_SUITE_PUBLIC_URL=https://www.bugspray.io
 ```
 
 ## GitHub
@@ -189,7 +194,7 @@ pnpm qa-submit \
 
 ## Repro Script Contract
 
-Repro scripts execute on the bugspray server only while **Trusted repro execution** is enabled in Settings. Treat uploaded scripts as trusted code. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
+Repro scripts execute on the bugspray server only while the deployment allows execution and **Trusted repro execution** is enabled in Settings. Production disables the deployment-level gate by default. Uploaded scripts are trusted code, not sandboxed workloads. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
 
 Uploaded Playwright repro scripts receive:
 
@@ -225,20 +230,20 @@ failed_to_run
 
 ## Storage
 
-SQLite lives at:
+SQLite lives under `QA_SUITE_DATA_DIR` (the repository `data/` directory locally and `/data` in the container):
 
 ```txt
-data/qa.sqlite
+qa.sqlite
 ```
 
 Uploaded finding artifacts live under:
 
 ```txt
-data/artifacts/findings/:findingId/
+artifacts/findings/:findingId/
 ```
 
 Repro run artifacts live under:
 
 ```txt
-data/artifacts/runs/:reproRunId/
+artifacts/runs/:reproRunId/
 ```
