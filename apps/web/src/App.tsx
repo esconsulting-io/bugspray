@@ -1873,7 +1873,7 @@ function FindingActionsMenu({
         ref={triggerRef}
         type="button"
         popoverTarget={menuId}
-        className="menu-select-trigger inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 outline-none hover:bg-slate-50 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-slate-300"
+        className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 outline-none hover:bg-slate-50 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-slate-300"
         onClick={positionMenu}
         aria-label={`Actions for ${finding.title}`}
         aria-haspopup="menu"
@@ -1886,7 +1886,7 @@ function FindingActionsMenu({
         popover="auto"
         role="menu"
         aria-label={`Actions for ${finding.title}`}
-        className="menu-select-popover fixed m-0 w-56 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
+        className="fixed m-0 w-56 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
       >
         {actions.map((action) => (
           <button
