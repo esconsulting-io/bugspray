@@ -81,7 +81,7 @@ function App() {
       <main className="mx-auto max-w-[1800px] px-4 py-6">
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingRoute />} />
+          <Route path="/findings/:id" element={<FindingPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
@@ -104,7 +104,8 @@ function RouteScrollManager() {
 
   useLayoutEffect(() => {
     const locationKey = location.key;
-    const target = navigationType === "POP" ? scrollPositions.get(locationKey) || 0 : 0;
+    const preserveScroll = Boolean((location.state as { preserveScroll?: boolean } | null)?.preserveScroll);
+    const target = navigationType === "POP" ? scrollPositions.get(locationKey) || 0 : preserveScroll ? window.scrollY : 0;
     const deadline = performance.now() + 1200;
     let retryTimer = 0;
 
@@ -127,11 +128,6 @@ function RouteScrollManager() {
 
 function prepareFindingTransition(id: string) {
   document.getElementById(`finding-title-${id}`)?.classList.add("finding-transition-source");
-}
-
-function FindingRoute() {
-  const { id } = useParams();
-  return <FindingPage key={id} />;
 }
 
 function navClass({ isActive }: { isActive: boolean }) {
@@ -357,6 +353,8 @@ function FindingPage() {
   const [debugTab, setDebugTab] = useState("console");
   const [theaterMode, setTheaterMode] = useState(false);
   const theaterTransitionVersion = useRef(0);
+  const detailRequestVersion = useRef(0);
+  const detailTransitionVersion = useRef(0);
   const [linearBusy, setLinearBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
@@ -366,11 +364,29 @@ function FindingPage() {
 
   async function load() {
     if (!id) return;
+    const requestVersion = ++detailRequestVersion.current;
     try {
-      setDetail(await api<FindingDetail>(`/api/findings/${id}`));
+      const nextDetail = await api<FindingDetail>(`/api/findings/${id}`);
+      if (requestVersion !== detailRequestVersion.current) return;
+
+      if (detail && detail.id !== nextDetail.id && document.startViewTransition) {
+        const transitionVersion = ++detailTransitionVersion.current;
+        document.documentElement.classList.add("finding-switch");
+        const transition = document.startViewTransition(() => {
+          flushSync(() => setDetail(nextDetail));
+        });
+        void transition.finished.finally(() => {
+          if (transitionVersion === detailTransitionVersion.current) {
+            document.documentElement.classList.remove("finding-switch");
+          }
+        });
+      } else {
+        setDetail(nextDetail);
+      }
       setError("");
       setActionError("");
     } catch (err) {
+      if (requestVersion !== detailRequestVersion.current) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   }
@@ -394,6 +410,7 @@ function FindingPage() {
   }
 
   useEffect(() => {
+    setReproStarting(false);
     void load();
   }, [id]);
 
@@ -409,7 +426,7 @@ function FindingPage() {
     if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
     const timer = window.setInterval(() => void load(), 2000);
     return () => window.clearInterval(timer);
-  }, [detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
+  }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
 
   if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
   if (!detail) {
@@ -535,8 +552,8 @@ function FindingPage() {
 
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
-      <FindingsSideNav findings={findings} currentId={detail.id} error={findingsError} />
-      <div className="content-reveal min-w-0 space-y-4">
+      <FindingsSideNav findings={findings} currentId={id || detail.id} error={findingsError} />
+      <div className="finding-detail-panel content-reveal min-w-0 space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -629,7 +646,7 @@ function FindingPage() {
           <Card>
             <CardContent>
               {originalVideo ? (
-                <FindingVideo artifact={originalVideo} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
+                <FindingVideo key={detail.id} artifact={originalVideo} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
               ) : (
                 <EmptyState>No video was uploaded for this finding.</EmptyState>
               )}
@@ -1245,14 +1262,11 @@ function FindingsSideNav({
           ) : (
             sortedFindings.map((finding) => (
               <Link
-                viewTransition
                 key={finding.id}
                 to={`/findings/${finding.id}`}
-                state={{ findingTitle: finding.title }}
-                onClick={() => {
-                  if (finding.id !== currentId) {
-                    document.getElementById("finding-detail-title")?.classList.add("finding-transition-source");
-                  }
+                state={{ findingTitle: finding.title, preserveScroll: true }}
+                onClick={(event) => {
+                  if (finding.id === currentId) event.preventDefault();
                 }}
                 className={cn(
                   "block rounded-md border p-3 text-sm transition hover:border-slate-300 hover:bg-slate-50",
