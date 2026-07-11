@@ -460,7 +460,6 @@ function FindingPage() {
             <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-2xl font-semibold tracking-normal text-slate-950">{detail.title}</h1>
               <SeverityBadge severity={detail.severity} />
-              <StatusBadge status={detail.status} />
             </div>
             <FindingTags tags={detail.tags} />
             <div className="flex flex-wrap gap-3 text-sm text-slate-500">
