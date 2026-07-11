@@ -954,7 +954,7 @@ function FindingVideo({
               {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
             </button>
             <input
-              className="h-1 w-16 cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+              className="h-1 w-[55px] cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
               type="range"
               min="0"
               max="1"
