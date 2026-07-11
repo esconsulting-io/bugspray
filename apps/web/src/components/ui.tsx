@@ -76,7 +76,6 @@ export function MenuSelect({
   value,
   options,
   onValueChange,
-  onOpenChange,
   align = "left",
   className,
   menuClassName,
@@ -85,7 +84,6 @@ export function MenuSelect({
   value: string;
   options: readonly MenuSelectOption[];
   onValueChange: (value: string) => void;
-  onOpenChange?: (open: boolean) => void;
   align?: "left" | "right";
   className?: string;
   menuClassName?: string;
@@ -142,7 +140,6 @@ export function MenuSelect({
         role="menu"
         aria-label={ariaLabel}
         className={cn("menu-select-popover fixed m-0 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl", menuClassName)}
-        onToggle={(event) => onOpenChange?.(event.currentTarget.matches(":popover-open"))}
       >
         {options.map((option) => (
           <button

@@ -57,11 +57,6 @@ const statusMenuOptions = statuses.map((status) => ({
   className: cn(statusColor(status), "hover:brightness-95")
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
-const playbackRateOptions = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => ({
-  value: String(rate),
-  label: `${rate}x`,
-  className: "!border-transparent !bg-transparent !text-white hover:!bg-white/10"
-}));
 
 function App() {
   return (
@@ -776,8 +771,9 @@ function FindingVideo({
 }) {
   const playerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const speedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
-  const speedMenuOpenRef = useRef(false);
+  const speedSliderOpenRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -786,6 +782,8 @@ function FindingVideo({
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
+  const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
+  const speedSliderId = `video-speed-${artifact.id}`;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -866,15 +864,25 @@ function FindingVideo({
     setControlsVisible(true);
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
     controlsTimerRef.current = window.setTimeout(() => {
-      if (!speedMenuOpenRef.current) setControlsVisible(false);
+      if (!speedSliderOpenRef.current) setControlsVisible(false);
     }, 3000);
   }
 
-  function handleSpeedMenuOpen(open: boolean) {
-    speedMenuOpenRef.current = open;
+  function handleSpeedSliderToggle(panel: HTMLDivElement) {
+    const open = panel.matches(":popover-open");
+    speedSliderOpenRef.current = open;
+    setSpeedSliderOpen(open);
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
     if (open) setControlsVisible(true);
     else showControls();
+
+    const trigger = speedTriggerRef.current;
+    if (!open || !trigger) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    const padding = 8;
+    panel.style.left = `${Math.min(Math.max(padding, triggerRect.right - panelRect.width), window.innerWidth - panelRect.width - padding)}px`;
+    panel.style.top = `${Math.max(padding, triggerRect.top - panelRect.height - 8)}px`;
   }
 
   function togglePlayback() {
@@ -930,7 +938,7 @@ function FindingVideo({
       onPointerDown={showControls}
       onPointerLeave={() => {
         if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
-        if (!speedMenuOpenRef.current) setControlsVisible(false);
+        if (!speedSliderOpenRef.current) setControlsVisible(false);
       }}
       onFocusCapture={showControls}
       onKeyDownCapture={showControls}
@@ -999,19 +1007,49 @@ function FindingVideo({
               }}
               aria-label="Video volume"
             />
-            <MenuSelect
-              className="!h-8 !w-20 !min-w-0 !justify-start !gap-1 !border-transparent !bg-transparent !px-2 !text-xs !text-white hover:!bg-white/10 focus-visible:!ring-white/70"
-              menuClassName="!w-20 !border-white/15 !bg-slate-950"
-              value={String(playbackRate)}
-              options={playbackRateOptions}
-              onOpenChange={handleSpeedMenuOpen}
-              onValueChange={(value) => {
-                const rate = Number(value);
-                if (videoRef.current) videoRef.current.playbackRate = rate;
-                setPlaybackRate(rate);
-              }}
+            <button
+              ref={speedTriggerRef}
+              type="button"
+              popoverTarget={speedSliderId}
+              className="inline-flex h-8 w-20 items-center justify-start gap-1 rounded-md px-2 text-xs text-white outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/70"
               aria-label="Playback speed"
-            />
+              aria-haspopup="dialog"
+              aria-expanded={speedSliderOpen}
+            >
+              <span className="tabular-nums">{playbackRate}x</span>
+              <ChevronDown className={cn("h-4 w-4 opacity-60 transition-transform", !speedSliderOpen && "rotate-180")} aria-hidden="true" />
+            </button>
+            <div
+              id={speedSliderId}
+              popover="auto"
+              role="dialog"
+              aria-label="Playback speed"
+              className="fixed m-0 w-48 rounded-md border border-white/15 bg-slate-950 p-3 text-white shadow-xl"
+              onToggle={(event) => handleSpeedSliderToggle(event.currentTarget)}
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium">Playback speed</span>
+                <span className="tabular-nums">{playbackRate}x</span>
+              </div>
+              <input
+                className="mt-3 h-1 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                type="range"
+                min="0.5"
+                max="2"
+                step="0.25"
+                value={playbackRate}
+                onChange={(event) => {
+                  const rate = Number(event.target.value);
+                  if (videoRef.current) videoRef.current.playbackRate = rate;
+                  setPlaybackRate(rate);
+                }}
+                aria-label="Playback speed slider"
+              />
+              <div className="mt-2 flex justify-between text-[10px] text-slate-400">
+                <span>0.5x</span>
+                <span>2x</span>
+              </div>
+            </div>
             {downloadArtifacts.map((downloadArtifact) => {
               const label = downloadArtifact.kind === "condensed_video"
                 ? "Download condensed video"
