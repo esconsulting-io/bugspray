@@ -45,6 +45,11 @@ main {
   background-clip: padding-box;
 }
 
+*::-webkit-scrollbar-thumb:active {
+  background: #64748b;
+  background-clip: padding-box;
+}
+
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -58,6 +63,26 @@ main {
   animation: page-content-in 130ms ease-out both;
 }
 
+.finding-transition-source,
+.finding-transition-target {
+  view-transition-name: selected-finding-title;
+}
+
+::view-transition-group(selected-finding-title) {
+  animation-duration: 160ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+::view-transition-old(selected-finding-title) {
+  animation: finding-title-out 80ms ease-out both;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(selected-finding-title) {
+  animation: finding-title-in 160ms ease-out both;
+  mix-blend-mode: normal;
+}
+
 @keyframes page-content-out {
   to {
     opacity: 0;
@@ -69,6 +94,18 @@ main {
   from {
     opacity: 0;
     transform: translateY(3px);
+  }
+}
+
+@keyframes finding-title-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes finding-title-in {
+  from {
+    opacity: 0;
   }
 }
 
@@ -160,6 +197,12 @@ pre {
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(app-content),
   ::view-transition-new(app-content),
+  ::view-transition-group(selected-finding-title),
+  ::view-transition-old(selected-finding-title),
+  ::view-transition-new(selected-finding-title) {
+    animation: none;
+  }
+
   .menu-select-trigger > svg,
   .menu-select-popover {
     transition: none;

@@ -37,9 +37,9 @@ import {
   VolumeX,
   X
 } from "lucide-react";
-import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams } from "react-router-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, videoShortcut } from "@shared/video";
@@ -59,10 +59,12 @@ const statusMenuOptions = statuses.map((status) => ({
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
 const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+const scrollPositions = new Map<string, number>();
 
 function App() {
   return (
     <div className="min-h-screen">
+      <RouteScrollManager />
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-[1800px] items-center justify-between px-4">
           <Link viewTransition to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
@@ -79,13 +81,57 @@ function App() {
       <main className="mx-auto max-w-[1800px] px-4 py-6">
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingPage />} />
+          <Route path="/findings/:id" element={<FindingRoute />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
       </main>
     </div>
   );
+}
+
+function RouteScrollManager() {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+
+  useEffect(() => {
+    const previousBehavior = window.history.scrollRestoration;
+    window.history.scrollRestoration = "manual";
+    return () => {
+      window.history.scrollRestoration = previousBehavior;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const locationKey = location.key;
+    const target = navigationType === "POP" ? scrollPositions.get(locationKey) || 0 : 0;
+    const deadline = performance.now() + 1200;
+    let retryTimer = 0;
+
+    function restore() {
+      window.scrollTo(0, target);
+      if (target > 0 && Math.abs(window.scrollY - target) > 1 && performance.now() < deadline) {
+        retryTimer = window.setTimeout(restore, 50);
+      }
+    }
+
+    restore();
+    return () => {
+      window.clearTimeout(retryTimer);
+      scrollPositions.set(locationKey, window.scrollY);
+    };
+  }, [location.key, navigationType]);
+
+  return null;
+}
+
+function prepareFindingTransition(id: string) {
+  document.getElementById(`finding-title-${id}`)?.classList.add("finding-transition-source");
+}
+
+function FindingRoute() {
+  const { id } = useParams();
+  return <FindingPage key={id} />;
 }
 
 function navClass({ isActive }: { isActive: boolean }) {
@@ -153,13 +199,19 @@ function Dashboard() {
 
   async function runRepro(finding: Finding) {
     await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
-    navigate(`/findings/${finding.id}`, { viewTransition: true });
+    prepareFindingTransition(finding.id);
+    navigate(`/findings/${finding.id}`, { viewTransition: true, state: { findingTitle: finding.title } });
   }
 
-  function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, id: string) {
+  function openFinding(finding: Finding) {
+    prepareFindingTransition(finding.id);
+    navigate(`/findings/${finding.id}`, { viewTransition: true, state: { findingTitle: finding.title } });
+  }
+
+  function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, finding: Finding) {
     if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
     event.preventDefault();
-    navigate(`/findings/${id}`, { viewTransition: true });
+    openFinding(finding);
   }
 
   const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
@@ -232,8 +284,8 @@ function Dashboard() {
                     role="link"
                     tabIndex={0}
                     aria-label={`Open finding ${finding.title}`}
-                    onClick={() => navigate(`/findings/${finding.id}`, { viewTransition: true })}
-                    onKeyDown={(event) => openFindingFromKeyboard(event, finding.id)}
+                    onClick={() => openFinding(finding)}
+                    onKeyDown={(event) => openFindingFromKeyboard(event, finding)}
                   >
                     <Td className="whitespace-nowrap">
                       <StatusSelect
@@ -246,9 +298,16 @@ function Dashboard() {
                     <Td>
                       <Link
                         viewTransition
+                        id={`finding-title-${finding.id}`}
                         className="font-medium text-slate-950 hover:underline"
                         to={`/findings/${finding.id}`}
-                        onClick={(event) => event.stopPropagation()}
+                        state={{ findingTitle: finding.title }}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                            prepareFindingTransition(finding.id);
+                          }
+                        }}
                       >
                         {finding.title}
                       </Link>
@@ -297,6 +356,8 @@ function Dashboard() {
 
 function FindingPage() {
   const { id } = useParams();
+  const location = useLocation();
+  const transitionTitle = (location.state as { findingTitle?: string } | null)?.findingTitle;
   const [detail, setDetail] = useState<FindingDetail | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
   const [error, setError] = useState("");
@@ -357,7 +418,18 @@ function FindingPage() {
   }, [detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
 
   if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
-  if (!detail) return <Skeleton className="h-96" />;
+  if (!detail) {
+    return (
+      <div className="space-y-4">
+        {transitionTitle && (
+          <h1 id="finding-detail-title" className="finding-transition-target text-2xl font-semibold tracking-normal text-slate-950">
+            {transitionTitle}
+          </h1>
+        )}
+        <Skeleton className="h-96" />
+      </div>
+    );
+  }
 
   const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
   const condensedVideo = detail.artifacts.find((artifact) => artifact.kind === "condensed_video");
@@ -456,7 +528,12 @@ function FindingPage() {
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl font-semibold tracking-normal text-slate-950">{detail.title}</h1>
+              <h1
+                id="finding-detail-title"
+                className={cn("text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
+              >
+                {detail.title}
+              </h1>
               <SeverityBadge severity={detail.severity} />
             </div>
             <FindingTags tags={detail.tags} />
@@ -1133,6 +1210,12 @@ function FindingsSideNav({
                 viewTransition
                 key={finding.id}
                 to={`/findings/${finding.id}`}
+                state={{ findingTitle: finding.title }}
+                onClick={() => {
+                  if (finding.id !== currentId) {
+                    document.getElementById("finding-detail-title")?.classList.add("finding-transition-source");
+                  }
+                }}
                 className={cn(
                   "block rounded-md border p-3 text-sm transition hover:border-slate-300 hover:bg-slate-50",
                   finding.id === currentId ? "border-slate-900 bg-slate-50" : "border-transparent"
