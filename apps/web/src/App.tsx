@@ -16,6 +16,7 @@ import type {
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
+  Bug,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -66,7 +67,7 @@ function App() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-[1800px] items-center justify-between px-4">
           <Link to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
-            <img className="h-5 w-5" src="/bugspray_logo.svg" alt="" />
+            <Bug className="h-5 w-5 text-red-600" />
             bugspray
           </Link>
           <nav className="flex items-center gap-1 text-sm">
