@@ -129,9 +129,9 @@ pre {
 }
 
 .video-progress::-webkit-slider-thumb {
-  width: 14px;
-  height: 14px;
-  margin-top: -5px;
+  width: 9.8px;
+  height: 9.8px;
+  margin-top: -2.9px;
   appearance: none;
   border: 0;
   border-radius: 9999px;
@@ -147,8 +147,8 @@ pre {
 }
 
 .video-progress::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  width: 9.8px;
+  height: 9.8px;
   border: 0;
   border-radius: 9999px;
   background: #ef4444;
