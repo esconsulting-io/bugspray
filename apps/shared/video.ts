@@ -7,6 +7,7 @@ export function formatVideoTime(value: number) {
 }
 
 const videoShortcuts: Record<string, number | "toggle" | "theater"> = {
+  " ": "toggle",
   j: -10,
   k: "toggle",
   l: 10,

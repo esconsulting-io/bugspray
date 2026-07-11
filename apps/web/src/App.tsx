@@ -852,8 +852,13 @@ function FindingVideo({
     const video = videoRef.current;
     if (!video) return;
     showControls();
-    if (video.paused) void video.play().catch(() => setPlaying(false));
-    else video.pause();
+    if (video.paused) {
+      if (video.ended || video.currentTime >= video.duration) {
+        video.currentTime = 0;
+        setCurrentTime(0);
+      }
+      void video.play().catch(() => setPlaying(false));
+    } else video.pause();
   }
 
   function seekBy(seconds: number) {
