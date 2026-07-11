@@ -1,4 +1,6 @@
+import { Check, ChevronDown } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
+import { useId, useRef } from "react";
 
 export function cn(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
@@ -64,15 +66,97 @@ export function Input(props: ComponentProps<"input">) {
   );
 }
 
-export function Select(props: ComponentProps<"select">) {
+export type MenuSelectOption = {
+  value: string;
+  label: string;
+  className?: string;
+};
+
+export function MenuSelect({
+  value,
+  options,
+  onValueChange,
+  align = "left",
+  className,
+  menuClassName,
+  "aria-label": ariaLabel
+}: {
+  value: string;
+  options: readonly MenuSelectOption[];
+  onValueChange: (value: string) => void;
+  align?: "left" | "right";
+  className?: string;
+  menuClassName?: string;
+  "aria-label": string;
+}) {
+  const menuId = `select-menu-${useId().replaceAll(":", "")}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const selected = options.find((option) => option.value === value);
+
   return (
-    <select
-      {...props}
-      className={cn(
-        "h-9 rounded-md border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200",
-        props.className
-      )}
-    />
+    <div onClick={(event) => event.stopPropagation()}>
+      <button
+        ref={triggerRef}
+        type="button"
+        popoverTarget={menuId}
+        className={cn(
+          "inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200",
+          className
+        )}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+      >
+        <span className="truncate">{selected?.label || value}</span>
+        <ChevronDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
+      </button>
+      <div
+        id={menuId}
+        popover="auto"
+        role="menu"
+        aria-label={ariaLabel}
+        className={cn("fixed m-0 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl", menuClassName)}
+        onToggle={(event) => {
+          const menu = event.currentTarget;
+          const trigger = triggerRef.current;
+          if (!trigger || !menu.matches(":popover-open")) return;
+
+          const triggerRect = trigger.getBoundingClientRect();
+          menu.style.width = `${triggerRect.width}px`;
+          const menuRect = menu.getBoundingClientRect();
+          const gap = 4;
+          const viewportPadding = 8;
+          const preferredLeft = align === "right" ? triggerRect.right - menuRect.width : triggerRect.left;
+          const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - menuRect.width - viewportPadding);
+          const below = triggerRect.bottom + gap;
+          const top = below + menuRect.height <= window.innerHeight - viewportPadding
+            ? below
+            : Math.max(viewportPadding, triggerRect.top - menuRect.height - gap);
+
+          menu.style.left = `${left}px`;
+          menu.style.top = `${top}px`;
+        }}
+      >
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="menuitemradio"
+            aria-checked={option.value === value}
+            className={cn(
+              "mb-1 flex h-9 w-full items-center gap-2 rounded-md border border-transparent px-2.5 text-left text-sm font-medium text-slate-700 outline-none transition last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-300",
+              option.className
+            )}
+            onClick={() => {
+              if (option.value !== value) onValueChange(option.value);
+              document.getElementById(menuId)?.hidePopover();
+            }}
+          >
+            <span className="truncate">{option.label}</span>
+            {option.value === value && <Check className="ml-auto h-4 w-4 shrink-0" aria-hidden="true" />}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 

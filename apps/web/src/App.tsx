@@ -17,7 +17,6 @@ import type {
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -37,12 +36,30 @@ import {
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select, Skeleton, Table, Td, Th, cn } from "./components/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "addressed", "dismissed", "duplicate"];
+const findingSortOptions = [
+  { value: "newest", label: "Newest" },
+  { value: "oldest", label: "Oldest" },
+  { value: "severity_desc", label: "Severity high to low" },
+  { value: "severity_asc", label: "Severity low to high" }
+];
+const sideSortOptions = [...findingSortOptions, { value: "status", label: "Status" }];
+const statusMenuOptions = statuses.map((status) => ({
+  value: status,
+  label: statusLabel(status),
+  className: cn(statusColor(status), "hover:brightness-95")
+}));
+const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
+const playbackRateOptions = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => ({
+  value: String(rate),
+  label: `${rate}x`,
+  className: "!border-transparent !bg-transparent !text-white hover:!bg-white/10"
+}));
 
 function App() {
   return (
@@ -153,18 +170,20 @@ function Dashboard() {
     <div className="space-y-4">
       <Card>
         <CardContent className="flex flex-wrap items-center gap-2">
-          <Select value={sortMode} onChange={(event) => setSortMode(event.target.value)} aria-label="Sort findings">
-            <option value="newest">Newest</option>
-            <option value="oldest">Oldest</option>
-            <option value="severity_desc">Severity high to low</option>
-            <option value="severity_asc">Severity low to high</option>
-          </Select>
-          <Select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
-            <option value="">All statuses</option>
-            {statuses.map((item) => (
-              <option key={item} value={item}>{statusLabel(item)}</option>
-            ))}
-          </Select>
+          <MenuSelect
+            className="w-52"
+            value={sortMode}
+            options={findingSortOptions}
+            onValueChange={setSortMode}
+            aria-label="Sort findings"
+          />
+          <MenuSelect
+            className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
+            value={status}
+            options={statusFilterOptions}
+            onValueChange={setStatus}
+            aria-label="Filter by status"
+          />
           <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={setIncludedTags} />
           <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={setExcludedTags} />
           <div className="relative ml-auto">
@@ -970,24 +989,18 @@ function FindingVideo({
               }}
               aria-label="Video volume"
             />
-            <div className="relative">
-              <select
-                className="h-8 w-14 appearance-none bg-transparent pl-2 pr-5 text-xs text-transparent outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-                value={playbackRate}
-                onChange={(event) => {
-                  const rate = Number(event.target.value);
-                  if (videoRef.current) videoRef.current.playbackRate = rate;
-                  setPlaybackRate(rate);
-                }}
-                aria-label="Playback speed"
-              >
-                {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => <option className="bg-slate-900 text-white" key={rate} value={rate}>{rate}×</option>)}
-              </select>
-              <div className="pointer-events-none absolute inset-y-0 left-2 flex items-center gap-1 text-xs text-white" aria-hidden="true">
-                <span className="tabular-nums">{playbackRate}×</span>
-                <ChevronDown className="h-3 w-3" />
-              </div>
-            </div>
+            <MenuSelect
+              className="!h-8 !w-20 !min-w-0 !border-transparent !bg-transparent !px-2 !text-xs !text-white hover:!bg-white/10 focus-visible:!ring-white/70"
+              menuClassName="!border-white/15 !bg-slate-950"
+              value={String(playbackRate)}
+              options={playbackRateOptions}
+              onValueChange={(value) => {
+                const rate = Number(value);
+                if (videoRef.current) videoRef.current.playbackRate = rate;
+                setPlaybackRate(rate);
+              }}
+              aria-label="Playback speed"
+            />
             {downloadArtifacts.map((downloadArtifact) => {
               const label = downloadArtifact.kind === "condensed_video"
                 ? "Download condensed video"
@@ -1037,18 +1050,13 @@ function FindingsSideNav({
     <aside className="xl:sticky xl:top-6 xl:self-start">
       <Card>
         <CardHeader>
-          <Select
+          <MenuSelect
             className="w-full"
             value={sideSortMode}
-            onChange={(event) => setSideSortMode(event.target.value)}
+            options={sideSortOptions}
+            onValueChange={setSideSortMode}
             aria-label="Sort side panel findings"
-          >
-            <option value="newest">Newest</option>
-            <option value="oldest">Oldest</option>
-            <option value="severity_desc">Severity high to low</option>
-            <option value="severity_asc">Severity low to high</option>
-            <option value="status">Status</option>
-          </Select>
+          />
         </CardHeader>
         <CardContent className="max-h-[calc(100vh-9rem)] space-y-2 overflow-auto p-2">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
@@ -1545,71 +1553,15 @@ function StatusSelect({
   align?: "left" | "right";
   "aria-label": string;
 }) {
-  const menuId = `status-menu-${useId().replaceAll(":", "")}`;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
   return (
-    <div onClick={(event) => event.stopPropagation()}>
-      <button
-        ref={triggerRef}
-        type="button"
-        popoverTarget={menuId}
-        className={cn(
-          "inline-flex h-9 w-40 items-center justify-between gap-3 rounded-md border px-3 text-sm font-medium outline-none transition hover:brightness-95 focus:ring-2 focus:ring-slate-300",
-          statusColor(value)
-        )}
-        aria-label={ariaLabel}
-      >
-        <span>{statusLabel(value)}</span>
-        <ChevronDown className="h-4 w-4 opacity-60" aria-hidden="true" />
-      </button>
-      <div
-        id={menuId}
-        popover="auto"
-        role="menu"
-        aria-label="Finding status"
-        className="fixed m-0 w-40 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
-        onToggle={(event) => {
-          const menu = event.currentTarget;
-          const trigger = triggerRef.current;
-          if (!trigger || !menu.matches(":popover-open")) return;
-
-          const triggerRect = trigger.getBoundingClientRect();
-          const menuRect = menu.getBoundingClientRect();
-          const gap = 4;
-          const viewportPadding = 8;
-          const preferredLeft = align === "right" ? triggerRect.right - menuRect.width : triggerRect.left;
-          const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - menuRect.width - viewportPadding);
-          const below = triggerRect.bottom + gap;
-          const top = below + menuRect.height <= window.innerHeight - viewportPadding
-            ? below
-            : Math.max(viewportPadding, triggerRect.top - menuRect.height - gap);
-
-          menu.style.left = `${left}px`;
-          menu.style.top = `${top}px`;
-        }}
-      >
-        {statuses.map((status) => (
-          <button
-            key={status}
-            type="button"
-            role="menuitemradio"
-            aria-checked={status === value}
-            className={cn(
-              "mb-1 flex h-9 w-full items-center rounded-md border px-2.5 text-left text-sm font-medium outline-none transition last:mb-0 hover:brightness-95 focus:ring-2 focus:ring-slate-300",
-              statusColor(status)
-            )}
-            onClick={() => {
-              if (status !== value) onChange(status);
-              document.getElementById(menuId)?.hidePopover();
-            }}
-          >
-            <span>{statusLabel(status)}</span>
-            {status === value && <Check className="ml-auto h-4 w-4" aria-hidden="true" />}
-          </button>
-        ))}
-      </div>
-    </div>
+    <MenuSelect
+      align={align}
+      className={cn("w-40 hover:brightness-95", statusColor(value))}
+      value={value}
+      options={statusMenuOptions}
+      onValueChange={(status) => onChange(status as FindingStatus)}
+      aria-label={ariaLabel}
+    />
   );
 }
 
@@ -1649,7 +1601,7 @@ function TagFilter({
 
   return (
     <details ref={detailsRef} className="relative" onToggle={(event) => event.currentTarget.open && event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()}>
-      <summary className="flex h-9 min-w-40 cursor-pointer list-none items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200">
+      <summary className="flex h-9 min-w-40 cursor-pointer list-none items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus:border-slate-400 focus:ring-2 focus:ring-slate-200">
         {label}
         {selected.length > 0 && (
           <>
@@ -1668,9 +1620,9 @@ function TagFilter({
             </button>
           </>
         )}
-        <span className="ml-auto text-slate-400" aria-hidden="true">▾</span>
+        <ChevronDown className="ml-auto h-4 w-4 text-slate-400" aria-hidden="true" />
       </summary>
-      <div className="absolute left-0 z-30 mt-1 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-lg">
+      <div className="absolute left-0 z-30 mt-1.5 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-xl">
         <Input
           className="w-full"
           type="search"
@@ -1681,7 +1633,7 @@ function TagFilter({
         />
         <div className="mt-2 max-h-64 space-y-1 overflow-auto">
           {visibleTags.map((tag) => (
-            <label key={tag} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-slate-50">
+            <label key={tag} className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-sm hover:bg-slate-50">
               <input
                 type="checkbox"
                 checked={selected.includes(tag)}
