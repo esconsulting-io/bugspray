@@ -1033,9 +1033,9 @@ function FindingVideo({
                 <span className="font-medium">Playback speed</span>
                 <span className="tabular-nums">{playbackRate}x</span>
               </div>
-              <div className="relative mt-3 h-4">
+              <div className="mt-3 h-4">
                 <input
-                  className="absolute inset-0 z-10 h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                  className="h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                   type="range"
                   min="0.5"
                   max="2"
@@ -1048,22 +1048,17 @@ function FindingVideo({
                   }}
                   aria-label="Playback speed slider"
                 />
-                <div className="pointer-events-none absolute inset-x-2 inset-y-0 z-20 flex justify-between" aria-hidden="true">
-                  {playbackRates.map((rate) => (
-                    <span key={rate} className={cn("relative h-4 w-2", rate === playbackRate && "opacity-0")}>
-                      <span className={cn(
-                        "absolute left-0 top-0.5 h-1 w-2 rounded-t-full border-x border-t border-slate-500",
-                        rate < playbackRate ? "bg-white" : "bg-slate-600"
-                      )} />
-                    </span>
-                  ))}
-                </div>
               </div>
-              <div className="relative mt-1 h-3 text-[10px] text-slate-400">
-                <span className="absolute left-0">0.5x</span>
-                <span className="absolute left-1/3 -translate-x-1/2">1x</span>
-                <span className="absolute left-2/3 -translate-x-1/2">1.5x</span>
-                <span className="absolute right-0">2x</span>
+              <div className="relative mt-1 h-3 text-[10px] tabular-nums text-slate-400">
+                {playbackRates.map((rate, index) => (
+                  <span
+                    key={rate}
+                    className={cn("absolute", index > 0 && (index === playbackRates.length - 1 ? "-translate-x-full" : "-translate-x-1/2"))}
+                    style={{ left: `${index * 100 / (playbackRates.length - 1)}%` }}
+                  >
+                    {rate}x
+                  </span>
+                ))}
               </div>
             </div>
             {downloadArtifacts.map((downloadArtifact) => {
