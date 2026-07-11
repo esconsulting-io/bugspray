@@ -891,7 +891,7 @@ function FindingVideo({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
-  const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: "play" | "pause" | number } | null>(null);
+  const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: "play" | "pause" | "mute" | "unmute" | number } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
 
   useEffect(() => {
@@ -1024,7 +1024,7 @@ function FindingVideo({
     showControls();
   }
 
-  function showVideoFeedback(value: "play" | "pause" | number) {
+  function showVideoFeedback(value: "play" | "pause" | "mute" | "unmute" | number) {
     setVideoFeedback((current) => ({ id: (current?.id ?? 0) + 1, value }));
   }
 
@@ -1038,6 +1038,8 @@ function FindingVideo({
       video.muted = true;
     }
     setMuted(video.muted);
+    showVideoFeedback(video.muted ? "mute" : "unmute");
+    showControls();
   }
 
   async function toggleFullscreen() {
@@ -1103,6 +1105,8 @@ function FindingVideo({
           >
             {videoFeedback.value === "play" ? <Play className="h-7 w-7 fill-current" />
               : videoFeedback.value === "pause" ? <Pause className="h-7 w-7 fill-current" />
+              : videoFeedback.value === "mute" ? <VolumeX className="h-7 w-7" />
+              : videoFeedback.value === "unmute" ? <Volume2 className="h-7 w-7" />
               : <span className="text-sm font-semibold tabular-nums">{videoFeedback.value > 0 ? "+" : ""}{videoFeedback.value}s</span>}
           </div>
         </div>
