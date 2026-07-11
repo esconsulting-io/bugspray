@@ -1005,9 +1005,9 @@ function FindingVideo({
               aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
               title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
             >
-              <span className="flex h-4 w-[22px] shrink-0 items-center justify-center gap-0.5 rounded border border-current">
-                <ChevronLeft className="h-3 w-[9px]" />
-                <ChevronRight className="h-3 w-[9px]" />
+              <span className="flex h-4 w-5 shrink-0 items-center justify-center gap-0.5 rounded border border-current">
+                <ChevronLeft className="h-3 w-2" />
+                <ChevronRight className="h-3 w-2" />
               </span>
             </button>
             <button type="button" className={controlButtonClass} onClick={() => void toggleFullscreen()} aria-label={fullscreen ? "Exit fullscreen" : "Enter fullscreen"} title={fullscreen ? "Exit fullscreen" : "Fullscreen"}>
