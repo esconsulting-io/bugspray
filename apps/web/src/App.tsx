@@ -888,6 +888,7 @@ function FindingVideo({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
+  const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: "play" | "pause" | number } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
 
   useEffect(() => {
@@ -996,12 +997,16 @@ function FindingVideo({
     if (!video) return;
     showControls();
     if (video.paused) {
+      showVideoFeedback("play");
       if (video.ended || video.currentTime >= video.duration) {
         video.currentTime = 0;
         setCurrentTime(0);
       }
       void video.play().catch(() => setPlaying(false));
-    } else video.pause();
+    } else {
+      showVideoFeedback("pause");
+      video.pause();
+    }
   }
 
   function seekBy(seconds: number) {
@@ -1010,7 +1015,12 @@ function FindingVideo({
     const time = Math.min(video.duration, Math.max(0, video.currentTime + seconds));
     video.currentTime = time;
     setCurrentTime(time);
+    showVideoFeedback(seconds);
     showControls();
+  }
+
+  function showVideoFeedback(value: "play" | "pause" | number) {
+    setVideoFeedback((current) => ({ id: (current?.id ?? 0) + 1, value }));
   }
 
   function toggleMute() {
@@ -1070,6 +1080,28 @@ function FindingVideo({
         }}
         onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
       />
+      {videoFeedback && (
+        <div
+          key={videoFeedback.id}
+          data-video-feedback={videoFeedback.value}
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute top-1/2 z-10 -translate-y-1/2",
+            typeof videoFeedback.value === "number"
+              ? videoFeedback.value < 0 ? "left-[15%]" : "right-[15%]"
+              : "left-1/2 -translate-x-1/2"
+          )}
+        >
+          <div
+            className="video-feedback-bubble flex h-16 min-w-16 items-center justify-center rounded-full bg-black/60 px-3 text-white shadow-lg"
+            onAnimationEnd={() => setVideoFeedback(null)}
+          >
+            {videoFeedback.value === "play" ? <Play className="h-7 w-7 fill-current" />
+              : videoFeedback.value === "pause" ? <Pause className="h-7 w-7 fill-current" />
+              : <span className="text-sm font-semibold tabular-nums">{videoFeedback.value > 0 ? "+" : ""}{videoFeedback.value}s</span>}
+          </div>
+        </div>
+      )}
       <div className={cn(
         "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"

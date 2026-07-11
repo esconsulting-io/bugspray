@@ -257,6 +257,28 @@ pre {
   background: #ef4444;
 }
 
+.video-feedback-bubble {
+  animation: video-feedback 700ms ease-out both;
+}
+
+@keyframes video-feedback {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+
+  20%,
+  65% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  100% {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
 .menu-select-trigger > svg {
   transition: transform 100ms ease-out;
 }
@@ -309,6 +331,10 @@ pre {
   .content-reveal,
   .repro-running-dot {
     animation: none;
+  }
+
+  .video-feedback-bubble {
+    animation-duration: 1ms;
   }
 
   .status-motion,
