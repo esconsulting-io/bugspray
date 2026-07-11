@@ -1006,7 +1006,7 @@ function FindingVideo({
               aria-label={theaterMode ? "Exit theater mode" : "Enter theater mode"}
               title={theaterMode ? "Exit theater mode" : "Enter theater mode"}
             >
-              <span className="flex h-4 w-5 shrink-0 items-center justify-center gap-0.5 rounded border border-current">
+              <span className="flex h-4 w-5 shrink-0 items-center justify-center gap-0.5 rounded-[3.6px] border border-current">
                 <ChevronLeft className="h-3 w-2" />
                 <ChevronRight className="h-3 w-2" />
               </span>
