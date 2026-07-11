@@ -996,7 +996,7 @@ function FindingVideo({
               aria-label="Video volume"
             />
             <MenuSelect
-              className="!h-8 !w-auto !min-w-0 !justify-start !gap-1 !border-transparent !bg-transparent !px-2 !text-xs !text-white hover:!bg-white/10 focus-visible:!ring-white/70"
+              className="!h-8 !w-20 !min-w-0 !justify-start !gap-1 !border-transparent !bg-transparent !px-2 !text-xs !text-white hover:!bg-white/10 focus-visible:!ring-white/70"
               menuClassName="!w-20 !border-white/15 !bg-slate-950"
               value={String(playbackRate)}
               options={playbackRateOptions}
