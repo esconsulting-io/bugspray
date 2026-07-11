@@ -57,7 +57,6 @@ const statusMenuOptions = statuses.map((status) => ({
   className: cn(statusColor(status), "hover:brightness-95")
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
-const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
 function App() {
   return (
@@ -1033,9 +1032,9 @@ function FindingVideo({
                 <span className="font-medium">Playback speed</span>
                 <span className="tabular-nums">{playbackRate}x</span>
               </div>
-              <div className="relative mt-3 h-4">
+              <div className="mt-3 h-4">
                 <input
-                  className="absolute inset-0 z-10 h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                  className="h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                   type="range"
                   min="0.5"
                   max="2"
@@ -1048,14 +1047,6 @@ function FindingVideo({
                   }}
                   aria-label="Playback speed slider"
                 />
-                <div className="pointer-events-none absolute inset-x-2 top-1/2 z-20 flex -translate-y-1/2 justify-between" aria-hidden="true">
-                  {playbackRates.map((rate) => (
-                    <span key={rate} className={cn("relative h-4 w-2", rate === playbackRate && "opacity-0")}>
-                      <span className="absolute left-0 top-1 h-[3px] w-2 rounded-t-full border-x border-t border-slate-950 bg-white" />
-                      <span className="absolute bottom-1 left-0 h-[3px] w-2 rounded-b-full border-x border-b border-slate-950 bg-white" />
-                    </span>
-                  ))}
-                </div>
               </div>
               <div className="relative mt-1 h-3 text-[10px] text-slate-400">
                 <span className="absolute left-0">0.5x</span>
