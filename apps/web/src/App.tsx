@@ -966,7 +966,7 @@ function FindingVideo({
             />
             <div className="relative">
               <select
-                className="h-8 w-14 appearance-none bg-transparent pl-2 pr-5 text-xs text-white outline-none focus:ring-2 focus:ring-white/70"
+                className="h-8 w-14 appearance-none bg-transparent pl-2 pr-5 text-xs text-transparent outline-none focus:ring-2 focus:ring-white/70"
                 value={playbackRate}
                 onChange={(event) => {
                   const rate = Number(event.target.value);
@@ -977,7 +977,10 @@ function FindingVideo({
               >
                 {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => <option className="bg-slate-900 text-white" key={rate} value={rate}>{rate}×</option>)}
               </select>
-              <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2" />
+              <div className="pointer-events-none absolute inset-y-0 left-2 flex items-center gap-1 text-xs text-white" aria-hidden="true">
+                <span className="tabular-nums">{playbackRate}×</span>
+                <ChevronDown className="h-3 w-3" />
+              </div>
             </div>
             {downloadArtifacts.map((downloadArtifact) => {
               const label = downloadArtifact.kind === "condensed_video"
