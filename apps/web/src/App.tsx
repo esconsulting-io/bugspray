@@ -879,6 +879,7 @@ function FindingVideo({
     } else {
       video.muted = true;
     }
+    setMuted(video.muted);
   }
 
   async function toggleFullscreen() {
@@ -958,7 +959,7 @@ function FindingVideo({
               min="0"
               max="1"
               step="0.05"
-              value={volume}
+              value={muted ? 0 : volume}
               onChange={(event) => {
                 const nextVolume = Number(event.target.value);
                 if (videoRef.current) {
