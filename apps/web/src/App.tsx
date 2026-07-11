@@ -59,6 +59,7 @@ const statusMenuOptions = statuses.map((status) => ({
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
 const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
 
 function App() {
@@ -891,7 +892,7 @@ function FindingVideo({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
-  const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: "play" | "pause" | "mute" | "unmute" | number } | null>(null);
+  const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: VideoFeedbackValue } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
 
   useEffect(() => {
@@ -960,6 +961,8 @@ function FindingVideo({
       else if (shortcut === "theater") onToggleTheater();
       else if (shortcut === "fullscreen") void toggleFullscreen();
       else if (shortcut === "mute") toggleMute();
+      else if (shortcut === "speed-down") changePlaybackRate(-0.25);
+      else if (shortcut === "speed-up") changePlaybackRate(0.25);
       else seekBy(shortcut);
     };
     document.addEventListener("fullscreenchange", updateFullscreen);
@@ -1024,7 +1027,17 @@ function FindingVideo({
     showControls();
   }
 
-  function showVideoFeedback(value: "play" | "pause" | "mute" | "unmute" | number) {
+  function changePlaybackRate(delta: number) {
+    const video = videoRef.current;
+    if (!video) return;
+    const nextRate = Math.min(2, Math.max(0.5, video.playbackRate + delta));
+    video.playbackRate = nextRate;
+    setPlaybackRate(nextRate);
+    showVideoFeedback(`${nextRate}x`);
+    showControls();
+  }
+
+  function showVideoFeedback(value: VideoFeedbackValue) {
     setVideoFeedback((current) => ({ id: (current?.id ?? 0) + 1, value }));
   }
 
@@ -1107,7 +1120,9 @@ function FindingVideo({
               : videoFeedback.value === "pause" ? <Pause className="h-7 w-7 fill-current" />
               : videoFeedback.value === "mute" ? <VolumeX className="h-7 w-7" />
               : videoFeedback.value === "unmute" ? <Volume2 className="h-7 w-7" />
-              : <span className="text-sm font-semibold tabular-nums">{videoFeedback.value > 0 ? "+" : ""}{videoFeedback.value}s</span>}
+              : typeof videoFeedback.value === "number"
+                ? <span className="text-sm font-semibold tabular-nums">{videoFeedback.value > 0 ? "+" : ""}{videoFeedback.value}s</span>
+                : <span className="text-sm font-semibold tabular-nums">{videoFeedback.value}</span>}
           </div>
         </div>
       )}
