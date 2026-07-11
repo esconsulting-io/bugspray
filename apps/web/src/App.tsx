@@ -432,9 +432,7 @@ function FindingPage() {
   }
 
   const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
-  const condensedVideo = detail.artifacts.find((artifact) => artifact.kind === "condensed_video");
-  const video = condensedVideo || originalVideo;
-  const videoDownloads = [condensedVideo, originalVideo].filter((artifact): artifact is Artifact => Boolean(artifact));
+  const downloadVideo = detail.artifacts.find((artifact) => artifact.kind === "download_video") || originalVideo;
   const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
   const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
@@ -616,8 +614,8 @@ function FindingPage() {
         >
           <Card>
             <CardContent>
-              {video ? (
-                <FindingVideo artifact={video} downloadArtifacts={videoDownloads} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
+              {originalVideo ? (
+                <FindingVideo artifact={originalVideo} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
               ) : (
                 <EmptyState>No video was uploaded for this finding.</EmptyState>
               )}
@@ -840,12 +838,12 @@ function FalsePositiveDialog({
 
 function FindingVideo({
   artifact,
-  downloadArtifacts,
+  downloadArtifact,
   theaterMode,
   onToggleTheater
 }: {
   artifact: Artifact;
-  downloadArtifacts: Artifact[];
+  downloadArtifact: Artifact;
   theaterMode: boolean;
   onToggleTheater: () => void;
 }) {
@@ -1143,16 +1141,9 @@ function FindingVideo({
                 ))}
               </div>
             </div>
-            {downloadArtifacts.map((downloadArtifact) => {
-              const label = downloadArtifact.kind === "condensed_video"
-                ? "Download condensed video"
-                : downloadArtifacts.length > 1 ? "Download original video" : "Download video";
-              return (
-                <a key={downloadArtifact.id} href={`${downloadArtifact.url}?download=1`} className={controlButtonClass} aria-label={label} title={label}>
-                  <Download className="h-4 w-4" />
-                </a>
-              );
-            })}
+            <a href={`${downloadArtifact.url}?download=1`} className={controlButtonClass} aria-label="Download video" title="Download video">
+              <Download className="h-4 w-4" />
+            </a>
             <button
               type="button"
               className={controlButtonClass}
@@ -1434,7 +1425,7 @@ function SettingsPage() {
           <div className="space-y-3 border-t border-slate-200 pt-5">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Processing</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Control local repro runs and uploaded video handling.</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Control local repro runs.</p>
             </div>
             <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
               <span className="min-w-0">
@@ -1447,19 +1438,6 @@ function SettingsPage() {
                 className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
                 checked={settings.trustedReproExecution}
                 onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
-              />
-            </label>
-            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-slate-800">Condense uploaded videos</span>
-                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">Create and show condensed videos when available.</span>
-              </span>
-              <input
-                type="checkbox"
-                role="switch"
-                className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-                checked={settings.condenseVideos}
-                onChange={(event) => setSettings({ ...settings, condenseVideos: event.target.checked })}
               />
             </label>
             <label className="block space-y-2 pt-1">

@@ -4,7 +4,7 @@ export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "f
 
 export type ArtifactKind =
   | "video"
-  | "condensed_video"
+  | "download_video"
   | "screenshot"
   | "trace"
   | "console_log"
@@ -114,7 +114,6 @@ export type FindingDetail = Finding & {
 export type Settings = {
   appBaseUrl: string;
   trustedReproExecution: boolean;
-  condenseVideos: boolean;
   reproTimeoutSeconds: number;
   linearApiKeyConfigured: boolean;
   linearTeamId: string;

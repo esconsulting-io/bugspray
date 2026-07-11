@@ -9,9 +9,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Settings } from "../../shared/types.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
-const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", ".api-check-"));
+const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", "api-check-"));
 const codexHome = path.join(dataDir, ".codex");
 const submissionSkillPath = path.join(codexHome, "skills", "agent-qa-suite", "SKILL.md");
+const ffmpegBinDir = path.join(dataDir, "bin");
+const ffmpegArgsPath = path.join(dataDir, "ffmpeg-args.txt");
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 const githubPort = await availablePort();
@@ -37,6 +39,18 @@ const validDescription = [
 
 await mkdir(path.dirname(submissionSkillPath), { recursive: true });
 await writeFile(submissionSkillPath, "# Initial submission skill\n", "utf8");
+await mkdir(ffmpegBinDir);
+await writeFile(path.join(ffmpegBinDir, "ffmpeg"), `#!/bin/sh
+source=
+previous=
+for argument do
+  if [ "$previous" = "-i" ]; then source="$argument"; fi
+  previous="$argument"
+  target="$argument"
+done
+printf '%s\n' "$@" > "$FFMPEG_ARGS_PATH"
+cp "$source" "$target"
+`, { mode: 0o755 });
 seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
 let output = "";
@@ -50,6 +64,8 @@ const server = spawn("pnpm", ["exec", "tsx", "apps/server/src/index.ts"], {
     PORT: String(port),
     QA_SUITE_DATA_DIR: dataDir,
     CODEX_HOME: codexHome,
+    PATH: `${ffmpegBinDir}${path.delimiter}${process.env.PATH || ""}`,
+    FFMPEG_ARGS_PATH: ffmpegArgsPath,
     GITHUB_API_URL: `http://127.0.0.1:${githubPort}`
   },
   stdio: ["ignore", "pipe", "pipe"]
@@ -64,7 +80,6 @@ try {
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
     trustedReproExecution: false,
-    condenseVideos: true,
     reproTimeoutSeconds: 90,
     linearApiKeyConfigured: false,
     linearTeamId: "",
@@ -108,15 +123,13 @@ try {
       linearApiKey: "lin_api_test-secret",
       linearTeamId: "team_test",
       githubToken: "github_test-secret",
-      githubRepository: "acme/widgets",
-      condenseVideos: false
+      githubRepository: "acme/widgets"
     })
   });
   assert.equal(configuredSettings.linearApiKeyConfigured, true);
   assert.equal(configuredSettings.linearTeamId, "team_test");
   assert.equal(configuredSettings.githubTokenConfigured, true);
   assert.equal(configuredSettings.githubRepository, "acme/widgets");
-  assert.equal(configuredSettings.condenseVideos, false);
   assert.equal("linearApiKey" in configuredSettings, false);
   assert.equal("githubToken" in configuredSettings, false);
 
@@ -124,8 +137,7 @@ try {
     { linearApiKey: " " },
     { linearTeamId: 123 },
     { githubToken: " " },
-    { githubRepository: "https://github.com/acme/widgets" },
-    { condenseVideos: "yes" }
+    { githubRepository: "https://github.com/acme/widgets" }
   ]) {
     await json(`${baseUrl}/api/settings`, {
       method: "PATCH",
@@ -146,19 +158,17 @@ try {
   assert.equal("githubToken" in resavedSettings, false);
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, github_token, github_repository, condense_videos FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, github_token, github_repository FROM settings WHERE id = 1").get() as Record<string, unknown>;
   settingsDb.exec(`
     INSERT INTO artifacts (id, finding_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
-    VALUES
-      ('artifact_original', 'finding_legacy', 'video', 'original.webm', 'video/webm', 1, 'data/artifacts/original.webm', '2026-01-01T00:00:00.000Z'),
-      ('artifact_condensed', 'finding_legacy', 'condensed_video', 'original.condensed.webm', 'video/webm', 1, 'data/artifacts/original.condensed.webm', '2026-01-02T00:00:00.000Z')
+    VALUES ('artifact_original', 'finding_legacy', 'video', 'original.webm', 'video/webm', 1,
+            'data/artifacts/original.webm', '2026-01-01T00:00:00.000Z')
   `);
   settingsDb.close();
   assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
   assert.equal(storedSettings.linear_team_id, "team_test");
   assert.equal(storedSettings.github_token, "github_test-secret");
   assert.equal(storedSettings.github_repository, "acme/widgets");
-  assert.equal(storedSettings.condense_videos, 0);
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
 
@@ -212,7 +222,6 @@ try {
   assert.equal("linearApiKey" in clearedSettings, false);
   assert.equal(clearedSettings.appBaseUrl, "http://localhost:3000");
   assert.equal(clearedSettings.trustedReproExecution, false);
-  assert.equal(clearedSettings.condenseVideos, false);
   assert.equal(clearedSettings.reproTimeoutSeconds, 90);
   assert.equal(clearedSettings.linearTeamId, "team_test");
   assert.equal(clearedSettings.githubRepository, "acme/widgets");
@@ -258,6 +267,36 @@ try {
 
   const detail = await json<{ tags: string[] }>(`${baseUrl}/api/findings/${created.id}`);
   assert.deepEqual(detail.tags, ["settings", "needs\"review", "windows\\path"]);
+
+  const videoForm = new FormData();
+  videoForm.append("metadata", JSON.stringify({
+    title: "Video download API smoke",
+    description: validDescription,
+    url: `${baseUrl}/video`,
+    severity: 5,
+    reproSteps: ["Upload a WebM video"]
+  }));
+  videoForm.append("video", new Blob(["webm source"], { type: "video/webm" }), "capture.webm");
+  const videoFinding = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: videoForm }, 201);
+  const videoDetail = await json<{ artifacts: Array<{ kind: string; filename: string; mimeType: string; storagePath: string; url: string }> }>(
+    `${baseUrl}/api/findings/${videoFinding.id}`
+  );
+  assert.deepEqual(videoDetail.artifacts.map(({ kind }) => kind), ["video", "download_video"]);
+  const playbackVideo = videoDetail.artifacts.find(({ kind }) => kind === "video");
+  const downloadVideo = videoDetail.artifacts.find(({ kind }) => kind === "download_video");
+  assert.equal(playbackVideo?.filename, "capture.webm");
+  assert.equal(downloadVideo?.filename, "capture.mp4");
+  assert.equal(downloadVideo?.mimeType, "video/mp4");
+  assert.equal((await stat(path.resolve(rootDir, downloadVideo!.storagePath))).size, 11);
+  const downloadResponse = await fetch(`${baseUrl}${downloadVideo?.url}?download=1`);
+  const downloadedVideo = await downloadResponse.text();
+  assert.equal(downloadResponse.status, 200, downloadedVideo);
+  assert.match(downloadResponse.headers.get("content-type") || "", /^video\/mp4/);
+  assert.match(downloadResponse.headers.get("content-disposition") || "", /attachment; filename="capture\.mp4"/);
+  assert.equal(downloadedVideo, "webm source");
+  const ffmpegArgs = await readFile(ffmpegArgsPath, "utf8");
+  assert.match(ffmpegArgs, /libx264/);
+  assert.doesNotMatch(ffmpegArgs, /libvpx|mpdecimate/);
 
   for (const query of ["needs\"review", "windows\\path", "#settings"]) {
     const result = await json<{ findings: Array<{ id: string }> }>(

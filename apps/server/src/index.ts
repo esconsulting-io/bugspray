@@ -49,8 +49,7 @@ const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_API_URL = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
 const GITHUB_API_VERSION = "2026-03-10";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
-const CONDENSED_VIDEO_FILTER = "mpdecimate=max=14:hi=0:lo=0:frac=0,setpts=N/FRAME_RATE/TB";
-const CONDENSED_VIDEO_TIMEOUT_MS = 90_000;
+const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
 const SUBMISSION_SKILL_PATH = path.join(
   process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : path.join(os.homedir(), ".codex"),
   "skills",
@@ -150,8 +149,8 @@ function ingestionGuide() {
       appBaseUrl: "http://localhost:3000"
     },
     derivedArtifacts: {
-      condensed_video:
-        "When enabled in Settings and ffmpeg is available, uploaded video files also get a condensed WebM artifact with exact duplicate frames thinned, keeping a small static-frame buffer."
+      download_video:
+        "When ffmpeg is available, uploaded WebM videos also get an MP4 download artifact. The original WebM remains the playback source."
     },
     exampleCurl:
       "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\\n\\nExpected behavior:\\nThe modal explains the save result and offers actions.\\n\\nActual behavior:\\nThe modal body is empty.\\n\\nUser impact:\\nUsers cannot tell whether their profile was saved.\\n\\nEvidence:\\nSee the attached video.\",\"url\":\"http://localhost:3000/settings/profile\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
@@ -216,7 +215,6 @@ db.exec(`
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_base_url TEXT NOT NULL DEFAULT '',
     trusted_repro_execution INTEGER NOT NULL DEFAULT 1,
-    condense_videos INTEGER NOT NULL DEFAULT 1,
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
     linear_api_key TEXT,
     linear_team_id TEXT NOT NULL DEFAULT '',
@@ -262,7 +260,6 @@ ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
-ensureColumn("settings", "condense_videos", "INTEGER NOT NULL DEFAULT 1");
 ensureColumn("settings", "github_token", "TEXT");
 ensureColumn("settings", "github_repository", "TEXT NOT NULL DEFAULT ''");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
@@ -497,7 +494,6 @@ function getSettings(): Settings {
   return {
     appBaseUrl: String(row.app_base_url || ""),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
-    condenseVideos: Number(row.condense_videos) === 1,
     reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearTeamId: String(row.linear_team_id || ""),
@@ -597,9 +593,9 @@ function insertArtifact(input: {
   return id;
 }
 
-async function insertCondensedVideoArtifact(findingId: string, sourcePath: string) {
+async function insertDownloadVideoArtifact(findingId: string, sourcePath: string) {
   const parsed = path.parse(sourcePath);
-  const targetPath = uniquePath(parsed.dir, `${parsed.name}.condensed.webm`);
+  const targetPath = uniquePath(parsed.dir, `${parsed.name}.mp4`);
   try {
     await execFileAsync(
       "ffmpeg",
@@ -610,36 +606,41 @@ async function insertCondensedVideoArtifact(findingId: string, sourcePath: strin
         "error",
         "-i",
         sourcePath,
-        "-an",
-        "-vf",
-        CONDENSED_VIDEO_FILTER,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a?",
         "-c:v",
-        "libvpx-vp9",
-        "-deadline",
-        "realtime",
-        "-cpu-used",
-        "6",
-        "-b:v",
-        "0",
+        "libx264",
+        "-preset",
+        "veryfast",
         "-crf",
-        "34",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
         targetPath
       ],
-      { timeout: CONDENSED_VIDEO_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
+      { timeout: VIDEO_TRANSCODE_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
     );
     const stat = fs.statSync(targetPath);
-    if (stat.size === 0) throw new Error("ffmpeg created an empty condensed video.");
+    if (stat.size === 0) throw new Error("ffmpeg created an empty MP4 video.");
     return insertArtifact({
       findingId,
-      kind: "condensed_video",
+      kind: "download_video",
       filename: path.basename(targetPath),
-      mimeType: "video/webm",
+      mimeType: "video/mp4",
       sizeBytes: stat.size,
       storagePath: toStoragePath(targetPath)
     });
   } catch (error) {
     fs.rmSync(targetPath, { force: true });
-    console.warn("Failed to create condensed video artifact", error);
+    console.warn("Failed to create MP4 download artifact", error);
     return null;
   }
 }
@@ -789,11 +790,6 @@ app.patch("/api/settings", (req, res, next) => {
       typeof req.body.trustedReproExecution === "boolean"
         ? req.body.trustedReproExecution
         : current.trustedReproExecution;
-    if (req.body.condenseVideos !== undefined && typeof req.body.condenseVideos !== "boolean") {
-      throw badRequest("condenseVideos must be a boolean.");
-    }
-    const condenseVideos =
-      typeof req.body.condenseVideos === "boolean" ? req.body.condenseVideos : current.condenseVideos;
     const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
@@ -833,14 +829,13 @@ app.patch("/api/settings", (req, res, next) => {
     }
     db.prepare(
       `UPDATE settings
-       SET app_base_url = ?, trusted_repro_execution = ?, condense_videos = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
            linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?,
            github_token = CASE WHEN ? = 1 THEN ? ELSE github_token END, github_repository = ?
        WHERE id = 1`
     ).run(
       appBaseUrl,
       trustedReproExecution ? 1 : 0,
-      condenseVideos ? 1 : 0,
       Math.floor(timeout),
       linearApiKey === undefined ? 0 : 1,
       linearApiKey ?? null,
@@ -960,7 +955,7 @@ app.post(
             storagePath: toStoragePath(targetPath)
           });
           artifactCount += 1;
-          if (rule.kind === "video" && getSettings().condenseVideos && (await insertCondensedVideoArtifact(findingId, targetPath))) {
+          if (rule.kind === "video" && path.extname(targetPath).toLowerCase() === ".webm" && (await insertDownloadVideoArtifact(findingId, targetPath))) {
             artifactCount += 1;
           }
         }
@@ -1056,10 +1051,7 @@ app.get("/api/findings/:id", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
-    const condenseVideos = getSettings().condenseVideos;
-    const artifacts = listArtifacts("finding_id = ?", [finding.id]).filter(
-      (artifact) => condenseVideos || artifact.kind !== "condensed_video"
-    );
+    const artifacts = listArtifacts("finding_id = ?", [finding.id]);
     const reproRuns = getReproRuns(finding.id);
     const consoleEntries = artifacts
       .filter((artifact) => artifact.kind === "console_log")
