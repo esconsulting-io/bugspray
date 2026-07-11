@@ -778,6 +778,7 @@ function FindingVideo({
   const playerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
+  const speedMenuOpenRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -865,7 +866,16 @@ function FindingVideo({
   function showControls() {
     setControlsVisible(true);
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
-    controlsTimerRef.current = window.setTimeout(() => setControlsVisible(false), 3000);
+    controlsTimerRef.current = window.setTimeout(() => {
+      if (!speedMenuOpenRef.current) setControlsVisible(false);
+    }, 3000);
+  }
+
+  function handleSpeedMenuOpen(open: boolean) {
+    speedMenuOpenRef.current = open;
+    if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
+    if (open) setControlsVisible(true);
+    else showControls();
   }
 
   function togglePlayback() {
@@ -921,7 +931,7 @@ function FindingVideo({
       onPointerDown={showControls}
       onPointerLeave={() => {
         if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
-        setControlsVisible(false);
+        if (!speedMenuOpenRef.current) setControlsVisible(false);
       }}
       onFocusCapture={showControls}
       onKeyDownCapture={showControls}
@@ -995,6 +1005,7 @@ function FindingVideo({
               menuClassName="!w-20 !border-white/15 !bg-slate-950"
               value={String(playbackRate)}
               options={playbackRateOptions}
+              onOpenChange={handleSpeedMenuOpen}
               onValueChange={(value) => {
                 const rate = Number(value);
                 if (videoRef.current) videoRef.current.playbackRate = rate;
