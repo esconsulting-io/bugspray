@@ -72,7 +72,7 @@ function App() {
           <Link to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
             <span className="flex items-center gap-0.5" aria-hidden="true">
               <Bug className="h-5 w-5 text-red-600" />
-              <SprayCan className="h-4 w-4 text-slate-700" />
+              <SprayCan className="h-5 w-5 text-slate-700" />
             </span>
             bugspray
           </Link>
@@ -996,8 +996,8 @@ function FindingVideo({
               aria-label="Video volume"
             />
             <MenuSelect
-              className="!h-8 !w-20 !min-w-0 !border-transparent !bg-transparent !px-2 !text-xs !text-white hover:!bg-white/10 focus-visible:!ring-white/70"
-              menuClassName="!border-white/15 !bg-slate-950"
+              className="!h-8 !w-auto !min-w-0 !justify-start !gap-1 !border-transparent !bg-transparent !px-2 !text-xs !text-white hover:!bg-white/10 focus-visible:!ring-white/70"
+              menuClassName="!w-20 !border-white/15 !bg-slate-950"
               value={String(playbackRate)}
               options={playbackRateOptions}
               onValueChange={(value) => {
