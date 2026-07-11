@@ -76,6 +76,8 @@ try {
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(submitTool?.inputSchema.required?.includes("screenshotPaths"));
+  assert.match(JSON.stringify(submitTool?.inputSchema), /shortest deterministic sequence/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
@@ -83,7 +85,17 @@ try {
     "bugspray://reporting-guide"
   ]);
   const guide = await client.readResource({ uri: "bugspray://reporting-guide" });
-  assert.match(JSON.stringify(guide.contents), /Never use waitForTimeout/);
+  const guideText = JSON.stringify(guide.contents);
+  for (const expected of [
+    /Never use waitForTimeout/,
+    /shortest deterministic sequence/,
+    /Prefer a video/,
+    /Prefer a Playwright repro/,
+    /at most 2 MB/,
+    /replace-with-loading-indicator/,
+    /retry once/,
+    /schema_error, upload_error, or server_error/
+  ]) assert.match(guideText, expected);
   const liveSchema = await client.readResource({ uri: "bugspray://ingestion-schema" });
   assert.match(JSON.stringify(liveSchema.contents), /POST \/api\/findings/);
 

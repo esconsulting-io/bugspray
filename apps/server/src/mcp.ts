@@ -17,14 +17,17 @@ Use this sequence:
 1. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 2. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 3. Capture and inspect a screenshot of the settled final state. Submit only when it still shows the symptom.
-4. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-5. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
+4. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Omit diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.
+5. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
+6. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
+Supported artifacts are WebM or MP4 video, Playwright trace zip, PNG/JPEG/WebP screenshots, JSON console and network logs, and one .ts, .js, or .mjs Playwright repro. Prefer a video for visual/UI bugs. Prefer a Playwright repro whenever the bug can be checked automatically. Omit optional artifact fields when no real artifact exists; never fabricate one.
+
 ## Deterministic Playwright repros
 
-Attach one self-contained .spec.ts, .js, or .mjs file. Do not import target-repository helpers because bugspray stores and runs the uploaded file independently. The runner supplies APP_BASE_URL, QA_FINDING_ID, QA_REPRO_RUN_ID, QA_REPRO_RESULT_PATH, QA_REPRO_OUTPUT_DIR, and QA_REPRO_TIMEOUT_SECONDS.
+Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not import target-repository helpers because bugspray stores and runs the uploaded file independently. The runner supplies APP_BASE_URL, QA_FINDING_ID, QA_REPRO_RUN_ID, QA_REPRO_RESULT_PATH, QA_REPRO_OUTPUT_DIR, and QA_REPRO_TIMEOUT_SECONDS.
 
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
 - Never use waitForTimeout. Wait for the real ready state and the specific final-state signal for each action.
@@ -43,13 +46,15 @@ const baseUrl = process.env.APP_BASE_URL;
 const resultPath = process.env.QA_REPRO_RESULT_PATH;
 if (!baseUrl || !resultPath) throw new Error("Missing bugspray repro environment.");
 
-const finish = (outcome: string, summary: string, error: string | null = null) =>
+type Outcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
+const finish = (outcome: Outcome, summary: string, error: string | null = null) =>
   writeFileSync(resultPath, JSON.stringify({ outcome, summary, error }));
 
 test("bug remains after the page settles", async ({ page }, testInfo) => {
   try {
     await page.goto(new URL("/replace-with-bug-route", baseUrl).href);
     await expect(page.getByTestId("replace-with-ready-marker")).toBeVisible();
+    await expect(page.getByTestId("replace-with-loading-indicator")).toBeHidden();
     // Perform the repro actions and wait for their specific final-state signal.
     const reproduced = await page.getByTestId("replace-with-bug-symptom").isVisible();
     await page.screenshot({ path: testInfo.outputPath("final-state.png"), fullPage: true });
@@ -60,6 +65,10 @@ test("bug remains after the page settles", async ({ page }, testInfo) => {
   }
 });
 \`\`\`
+
+## Submission errors
+
+Read descriptive tool errors instead of guessing. Schema and upload failures include field-level details and the live ingestion contract. Fix the payload and retry once. If the retry fails, call get_ingestion_stats and report the returned details plus whether the failure was schema_error, upload_error, or server_error.
 `;
 
 const httpUrl = z.string().url().refine(
@@ -74,7 +83,9 @@ const submitSchema = z.object({
   ),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10),
-  reproSteps: z.array(z.string().trim().min(1)).min(1),
+  reproSteps: z.array(z.string().trim().min(1)).min(1).describe(
+    "The shortest deterministic sequence from a known start to the symptom: required user actions plus the final observation only. Omit diagnostics, evidence capture, optional setup, alternatives, commentary, and cleanup."
+  ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
     .optional(),
@@ -91,14 +102,16 @@ const submitSchema = z.object({
     "Must be true for failure-to-load findings after reproducing on a fresh reload."
   ),
   screenshotPaths: z.array(z.string().min(1)).min(1).max(20).describe(
-    "Absolute paths to final-state screenshots that visibly verify the symptom."
+    "Absolute paths to PNG, JPEG, or WebP final-state screenshots that visibly verify the symptom."
   ),
-  videoPath: z.string().min(1).optional(),
-  tracePath: z.string().min(1).optional(),
-  consoleLogPath: z.string().min(1).optional(),
-  networkLogPath: z.string().min(1).optional(),
+  videoPath: z.string().min(1).optional().describe(
+    "Absolute path to a WebM or MP4 video. Prefer video evidence for visual/UI bugs."
+  ),
+  tracePath: z.string().min(1).optional().describe("Absolute path to a Playwright trace zip."),
+  consoleLogPath: z.string().min(1).optional().describe("Absolute path to JSON console entries."),
+  networkLogPath: z.string().min(1).optional().describe("Absolute path to JSON network entries."),
   reproScriptPath: z.string().min(1).optional().describe(
-    "Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file."
+    "Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file of at most 2 MB. Prefer this whenever the bug can be checked automatically."
   )
 }).superRefine((value, context) => {
   if (value.failureToLoad && value.freshReloadVerified !== true) {
