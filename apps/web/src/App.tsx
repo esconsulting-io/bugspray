@@ -551,7 +551,6 @@ function FindingPage() {
 
           <div className={cn("space-y-4", theaterMode && "lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0")}>
             <Card>
-              <CardHeader><CardTitle>Description</CardTitle></CardHeader>
               <CardContent>
                 <FindingDescription description={detail.description} />
               </CardContent>
