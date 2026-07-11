@@ -1013,7 +1013,7 @@ function FindingVideo({
               ref={speedTriggerRef}
               type="button"
               popoverTarget={speedSliderId}
-              className="inline-flex h-8 w-20 items-center justify-start gap-1 rounded-md px-2 text-xs text-white outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/70"
+              className="inline-flex h-8 w-[68px] items-center justify-start gap-1 rounded-md px-2 text-xs text-white outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/70"
               aria-label="Playback speed"
               aria-haspopup="dialog"
               aria-expanded={speedSliderOpen}
