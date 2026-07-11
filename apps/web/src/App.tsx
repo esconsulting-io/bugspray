@@ -955,6 +955,8 @@ function FindingVideo({
       event.preventDefault();
       if (shortcut === "toggle") togglePlayback();
       else if (shortcut === "theater") onToggleTheater();
+      else if (shortcut === "fullscreen") void toggleFullscreen();
+      else if (shortcut === "mute") toggleMute();
       else seekBy(shortcut);
     };
     document.addEventListener("fullscreenchange", updateFullscreen);

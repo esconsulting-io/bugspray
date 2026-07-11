@@ -6,11 +6,13 @@ export function formatVideoTime(value: number) {
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${remainder}` : `${minutes}:${remainder}`;
 }
 
-const videoShortcuts: Record<string, number | "toggle" | "theater"> = {
+const videoShortcuts: Record<string, number | "toggle" | "theater" | "fullscreen" | "mute"> = {
   " ": "toggle",
+  f: "fullscreen",
   j: -10,
   k: "toggle",
   l: 10,
+  m: "mute",
   t: "theater",
   arrowleft: -5,
   arrowright: 5

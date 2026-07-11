@@ -36,6 +36,8 @@ assert.equal(videoShortcut("j"), -10);
 assert.equal(videoShortcut("K"), "toggle");
 assert.equal(videoShortcut(" "), "toggle");
 assert.equal(videoShortcut("l"), 10);
+assert.equal(videoShortcut("F"), "fullscreen");
+assert.equal(videoShortcut("m"), "mute");
 assert.equal(videoShortcut("T"), "theater");
 assert.equal(videoShortcut("ArrowLeft"), -5);
 assert.equal(videoShortcut("ArrowRight"), 5);
