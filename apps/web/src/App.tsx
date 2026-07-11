@@ -1337,7 +1337,7 @@ function SettingsPage() {
               <p className="mt-1 text-xs leading-5 text-slate-500">Defaults used when a finding does not provide its own value.</p>
             </div>
             <label className="block space-y-2">
-              <span className="text-sm font-medium text-slate-700">App base URL</span>
+              <span className="block text-sm font-medium text-slate-700">App base URL</span>
               <Input className="w-full" value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
             </label>
           </div>
@@ -1374,7 +1374,7 @@ function SettingsPage() {
               />
             </label>
             <label className="block space-y-2 pt-1">
-              <span className="text-sm font-medium text-slate-700">Repro timeout (seconds)</span>
+              <span className="block text-sm font-medium text-slate-700">Repro timeout (seconds)</span>
               <Input
                 className="w-32"
                 type="number"
