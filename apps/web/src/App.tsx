@@ -1056,7 +1056,7 @@ function FindingVideo({
           max={videoDuration || 0}
           step="any"
           value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
-          style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, rgb(255 255 255 / 45%) ${progressPercent}%)` }}
+          style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, #475569 ${progressPercent}%)` }}
           disabled={!videoDuration}
           onChange={(event) => {
             const time = Number(event.target.value);
