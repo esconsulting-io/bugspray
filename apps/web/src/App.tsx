@@ -17,6 +17,7 @@ import type {
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
   Bug,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -33,11 +34,12 @@ import {
   SprayCan,
   Trash2,
   Volume2,
-  VolumeX
+  VolumeX,
+  X
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, videoShortcut } from "@shared/video";
@@ -1591,66 +1593,102 @@ function TagFilter({
   onChange: (tags: string[]) => void;
 }) {
   const [search, setSearch] = useState("");
-  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const menuId = `tag-filter-${useId().replaceAll(":", "")}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const visibleTags = tags.filter((tag) => tag.toLowerCase().includes(search.trim().toLowerCase()));
 
-  useEffect(() => {
-    function closeOnOutsideClick(event: PointerEvent) {
-      const details = detailsRef.current;
-      if (details && !details.contains(event.target as Node)) details.open = false;
-    }
-    document.addEventListener("pointerdown", closeOnOutsideClick);
-    return () => document.removeEventListener("pointerdown", closeOnOutsideClick);
-  }, []);
+  function positionMenu() {
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+
+    const triggerRect = trigger.getBoundingClientRect();
+    const menuWidth = 256;
+    const menuHeight = 58 + Math.min(Math.max(visibleTags.length, 1) * 40, 256);
+    const gap = 4;
+    const viewportPadding = 8;
+    const left = Math.min(Math.max(viewportPadding, triggerRect.left), window.innerWidth - menuWidth - viewportPadding);
+    const below = triggerRect.bottom + gap;
+    const opensBelow = below + menuHeight <= window.innerHeight - viewportPadding;
+    const top = opensBelow ? below : Math.max(viewportPadding, triggerRect.top - menuHeight - gap);
+
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.dataset.placement = opensBelow ? "bottom" : "top";
+  }
 
   return (
-    <details ref={detailsRef} className="relative" onToggle={(event) => event.currentTarget.open && event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus()}>
-      <summary className="flex h-9 min-w-40 cursor-pointer list-none items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus:border-slate-400 focus:ring-2 focus:ring-slate-200">
-        {label}
-        {selected.length > 0 && (
-          <>
-            <Badge className="border-slate-200 bg-slate-50 text-slate-700">{selected.length}</Badge>
+    <div className="menu-select-root">
+      <button
+        ref={triggerRef}
+        type="button"
+        popoverTarget={menuId}
+        className="menu-select-trigger flex h-9 min-w-40 items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200"
+        onClick={positionMenu}
+        aria-label={label}
+        aria-haspopup="dialog"
+      >
+        <span>{label}</span>
+        {selected.length > 0 && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{selected.length}</Badge>}
+        <ChevronDown className="ml-auto h-4 w-4 text-slate-400" aria-hidden="true" />
+      </button>
+      <div
+        ref={menuRef}
+        id={menuId}
+        popover="auto"
+        role="dialog"
+        aria-label={`${label} tags`}
+        className="menu-select-popover fixed m-0 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-xl"
+        onToggle={(event) => {
+          if (event.currentTarget.matches(":popover-open")) searchRef.current?.focus();
+        }}
+      >
+        <div className="flex gap-2">
+          <Input
+            ref={searchRef}
+            className="min-w-0 flex-1"
+            type="search"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search tags"
+            aria-label={`Search ${label.toLowerCase()}`}
+          />
+          {selected.length > 0 && (
             <button
               type="button"
-              className="inline-flex h-5 w-5 items-center justify-center rounded text-base leading-none text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onChange([]);
-              }}
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-500 outline-none hover:bg-slate-50 hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-slate-200"
+              onClick={() => onChange([])}
               aria-label={`Clear ${label.toLowerCase()}`}
+              title="Clear selected tags"
             >
-              ×
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
-          </>
-        )}
-        <ChevronDown className="ml-auto h-4 w-4 text-slate-400" aria-hidden="true" />
-      </summary>
-      <div className="absolute left-0 z-30 mt-1.5 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-xl">
-        <Input
-          className="w-full"
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search tags"
-          aria-label={`Search ${label.toLowerCase()}`}
-        />
-        <div className="mt-2 max-h-64 space-y-1 overflow-auto">
+          )}
+        </div>
+        <div className="mt-2 max-h-64 overflow-auto">
           {visibleTags.map((tag) => (
-            <label key={tag} className="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-2 text-sm hover:bg-slate-50">
-              <input
-                type="checkbox"
-                checked={selected.includes(tag)}
-                onChange={() => onChange(selected.includes(tag) ? selected.filter((item) => item !== tag) : [...selected, tag])}
-                aria-label={`${label} ${tag}`}
-              />
-              <span>{tag}</span>
-            </label>
+            <button
+              key={tag}
+              type="button"
+              className="mb-1 flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm text-slate-700 outline-none last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-200"
+              aria-pressed={selected.includes(tag)}
+              onClick={() => onChange(selected.includes(tag) ? selected.filter((item) => item !== tag) : [...selected, tag])}
+            >
+              <span className={cn(
+                "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
+                selected.includes(tag) ? "border-slate-800 bg-slate-800 text-white" : "border-slate-300 bg-white"
+              )}>
+                {selected.includes(tag) && <Check className="h-3 w-3" aria-hidden="true" />}
+              </span>
+              <span className="truncate">{tag}</span>
+            </button>
           ))}
           {visibleTags.length === 0 && <p className="px-2 py-1.5 text-sm text-slate-500">No tags match.</p>}
         </div>
       </div>
-    </details>
+    </div>
   );
 }
 
