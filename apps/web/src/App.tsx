@@ -73,9 +73,9 @@ function App() {
             bugspray
           </Link>
           <nav className="flex items-center gap-1 text-sm">
-            <NavLink viewTransition className={navClass} to="/">Findings</NavLink>
+            <AppNavLink to="/">Findings</AppNavLink>
             {/* <NavLink className={navClass} to="/sessions">Sessions</NavLink> */}
-            <NavLink viewTransition className={navClass} to="/settings">Settings</NavLink>
+            <AppNavLink to="/settings">Settings</AppNavLink>
           </nav>
         </div>
       </header>
@@ -131,10 +131,23 @@ function prepareFindingTransition(id: string) {
   document.getElementById(`finding-title-${id}`)?.classList.add("finding-transition-source");
 }
 
+function AppNavLink({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <NavLink viewTransition className={navClass} to={to}>
+      {({ isActive }) => (
+        <>
+          {isActive && <span className="nav-active-highlight absolute inset-0 rounded-md bg-slate-100" aria-hidden="true" />}
+          <span className="relative z-10">{children}</span>
+        </>
+      )}
+    </NavLink>
+  );
+}
+
 function navClass({ isActive }: { isActive: boolean }) {
   return cn(
-    "rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-950",
-    isActive && "bg-slate-100 text-slate-950"
+    "relative isolate rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-950",
+    isActive && "text-slate-950"
   );
 }
 

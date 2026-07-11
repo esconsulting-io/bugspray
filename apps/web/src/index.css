@@ -63,6 +63,21 @@ main {
   animation: page-content-in 130ms ease-out both;
 }
 
+.nav-active-highlight {
+  view-transition-name: nav-active-highlight;
+}
+
+::view-transition-group(nav-active-highlight) {
+  animation-duration: 160ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+::view-transition-old(nav-active-highlight),
+::view-transition-new(nav-active-highlight) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
 .finding-transition-source,
 .finding-transition-target {
   view-transition-name: selected-finding-title;
@@ -358,6 +373,7 @@ pre {
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(app-content),
   ::view-transition-new(app-content),
+  ::view-transition-group(nav-active-highlight),
   ::view-transition-group(selected-finding-title),
   ::view-transition-old(selected-finding-title),
   ::view-transition-new(selected-finding-title),
