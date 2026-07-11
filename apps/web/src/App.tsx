@@ -38,6 +38,7 @@ import {
   X
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams } from "react-router-dom";
+import { flushSync } from "react-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
@@ -268,7 +269,7 @@ function Dashboard() {
                   <Th aria-label="Run repro" />
                 </tr>
               </thead>
-              <tbody>
+              <tbody key={loading ? "loading" : "loaded"} className={loading ? undefined : "content-reveal"}>
                 {loading ? (
                   <tr>
                     <td colSpan={8} className="border-t border-slate-100">
@@ -364,11 +365,13 @@ function FindingPage() {
   const [findingsError, setFindingsError] = useState("");
   const [debugTab, setDebugTab] = useState("console");
   const [theaterMode, setTheaterMode] = useState(false);
+  const theaterTransitionVersion = useRef(0);
   const [linearBusy, setLinearBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
+  const [reproStarting, setReproStarting] = useState(false);
 
   async function load() {
     if (!id) return;
@@ -437,6 +440,7 @@ function FindingPage() {
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
   const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
   const networkEntries = [...detail.networkEntries].sort(networkRank);
+  const reproRunning = reproStarting || Boolean(detail.latestReproRun && !detail.latestReproRun.finishedAt);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository);
 
@@ -452,9 +456,14 @@ function FindingPage() {
 
   async function runRepro() {
     if (!detail) return;
-    await api<{ reproRunId: string }>(`/api/findings/${detail.id}/repro`, { method: "POST" });
-    await load();
-    await loadFindings();
+    setReproStarting(true);
+    try {
+      await api<{ reproRunId: string }>(`/api/findings/${detail.id}/repro`, { method: "POST" });
+      await load();
+      await loadFindings();
+    } finally {
+      setReproStarting(false);
+    }
   }
 
   async function openLinearIssue() {
@@ -516,13 +525,27 @@ function FindingPage() {
   }
 
   function toggleTheaterMode() {
-    setTheaterMode((enabled) => !enabled);
+    if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setTheaterMode((enabled) => !enabled);
+      return;
+    }
+
+    const panel = document.getElementById("finding-video-panel");
+    const transitionVersion = ++theaterTransitionVersion.current;
+    panel?.classList.add("theater-transition-panel");
+    const transition = document.startViewTransition(() => {
+      flushSync(() => setTheaterMode((enabled) => !enabled));
+    });
+    void transition.finished.finally(() => {
+      if (transitionVersion !== theaterTransitionVersion.current) return;
+      panel?.classList.remove("theater-transition-panel");
+    });
   }
 
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
       <FindingsSideNav findings={findings} currentId={detail.id} error={findingsError} />
-      <div className="min-w-0 space-y-4">
+      <div className="content-reveal min-w-0 space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -574,13 +597,13 @@ function FindingPage() {
               </Button>
             </span>
             <Button
-              disabled={!reproScript}
-              title={reproScript ? undefined : "No Playwright test attached"}
-              aria-label={reproScript ? "Run repro" : "Run repro unavailable: No Playwright test attached"}
+              disabled={!reproScript || reproRunning}
+              title={!reproScript ? "No Playwright test attached" : undefined}
+              aria-label={!reproScript ? "Run repro unavailable: No Playwright test attached" : reproRunning ? "Repro running" : "Run repro"}
               onClick={() => void runRepro()}
             >
-              <Play className="h-4 w-4" />
-              Run repro
+              {reproRunning ? <span className="repro-running-dot" aria-hidden="true" /> : <Play className="h-4 w-4" />}
+              {reproRunning ? "Running repro" : "Run repro"}
             </Button>
             <StatusSelect
               align="right"
@@ -595,7 +618,7 @@ function FindingPage() {
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
         {detail.falsePositiveFeedback && (
-          <Card>
+          <Card id="finding-video-panel">
             <CardHeader className="flex items-center justify-between gap-3">
               <CardTitle>False positive feedback</CardTitle>
               <Button variant="secondary" onClick={() => setFalsePositiveMode("edit")}>Edit</Button>
@@ -678,7 +701,11 @@ function FindingPage() {
         <Card>
           <CardHeader>
             <CardTitle>Repro History</CardTitle>
-            {detail.latestReproRun?.outcome && <div className="pt-2"><OutcomeBadge outcome={detail.latestReproRun.outcome} /></div>}
+            {detail.latestReproRun && (
+              <div className="pt-2">
+                {reproRunning ? <RunningIndicator /> : detail.latestReproRun.outcome && <OutcomeBadge outcome={detail.latestReproRun.outcome} />}
+              </div>
+            )}
           </CardHeader>
           <CardContent>
             {detail.reproRuns.length === 0 ? (
@@ -700,7 +727,7 @@ function FindingPage() {
                     {detail.reproRuns.map((run) => (
                       <tr key={run.id}>
                         <Td>{formatDate(run.startedAt)}</Td>
-                        <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Running"}</Td>
+                        <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator />}</Td>
                         <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
                         <Td>{duration(run.startedAt, run.finishedAt)}</Td>
                         <Td>{run.exitCode ?? "N/A"}</Td>
@@ -797,7 +824,7 @@ function FalsePositiveDialog({
   return (
     <dialog
       ref={dialogRef}
-      className="w-[min(32rem,calc(100%-2rem))] rounded-lg border border-slate-200 p-0 shadow-xl backdrop:bg-slate-950/50"
+      className="motion-dialog w-[min(32rem,calc(100%-2rem))] rounded-lg border border-slate-200 p-0 shadow-xl"
       aria-labelledby="false-positive-title"
       aria-describedby="false-positive-description"
       onCancel={(event) => {
@@ -1404,7 +1431,7 @@ function SettingsPage() {
 
   if (!settings) return <Skeleton className="h-72" />;
   return (
-    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+    <div className="content-reveal grid items-start gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
@@ -1666,7 +1693,7 @@ function SeverityBadge({ severity }: { severity: number }) {
 }
 
 function StatusBadge({ status }: { status: FindingStatus }) {
-  return <Badge className={statusColor(status)}>{statusLabel(status)}</Badge>;
+  return <Badge className={cn("status-motion", statusColor(status))}>{statusLabel(status)}</Badge>;
 }
 
 function StatusSelect({
@@ -1683,7 +1710,7 @@ function StatusSelect({
   return (
     <MenuSelect
       align={align}
-      className={cn("w-40 hover:brightness-95", statusColor(value))}
+      className={cn("status-motion w-40 hover:brightness-95", statusColor(value))}
       value={value}
       options={statusMenuOptions}
       onValueChange={(status) => onChange(status as FindingStatus)}
@@ -1831,6 +1858,15 @@ function FindingTags({ tags, limit, className }: { tags: string[]; limit?: numbe
 function OutcomeBadge({ outcome }: { outcome: ReproOutcome }) {
   const color = outcome === "reproduced" ? "border-red-200 bg-red-50 text-red-800" : outcome === "not_reproduced" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800";
   return <Badge className={color}>{outcomeLabel(outcome)}</Badge>;
+}
+
+function RunningIndicator() {
+  return (
+    <span className="inline-flex items-center gap-2 text-sm text-slate-600" role="status">
+      <span className="repro-running-dot" aria-hidden="true" />
+      Running
+    </span>
+  );
 }
 
 function NetworkStatus({ entry }: { entry: NetworkLogEntry }) {
