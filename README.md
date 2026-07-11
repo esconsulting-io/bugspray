@@ -1,8 +1,10 @@
 # bugspray
 
-Local-first inbox for QA agents to submit bug findings with browser videos, repro steps, logs, traces, and Playwright repro scripts.
+QA inbox for agents to submit bug findings with browser videos, reproduction steps, logs, traces, and Playwright repro scripts.
 
-## Run
+The current integration surface is the HTTP API documented below. bugspray is intended to be deployed as a shared service with a first-class MCP endpoint so agents can connect directly; MCP connectivity is planned and is not part of `main` yet.
+
+## Run Locally
 
 Requires Node.js 22.12+ and pnpm.
 
@@ -76,7 +78,7 @@ QA_SUITE_PUBLIC_URL=http://localhost:3737
 
 ## GitHub
 
-Enter a fine-grained personal access token and repository in `owner/repository` format on the bugspray **Settings** page to enable **Create issue** on finding detail pages. The token needs repository access with **Issues: write**, is stored locally, and is never returned by the settings API.
+Enter a fine-grained personal access token and repository in `owner/repository` format on the bugspray **Settings** page to enable **Create issue** on finding detail pages. The token needs repository access with **Issues: write**, is stored by bugspray, and is never returned by the settings API.
 
 ## Metadata Schema
 
@@ -146,7 +148,7 @@ pnpm qa-submit \
 
 ## Repro Script Contract
 
-Repro scripts execute locally only while **Trusted repro execution** is enabled in Settings. Treat uploaded scripts as trusted code. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
+Repro scripts execute on the bugspray server only while **Trusted repro execution** is enabled in Settings. Treat uploaded scripts as trusted code. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
 
 Uploaded Playwright repro scripts receive:
 
