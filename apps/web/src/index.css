@@ -77,12 +77,44 @@ pre {
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
+.video-progress {
+  appearance: none;
+  border-radius: 9999px;
+  box-shadow: none;
+}
+
+.video-progress::-webkit-slider-runnable-track {
+  height: 4px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  box-shadow: none;
+}
+
 .video-progress::-webkit-slider-thumb {
-  transform: scale(0.85);
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  appearance: none;
+  border: 0;
+  border-radius: 9999px;
+  background: #ef4444;
+}
+
+.video-progress::-moz-range-track,
+.video-progress::-moz-range-progress {
+  height: 4px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 .video-progress::-moz-range-thumb {
-  transform: scale(0.85);
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 9999px;
+  background: #ef4444;
 }
 
 .menu-select-trigger > svg {

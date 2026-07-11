@@ -933,6 +933,7 @@ function FindingVideo({
   }
 
   const ended = videoDuration > 0 && currentTime >= videoDuration;
+  const progressPercent = videoDuration ? Math.min(currentTime / videoDuration * 100, 100) : 0;
   const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70";
 
   return (
@@ -972,12 +973,13 @@ function FindingVideo({
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
         <input
-          className="video-progress h-1 w-full cursor-pointer accent-red-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
+          className="video-progress h-1 w-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
           type="range"
           min="0"
           max={videoDuration || 0}
           step="any"
           value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
+          style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, rgb(255 255 255 / 45%) ${progressPercent}%)` }}
           disabled={!videoDuration}
           onChange={(event) => {
             const time = Number(event.target.value);
