@@ -64,14 +64,14 @@ function App() {
     <div className="min-h-screen">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-[1800px] items-center justify-between px-4">
-          <Link to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
+          <Link viewTransition to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
             <BugOff className="h-6 w-6 text-red-600" />
             bugspray
           </Link>
           <nav className="flex items-center gap-1 text-sm">
-            <NavLink className={navClass} to="/">Findings</NavLink>
+            <NavLink viewTransition className={navClass} to="/">Findings</NavLink>
             {/* <NavLink className={navClass} to="/sessions">Sessions</NavLink> */}
-            <NavLink className={navClass} to="/settings">Settings</NavLink>
+            <NavLink viewTransition className={navClass} to="/settings">Settings</NavLink>
           </nav>
         </div>
       </header>
@@ -152,13 +152,13 @@ function Dashboard() {
 
   async function runRepro(finding: Finding) {
     await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
-    navigate(`/findings/${finding.id}`);
+    navigate(`/findings/${finding.id}`, { viewTransition: true });
   }
 
   function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, id: string) {
     if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
     event.preventDefault();
-    navigate(`/findings/${id}`);
+    navigate(`/findings/${id}`, { viewTransition: true });
   }
 
   const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
@@ -231,7 +231,7 @@ function Dashboard() {
                     role="link"
                     tabIndex={0}
                     aria-label={`Open finding ${finding.title}`}
-                    onClick={() => navigate(`/findings/${finding.id}`)}
+                    onClick={() => navigate(`/findings/${finding.id}`, { viewTransition: true })}
                     onKeyDown={(event) => openFindingFromKeyboard(event, finding.id)}
                   >
                     <Td className="whitespace-nowrap">
@@ -244,6 +244,7 @@ function Dashboard() {
                     <Td className="whitespace-nowrap"><SeverityBadge severity={finding.severity} /></Td>
                     <Td>
                       <Link
+                        viewTransition
                         className="font-medium text-slate-950 hover:underline"
                         to={`/findings/${finding.id}`}
                         onClick={(event) => event.stopPropagation()}
@@ -1125,6 +1126,7 @@ function FindingsSideNav({
           ) : (
             sortedFindings.map((finding) => (
               <Link
+                viewTransition
                 key={finding.id}
                 to={`/findings/${finding.id}`}
                 className={cn(
