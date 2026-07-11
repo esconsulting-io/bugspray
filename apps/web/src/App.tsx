@@ -30,6 +30,7 @@ import {
   Play,
   Search,
   Settings as SettingsIcon,
+  SprayCan,
   Trash2,
   Volume2,
   VolumeX
@@ -67,7 +68,10 @@ function App() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-[1800px] items-center justify-between px-4">
           <Link to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
-            <Bug className="h-5 w-5 text-red-600" />
+            <span className="flex items-center gap-0.5" aria-hidden="true">
+              <Bug className="h-5 w-5 text-red-600" />
+              <SprayCan className="h-4 w-4 text-slate-700" />
+            </span>
             bugspray
           </Link>
           <nav className="flex items-center gap-1 text-sm">
