@@ -1026,7 +1026,7 @@ function FindingVideo({
               popover="auto"
               role="dialog"
               aria-label="Playback speed"
-              className="fixed m-0 w-64 rounded-md border border-white/15 bg-slate-950 p-3 text-white shadow-xl"
+              className="fixed m-0 w-[282px] rounded-md border border-white/15 bg-slate-950 p-3 text-white shadow-xl"
               onToggle={(event) => handleSpeedSliderToggle(event.currentTarget)}
             >
               <div className="flex items-center justify-between text-xs">
