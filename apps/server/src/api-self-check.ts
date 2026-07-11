@@ -332,6 +332,19 @@ try {
   }, 400);
   assert.deepEqual(invalid.details, ["tags[0] must not contain control characters."]);
 
+  const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" });
+  assert.equal(archived.archived, true);
+  await json(`${baseUrl}/api/findings/${created.id}`, undefined, 404);
+  await json(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" }, 404);
+  const afterArchive = await json<{ findings: Array<{ id: string }> }>(`${baseUrl}/api/findings`);
+  assert.equal(afterArchive.findings.some((finding) => finding.id === created.id), false);
+  const archiveDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const archivedRow = archiveDb.prepare("SELECT archived_at FROM findings WHERE id = ?").get(created.id) as Record<string, unknown>;
+  const archivedArtifactCount = archiveDb.prepare("SELECT COUNT(*) AS count FROM artifacts WHERE finding_id = ?").get(created.id) as Record<string, unknown>;
+  archiveDb.close();
+  assert.equal(typeof archivedRow.archived_at, "string");
+  assert.equal(archivedArtifactCount.count, 1);
+
   console.log("api self-check passed");
 } finally {
   if (server.exitCode === null && server.signalCode === null) {

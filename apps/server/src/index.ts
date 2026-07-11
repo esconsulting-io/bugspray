@@ -181,7 +181,8 @@ db.exec(`
     app_base_url TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    last_repro_run_id TEXT
+    last_repro_run_id TEXT,
+    archived_at TEXT
   );
 
   CREATE TABLE IF NOT EXISTS artifacts (
@@ -258,6 +259,7 @@ ensureColumn("findings", "github_issue_number", "INTEGER");
 ensureColumn("findings", "github_issue_url", "TEXT");
 ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("findings", "false_positive_feedback", "TEXT");
+ensureColumn("findings", "archived_at", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "github_token", "TEXT");
@@ -398,7 +400,7 @@ function tryLogIngestionEvent(input: Parameters<typeof logIngestionEvent>[0]) {
 }
 
 function getFinding(id: string) {
-  const row = db.prepare("SELECT * FROM findings WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  const row = db.prepare("SELECT * FROM findings WHERE id = ? AND archived_at IS NULL").get(id) as Record<string, unknown> | undefined;
   return row ? asFinding(row) : null;
 }
 
@@ -998,7 +1000,7 @@ app.get("/api/findings", (req, res, next) => {
     } as const;
     const sort = typeof req.query.sort === "string" && req.query.sort in sortMap ? req.query.sort : "createdAt";
     const direction = req.query.direction === "asc" ? "ASC" : "DESC";
-    const where: string[] = [];
+    const where = ["f.archived_at IS NULL"];
     const params: SQLInputValue[] = [];
 
     if (typeof req.query.status === "string" && req.query.status) {
@@ -1131,6 +1133,19 @@ app.patch("/api/findings/:id", (req, res, next) => {
     params.push(nowIso(), req.params.id);
     db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?`).run(...params);
     res.json(getFinding(req.params.id));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete("/api/findings/:id", (req, res, next) => {
+  try {
+    const timestamp = nowIso();
+    const result = db.prepare(
+      "UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL"
+    ).run(timestamp, timestamp, req.params.id);
+    if (result.changes === 0) return res.status(404).json({ error: "Finding not found." });
+    res.json({ archived: true });
   } catch (error) {
     next(error);
   }

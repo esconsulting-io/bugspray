@@ -22,6 +22,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Ellipsis,
   ExternalLink,
   FileCode2,
   Maximize2,
@@ -162,6 +163,7 @@ function Dashboard() {
   const [includedTags, setIncludedTags] = useState<string[]>([]);
   const [excludedTags, setExcludedTags] = useState<string[]>([]);
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
+  const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const navigate = useNavigate();
 
   async function load() {
@@ -195,6 +197,13 @@ function Dashboard() {
     return () => window.clearTimeout(timer);
   }, [q]);
 
+  useEffect(() => {
+    const loadSettings = () => void api<Settings>("/api/settings").then(setIntegrationSettings).catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    loadSettings();
+    window.addEventListener("focus", loadSettings);
+    return () => window.removeEventListener("focus", loadSettings);
+  }, []);
+
   async function updateStatus(finding: Finding, nextStatus: FindingStatus) {
     if (nextStatus === "dismissed") {
       setFalsePositiveFinding(finding);
@@ -211,6 +220,40 @@ function Dashboard() {
     await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
     prepareFindingTransition(finding.id);
     navigate(`/findings/${finding.id}`, { viewTransition: true, state: { findingTitle: finding.title } });
+  }
+
+  async function archiveFinding(finding: Finding) {
+    if (!window.confirm(`Archive "${finding.title}"? It will be hidden from the inbox.`)) return;
+    try {
+      await api<{ archived: boolean }>(`/api/findings/${finding.id}`, { method: "DELETE" });
+      setFindings((current) => current.filter((item) => item.id !== finding.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function openIssue(finding: Finding, provider: "github" | "linear") {
+    const existingUrl = provider === "github" ? finding.githubIssueUrl : finding.linearIssueUrl;
+    if (existingUrl) {
+      window.open(existingUrl, "_blank", "noopener");
+      return;
+    }
+    const popup = window.open("about:blank", "_blank");
+    try {
+      const result = await api<{ issue: { url: string } }>(`/api/findings/${finding.id}/${provider}`, { method: "POST" });
+      if (popup) {
+        popup.opener = null;
+        popup.location.href = result.issue.url;
+      } else {
+        window.open(result.issue.url, "_blank", "noopener");
+      }
+      setFindings((current) => current.map((item) => item.id === finding.id
+        ? { ...item, ...(provider === "github" ? { githubIssueUrl: result.issue.url } : { linearIssueUrl: result.issue.url }) }
+        : item));
+    } catch (err) {
+      popup?.close();
+      setError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   function openFinding(finding: Finding) {
@@ -275,7 +318,7 @@ function Dashboard() {
                   <Th>Found at</Th>
                   <Th>Agent</Th>
                   <Th>Last repro</Th>
-                  <Th aria-label="Run repro" />
+                  <Th aria-label="Finding actions" />
                 </tr>
               </thead>
               <tbody aria-busy={loading}>
@@ -320,18 +363,15 @@ function Dashboard() {
                     <Td>{finding.agentName || "Unknown"}</Td>
                     <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : "None"}</Td>
                     <Td>
-                      <div className="flex gap-2" onClick={(event) => event.stopPropagation()}>
-                        <Button
-                          variant="secondary"
-                          disabled={!finding.hasReproScript}
-                          title={finding.hasReproScript ? undefined : "No Playwright test attached"}
-                          aria-label={finding.hasReproScript ? "Run repro" : "Run repro unavailable: No Playwright test attached"}
-                          onClick={() => void runRepro(finding)}
-                        >
-                          <Play className="h-4 w-4" />
-                          Run repro
-                        </Button>
-                      </div>
+                      <FindingActionsMenu
+                        finding={finding}
+                        githubUnavailable={!finding.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository)}
+                        linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId)}
+                        onRunRepro={() => void runRepro(finding)}
+                        onArchive={() => void archiveFinding(finding)}
+                        onGitHub={() => void openIssue(finding, "github")}
+                        onLinear={() => void openIssue(finding, "linear")}
+                      />
                     </Td>
                   </tr>
                 ))}
@@ -1782,6 +1822,93 @@ function StatusSelect({
       onValueChange={(status) => onChange(status as FindingStatus)}
       aria-label={ariaLabel}
     />
+  );
+}
+
+function FindingActionsMenu({
+  finding,
+  githubUnavailable,
+  linearUnavailable,
+  onRunRepro,
+  onArchive,
+  onGitHub,
+  onLinear
+}: {
+  finding: Finding;
+  githubUnavailable: boolean;
+  linearUnavailable: boolean;
+  onRunRepro: () => void;
+  onArchive: () => void;
+  onGitHub: () => void;
+  onLinear: () => void;
+}) {
+  const menuId = `finding-actions-${useId().replaceAll(":", "")}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const actions = [
+    { label: "Run repro", disabled: !finding.hasReproScript, title: "No Playwright test attached", onClick: onRunRepro },
+    { label: finding.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue", disabled: githubUnavailable, title: "Connect GitHub in Settings", onClick: onGitHub },
+    { label: finding.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue", disabled: linearUnavailable, title: "Connect Linear in Settings", onClick: onLinear },
+    { label: "Archive", disabled: false, title: undefined, onClick: onArchive, className: "text-red-700" }
+  ];
+
+  function positionMenu() {
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const width = 224;
+    const height = actions.length * 40 + 10;
+    const left = Math.min(Math.max(8, triggerRect.right - width), window.innerWidth - width - 8);
+    const below = triggerRect.bottom + 4;
+    const opensBelow = below + height <= window.innerHeight - 8;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${opensBelow ? below : Math.max(8, triggerRect.top - height - 4)}px`;
+    menu.dataset.placement = opensBelow ? "bottom" : "top";
+  }
+
+  return (
+    <div className="menu-select-root" onClick={(event) => event.stopPropagation()}>
+      <button
+        ref={triggerRef}
+        type="button"
+        popoverTarget={menuId}
+        className="menu-select-trigger inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 outline-none hover:bg-slate-50 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-slate-300"
+        onClick={positionMenu}
+        aria-label={`Actions for ${finding.title}`}
+        aria-haspopup="menu"
+      >
+        <Ellipsis className="h-4 w-4" aria-hidden="true" />
+      </button>
+      <div
+        ref={menuRef}
+        id={menuId}
+        popover="auto"
+        role="menu"
+        aria-label={`Actions for ${finding.title}`}
+        className="menu-select-popover fixed m-0 w-56 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
+      >
+        {actions.map((action) => (
+          <button
+            key={action.label}
+            type="button"
+            role="menuitem"
+            disabled={action.disabled}
+            title={action.disabled ? action.title : undefined}
+            className={cn(
+              "mb-1 flex h-9 w-full items-center rounded-md px-2.5 text-left text-sm font-medium text-slate-700 outline-none last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-300 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent",
+              action.className
+            )}
+            onClick={() => {
+              menuRef.current?.hidePopover();
+              action.onClick();
+            }}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
