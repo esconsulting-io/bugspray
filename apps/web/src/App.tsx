@@ -29,6 +29,7 @@ import {
   Minimize2,
   Pause,
   Play,
+  RotateCcw,
   Search,
   Settings as SettingsIcon,
   Trash2,
@@ -931,6 +932,7 @@ function FindingVideo({
     }
   }
 
+  const ended = videoDuration > 0 && currentTime >= videoDuration;
   const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70";
 
   return (
@@ -985,8 +987,8 @@ function FindingVideo({
           aria-label="Video progress"
         />
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button type="button" className={cn(controlButtonClass, "bg-black/50 hover:bg-black/70")} onClick={togglePlayback} aria-label={playing ? "Pause video" : "Play video"} title={playing ? "Pause" : "Play"}>
-            {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+          <button type="button" className={cn(controlButtonClass, "bg-black/50 hover:bg-black/70")} onClick={togglePlayback} aria-label={playing ? "Pause video" : ended ? "Replay video" : "Play video"} title={playing ? "Pause" : ended ? "Replay" : "Play"}>
+            {playing ? <Pause className="h-4 w-4" /> : ended ? <RotateCcw className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
           <span className="whitespace-nowrap rounded-full bg-black/50 px-2 py-1 text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
           <div className="ml-auto flex items-center gap-2 rounded-full bg-black/50">
