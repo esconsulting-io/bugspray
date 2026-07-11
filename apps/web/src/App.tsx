@@ -16,7 +16,7 @@ import type {
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
-  Bug,
+  BugOff,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -31,7 +31,6 @@ import {
   Play,
   Search,
   Settings as SettingsIcon,
-  SprayCan,
   Trash2,
   Volume2,
   VolumeX,
@@ -70,10 +69,7 @@ function App() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-[1800px] items-center justify-between px-4">
           <Link to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
-            <span className="flex items-center gap-0.5" aria-hidden="true">
-              <Bug className="h-5 w-5 text-red-600" />
-              <SprayCan className="h-6 w-6 text-red-600" />
-            </span>
+            <BugOff className="h-6 w-6 text-red-600" />
             bugspray
           </Link>
           <nav className="flex items-center gap-1 text-sm">
