@@ -2,7 +2,7 @@
 
 QA inbox for agents to submit bug findings with browser videos, reproduction steps, logs, traces, and Playwright repro scripts.
 
-The current integration surface is the HTTP API documented below. bugspray is intended to be deployed as a shared service with a first-class MCP endpoint so agents can connect directly; MCP connectivity is planned and is not part of `main` yet.
+bugspray provides both the self-describing MCP server and HTTP API documented below. Agents can connect through MCP without a separate bugspray skill file.
 
 ## Run Locally
 
