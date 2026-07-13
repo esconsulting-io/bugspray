@@ -145,6 +145,10 @@ try {
     /A screenshot of a missing dialog, menu, or toast cannot show/,
     /Review the recorded video before submission/,
     /video-only report must visibly reach and hold the settled final state/,
+    /Record only the final deterministic Playwright repro run/,
+    /Enable Playwright action annotations/,
+    /Use Playwright locator actions such as click, fill, check, press, and selectOption/,
+    /short final pause of at most one second/,
     /browser-tool state as product behavior/,
     /about:blank/,
     /Do not use it merely to save time/,
@@ -170,7 +174,7 @@ try {
   const finding = await client.callTool({ name: "get_finding", arguments: { id: "finding_1" } });
   assert.match(JSON.stringify(finding.content), /Existing modal bug/);
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
-  assert.match(JSON.stringify(reportingGuide.content), /deterministic Playwright/i);
+  assert.match(JSON.stringify(reportingGuide.content), /action annotations/i);
   const ingestionStats = await client.callTool({ name: "get_ingestion_stats", arguments: {} });
   assert.match(JSON.stringify(ingestionStats.content), /successes/);
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
