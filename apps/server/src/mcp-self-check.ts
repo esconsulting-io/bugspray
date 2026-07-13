@@ -82,6 +82,8 @@ const client = new Client({ name: "bugspray-mcp-self-check", version: "1.0.0" })
 try {
   await client.connect(transport);
   assert.match(client.getInstructions() || "", /never report a transient loading state/i);
+  assert.match(client.getInstructions() || "", /minor accessibility or keyboard-navigation gaps/i);
+  assert.match(client.getInstructions() || "", /before investigating or collecting evidence/i);
 
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
@@ -94,6 +96,7 @@ try {
     "submit_finding"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
+  assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(submitTool?.inputSchema.required?.includes("screenshotPaths"));
   assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
@@ -109,6 +112,9 @@ try {
   const guide = await client.readResource({ uri: "bugspray://reporting-guide" });
   const guideText = JSON.stringify(guide.contents);
   for (const expected of [
+    /Finding bar/,
+    /Do not spend time collecting evidence for them/,
+    /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /Never use waitForTimeout/,
     /shortest deterministic sequence/,
     /Prefer a video/,

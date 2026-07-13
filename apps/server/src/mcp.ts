@@ -19,6 +19,10 @@ if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
 }
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const localAuthProcesses = new Map<string, ChildProcess>();
+const findingBar = `Finding bar:
+- Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
+- Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
+- Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
 const severityRubric = `Severity rubric:
 - 1.0-2.9: cosmetic or minor usability problem; the task still succeeds.
 - 3.0-4.9: non-core behavior is broken or causes significant friction; an easy workaround exists.
@@ -30,6 +34,8 @@ const severityRubric = `Severity rubric:
 Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
 
 const reportingGuide = `# Reporting findings with bugspray
+
+${findingBar}
 
 Use this sequence:
 
@@ -162,7 +168,7 @@ const server = new McpServer(
   { name: "bugspray", version: "0.1.0" },
   {
     instructions:
-      "Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state and final-state screenshot; never report a transient loading state."
+      `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state and final-state screenshot; never report a transient loading state.`
   }
 );
 
@@ -341,7 +347,7 @@ server.registerTool(
   {
     title: "Submit verified bugspray finding",
     description:
-      "Submit one real, non-duplicate bug after the application has settled. Requires inspection of at least one attached final-state screenshot. Never submit a spinner, skeleton, intermediate render, pending response, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+      "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Requires inspection of at least one attached final-state screenshot. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
     inputSchema: submitSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   },
