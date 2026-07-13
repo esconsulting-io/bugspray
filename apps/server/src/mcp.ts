@@ -64,12 +64,29 @@ Every submission must also make an automation assessment:
 - Use not_automatable only when Playwright cannot meaningfully verify the outcome, and give the specific reason. Do not use it merely to save time.
 - Use blocked only when the bug is automatable in principle but a concrete environment, authentication, third-party, tooling, or missing deterministic final-state signal prevents a reliable script. Name the blocker.
 
+## Readable Playwright video capture
+
+Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
+
+Enable Playwright action annotations when recording with Playwright 1.61 or newer. Bugspray already applies this configuration when it runs an attached repro:
+
+\`\`\`ts
+use: {
+  video: { mode: "on", show: { actions: { duration: 800 } } }
+}
+\`\`\`
+
+- Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
+- Keep the viewport stable and avoid unrelated tab changes, diagnostics, or cleanup during capture.
+- Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
+- Replay the finished video before submission. The animated cursor, action labels, target highlights, complete action sequence, and settled final symptom must all be visible and easy to follow.
+
 ## Deterministic Playwright repros
 
 Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not import target-repository helpers because bugspray stores and runs the uploaded file independently. The runner supplies APP_BASE_URL, QA_FINDING_ID, QA_REPRO_RUN_ID, QA_REPRO_RESULT_PATH, QA_REPRO_OUTPUT_DIR, and QA_REPRO_TIMEOUT_SECONDS. BugSpray loads the selected authentication profile through Playwright configuration; repro scripts must not contain credentials or perform login.
 
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
-- Never use waitForTimeout. Wait for the real ready state and the specific final-state signal for each action.
+- Never use waitForTimeout for readiness, synchronization, or outcome determination. Wait for the real ready state and the specific final-state signal for each action.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, attach the reviewed video and use automation status blocked with that reason instead of uploading a timing-based script.
 - Do not depend on list order, wall-clock timing, or shared mutable records. Use QA_REPRO_RUN_ID for unique data when creating records.
@@ -102,6 +119,7 @@ test("bug remains after the page settles", async ({ page }, testInfo) => {
     const reproduced = await page.getByTestId("replace-with-bug-symptom").isVisible();
     await page.screenshot({ path: testInfo.outputPath("final-state.png"), fullPage: true });
     finish(reproduced ? "reproduced" : "not_reproduced", reproduced ? "The settled state shows the symptom." : "The settled state does not show the symptom.");
+    await page.waitForTimeout(1000); // Recording legibility only; never use this to determine the outcome.
   } catch (error) {
     await page.screenshot({ path: testInfo.outputPath("inconclusive.png"), fullPage: true }).catch(() => {});
     finish("inconclusive", "Could not verify the settled final state.", error instanceof Error ? error.message : String(error));
