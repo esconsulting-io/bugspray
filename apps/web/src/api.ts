@@ -7,6 +7,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
   });
   if (!response.ok) {
+    if (response.status === 401) window.dispatchEvent(new Event("bugspray:unauthorized"));
     let message = response.statusText;
     try {
       message = ((await response.json()) as { error?: string }).error || message;

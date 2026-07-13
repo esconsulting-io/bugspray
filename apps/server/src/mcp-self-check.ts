@@ -15,7 +15,11 @@ let submittedBody = "";
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
-  if (request.headers.authorization !== "Bearer test-token") {
+  if (
+    request.headers.authorization !== "Bearer test-token" ||
+    request.headers["cf-access-client-id"] !== "test-client-id" ||
+    request.headers["cf-access-client-secret"] !== "test-client-secret"
+  ) {
     response.writeHead(401).end(JSON.stringify({ error: "bad token" }));
     return;
   }
@@ -67,6 +71,8 @@ const transport = new StdioClientTransport({
   env: {
     ...getDefaultEnvironment(),
     BUGSPRAY_URL: `http://127.0.0.1:${address.port}`,
+    CF_ACCESS_CLIENT_ID: "test-client-id",
+    CF_ACCESS_CLIENT_SECRET: "test-client-secret",
     QA_SUITE_TOKEN: "test-token"
   },
   stderr: "pipe"
@@ -79,6 +85,7 @@ try {
 
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
+    "authenticate_profile",
     "get_finding",
     "get_ingestion_stats",
     "get_reporting_guide",

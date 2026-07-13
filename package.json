@@ -3,10 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.1.2",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "tsx apps/server/src/index.ts",
+    "start": "tsx apps/server/src/index.ts",
     "build": "tsc --noEmit && vite build",
-    "test": "tsx apps/server/src/self-check.ts && tsx apps/server/src/api-self-check.ts && tsx apps/server/src/mcp-self-check.ts",
+    "test": "tsx apps/server/src/self-check.ts && tsx apps/server/src/api-self-check.ts && tsx apps/server/src/access-self-check.ts && tsx apps/server/src/mcp-self-check.ts",
     "mcp": "tsx apps/server/src/mcp.ts",
     "qa-submit": "tsx apps/server/src/qa-submit.ts"
   },

@@ -25,6 +25,7 @@ import {
   Ellipsis,
   ExternalLink,
   FileCode2,
+  LogOut,
   Maximize2,
   Minimize2,
   Pause,
@@ -63,7 +64,42 @@ const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
 
+type Session = { accessControl: boolean; authenticated: boolean };
+
 function App() {
+  const [session, setSession] = useState<Session | null>(null);
+
+  useEffect(() => {
+    const unauthenticated = () => setSession((current) => ({
+      accessControl: current?.accessControl ?? true,
+      authenticated: false
+    }));
+    window.addEventListener("bugspray:unauthorized", unauthenticated);
+    void fetch("/api/session")
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Could not check the bugspray session.");
+        return response.json() as Promise<Session>;
+      })
+      .then(setSession)
+      .catch(() => setSession({ accessControl: true, authenticated: false }));
+    return () => window.removeEventListener("bugspray:unauthorized", unauthenticated);
+  }, []);
+
+  if (!session) {
+    return <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading bugspray…</div>;
+  }
+  if (!session.authenticated) {
+    return <LoginPage onAuthenticated={() => setSession({ accessControl: true, authenticated: true })} />;
+  }
+  return <AuthenticatedApp onSignOut={session.accessControl ? () => setSession({ ...session, authenticated: false }) : null} />;
+}
+
+function AuthenticatedApp({ onSignOut }: { onSignOut: (() => void) | null }) {
+  async function signOut() {
+    await fetch("/api/session", { method: "DELETE" });
+    onSignOut?.();
+  }
+
   return (
     <div className="min-h-screen">
       <RouteScrollManager />
@@ -73,11 +109,18 @@ function App() {
             <BugOff className="h-6 w-6 text-red-600" />
             bugspray
           </Link>
-          <nav className="flex items-center gap-1 text-sm">
-            <AppNavLink to="/">Findings</AppNavLink>
-            {/* <NavLink className={navClass} to="/sessions">Sessions</NavLink> */}
-            <AppNavLink to="/settings">Settings</AppNavLink>
-          </nav>
+          <div className="flex items-center gap-2">
+            <nav className="flex items-center gap-1 text-sm">
+              <AppNavLink to="/">Findings</AppNavLink>
+              {/* <NavLink className={navClass} to="/sessions">Sessions</NavLink> */}
+              <AppNavLink to="/settings">Settings</AppNavLink>
+            </nav>
+            {onSignOut && (
+              <Button variant="ghost" onClick={() => void signOut()}>
+                <LogOut className="h-4 w-4" /> Sign out
+              </Button>
+            )}
+          </div>
         </div>
       </header>
       <main className="mx-auto max-w-[1800px] px-4 py-6">
@@ -89,6 +132,64 @@ function App() {
         </Routes>
       </main>
     </div>
+  );
+}
+
+function LoginPage({ onAuthenticated }: { onAuthenticated: () => void }) {
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password })
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Could not sign in.");
+      setPassword("");
+      onAuthenticated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+      <Card className="w-full max-w-sm">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <BugOff className="h-6 w-6 text-red-600" /> bugspray
+          </CardTitle>
+          <p className="pt-1 text-sm text-slate-600">Sign in to review findings and manage repro sessions.</p>
+        </CardHeader>
+        <CardContent>
+          <form className="space-y-4" onSubmit={(event) => void submit(event)}>
+            <label className="block space-y-2">
+              <span className="text-sm font-medium text-slate-700">Password</span>
+              <Input
+                autoFocus
+                autoComplete="current-password"
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </label>
+            {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+            <Button className="w-full" type="submit" disabled={busy || !password}>
+              {busy ? "Signing in…" : "Sign in"}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
+    </main>
   );
 }
 
@@ -372,7 +473,7 @@ function Dashboard() {
                     <Td>
                       <FindingActionsMenu
                         finding={finding}
-                        reproUnavailableReason={reproUnavailableReason(finding, authProfiles)}
+                        reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
                         githubUnavailable={!finding.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository)}
                         linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId)}
                         onRunRepro={() => void runRepro(finding)}
@@ -523,7 +624,7 @@ function FindingPage() {
   const reproRunning = reproStarting || Boolean(detail.latestReproRun && !detail.latestReproRun.finishedAt);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository);
-  const authUnavailableReason = reproUnavailableReason(detail, authProfiles);
+  const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
   const authenticationValue = !detail.requiresAuth
     ? "none"
     : detail.authProfileId
@@ -1661,7 +1762,9 @@ function SettingsPage() {
           <div className="space-y-4">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">General</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Defaults used when a finding does not provide its own value.</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                The app base URL is only a repro fallback when a finding does not provide its own. Leave it blank to use the finding URL's origin.
+              </p>
             </div>
             <label className="block space-y-2">
               <span className="block text-sm font-medium text-slate-700">App base URL</span>
@@ -1672,18 +1775,26 @@ function SettingsPage() {
           <div className="space-y-3 border-t border-slate-200 pt-5">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Processing</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Control local repro runs.</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">Control server-side repro runs.</p>
             </div>
-            <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
+            <label className={cn(
+              "flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
+              settings.reproExecutionAvailable ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+            )}>
               <span className="min-w-0">
                 <span className="block text-sm font-medium text-slate-800">Trusted repro execution</span>
-                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">Allow attached Playwright scripts to run locally.</span>
+                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+                  {settings.reproExecutionAvailable
+                    ? "Allow attached Playwright scripts to run on this server."
+                    : "Disabled by the deployment environment. Uploaded scripts cannot run."}
+                </span>
               </span>
               <input
                 type="checkbox"
                 role="switch"
                 className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
                 checked={settings.trustedReproExecution}
+                disabled={!settings.reproExecutionAvailable}
                 onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
               />
             </label>
@@ -1704,7 +1815,9 @@ function SettingsPage() {
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Authentication profiles</h3>
               <p className="mt-1 text-xs leading-5 text-slate-500">
-                Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window.
+                {settings.localAuthBrowserAvailable
+                  ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
+                  : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
               </p>
             </div>
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
@@ -1766,14 +1879,20 @@ function SettingsPage() {
                       {profile.error && <p className="text-xs text-red-700">{profile.error}</p>}
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      <Button
-                        data-testid={`authenticate-${profile.id}`}
-                        type="button"
-                        disabled={authBusy === profile.id || profile.status === "authenticating"}
-                        onClick={() => void runAuthAction(profile, "authenticate")}
-                      >
-                        {profile.status === "authenticating" ? "Authenticating…" : profile.status === "not_authenticated" ? "Authenticate" : "Reauthenticate"}
-                      </Button>
+                      {settings.localAuthBrowserAvailable ? (
+                        <Button
+                          data-testid={`authenticate-${profile.id}`}
+                          type="button"
+                          disabled={authBusy === profile.id || profile.status === "authenticating"}
+                          onClick={() => void runAuthAction(profile, "authenticate")}
+                        >
+                          {profile.status === "authenticating" ? "Authenticating…" : profile.status === "not_authenticated" ? "Authenticate" : "Reauthenticate"}
+                        </Button>
+                      ) : (
+                        <span className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-xs text-slate-600">
+                          Authenticate through MCP
+                        </span>
+                      )}
                       <Button
                         type="button"
                         variant="secondary"
@@ -2109,7 +2228,10 @@ function statusColor(status: FindingStatus) {
   }[status];
 }
 
-function reproUnavailableReason(finding: Finding, profiles: AuthProfile[]) {
+function reproUnavailableReason(finding: Finding, profiles: AuthProfile[], settings: Settings | null) {
+  if (!settings) return "Checking repro availability";
+  if (!settings.reproExecutionAvailable) return "Repro execution is disabled for this deployment";
+  if (!settings.trustedReproExecution) return "Trusted repro execution is disabled in Settings";
   if (!finding.requiresAuth) return null;
   if (!finding.authProfileId) return "Assign an authentication profile";
   const profile = profiles.find((candidate) => candidate.id === finding.authProfileId);

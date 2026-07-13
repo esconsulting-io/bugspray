@@ -31,6 +31,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
+import { createAccessControl } from "./access.js";
 import { escapeLikePattern } from "./utils.js";
 import { badRequest, HttpError, parseFindingMetadata, validateTags } from "./validation.js";
 
@@ -45,8 +46,15 @@ const FINDING_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "findings");
 const RUN_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "runs");
 const AUTH_PROFILE_DIR = path.join(DATA_DIR, "auth-profiles");
 const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
-const PORT = Number(process.env.PORT || 3737);
-const HOST = process.env.HOST || "127.0.0.1";
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const PORT = parsePort(process.env.PORT || "3737");
+const HOST = process.env.HOST || (IS_PRODUCTION ? "0.0.0.0" : "127.0.0.1");
+const PUBLIC_URL = parsePublicUrl(process.env.QA_SUITE_PUBLIC_URL);
+const ADMIN_PASSWORD = process.env.BUGSPRAY_ADMIN_PASSWORD || "";
+const API_TOKEN = process.env.QA_SUITE_TOKEN || "";
+const ACCESS_CONTROL_ENABLED = IS_PRODUCTION || Boolean(ADMIN_PASSWORD);
+const REPRO_EXECUTION_AVAILABLE = envFlag("BUGSPRAY_ENABLE_REPRO_EXECUTION", !IS_PRODUCTION);
+const LOCAL_AUTH_BROWSER_AVAILABLE = envFlag("BUGSPRAY_ENABLE_LOCAL_AUTH_BROWSER", !IS_PRODUCTION);
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_API_URL = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
 const GITHUB_API_VERSION = "2026-03-10";
@@ -54,6 +62,8 @@ const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
 const AUTH_VERIFY_TIMEOUT_MS = 15_000;
 const authProcesses = new Map<string, ChildProcess>();
+
+validateRuntimeConfiguration();
 
 const statuses = new Set<FindingStatus>([
   "open",
@@ -68,6 +78,54 @@ const outcomes = new Set<ReproOutcome>([
   "inconclusive",
   "failed_to_run"
 ]);
+
+function parsePort(value: string) {
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error("PORT must be an integer from 1 through 65535.");
+  }
+  return port;
+}
+
+function parsePublicUrl(value: string | undefined) {
+  const trimmed = value?.trim().replace(/\/$/, "") || "";
+  if (!trimmed) return "";
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error("QA_SUITE_PUBLIC_URL must be an absolute http or https URL.");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("QA_SUITE_PUBLIC_URL must be an absolute http or https URL without credentials.");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("QA_SUITE_PUBLIC_URL must be an origin without a path, query, or fragment.");
+  }
+  return url.origin;
+}
+
+function envFlag(name: string, defaultValue: boolean) {
+  const value = process.env[name];
+  if (value === undefined || value === "") return defaultValue;
+  if (value === "1") return true;
+  if (value === "0") return false;
+  throw new Error(`${name} must be 0 or 1.`);
+}
+
+function validateRuntimeConfiguration() {
+  if (IS_PRODUCTION && !PUBLIC_URL) throw new Error("QA_SUITE_PUBLIC_URL is required in production.");
+  if (IS_PRODUCTION && !PUBLIC_URL.startsWith("https://")) {
+    throw new Error("QA_SUITE_PUBLIC_URL must use https in production.");
+  }
+  if (!ACCESS_CONTROL_ENABLED) return;
+  if (ADMIN_PASSWORD.length < 12) {
+    throw new Error("BUGSPRAY_ADMIN_PASSWORD must contain at least 12 characters when access control is enabled.");
+  }
+  if (API_TOKEN.length < 32) {
+    throw new Error("QA_SUITE_TOKEN must contain at least 32 characters when access control is enabled.");
+  }
+}
 
 const uploadRules: Record<
   string,
@@ -232,7 +290,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_base_url TEXT NOT NULL DEFAULT '',
-    trusted_repro_execution INTEGER NOT NULL DEFAULT 1,
+    trusted_repro_execution INTEGER NOT NULL DEFAULT 0,
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
     linear_api_key TEXT,
     linear_team_id TEXT NOT NULL DEFAULT '',
@@ -445,8 +503,7 @@ function getFinding(id: string) {
 }
 
 function findingPublicUrl(req: express.Request, findingId: string) {
-  const configuredBase = process.env.QA_SUITE_PUBLIC_URL?.trim().replace(/\/$/, "");
-  const base = configuredBase || `${req.protocol}://${req.get("host")}`;
+  const base = PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
   return `${base}/findings/${findingId}`;
 }
 
@@ -536,6 +593,8 @@ function getSettings(): Settings {
   return {
     appBaseUrl: String(row.app_base_url || ""),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
+    reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
+    localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
     reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearTeamId: String(row.linear_team_id || ""),
@@ -648,7 +707,38 @@ async function validateAuthProfile(profile: AuthProfile) {
   return getAuthProfile(profile.id)!;
 }
 
+async function installAuthState(profile: AuthProfile, value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw badRequest("storageState must be a Playwright storage state object.");
+  }
+  const state = value as Record<string, unknown>;
+  if (!Array.isArray(state.cookies) || !Array.isArray(state.origins)) {
+    throw badRequest("storageState must include cookies and origins arrays.");
+  }
+
+  const statePath = authStatePath(profile.id);
+  const temporaryPath = path.join(AUTH_PROFILE_DIR, `.${profile.id}-${crypto.randomUUID()}.json`);
+  const hadPreviousState = fs.existsSync(statePath);
+  try {
+    fs.writeFileSync(temporaryPath, JSON.stringify(state), { flag: "wx", mode: 0o600 });
+    const result = await inspectAuthState(profile, temporaryPath);
+    if (result.status !== "ready") {
+      if (!hadPreviousState) setAuthProfileStatus(profile.id, result.status, result.error);
+      throw new HttpError(422, result.error || "The uploaded session could not be validated.");
+    }
+    await fsp.rename(temporaryPath, statePath);
+    fs.chmodSync(statePath, 0o600);
+    setAuthProfileStatus(profile.id, "ready", null, nowIso());
+    return getAuthProfile(profile.id)!;
+  } finally {
+    await fsp.rm(temporaryPath, { force: true });
+  }
+}
+
 function startAuthProfileAuthentication(profile: AuthProfile) {
+  if (!LOCAL_AUTH_BROWSER_AVAILABLE) {
+    throw new HttpError(409, "This deployment cannot open a local browser. Authenticate the profile through the bugspray MCP server instead.");
+  }
   if (authProcesses.has(profile.id)) throw new HttpError(409, "Authentication is already in progress.");
   const statePath = authStatePath(profile.id);
   const temporaryPath = path.join(AUTH_PROFILE_DIR, `.${profile.id}-${crypto.randomUUID()}.json`);
@@ -941,21 +1031,64 @@ const upload = multer({
 });
 
 const app = express();
+app.disable("x-powered-by");
+if (IS_PRODUCTION) app.set("trust proxy", 1);
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  if (IS_PRODUCTION) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    );
+  }
+  next();
+});
 app.use(express.json({ limit: "2mb" }));
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
+const accessControl = createAccessControl({
+  enabled: ACCESS_CONTROL_ENABLED,
+  adminPassword: ADMIN_PASSWORD,
+  apiToken: API_TOKEN,
+  publicOrigin: PUBLIC_URL,
+  secureCookie: IS_PRODUCTION
+});
 
 function requireIngestionToken(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const token = process.env.QA_SUITE_TOKEN;
-  if (!token) return next();
-  if (req.header("authorization") === `Bearer ${token}`) return next();
+  if (!API_TOKEN) return next();
+  if (req.header("authorization") === `Bearer ${API_TOKEN}`) return next();
   return res.status(401).json({ error: "Missing or invalid ingestion token." });
 }
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true });
+  try {
+    db.prepare("SELECT 1").get();
+    res.json({ ok: true });
+  } catch {
+    res.status(503).json({ ok: false });
+  }
 });
+
+app.get("/api/session", accessControl.sessionStatus);
+app.post("/api/session", accessControl.login);
+app.delete("/api/session", accessControl.logout);
+app.use("/api", accessControl.requireApiAccess);
 
 app.get("/api/auth-profiles", (_req, res) => {
   res.json({ authProfiles: listAuthProfiles() });
+});
+
+app.get("/api/auth-profiles/:id", (req, res) => {
+  const profile = getAuthProfile(req.params.id);
+  if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
+  res.json(profile);
 });
 
 app.post("/api/auth-profiles", (req, res, next) => {
@@ -1022,6 +1155,19 @@ app.post("/api/auth-profiles/:id/authenticate", (req, res, next) => {
     if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
     startAuthProfileAuthentication(profile);
     res.status(202).json(getAuthProfile(profile.id));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.put("/api/auth-profiles/:id/storage-state", async (req, res, next) => {
+  try {
+    const profile = getAuthProfile(req.params.id);
+    if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
+    if (authProcesses.has(profile.id)) {
+      throw new HttpError(409, "Close the authentication browser before replacing this session.");
+    }
+    res.json(await installAuthState(profile, req.body));
   } catch (error) {
     next(error);
   }
@@ -1486,6 +1632,12 @@ app.post("/api/findings/:id/repro", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (!REPRO_EXECUTION_AVAILABLE) {
+      throw new HttpError(409, "Repro execution is disabled for this deployment.");
+    }
+    if (!getSettings().trustedReproExecution) {
+      throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
+    }
     const reproRunId = makeId("repro");
     db.prepare(
       `INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts)
@@ -1535,6 +1687,28 @@ app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API route not found." });
 });
 
+function reproProcessEnvironment(): NodeJS.ProcessEnv {
+  const allowed = [
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "TZ",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "CI",
+    "PLAYWRIGHT_BROWSERS_PATH",
+    "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH",
+    "XDG_CACHE_HOME"
+  ];
+  return Object.fromEntries(
+    allowed.flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]])
+  );
+}
+
 async function runRepro(reproRunId: string) {
   try {
     const runRow = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(reproRunId) as
@@ -1554,12 +1728,14 @@ async function runRepro(reproRunId: string) {
       });
       return;
     }
-    if (!settings.trustedReproExecution) {
+    if (!REPRO_EXECUTION_AVAILABLE || !settings.trustedReproExecution) {
       finishRepro(reproRunId, {
         outcome: "failed_to_run",
-        summary: "Trusted repro execution is disabled.",
+        summary: "Repro execution is disabled.",
         exitCode: null,
-        error: "Enable trusted local mode in Settings to run uploaded scripts.",
+        error: REPRO_EXECUTION_AVAILABLE
+          ? "Enable trusted repro execution in Settings to run uploaded scripts."
+          : "Enable repro execution in the deployment environment before running uploaded scripts.",
         artifactIds: []
       });
       return;
@@ -1653,7 +1829,7 @@ async function runRepro(reproRunId: string) {
         {
           cwd: ROOT_DIR,
           env: {
-            ...process.env,
+            ...reproProcessEnvironment(),
             QA_FINDING_ID: finding.id,
             QA_REPRO_RUN_ID: reproRunId,
             QA_REPRO_RESULT_PATH: resultPath,
@@ -1835,9 +2011,13 @@ app.use((error: unknown, req: express.Request, res: express.Response, _next: exp
 
 if (process.env.QA_SUITE_API_ONLY === "1") {
   // API self-checks do not need Vite or static assets.
-} else if (process.env.NODE_ENV === "production" && fs.existsSync(path.join(ROOT_DIR, "dist", "web"))) {
-  app.use(express.static(path.join(ROOT_DIR, "dist", "web")));
-  app.get("/{*splat}", (_req, res) => res.sendFile(path.join(ROOT_DIR, "dist", "web", "index.html")));
+} else if (IS_PRODUCTION) {
+  const webRoot = path.join(ROOT_DIR, "dist", "web");
+  if (!fs.existsSync(path.join(webRoot, "index.html"))) {
+    throw new Error("Production web assets are missing. Run pnpm build before starting bugspray.");
+  }
+  app.use(express.static(webRoot));
+  app.get("/{*splat}", (_req, res) => res.sendFile(path.join(webRoot, "index.html")));
 } else {
   const vite = await createViteServer({
     configFile: path.join(ROOT_DIR, "vite.config.ts"),
@@ -1854,7 +2034,22 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
   app.use(vite.middlewares);
 }
 
-app.listen(PORT, HOST, () => {
+const httpServer = app.listen(PORT, HOST, () => {
   console.log(`Agent QA listening at http://${HOST}:${PORT}`);
   console.log(`Ingestion API: http://${HOST}:${PORT}/api`);
 });
+
+function shutdown(signal: string) {
+  console.log(`Received ${signal}; shutting down.`);
+  for (const child of authProcesses.values()) child.kill("SIGTERM");
+  const deadline = setTimeout(() => process.exit(1), 10_000);
+  deadline.unref();
+  httpServer.close(() => {
+    clearTimeout(deadline);
+    db.close();
+    process.exit(0);
+  });
+}
+
+process.once("SIGINT", () => shutdown("SIGINT"));
+process.once("SIGTERM", () => shutdown("SIGTERM"));

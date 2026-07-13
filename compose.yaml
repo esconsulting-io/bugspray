@@ -1,0 +1,18 @@
+services:
+  bugspray:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3737:3737"
+    environment:
+      BUGSPRAY_ADMIN_PASSWORD: ${BUGSPRAY_ADMIN_PASSWORD:?set BUGSPRAY_ADMIN_PASSWORD}
+      BUGSPRAY_ENABLE_LOCAL_AUTH_BROWSER: "0"
+      BUGSPRAY_ENABLE_REPRO_EXECUTION: ${BUGSPRAY_ENABLE_REPRO_EXECUTION:-0}
+      QA_SUITE_PUBLIC_URL: ${QA_SUITE_PUBLIC_URL:-https://www.bugspray.io}
+      QA_SUITE_TOKEN: ${QA_SUITE_TOKEN:?set QA_SUITE_TOKEN}
+    shm_size: 1gb
+    volumes:
+      - bugspray-data:/data
+
+volumes:
+  bugspray-data:
