@@ -18,7 +18,7 @@ Do not run multiple replicas against the same volume. SQLite, local artifacts, a
 Production startup fails closed unless these variables are set:
 
 - `QA_SUITE_PUBLIC_URL`: the HTTPS origin, such as `https://www.bugspray.io`.
-- `QA_SUITE_TOKEN`: at least 32 random characters. MCP clients send this as a bearer token for their allowed API calls.
+- `QA_SUITE_TOKEN`: at least 32 random characters. MCP clients send this as a bearer token to `/mcp`; it is separate from the administrator password.
 - `BUGSPRAY_ADMIN_PASSWORD`: at least 12 characters. Humans use it on the web sign-in screen.
 
 The container sets `NODE_ENV=production`, `HOST=0.0.0.0`, `PORT=3737`, and `QA_SUITE_DATA_DIR=/data`. A platform may override `PORT`.
@@ -73,13 +73,13 @@ Cloudflare Container disks are ephemeral. This compatibility build is only for r
 
 ## Access control
 
-Only `/api/health` and the session endpoints are unauthenticated API routes; the public SPA shell contains no finding data. The UI receives an HTTP-only, secure, same-site session cookie after password sign-in. Agents authenticate with:
+Only `/api/health` and the session endpoints are unauthenticated API routes; the public SPA shell contains no finding data. The UI receives an HTTP-only, secure, same-site session cookie after password sign-in. The Streamable HTTP MCP endpoint is `https://www.bugspray.io/mcp`. Agents authenticate with:
 
 ```http
 Authorization: Bearer <QA_SUITE_TOKEN>
 ```
 
-The MCP server adds this header when `QA_SUITE_TOKEN` is present. The token can read findings and profile metadata, submit findings, download artifacts, and upload a user-approved authentication state; settings changes, triage mutations, issue creation, and repro execution require the administrator's browser session. If the site is also behind Cloudflare Access, set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` in the local MCP environment; it sends both service-token headers in addition to the bugspray bearer token.
+The hosted MCP accepts only this service token, not the UI session or administrator password. It can read findings and profile metadata and submit findings. Hosted artifacts are base64-encoded in the tool call and limited to 25 MB each and 40 MB for the complete encoded request; use the local stdio MCP or multipart API for larger files. The local MCP adds the bearer header when `QA_SUITE_TOKEN` is present and can also upload a user-approved authentication state. Settings changes, triage mutations, issue creation, and repro execution require the administrator's browser session. If the site is also behind Cloudflare Access, set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` in the local MCP environment; it sends both service-token headers in addition to the bugspray bearer token.
 
 The built-in password is deliberately a small single-team boundary. Put an identity-aware proxy such as Cloudflare Access in front when per-person login, revocation, or access logs matter.
 

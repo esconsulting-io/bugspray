@@ -1,8 +1,12 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import express from "express";
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Settings } from "../../shared/types.js";
+import { createAccessControl } from "./access.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -11,7 +15,9 @@ const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 const apiToken = "test-service-token-that-is-at-least-32-characters";
 const adminPassword = "correct horse battery staple";
+await verifyServiceTokenMiddleware(apiToken);
 const testServer = startTestServer(rootDir, {
+  BUGSPRAY_URL: baseUrl,
   BUGSPRAY_ADMIN_PASSWORD: adminPassword,
   HOST: "127.0.0.1",
   NODE_ENV: "production",
@@ -87,6 +93,114 @@ try {
   });
   assert.equal(serviceSchema.endpoint, "POST /api/findings");
 
+  const missingMcpToken = await fetch(`${baseUrl}/mcp`, { method: "POST" });
+  assert.equal(missingMcpToken.status, 401);
+  assert.equal(missingMcpToken.headers.get("www-authenticate"), "Bearer");
+  await responseJson(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      Origin: "https://attacker.example"
+    }
+  }, 403);
+
+  const mcpClient = new Client({ name: "bugspray-http-self-check", version: "1.0.0" });
+  try {
+    await mcpClient.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${apiToken}` } }
+    }));
+    const tools = await mcpClient.listTools();
+    assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
+      "get_finding",
+      "get_ingestion_stats",
+      "get_reporting_guide",
+      "list_auth_profiles",
+      "search_findings",
+      "submit_finding"
+    ]);
+    const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
+    const submitSchema = JSON.stringify(submitTool?.inputSchema);
+    assert.match(submitSchema, /dataBase64/);
+    assert.match(submitSchema, /screenshots/);
+    assert.doesNotMatch(submitSchema, /screenshotPaths|reproScriptPath/);
+    const reportingGuide = await mcpClient.callTool({ name: "get_reporting_guide", arguments: {} });
+    assert.match(JSON.stringify(reportingGuide.content), /https:\/\/www\.bugspray\.io/);
+
+    const invalidInlineArtifact = await mcpClient.callTool({
+      name: "submit_finding",
+      arguments: remoteSubmission({
+        visualEvidence: {
+          basis: "static",
+          screenshots: [{ filename: "final-state.png", dataBase64: "not base64" }]
+        }
+      })
+    });
+    assert.equal(invalidInlineArtifact.isError, true);
+    assert.match(JSON.stringify(invalidInlineArtifact.content), /valid padded base64/);
+
+    const pathLikeFilename = await mcpClient.callTool({
+      name: "submit_finding",
+      arguments: remoteSubmission({
+        visualEvidence: {
+          basis: "static",
+          screenshots: [{
+            filename: "../final-state.png",
+            dataBase64: Buffer.from("verified remote screenshot").toString("base64")
+          }]
+        }
+      })
+    });
+    assert.equal(pathLikeFilename.isError, true);
+    assert.match(JSON.stringify(pathLikeFilename.content), /filename must not contain a path/);
+
+    const submission = await mcpClient.callTool({
+      name: "submit_finding",
+      arguments: remoteSubmission()
+    });
+    assert.match(JSON.stringify(submission.content), /needs_review/);
+    const result = JSON.parse(String((submission.content as Array<{ text?: string }>)[0]?.text)) as { id: string };
+    const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: result.id } });
+    assert.match(JSON.stringify(stored.content), /remote-final-state\.png/);
+    assert.match(JSON.stringify(stored.content), /remote-repro\.spec\.ts/);
+
+    const temporalSubmission = await mcpClient.callTool({
+      name: "submit_finding",
+      arguments: remoteSubmission({
+        title: "Remote temporal MCP self-check finding",
+        visualEvidence: {
+          basis: "temporal",
+          video: {
+            filename: "remote-interaction.webm",
+            dataBase64: Buffer.from("verified remote video").toString("base64")
+          },
+          videoReviewed: true,
+          observedSequence: "The dialog opens, closes without input, and the original form remains visible.",
+          screenshots: [{
+            filename: "remote-temporal-final-state.png",
+            dataBase64: Buffer.from("verified remote final state").toString("base64")
+          }]
+        },
+        automation: {
+          status: "blocked",
+          omissionReason: "The third-party test environment is unavailable."
+        }
+      })
+    });
+    const temporalResult = JSON.parse(String((temporalSubmission.content as Array<{ text?: string }>)[0]?.text)) as { id: string };
+    const storedTemporal = await mcpClient.callTool({ name: "get_finding", arguments: { id: temporalResult.id } });
+    assert.match(JSON.stringify(storedTemporal.content), /remote-interaction\.webm/);
+    assert.match(JSON.stringify(storedTemporal.content), /remote-temporal-final-state\.png/);
+    assert.match(JSON.stringify(storedTemporal.content), /Temporal evidence review/);
+  } finally {
+    await mcpClient.close();
+  }
+
+  const unsupportedMcpMethod = await fetch(`${baseUrl}/mcp`, {
+    headers: { Authorization: `Bearer ${apiToken}` }
+  });
+  assert.equal(unsupportedMcpMethod.status, 405);
+  assert.equal(unsupportedMcpMethod.headers.get("allow"), "POST");
+
   await responseJson(`${baseUrl}/api/session`, { method: "DELETE", headers: { Cookie: cookie } });
   assert.equal((await responseJson<{ authenticated: boolean }>(`${baseUrl}/api/session`)).authenticated, false);
 
@@ -111,4 +225,70 @@ async function responseJson<T = unknown>(url: string, init?: RequestInit, expect
   const text = await response.text();
   assert.equal(response.status, expectedStatus, text);
   return JSON.parse(text) as T;
+}
+
+function remoteSubmission(overrides: Record<string, unknown> = {}) {
+  return {
+    title: "Remote MCP self-check finding",
+    description: [
+      "What happened:\nSave opened an empty modal.",
+      "Expected behavior:\nThe modal explains the save result.",
+      "Actual behavior:\nThe modal was empty.",
+      "User impact:\nUsers cannot confirm the save.",
+      "Evidence:\nSee remote-final-state.png."
+    ].join("\n\n"),
+    url: "https://app.example.com/settings",
+    severity: 5,
+    reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
+    finalStateVerified: true,
+    visualEvidence: {
+      basis: "static",
+      screenshots: [{
+        filename: "remote-final-state.png",
+        dataBase64: Buffer.from("verified remote screenshot").toString("base64")
+      }]
+    },
+    automation: {
+      status: "attached",
+      reproScript: {
+        filename: "remote-repro.spec.ts",
+        dataBase64: Buffer.from("// deterministic remote repro").toString("base64")
+      }
+    },
+    authentication: { mode: "none" },
+    ...overrides
+  };
+}
+
+async function verifyServiceTokenMiddleware(apiToken: string) {
+  const app = express();
+  const protectedAccess = createAccessControl({
+    enabled: false,
+    adminPassword: "",
+    apiToken,
+    publicOrigin: "",
+    secureCookie: false
+  });
+  const openAccess = createAccessControl({
+    enabled: false,
+    adminPassword: "",
+    apiToken: "",
+    publicOrigin: "",
+    secureCookie: false
+  });
+  app.get("/protected", protectedAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
+  app.get("/open", openAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  try {
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/protected`)).status, 401);
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/protected`, {
+      headers: { Authorization: `Bearer ${apiToken}` }
+    })).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/open`)).status, 200);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 }
