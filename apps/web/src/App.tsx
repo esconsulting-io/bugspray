@@ -849,6 +849,8 @@ function FindingPage() {
             <CardContent>
               {originalVideo ? (
                 <FindingVideo key={detail.id} artifact={originalVideo} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
+              ) : screenshots.length ? (
+                <ScreenshotsTab screenshots={screenshots} />
               ) : (
                 <EmptyState>No video was uploaded for this finding.</EmptyState>
               )}
