@@ -99,6 +99,7 @@ try {
   assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
   assert.match(JSON.stringify(submitTool?.inputSchema), /shortest deterministic sequence/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /cosmetic or minor usability problem/);
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
@@ -112,6 +113,7 @@ try {
     /shortest deterministic sequence/,
     /Prefer a video/,
     /Prefer a Playwright repro/,
+    /catastrophic system-wide loss or compromise/,
     /at most 2 MB/,
     /replace-with-loading-indicator/,
     /retry once/,
@@ -172,7 +174,7 @@ function validSubmission(overrides: Record<string, unknown> = {}) {
       "Evidence:\nSee final-state.png."
     ].join("\n\n"),
     url: "http://localhost:8080/settings",
-    severity: 7.5,
+    severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Wait for the modal"],
     finalStateVerified: true,
     screenshotPaths: [screenshotPath],

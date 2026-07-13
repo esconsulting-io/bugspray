@@ -19,6 +19,15 @@ if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
 }
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const localAuthProcesses = new Map<string, ChildProcess>();
+const severityRubric = `Severity rubric:
+- 1.0-2.9: cosmetic or minor usability problem; the task still succeeds.
+- 3.0-4.9: non-core behavior is broken or causes significant friction; an easy workaround exists.
+- 5.0-6.9: an important feature or workflow is partially or fully broken, but impact is limited or a reasonable workaround exists.
+- 7.0-8.9: a core workflow is blocked, produces a critically wrong result, or corrupts recoverable data; there is no practical workaround or impact is broad.
+- 9.0-9.9: the app or a major area is broadly unusable, data loss is irreversible, or there is serious security or privacy exposure.
+- 10.0: catastrophic system-wide loss or compromise affecting most users; reserve this score for the worst credible incidents.
+
+Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
 
 const reportingGuide = `# Reporting findings with bugspray
 
@@ -33,6 +42,8 @@ Use this sequence:
 7. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
+
+${severityRubric}
 
 Supported artifacts are WebM or MP4 video, Playwright trace zip, PNG/JPEG/WebP screenshots, JSON console and network logs, and one .ts, .js, or .mjs Playwright repro. Prefer a video for visual/UI bugs. Prefer a Playwright repro whenever the bug can be checked automatically. Omit optional artifact fields when no real artifact exists; never fabricate one.
 
@@ -103,7 +114,7 @@ const submitSchema = z.object({
     "Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections."
   ),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
-  severity: z.number().min(1).max(10),
+  severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: z.array(z.string().trim().min(1)).min(1).describe(
     "The shortest deterministic sequence from a known start to the symptom: required user actions plus the final observation only. Omit diagnostics, evidence capture, optional setup, alternatives, commentary, and cleanup."
   ),
