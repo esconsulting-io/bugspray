@@ -31,7 +31,9 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
+import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
 import { badRequest, HttpError, parseFindingMetadata, validateTags } from "./validation.js";
 
@@ -1047,11 +1049,6 @@ app.use((_req, res, next) => {
   }
   next();
 });
-app.use(express.json({ limit: "2mb" }));
-app.use("/api", (_req, res, next) => {
-  res.setHeader("Cache-Control", "no-store");
-  next();
-});
 
 const accessControl = createAccessControl({
   enabled: ACCESS_CONTROL_ENABLED,
@@ -1060,6 +1057,62 @@ const accessControl = createAccessControl({
   publicOrigin: PUBLIC_URL,
   secureCookie: IS_PRODUCTION
 });
+
+app.post(
+  "/mcp",
+  accessControl.requireServiceToken,
+  requireMcpOrigin,
+  express.json({ limit: "40mb", type: ["application/json", "application/*+json"] }),
+  async (req, res) => {
+    const server = createBugsprayMcpServer({
+      apiBaseUrl: `http://127.0.0.1:${PORT}`,
+      apiToken: API_TOKEN,
+      artifactMode: "inline",
+      localAuthentication: false,
+      publicBaseUrl: PUBLIC_URL || `${req.protocol}://${req.get("host")}`
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    res.on("close", () => {
+      void Promise.allSettled([transport.close(), server.close()]);
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      console.error("Could not handle MCP request:", error instanceof Error ? error.message : error);
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: "2.0",
+          error: { code: -32603, message: "Internal server error" },
+          id: null
+        });
+      }
+    }
+  }
+);
+
+app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
+  res.setHeader("Allow", "POST");
+  res.status(405).json({
+    jsonrpc: "2.0",
+    error: { code: -32000, message: "Method not allowed." },
+    id: null
+  });
+});
+
+app.use(express.json({ limit: "2mb" }));
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
+function requireMcpOrigin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const origin = req.header("origin");
+  if (!origin) return next();
+  const expected = PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
+  if (origin === expected) return next();
+  return res.status(403).json({ error: "The request origin does not match this bugspray deployment." });
+}
 
 function requireIngestionToken(req: express.Request, res: express.Response, next: express.NextFunction) {
   if (!API_TOKEN) return next();

@@ -80,6 +80,13 @@ export function createAccessControl(options: AccessOptions) {
     return res.status(401).json({ error: "Sign in to bugspray or provide a valid service token." });
   }
 
+  function requireServiceToken(req: express.Request, res: express.Response, next: express.NextFunction) {
+    if ((!options.enabled && !options.apiToken) || hasApiToken(req)) return next();
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("WWW-Authenticate", "Bearer");
+    return res.status(401).json({ error: "Provide a valid bugspray service token." });
+  }
+
   function isAuthorized(req: express.Request) {
     return hasApiToken(req) || hasSession(req);
   }
@@ -112,7 +119,7 @@ export function createAccessControl(options: AccessOptions) {
     return req.header("origin") === expected;
   }
 
-  return { login, logout, requireApiAccess, sessionStatus };
+  return { login, logout, requireApiAccess, requireServiceToken, sessionStatus };
 }
 
 function serviceTokenRoute(req: express.Request) {

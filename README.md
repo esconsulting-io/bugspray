@@ -31,9 +31,19 @@ http://localhost:3737/api
 
 ## MCP Server
 
-bugspray includes a self-describing local MCP server with typed tools, reporting resources, and a guided prompt. It contains the complete submission and deterministic Playwright guidance, so MCP clients do not need a separate bugspray skill file.
+bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.
 
-Start bugspray with `pnpm dev`, then configure the client to spawn:
+Set the agent's `QA_SUITE_TOKEN` to the bugspray service token, then connect Codex to a deployed instance:
+
+```bash
+codex mcp add bugspray \
+  --url https://www.bugspray.io/mcp \
+  --bearer-token-env-var QA_SUITE_TOKEN
+```
+
+The portal password does not authorize MCP clients. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
+
+The repository also retains a local stdio MCP for development, local visible-browser authentication, and artifact files larger than the hosted MCP's 25 MB-per-file/40 MB-per-request inline limits. Start bugspray with `pnpm dev`, then configure a client to spawn:
 
 ```json
 {
@@ -42,14 +52,15 @@ Start bugspray with `pnpm dev`, then configure the client to spawn:
       "command": "pnpm",
       "args": ["--dir", "/absolute/path/to/qa-suite", "run", "mcp"],
       "env": {
-        "BUGSPRAY_URL": "http://127.0.0.1:3737"
+        "BUGSPRAY_URL": "http://127.0.0.1:3737",
+        "QA_SUITE_TOKEN": "${QA_SUITE_TOKEN}"
       }
     }
   }
 }
 ```
 
-For a deployed server, set `BUGSPRAY_URL` to its HTTPS origin and pass `QA_SUITE_TOKEN` in the MCP environment. The token authenticates the MCP's read, submission, artifact, and authentication-state calls; administrator mutations still require a signed-in UI session. For a skill-free evaluation, disable the `agent-qa-suite` skill in the test client and connect only this MCP server.
+Point `BUGSPRAY_URL` at a deployed HTTPS origin when the local bridge should work with hosted findings. The token authenticates read, submission, artifact, and authentication-state calls; administrator mutations still require a signed-in UI session. For a skill-free evaluation, disable the `agent-qa-suite` skill in the test client and connect only this MCP server.
 
 Available tools:
 
@@ -58,10 +69,9 @@ Available tools:
 - `get_finding`
 - `get_ingestion_stats`
 - `list_auth_profiles`
-- `authenticate_profile`
 - `submit_finding`
 
-The submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. On hosted bugspray, `authenticate_profile` opens visible Chrome on the local MCP machine and securely uploads the resulting session after the user closes the browser. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The local stdio MCP additionally exposes `authenticate_profile`. The submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 
@@ -75,7 +85,7 @@ The findings inbox supports search, sorting, status filtering, and include/exclu
 
 ## Authenticated Repros
 
-Create authentication profiles in **Settings** with a login URL and a protected verification URL. During local development, **Authenticate** opens a visible Chrome window through Playwright. In a hosted deployment, call the MCP `authenticate_profile` tool so the visible browser opens on the trusted local workstation instead. Complete the login, including Google OAuth if needed, then close the window. bugspray validates the session in a fresh context and loads it before running findings assigned to that profile.
+Create authentication profiles in **Settings** with a login URL and a protected verification URL. During local development, **Authenticate** opens a visible Chrome window through Playwright. For a hosted deployment, run the local stdio MCP bridge against that deployment and call `authenticate_profile` so visible Chrome opens on the trusted workstation instead. Complete the login, including Google OAuth if needed, then close the window. bugspray validates the session in a fresh context and loads it before running findings assigned to that profile.
 
 Authentication state is sensitive and is never returned by the API, exposed through MCP, or stored as a finding artifact. Use dedicated low-privilege test accounts. Login-page findings should remain explicitly logged out.
 

@@ -5,20 +5,24 @@ import { existsSync, openAsBlob } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { AuthProfile } from "../../shared/types.js";
 
-const bugsprayUrl = new URL(process.env.BUGSPRAY_URL || "http://127.0.0.1:3737");
-if (!["http:", "https:"].includes(bugsprayUrl.protocol)) {
-  throw new Error("BUGSPRAY_URL must use http or https.");
-}
-const cfAccessClientId = process.env.CF_ACCESS_CLIENT_ID || "";
-const cfAccessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET || "";
-if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
-  throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be configured together.");
-}
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const localAuthProcesses = new Map<string, ChildProcess>();
+const MAX_INLINE_ARTIFACT_BYTES = 25 * 1024 * 1024;
+const MAX_INLINE_ARTIFACT_BASE64_LENGTH = Math.ceil(MAX_INLINE_ARTIFACT_BYTES / 3) * 4;
+
+type ArtifactMode = "path" | "inline";
+
+export type BugsprayMcpServerOptions = {
+  apiBaseUrl?: string;
+  apiToken?: string;
+  artifactMode?: ArtifactMode;
+  localAuthentication?: boolean;
+  publicBaseUrl?: string;
+};
 const findingBar = `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
@@ -45,7 +49,7 @@ Use this sequence:
 4. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
 5. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
 6. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-7. For protected pages, call list_auth_profiles and select a matching ready profile. If a configured profile needs a session and the user agrees to an interactive sign-in, call authenticate_profile while they are present, then list profiles again. Otherwise declare authentication required without inventing state.
+7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Otherwise declare authentication required without inventing state.
 8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
@@ -126,7 +130,7 @@ const authenticationSchema = z.discriminatedUnion("mode", [
 const screenshotPathsSchema = z.array(z.string().min(1)).min(1).max(20);
 const videoPathSchema = z.string().min(1);
 const reproScriptPathSchema = z.string().min(1);
-const visualEvidenceSchema = z.discriminatedUnion("basis", [
+const localVisualEvidenceSchema = z.discriminatedUnion("basis", [
   z.object({
     basis: z.literal("static"),
     screenshotPaths: screenshotPathsSchema.describe(
@@ -147,7 +151,7 @@ const visualEvidenceSchema = z.discriminatedUnion("basis", [
 ]).describe(
   "Required visual proof classified by basis: static requires screenshots; temporal requires video. A screenshot of a missing dialog, menu, or toast cannot distinguish never appearing from disappearing too quickly."
 );
-const automationSchema = z.discriminatedUnion("status", [
+const localAutomationSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("attached"),
     reproScriptPath: reproScriptPathSchema.describe(
@@ -167,9 +171,57 @@ const automationSchema = z.discriminatedUnion("status", [
     )
   }).strict()
 ]).describe("Required decision about deterministic Playwright automation.");
+const inlineArtifactSchema = z.object({
+  filename: z.string().trim().min(1).max(255).describe("Filename with a supported extension; directory paths are not allowed."),
+  dataBase64: z.string().min(1).max(MAX_INLINE_ARTIFACT_BASE64_LENGTH).describe(
+    "Base64-encoded file contents. Each inline artifact may be at most 25 MB before encoding."
+  )
+}).strict();
+const inlineScreenshotsSchema = z.array(inlineArtifactSchema).min(1).max(20);
+const inlineVisualEvidenceSchema = z.discriminatedUnion("basis", [
+  z.object({
+    basis: z.literal("static"),
+    screenshots: inlineScreenshotsSchema.describe(
+      "Inspected PNG, JPEG, or WebP files encoded inline. Use static only when the settled symptom is understandable from screenshots alone."
+    )
+  }).strict(),
+  z.object({
+    basis: z.literal("temporal"),
+    video: inlineArtifactSchema.describe(
+      "Reviewed WebM or MP4 encoded inline. Use temporal when sequence, timing, motion, appearance, disappearance, or failure to remain is essential."
+    ),
+    videoReviewed: z.literal(true).describe("Set true only after replaying or otherwise inspecting the recorded video."),
+    observedSequence: z.string().trim().min(1).max(500).describe(
+      "Exact sequence visible in the reviewed video, distinguishing never appearing from appearing and disappearing."
+    ),
+    screenshots: inlineScreenshotsSchema.optional().describe("Optional complementary final-state screenshots encoded inline.")
+  }).strict()
+]).describe(
+  "Required visual proof encoded for the remote MCP: static requires screenshots; temporal requires video. Each artifact may be at most 25 MB before encoding, and the complete base64-encoded request may be at most 40 MB."
+);
+const inlineAutomationSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("attached"),
+    reproScript: inlineArtifactSchema.describe(
+      "A deterministic, self-contained Playwright .ts, .js, or .mjs file encoded inline and no larger than 2 MB."
+    )
+  }).strict().describe("Use only when stable browser actions and a concrete final-state signal can verify the bug."),
+  z.object({
+    status: z.literal("not_automatable"),
+    omissionReason: z.string().trim().min(1).max(500).describe(
+      "Specific reason Playwright cannot meaningfully verify the outcome. Do not use this merely to save time."
+    )
+  }).strict(),
+  z.object({
+    status: z.literal("blocked"),
+    omissionReason: z.string().trim().min(1).max(500).describe(
+      "Concrete environment, authentication, third-party, tooling, or missing final-state signal preventing a reliable repro script."
+    )
+  }).strict()
+]).describe("Required decision about deterministic Playwright automation.");
 const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
-const submitSchema = z.object({
+const submitBaseSchema = z.object({
   title: z.string().trim().min(1).describe("Short user-visible symptom, preferably [Area] Symptom."),
   description: z.string().trim().min(1).describe(
     "Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections."
@@ -196,294 +248,340 @@ const submitSchema = z.object({
   ),
   freshReloadVerified: z.boolean().optional().describe(
     "Must be true for failure-to-load findings after reproducing on a fresh reload."
-  ),
-  visualEvidence: visualEvidenceSchema,
-  automation: automationSchema,
+  )
+});
+
+const localSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
+  visualEvidence: localVisualEvidenceSchema,
+  automation: localAutomationSchema,
   tracePath: z.string().min(1).optional().describe("Absolute path to a Playwright trace zip."),
   consoleLogPath: z.string().min(1).optional().describe("Absolute path to JSON console entries."),
   networkLogPath: z.string().min(1).optional().describe("Absolute path to JSON network entries.")
-}).superRefine((value, context) => {
-  if (value.failureToLoad && value.freshReloadVerified !== true) {
-    context.addIssue({
-      code: "custom",
-      path: ["freshReloadVerified"],
-      message: "Failure-to-load findings must be reproduced after a fresh reload."
-    });
-  }
-});
+}));
 
-const server = new McpServer(
-  { name: "bugspray", version: "0.1.0" },
-  {
-    instructions:
-      `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank.`
-  }
-);
+const inlineSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
+  visualEvidence: inlineVisualEvidenceSchema,
+  automation: inlineAutomationSchema,
+  trace: inlineArtifactSchema.optional().describe("An optional Playwright trace zip encoded inline."),
+  consoleLog: inlineArtifactSchema.optional().describe("Optional JSON console entries encoded inline."),
+  networkLog: inlineArtifactSchema.optional().describe("Optional JSON network entries encoded inline.")
+}));
 
-server.registerTool(
-  "get_reporting_guide",
-  {
-    title: "Get bugspray reporting guide",
-    description:
-      "Return the complete bugspray workflow, deterministic Playwright guidance, and live ingestion schema. Call this before reporting a finding.",
-    inputSchema: z.object({}),
-    annotations: readOnlyAnnotations
-  },
-  async () => {
-    try {
-      const schema = await api("/findings/schema");
-      return toolResult({ guide: reportingGuide, schema, bugsprayUrl: bugsprayUrl.href });
-    } catch (error) {
-      return toolResult({
-        guide: reportingGuide,
-        bugsprayUrl: bugsprayUrl.href,
-        connectionError: error instanceof Error ? error.message : String(error)
+function withFailureToLoadValidation<T extends z.ZodObject>(schema: T) {
+  return schema.superRefine((value, context) => {
+    if (value.failureToLoad && value.freshReloadVerified !== true) {
+      context.addIssue({
+        code: "custom",
+        path: ["freshReloadVerified"],
+        message: "Failure-to-load findings must be reproduced after a fresh reload."
       });
     }
+  });
+}
+
+export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) {
+  const bugsprayUrl = parseMcpBaseUrl(
+    options.apiBaseUrl || process.env.BUGSPRAY_URL || process.env.QA_SUITE_PUBLIC_URL || "http://127.0.0.1:3737",
+    "BUGSPRAY_URL"
+  );
+  const cfAccessClientId = process.env.CF_ACCESS_CLIENT_ID || "";
+  const cfAccessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET || "";
+  if (Boolean(cfAccessClientId) !== Boolean(cfAccessClientSecret)) {
+    throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be configured together.");
   }
-);
+  const artifactMode = options.artifactMode || "path";
+  const submitSchema = artifactMode === "inline" ? inlineSubmitSchema : localSubmitSchema;
+  const localAuthentication = options.localAuthentication ?? artifactMode === "path";
+  const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
+  const api = (pathname: string, init?: RequestInit) => requestApi({
+    bugsprayUrl,
+    apiToken: options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "",
+    cfAccessClientId,
+    cfAccessClientSecret
+  }, pathname, init);
 
-server.registerTool(
-  "search_findings",
-  {
-    title: "Search bugspray findings",
-    description: "Search existing findings before submission to prevent duplicates. Matches title, description, URL, and tags.",
-    inputSchema: z.object({
-      query: z.string().trim().optional(),
-      status: z.enum(["open", "addressed", "dismissed", "duplicate", "needs_review"]).optional(),
-      minSeverity: z.number().min(1).max(10).optional(),
-      maxSeverity: z.number().min(1).max(10).optional(),
-      sort: z.enum(["createdAt", "severity", "status"]).default("createdAt"),
-      direction: z.enum(["asc", "desc"]).default("desc")
-    }),
-    annotations: readOnlyAnnotations
-  },
-  async (input) => {
-    const query = new URLSearchParams();
-    if (input.query) query.set("q", input.query);
-    if (input.status) query.set("status", input.status);
-    if (input.minSeverity !== undefined) query.set("minSeverity", String(input.minSeverity));
-    if (input.maxSeverity !== undefined) query.set("maxSeverity", String(input.maxSeverity));
-    query.set("sort", input.sort);
-    query.set("direction", input.direction);
-    return toolResult(await api(`/findings?${query}`));
-  }
-);
-
-server.registerTool(
-  "get_finding",
-  {
-    title: "Get bugspray finding",
-    description:
-      "Get one finding with its artifacts, logs, and repro history. Use this to inspect possible duplicates returned by search_findings.",
-    inputSchema: z.object({ id: z.string().trim().min(1) }),
-    annotations: readOnlyAnnotations
-  },
-  async ({ id }) => toolResult(await api(`/findings/${encodeURIComponent(id)}`))
-);
-
-server.registerTool(
-  "get_ingestion_stats",
-  {
-    title: "Get bugspray ingestion stats",
-    description: "Inspect recent submission successes and descriptive schema, upload, or server errors.",
-    inputSchema: z.object({}),
-    annotations: readOnlyAnnotations
-  },
-  async () => toolResult(await api("/ingestion-stats"))
-);
-
-server.registerTool(
-  "list_auth_profiles",
-  {
-    title: "List bugspray authentication profiles",
-    description:
-      "List safe authentication profile metadata before submitting a protected finding. State files, cookies, credentials, and server paths are never returned.",
-    inputSchema: z.object({}),
-    annotations: readOnlyAnnotations
-  },
-  async () => {
-    const result = await api("/auth-profiles") as { authProfiles?: Array<Record<string, unknown>> };
-    return toolResult({
-      authProfiles: (result.authProfiles || []).map((profile) => ({
-        id: profile.id,
-        name: profile.name,
-        origin: typeof profile.verifyUrl === "string" ? new URL(profile.verifyUrl).origin : null,
-        status: profile.status,
-        localAuthenticationInProgress: localAuthProcesses.has(String(profile.id))
-      }))
-    });
-  }
-);
-
-server.registerTool(
-  "authenticate_profile",
-  {
-    title: "Authenticate a bugspray profile",
-    description:
-      "Open visible Chrome on this machine for a configured profile. Use only while the user is present and agrees to complete sign-in. When they close Chrome, the local MCP server uploads the session to bugspray over its protected API.",
-    inputSchema: z.object({ profileId: z.string().trim().min(1) }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
-  },
-  async ({ profileId }) => {
-    if (localAuthProcesses.has(profileId)) throw new Error("Authentication is already running for this profile.");
-    if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
-      throw new Error("Visible browser authentication requires a desktop session (DISPLAY or WAYLAND_DISPLAY).");
+  const server = new McpServer(
+    { name: "bugspray", version: "0.1.0" },
+    {
+      instructions:
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank.`
     }
+  );
 
-    const profile = await api(`/auth-profiles/${encodeURIComponent(profileId)}`) as AuthProfile;
-    const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-auth-"));
-    const statePath = path.join(tempDir, "storage-state.json");
-    await writeFile(statePath, "", { mode: 0o600 });
-    const args = ["exec", "playwright", "open"];
-    if (localChromeChannel()) args.push("--channel", "chrome");
-    args.push("--save-storage", statePath, profile.loginUrl);
-
-    const child = spawn("pnpm", args, {
-      cwd: rootDir,
-      env: process.env,
-      stdio: "ignore"
-    });
-    localAuthProcesses.set(profile.id, child);
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const onError = (error: Error) => reject(error);
-        child.once("error", onError);
-        child.once("spawn", () => {
-          child.off("error", onError);
-          resolve();
-        });
-      });
-    } catch (error) {
-      localAuthProcesses.delete(profile.id);
-      await rm(tempDir, { recursive: true, force: true });
-      throw new Error("Could not open the local authentication browser.", { cause: error });
-    }
-    let settled = false;
-    const finish = async (exitCode: number | null, launchError?: Error) => {
-      if (settled) return;
-      settled = true;
+  server.registerTool(
+    "get_reporting_guide",
+    {
+      title: "Get bugspray reporting guide",
+      description:
+        "Return the complete bugspray workflow, deterministic Playwright guidance, and live ingestion schema. Call this before reporting a finding.",
+      inputSchema: z.object({}),
+      annotations: readOnlyAnnotations
+    },
+    async () => {
       try {
-        if (launchError) throw launchError;
-        if (exitCode !== 0) throw new Error("The authentication browser closed before saving a session.");
-        const storageState = JSON.parse(await readFile(statePath, "utf8")) as unknown;
-        await api(`/auth-profiles/${encodeURIComponent(profile.id)}/storage-state`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(storageState)
+        const schema = await api("/findings/schema");
+        return toolResult({ guide: reportingGuide, schema, bugsprayUrl: publicBugsprayUrl.href });
+      } catch (error) {
+        return toolResult({
+          guide: reportingGuide,
+          bugsprayUrl: publicBugsprayUrl.href,
+          connectionError: error instanceof Error ? error.message : String(error)
+        });
+      }
+    }
+  );
+
+  server.registerTool(
+    "search_findings",
+    {
+      title: "Search bugspray findings",
+      description: "Search existing findings before submission to prevent duplicates. Matches title, description, URL, and tags.",
+      inputSchema: z.object({
+        query: z.string().trim().optional(),
+        status: z.enum(["open", "addressed", "dismissed", "duplicate", "needs_review"]).optional(),
+        minSeverity: z.number().min(1).max(10).optional(),
+        maxSeverity: z.number().min(1).max(10).optional(),
+        sort: z.enum(["createdAt", "severity", "status"]).default("createdAt"),
+        direction: z.enum(["asc", "desc"]).default("desc")
+      }),
+      annotations: readOnlyAnnotations
+    },
+    async (input) => {
+      const query = new URLSearchParams();
+      if (input.query) query.set("q", input.query);
+      if (input.status) query.set("status", input.status);
+      if (input.minSeverity !== undefined) query.set("minSeverity", String(input.minSeverity));
+      if (input.maxSeverity !== undefined) query.set("maxSeverity", String(input.maxSeverity));
+      query.set("sort", input.sort);
+      query.set("direction", input.direction);
+      return toolResult(await api(`/findings?${query}`));
+    }
+  );
+
+  server.registerTool(
+    "get_finding",
+    {
+      title: "Get bugspray finding",
+      description:
+        "Get one finding with its artifacts, logs, and repro history. Use this to inspect possible duplicates returned by search_findings.",
+      inputSchema: z.object({ id: z.string().trim().min(1) }),
+      annotations: readOnlyAnnotations
+    },
+    async ({ id }) => toolResult(await api(`/findings/${encodeURIComponent(id)}`))
+  );
+
+  server.registerTool(
+    "get_ingestion_stats",
+    {
+      title: "Get bugspray ingestion stats",
+      description: "Inspect recent submission successes and descriptive schema, upload, or server errors.",
+      inputSchema: z.object({}),
+      annotations: readOnlyAnnotations
+    },
+    async () => toolResult(await api("/ingestion-stats"))
+  );
+
+  server.registerTool(
+    "list_auth_profiles",
+    {
+      title: "List bugspray authentication profiles",
+      description:
+        "List safe authentication profile metadata before submitting a protected finding. State files, cookies, credentials, and server paths are never returned.",
+      inputSchema: z.object({}),
+      annotations: readOnlyAnnotations
+    },
+    async () => {
+      const result = await api("/auth-profiles") as { authProfiles?: Array<Record<string, unknown>> };
+      return toolResult({
+        authProfiles: (result.authProfiles || []).map((profile) => ({
+          id: profile.id,
+          name: profile.name,
+          origin: typeof profile.verifyUrl === "string" ? new URL(profile.verifyUrl).origin : null,
+          status: profile.status,
+          localAuthenticationInProgress: localAuthProcesses.has(String(profile.id))
+        }))
+      });
+    }
+  );
+
+  if (localAuthentication) server.registerTool(
+    "authenticate_profile",
+    {
+      title: "Authenticate a bugspray profile",
+      description:
+        "Open visible Chrome on this machine for a configured profile. Use only while the user is present and agrees to complete sign-in. When they close Chrome, the local MCP server uploads the session to bugspray over its protected API.",
+      inputSchema: z.object({ profileId: z.string().trim().min(1) }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+    },
+    async ({ profileId }) => {
+      if (localAuthProcesses.has(profileId)) throw new Error("Authentication is already running for this profile.");
+      if (process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+        throw new Error("Visible browser authentication requires a desktop session (DISPLAY or WAYLAND_DISPLAY).");
+      }
+
+      const profile = await api(`/auth-profiles/${encodeURIComponent(profileId)}`) as AuthProfile;
+      const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-auth-"));
+      const statePath = path.join(tempDir, "storage-state.json");
+      await writeFile(statePath, "", { mode: 0o600 });
+      const args = ["exec", "playwright", "open"];
+      if (localChromeChannel()) args.push("--channel", "chrome");
+      args.push("--save-storage", statePath, profile.loginUrl);
+
+      const child = spawn("pnpm", args, {
+        cwd: rootDir,
+        env: process.env,
+        stdio: "ignore"
+      });
+      localAuthProcesses.set(profile.id, child);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const onError = (error: Error) => reject(error);
+          child.once("error", onError);
+          child.once("spawn", () => {
+            child.off("error", onError);
+            resolve();
+          });
         });
       } catch (error) {
-        console.error(`Could not authenticate bugspray profile ${profile.id}:`, error instanceof Error ? error.message : error);
-      } finally {
         localAuthProcesses.delete(profile.id);
         await rm(tempDir, { recursive: true, force: true });
+        throw new Error("Could not open the local authentication browser.", { cause: error });
       }
-    };
-    child.once("error", (error) => void finish(null, error));
-    child.once("close", (code) => void finish(code));
+      let settled = false;
+      const finish = async (exitCode: number | null, launchError?: Error) => {
+        if (settled) return;
+        settled = true;
+        try {
+          if (launchError) throw launchError;
+          if (exitCode !== 0) throw new Error("The authentication browser closed before saving a session.");
+          const storageState = JSON.parse(await readFile(statePath, "utf8")) as unknown;
+          await api(`/auth-profiles/${encodeURIComponent(profile.id)}/storage-state`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(storageState)
+          });
+        } catch (error) {
+          console.error(`Could not authenticate bugspray profile ${profile.id}:`, error instanceof Error ? error.message : error);
+        } finally {
+          localAuthProcesses.delete(profile.id);
+          await rm(tempDir, { recursive: true, force: true });
+        }
+      };
+      child.once("error", (error) => void finish(null, error));
+      child.once("close", (code) => void finish(code));
 
-    return toolResult({
-      profileId: profile.id,
-      status: "authentication_started",
-      instructions: "Complete sign-in in the visible Chrome window, then close it. Call list_auth_profiles again after the session is uploaded."
-    });
-  }
-);
+      return toolResult({
+        profileId: profile.id,
+        status: "authentication_started",
+        instructions: "Complete sign-in in the visible Chrome window, then close it. Call list_auth_profiles again after the session is uploaded."
+      });
+    }
+  );
 
-server.registerTool(
-  "submit_finding",
-  {
-    title: "Submit verified bugspray finding",
-    description:
-      "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Requires inspected visual evidence classified as static (screenshots required) or temporal (video required), plus an automation assessment that attaches a deterministic Playwright repro or explains its omission. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
-    inputSchema: submitSchema,
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+  server.registerTool(
+    "submit_finding",
+    {
+      title: "Submit verified bugspray finding",
+      description:
+        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Requires inspected visual evidence classified as static (screenshots required) or temporal (video required), plus an automation assessment that attaches a deterministic Playwright repro or explains its omission. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+      inputSchema: submitSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    },
+    async (input: LocalSubmission | InlineSubmission) => {
+      const form = new FormData();
+      const description = [
+        input.description,
+        ...(input.visualEvidence.basis === "temporal"
+          ? [`Temporal evidence review:\n${input.visualEvidence.observedSequence}`]
+          : []),
+        ...(input.automation.status === "attached"
+          ? []
+          : [`Automation assessment:\n${input.automation.status}: ${input.automation.omissionReason}`])
+      ].join("\n\n");
+      form.append("metadata", JSON.stringify({
+        title: input.title,
+        description,
+        url: input.url,
+        severity: input.severity,
+        reproSteps: input.reproSteps,
+        tags: input.tags || [],
+        agentName: input.agentName || "bugspray-mcp",
+        sourceRunId: input.sourceRunId || null,
+        appBaseUrl: input.appBaseUrl || null,
+        requiresAuth: input.authentication.mode !== "none",
+        authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null
+      }));
+      await appendSubmissionFiles(form, input, artifactMode);
+      return toolResult(await api("/findings", { method: "POST", body: form }));
+    }
+  );
+
+  server.registerResource(
+    "reporting-guide",
+    "bugspray://reporting-guide",
+    {
+      title: "bugspray reporting guide",
+      description: "Complete skill-free workflow for verified findings and deterministic Playwright repros.",
+      mimeType: "text/markdown"
+    },
+    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: reportingGuide }] })
+  );
+
+  server.registerResource(
+    "live-ingestion-schema",
+    "bugspray://ingestion-schema",
+    {
+      title: "bugspray live ingestion schema",
+      description: "The authoritative schema and artifact limits from the running bugspray API.",
+      mimeType: "application/json"
+    },
+    async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(await api("/findings/schema"), null, 2) }]
+    })
+  );
+
+  server.registerPrompt(
+    "report_verified_bug",
+    {
+      title: "Report a verified bug",
+      description:
+        "Guide an agent through settled-state verification, duplicate checking, evidence capture, and submission.",
+      argsSchema: { candidate: z.string().describe("The observed symptom and any evidence already collected.") }
+    },
+    ({ candidate }) => ({
+      messages: [{
+        role: "user" as const,
+        content: {
+          type: "text" as const,
+          text: `${reportingGuide}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
+        }
+      }]
+    })
+  );
+
+  return server;
+}
+
+function parseMcpBaseUrl(value: string, name: string) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error(`${name} must use http or https.`);
+  return url;
+}
+
+async function requestApi(
+  connection: {
+    bugsprayUrl: URL;
+    apiToken: string;
+    cfAccessClientId: string;
+    cfAccessClientSecret: string;
   },
-  async (input) => {
-    const form = new FormData();
-    const description = [
-      input.description,
-      ...(input.visualEvidence.basis === "temporal"
-        ? [`Temporal evidence review:\n${input.visualEvidence.observedSequence}`]
-        : []),
-      ...(input.automation.status === "attached"
-        ? []
-        : [`Automation assessment:\n${input.automation.status}: ${input.automation.omissionReason}`])
-    ].join("\n\n");
-    form.append("metadata", JSON.stringify({
-      title: input.title,
-      description,
-      url: input.url,
-      severity: input.severity,
-      reproSteps: input.reproSteps,
-      tags: input.tags || [],
-      agentName: input.agentName || "bugspray-mcp",
-      sourceRunId: input.sourceRunId || null,
-      appBaseUrl: input.appBaseUrl || null,
-      requiresAuth: input.authentication.mode !== "none",
-      authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null
-    }));
-    await appendFiles(form, "screenshot", input.visualEvidence.screenshotPaths || []);
-    await appendFiles(
-      form,
-      "video",
-      input.visualEvidence.basis === "temporal" ? [input.visualEvidence.videoPath] : []
-    );
-    await appendFiles(form, "trace", input.tracePath ? [input.tracePath] : []);
-    await appendFiles(form, "consoleLog", input.consoleLogPath ? [input.consoleLogPath] : []);
-    await appendFiles(form, "networkLog", input.networkLogPath ? [input.networkLogPath] : []);
-    await appendFiles(form, "reproScript", input.automation.status === "attached" ? [input.automation.reproScriptPath] : []);
-    return toolResult(await api("/findings", { method: "POST", body: form }));
-  }
-);
-
-server.registerResource(
-  "reporting-guide",
-  "bugspray://reporting-guide",
-  {
-    title: "bugspray reporting guide",
-    description: "Complete skill-free workflow for verified findings and deterministic Playwright repros.",
-    mimeType: "text/markdown"
-  },
-  async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: reportingGuide }] })
-);
-
-server.registerResource(
-  "live-ingestion-schema",
-  "bugspray://ingestion-schema",
-  {
-    title: "bugspray live ingestion schema",
-    description: "The authoritative schema and artifact limits from the running bugspray API.",
-    mimeType: "application/json"
-  },
-  async (uri) => ({
-    contents: [{ uri: uri.href, mimeType: "application/json", text: JSON.stringify(await api("/findings/schema"), null, 2) }]
-  })
-);
-
-server.registerPrompt(
-  "report_verified_bug",
-  {
-    title: "Report a verified bug",
-    description:
-      "Guide an agent through settled-state verification, duplicate checking, evidence capture, and submission.",
-    argsSchema: { candidate: z.string().describe("The observed symptom and any evidence already collected.") }
-  },
-  ({ candidate }) => ({
-    messages: [{
-      role: "user" as const,
-      content: {
-        type: "text" as const,
-        text: `${reportingGuide}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
-      }
-    }]
-  })
-);
-
-async function api(pathname: string, init?: RequestInit) {
+  pathname: string,
+  init?: RequestInit
+) {
+  const { bugsprayUrl, apiToken, cfAccessClientId, cfAccessClientSecret } = connection;
   const url = new URL(`api${pathname}`, bugsprayUrl.href.endsWith("/") ? bugsprayUrl : `${bugsprayUrl.href}/`);
   const headers = new Headers(init?.headers);
-  if (process.env.QA_SUITE_TOKEN) headers.set("Authorization", `Bearer ${process.env.QA_SUITE_TOKEN}`);
+  if (apiToken) headers.set("Authorization", `Bearer ${apiToken}`);
   if (cfAccessClientId) {
     headers.set("CF-Access-Client-Id", cfAccessClientId);
     headers.set("CF-Access-Client-Secret", cfAccessClientSecret);
@@ -492,7 +590,7 @@ async function api(pathname: string, init?: RequestInit) {
   try {
     response = await fetch(url, { ...init, headers });
   } catch (error) {
-    throw new Error(`Cannot reach bugspray at ${bugsprayUrl.href}. Start it with pnpm dev.`, { cause: error });
+    throw new Error(`Cannot reach the bugspray API at ${bugsprayUrl.href}.`, { cause: error });
   }
   const text = await response.text();
   let body: unknown = text;
@@ -532,6 +630,73 @@ async function appendFiles(form: FormData, field: string, paths: string[]) {
   }
 }
 
+type LocalSubmission = z.infer<typeof localSubmitSchema>;
+type InlineSubmission = z.infer<typeof inlineSubmitSchema>;
+type InlineArtifact = z.infer<typeof inlineArtifactSchema>;
+
+async function appendSubmissionFiles(
+  form: FormData,
+  input: LocalSubmission | InlineSubmission,
+  artifactMode: ArtifactMode
+) {
+  if (artifactMode === "inline") {
+    const submission = input as InlineSubmission;
+    await appendInlineFiles(form, "screenshot", submission.visualEvidence.screenshots || []);
+    await appendInlineFiles(
+      form,
+      "video",
+      submission.visualEvidence.basis === "temporal" ? [submission.visualEvidence.video] : []
+    );
+    await appendInlineFiles(form, "trace", submission.trace ? [submission.trace] : []);
+    await appendInlineFiles(form, "consoleLog", submission.consoleLog ? [submission.consoleLog] : []);
+    await appendInlineFiles(form, "networkLog", submission.networkLog ? [submission.networkLog] : []);
+    await appendInlineFiles(
+      form,
+      "reproScript",
+      submission.automation.status === "attached" ? [submission.automation.reproScript] : []
+    );
+    return;
+  }
+
+  const submission = input as LocalSubmission;
+  await appendFiles(form, "screenshot", submission.visualEvidence.screenshotPaths || []);
+  await appendFiles(
+    form,
+    "video",
+    submission.visualEvidence.basis === "temporal" ? [submission.visualEvidence.videoPath] : []
+  );
+  await appendFiles(form, "trace", submission.tracePath ? [submission.tracePath] : []);
+  await appendFiles(form, "consoleLog", submission.consoleLogPath ? [submission.consoleLogPath] : []);
+  await appendFiles(form, "networkLog", submission.networkLogPath ? [submission.networkLogPath] : []);
+  await appendFiles(
+    form,
+    "reproScript",
+    submission.automation.status === "attached" ? [submission.automation.reproScriptPath] : []
+  );
+}
+
+async function appendInlineFiles(form: FormData, field: string, artifacts: InlineArtifact[]) {
+  for (const artifact of artifacts) {
+    if (/[\\/\u0000-\u001f\u007f]/.test(artifact.filename)) {
+      throw new Error(`${field} filename must not contain a path or control characters: ${artifact.filename}`);
+    }
+    if (artifact.dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(artifact.dataBase64)) {
+      throw new Error(`${field} dataBase64 must be valid padded base64.`);
+    }
+    const bytes = Buffer.from(artifact.dataBase64, "base64");
+    if (bytes.length === 0) throw new Error(`${field} file is empty: ${artifact.filename}`);
+    const maxBytes = field === "reproScript" ? 2 * 1024 * 1024 : MAX_INLINE_ARTIFACT_BYTES;
+    if (bytes.length > maxBytes) {
+      throw new Error(`${field} file exceeds the remote MCP limit of ${maxBytes / 1024 / 1024} MB: ${artifact.filename}`);
+    }
+    form.append(
+      field,
+      new Blob([new Uint8Array(bytes)], { type: mimeType(field, artifact.filename) }),
+      artifact.filename
+    );
+  }
+}
+
 function mimeType(field: string, filePath: string) {
   const extension = path.extname(filePath).toLowerCase();
   if (field === "video") {
@@ -551,4 +716,6 @@ function mimeType(field: string, filePath: string) {
   throw new Error(`${field} has an unsupported extension: ${extension || "none"}`);
 }
 
-await server.connect(new StdioServerTransport());
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await createBugsprayMcpServer().connect(new StdioServerTransport());
+}

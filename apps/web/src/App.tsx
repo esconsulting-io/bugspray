@@ -43,6 +43,7 @@ import { flushSync } from "react-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { McpSetupCard } from "./components/mcp-setup-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, videoShortcut } from "@shared/video";
 
@@ -1749,6 +1750,7 @@ function SettingsPage() {
   if (!settings) return <Skeleton className="h-72" />;
   return (
     <div className="content-reveal space-y-4">
+      <McpSetupCard />
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>

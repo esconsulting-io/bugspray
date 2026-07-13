@@ -1,0 +1,159 @@
+import { Cable, Check, Copy } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
+
+const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
+type McpClient = typeof mcpClients[number];
+
+export function McpSetupCard() {
+  const [client, setClient] = useState<McpClient>("Codex");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const endpoint = `${window.location.origin}/mcp`;
+  const setup = mcpClientSetup(client, endpoint);
+
+  useEffect(() => {
+    if (copyStatus !== "copied") return;
+    const timer = window.setTimeout(() => setCopyStatus("idle"), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copyStatus]);
+
+  async function copySetup() {
+    try {
+      await navigator.clipboard.writeText(setup.content);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("failed");
+    }
+  }
+
+  return (
+    <Card data-testid="mcp-setup-card">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Cable className="h-4 w-4" /> Connect an agent</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+          <div className="min-w-0 space-y-1">
+            <p className="text-sm text-slate-700">
+              Connect once to give an agent the current bugspray tools, reporting rules, and submission schema.
+            </p>
+            <p className="text-xs leading-5 text-slate-500">
+              Authentication uses <code className="rounded bg-slate-100 px-1 py-0.5">QA_SUITE_TOKEN</code>, the service token—not your portal password. Make it available to the agent process before connecting.
+            </p>
+          </div>
+          <div className="min-w-0 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <span className="block font-medium text-slate-700">Remote endpoint</span>
+            <code className="break-all">{endpoint}</code>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Agent client">
+          {mcpClients.map((candidate) => (
+            <Button
+              key={candidate}
+              type="button"
+              variant={client === candidate ? "primary" : "secondary"}
+              aria-pressed={client === candidate}
+              onClick={() => {
+                setClient(candidate);
+                setCopyStatus("idle");
+              }}
+            >
+              {candidate}
+            </Button>
+          ))}
+        </div>
+
+        <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-950 p-3 text-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium uppercase tracking-wide text-slate-400">{setup.kind}</span>
+            <div className="flex flex-wrap gap-2">
+              {setup.installUrl && (
+                <a
+                  className="inline-flex h-9 items-center justify-center rounded-md border border-white bg-white px-3 text-sm font-medium leading-none text-slate-950 transition hover:bg-slate-100"
+                  href={setup.installUrl}
+                >
+                  Install in Cursor
+                </a>
+              )}
+              <Button type="button" variant="secondary" onClick={() => void copySetup()}>
+                {copyStatus === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copyStatus === "copied" ? "Copied" : setup.copyLabel}
+              </Button>
+            </div>
+          </div>
+          <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs leading-5"><code>{setup.content}</code></pre>
+          <p className="text-xs leading-5 text-slate-400">{setup.help}</p>
+          {copyStatus === "failed" && <p role="alert" className="text-xs text-red-300">Could not copy. Select the text above manually.</p>}
+        </div>
+
+        <p className="text-xs leading-5 text-slate-500">
+          Hosted submissions encode artifacts inline: files may be up to 25 MB each and the complete encoded request may be up to 40 MB. Use the local stdio MCP for larger videos. Restart or reconnect the client to pick up server tool changes.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function mcpClientSetup(client: McpClient, endpoint: string) {
+  if (client === "Codex") {
+    return {
+      kind: "Terminal command",
+      copyLabel: "Copy command",
+      content: `codex mcp add bugspray --url ${endpoint} --bearer-token-env-var QA_SUITE_TOKEN`,
+      help: "Run once, then restart Codex or open /mcp to verify the connection."
+    };
+  }
+  if (client === "Claude Code") {
+    const config = JSON.stringify({
+      type: "http",
+      url: endpoint,
+      headers: { Authorization: "Bearer ${QA_SUITE_TOKEN}" }
+    });
+    return {
+      kind: "Terminal command",
+      copyLabel: "Copy command",
+      content: `claude mcp add-json --scope user bugspray '${config}'`,
+      help: "The single quotes preserve the environment-variable reference in Claude Code's saved configuration."
+    };
+  }
+  if (client === "Cursor") {
+    const cursorConfig = {
+      url: endpoint,
+      headers: { Authorization: "Bearer ${env:QA_SUITE_TOKEN}" }
+    };
+    const content = JSON.stringify({ mcpServers: { bugspray: cursorConfig } }, null, 2);
+    return {
+      kind: "~/.cursor/mcp.json",
+      copyLabel: "Copy config",
+      content,
+      help: "The install button adds the server. Ensure Cursor can see QA_SUITE_TOKEN, then reconnect it from Tools & Integrations.",
+      installUrl: `https://cursor.com/en/install-mcp?name=bugspray&config=${encodeURIComponent(btoa(JSON.stringify(cursorConfig)))}`
+    };
+  }
+  if (client === "Gemini CLI") {
+    return {
+      kind: "Terminal command",
+      copyLabel: "Copy command",
+      content: `gemini mcp add --scope user --transport http --header "Authorization: Bearer $QA_SUITE_TOKEN" bugspray ${endpoint}`,
+      help: "Run this from a shell where QA_SUITE_TOKEN is set. Gemini stores the expanded authorization header in its local user configuration."
+    };
+  }
+  return {
+    kind: "opencode.json",
+    copyLabel: "Copy config",
+    content: JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      mcp: {
+        bugspray: {
+          type: "remote",
+          url: endpoint,
+          oauth: false,
+          enabled: true,
+          headers: { Authorization: "Bearer {env:QA_SUITE_TOKEN}" }
+        }
+      }
+    }, null, 2),
+    help: "Merge this entry into your OpenCode configuration, then run opencode mcp list to verify it."
+  };
+}
