@@ -110,11 +110,7 @@ function AuthenticatedApp({ onSignOut }: { onSignOut: (() => void) | null }) {
             bugspray
           </Link>
           <div className="flex items-center gap-2">
-            <nav className="flex items-center gap-1 text-sm">
-              <AppNavLink to="/">Findings</AppNavLink>
-              {/* <NavLink className={navClass} to="/sessions">Sessions</NavLink> */}
-              <AppNavLink to="/settings">Settings</AppNavLink>
-            </nav>
+            <AppNavigation />
             {onSignOut && (
               <Button variant="ghost" onClick={() => void signOut()}>
                 <LogOut className="h-4 w-4" /> Sign out
@@ -233,25 +229,25 @@ function prepareFindingTransition(id: string) {
   document.getElementById(`finding-title-${id}`)?.classList.add("finding-transition-source");
 }
 
-function AppNavLink({ to, children }: { to: string; children: ReactNode }) {
+function AppNavigation() {
+  const settingsActive = useLocation().pathname === "/settings";
+
   return (
-    <NavLink viewTransition className={navClass} to={to}>
-      {({ isActive }) => (
-        <>
-          {isActive && <span className="nav-active-highlight absolute inset-0 rounded-md bg-slate-100" aria-hidden="true" />}
-          <span className="relative z-10">{children}</span>
-        </>
-      )}
-    </NavLink>
+    <nav className="relative grid grid-cols-2 text-sm">
+      <span
+        aria-hidden="true"
+        className={cn(
+          "pointer-events-none absolute inset-y-0 left-0 w-1/2 rounded-md bg-slate-100 transition-transform duration-200 ease-out motion-reduce:transition-none",
+          settingsActive && "translate-x-full"
+        )}
+      />
+      <Link aria-current={settingsActive ? undefined : "page"} className={navClass} to="/">Findings</Link>
+      <Link aria-current={settingsActive ? "page" : undefined} className={navClass} to="/settings">Settings</Link>
+    </nav>
   );
 }
 
-function navClass({ isActive }: { isActive: boolean }) {
-  return cn(
-    "relative isolate rounded-md px-3 py-2 text-slate-600 hover:bg-slate-100 hover:text-slate-950",
-    isActive && "text-slate-950"
-  );
-}
+const navClass = "relative z-10 flex justify-center rounded-md px-3 py-2 text-slate-600 hover:text-slate-950 aria-[current=page]:text-slate-950";
 
 function Dashboard() {
   const [findings, setFindings] = useState<Finding[]>([]);
