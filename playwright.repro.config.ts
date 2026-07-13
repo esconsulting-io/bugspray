@@ -17,6 +17,13 @@ export default defineConfig({
     launchOptions: executablePath ? { executablePath } : undefined,
     storageState: process.env.PLAYWRIGHT_STORAGE_STATE || undefined,
     trace: "on",
-    video: "on"
+    video: {
+      mode: "on",
+      show: {
+        actions: {
+          duration: 800
+        }
+      }
+    }
   }
 });
