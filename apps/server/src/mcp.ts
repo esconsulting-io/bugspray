@@ -41,17 +41,24 @@ Use this sequence:
 
 1. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 2. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
-3. Capture and inspect a screenshot of the settled final state. Submit only when it still shows the symptom.
-4. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Omit diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.
-5. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-6. For protected pages, call list_auth_profiles and select a matching ready profile. If a configured profile needs a session and the user agrees to an interactive sign-in, call authenticate_profile while they are present, then list profiles again. Otherwise declare authentication required without inventing state.
-7. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
+3. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
+4. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
+5. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
+6. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
+7. For protected pages, call list_auth_profiles and select a matching ready profile. If a configured profile needs a session and the user agrees to an interactive sign-in, call authenticate_profile while they are present, then list profiles again. Otherwise declare authentication required without inventing state.
+8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
 ${severityRubric}
 
-Supported artifacts are WebM or MP4 video, Playwright trace zip, PNG/JPEG/WebP screenshots, JSON console and network logs, and one .ts, .js, or .mjs Playwright repro. Prefer a video for visual/UI bugs. Prefer a Playwright repro whenever the bug can be checked automatically. Omit optional artifact fields when no real artifact exists; never fabricate one.
+Supported artifacts are WebM or MP4 video, Playwright trace zip, PNG/JPEG/WebP screenshots, JSON console and network logs, and one .ts, .js, or .mjs Playwright repro. Every submission must include screenshots, a video, or both. Use both only when the video establishes the sequence and screenshots make the final symptom easier to inspect. Omit other artifact fields when no real artifact exists; never fabricate one.
+
+Every submission must also make an automation assessment:
+
+- Attach a deterministic Playwright repro whenever stable browser actions and assertions can verify the bug. Most reproducible browser UI workflows are automatable.
+- Use not_automatable only when Playwright cannot meaningfully verify the outcome, and give the specific reason. Do not use it merely to save time.
+- Use blocked only when the bug is automatable in principle but a concrete environment, authentication, third-party, tooling, or missing deterministic final-state signal prevents a reliable script. Name the blocker.
 
 ## Deterministic Playwright repros
 
@@ -59,7 +66,10 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
 - Never use waitForTimeout. Wait for the real ready state and the specific final-state signal for each action.
+- Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
+- If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, attach the reviewed video and use automation status blocked with that reason instead of uploading a timing-based script.
 - Do not depend on list order, wall-clock timing, or shared mutable records. Use QA_REPRO_RUN_ID for unique data when creating records.
+- Run the repro before attaching it when the environment supports the runner. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
 - Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed outcomes are reproduced, not_reproduced, inconclusive, and failed_to_run.
 - Use inconclusive when the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
@@ -83,7 +93,8 @@ test("bug remains after the page settles", async ({ page }, testInfo) => {
     await page.goto(new URL("/replace-with-bug-route", baseUrl).href);
     await expect(page.getByTestId("replace-with-ready-marker")).toBeVisible();
     await expect(page.getByTestId("replace-with-loading-indicator")).toBeHidden();
-    // Perform the repro actions and wait for their specific final-state signal.
+    // Perform the repro actions, then wait for their specific final-state signal.
+    await expect(page.getByTestId("replace-with-final-state-marker")).toBeVisible();
     const reproduced = await page.getByTestId("replace-with-bug-symptom").isVisible();
     await page.screenshot({ path: testInfo.outputPath("final-state.png"), fullPage: true });
     finish(reproduced ? "reproduced" : "not_reproduced", reproduced ? "The settled state shows the symptom." : "The settled state does not show the symptom.");
@@ -112,6 +123,50 @@ const authenticationSchema = z.discriminatedUnion("mode", [
     profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles.")
   }).describe("Run with a specific server-managed authentication profile.")
 ]);
+const screenshotPathsSchema = z.array(z.string().min(1)).min(1).max(20);
+const videoPathSchema = z.string().min(1);
+const reproScriptPathSchema = z.string().min(1);
+const visualEvidenceSchema = z.discriminatedUnion("basis", [
+  z.object({
+    basis: z.literal("static"),
+    screenshotPaths: screenshotPathsSchema.describe(
+      "Absolute PNG, JPEG, or WebP paths. Use static only when a persistent settled symptom can be understood from screenshots alone; inspect every screenshot before submission."
+    )
+  }).strict(),
+  z.object({
+    basis: z.literal("temporal"),
+    videoPath: videoPathSchema.describe(
+      "Required WebM or MP4 path when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. Review it before submission; it must visibly reach and hold the settled final state."
+    ),
+    videoReviewed: z.literal(true).describe("Set true only after replaying or otherwise inspecting the recorded video."),
+    observedSequence: z.string().trim().min(1).max(500).describe(
+      "Exact sequence visible in the reviewed video, distinguishing never appearing from appearing and disappearing."
+    ),
+    screenshotPaths: screenshotPathsSchema.optional().describe("Optional complementary final-state screenshot paths.")
+  }).strict()
+]).describe(
+  "Required visual proof classified by basis: static requires screenshots; temporal requires video. A screenshot of a missing dialog, menu, or toast cannot distinguish never appearing from disappearing too quickly."
+);
+const automationSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("attached"),
+    reproScriptPath: reproScriptPathSchema.describe(
+      "Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file of at most 2 MB."
+    )
+  }).strict().describe("Use only when stable browser actions and a concrete final-state signal can verify the bug."),
+  z.object({
+    status: z.literal("not_automatable"),
+    omissionReason: z.string().trim().min(1).max(500).describe(
+      "Specific reason Playwright cannot meaningfully verify the outcome. Do not use this merely to save time."
+    )
+  }).strict(),
+  z.object({
+    status: z.literal("blocked"),
+    omissionReason: z.string().trim().min(1).max(500).describe(
+      "Concrete environment, authentication, third-party, tooling, or missing final-state signal preventing a reliable repro script."
+    )
+  }).strict()
+]).describe("Required decision about deterministic Playwright automation.");
 const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
 const submitSchema = z.object({
@@ -142,18 +197,11 @@ const submitSchema = z.object({
   freshReloadVerified: z.boolean().optional().describe(
     "Must be true for failure-to-load findings after reproducing on a fresh reload."
   ),
-  screenshotPaths: z.array(z.string().min(1)).min(1).max(20).describe(
-    "Absolute paths to PNG, JPEG, or WebP final-state screenshots that visibly verify the symptom."
-  ),
-  videoPath: z.string().min(1).optional().describe(
-    "Absolute path to a WebM or MP4 video. Prefer video evidence for visual/UI bugs."
-  ),
+  visualEvidence: visualEvidenceSchema,
+  automation: automationSchema,
   tracePath: z.string().min(1).optional().describe("Absolute path to a Playwright trace zip."),
   consoleLogPath: z.string().min(1).optional().describe("Absolute path to JSON console entries."),
-  networkLogPath: z.string().min(1).optional().describe("Absolute path to JSON network entries."),
-  reproScriptPath: z.string().min(1).optional().describe(
-    "Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file of at most 2 MB. Prefer this whenever the bug can be checked automatically."
-  )
+  networkLogPath: z.string().min(1).optional().describe("Absolute path to JSON network entries.")
 }).superRefine((value, context) => {
   if (value.failureToLoad && value.freshReloadVerified !== true) {
     context.addIssue({
@@ -168,7 +216,7 @@ const server = new McpServer(
   { name: "bugspray", version: "0.1.0" },
   {
     instructions:
-      `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state and final-state screenshot; never report a transient loading state.`
+      `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank.`
   }
 );
 
@@ -347,15 +395,24 @@ server.registerTool(
   {
     title: "Submit verified bugspray finding",
     description:
-      "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Requires inspection of at least one attached final-state screenshot. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+      "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Requires inspected visual evidence classified as static (screenshots required) or temporal (video required), plus an automation assessment that attaches a deterministic Playwright repro or explains its omission. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
     inputSchema: submitSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
   },
   async (input) => {
     const form = new FormData();
+    const description = [
+      input.description,
+      ...(input.visualEvidence.basis === "temporal"
+        ? [`Temporal evidence review:\n${input.visualEvidence.observedSequence}`]
+        : []),
+      ...(input.automation.status === "attached"
+        ? []
+        : [`Automation assessment:\n${input.automation.status}: ${input.automation.omissionReason}`])
+    ].join("\n\n");
     form.append("metadata", JSON.stringify({
       title: input.title,
-      description: input.description,
+      description,
       url: input.url,
       severity: input.severity,
       reproSteps: input.reproSteps,
@@ -366,12 +423,16 @@ server.registerTool(
       requiresAuth: input.authentication.mode !== "none",
       authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null
     }));
-    await appendFiles(form, "screenshot", input.screenshotPaths);
-    await appendFiles(form, "video", input.videoPath ? [input.videoPath] : []);
+    await appendFiles(form, "screenshot", input.visualEvidence.screenshotPaths || []);
+    await appendFiles(
+      form,
+      "video",
+      input.visualEvidence.basis === "temporal" ? [input.visualEvidence.videoPath] : []
+    );
     await appendFiles(form, "trace", input.tracePath ? [input.tracePath] : []);
     await appendFiles(form, "consoleLog", input.consoleLogPath ? [input.consoleLogPath] : []);
     await appendFiles(form, "networkLog", input.networkLogPath ? [input.networkLogPath] : []);
-    await appendFiles(form, "reproScript", input.reproScriptPath ? [input.reproScriptPath] : []);
+    await appendFiles(form, "reproScript", input.automation.status === "attached" ? [input.automation.reproScriptPath] : []);
     return toolResult(await api("/findings", { method: "POST", body: form }));
   }
 );
@@ -466,6 +527,7 @@ async function appendFiles(form: FormData, field: string, paths: string[]) {
     if (!path.isAbsolute(filePath)) throw new Error(`${field} path must be absolute: ${filePath}`);
     const fileStat = await stat(filePath);
     if (!fileStat.isFile()) throw new Error(`${field} path is not a file: ${filePath}`);
+    if (fileStat.size === 0) throw new Error(`${field} file is empty: ${filePath}`);
     form.append(field, await openAsBlob(filePath, { type: mimeType(field, filePath) }), path.basename(filePath));
   }
 }
