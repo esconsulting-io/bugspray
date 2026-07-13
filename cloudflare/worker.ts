@@ -1,26 +1,266 @@
 import { Container, getContainer } from "@cloudflare/containers";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { env } from "cloudflare:workers";
+import { httpServerHandler } from "cloudflare:node";
+import { createServer } from "node:http";
+import { createWorkerApp, createWorkerMcpApiRequest } from "../apps/server/src/worker-app.js";
+import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
+import {
+  first,
+  run,
+  statement,
+  type BugsprayBindings,
+  type RunnerQueueMessage
+} from "../apps/server/src/cloudflare-storage.js";
 
-interface BugsprayEnv {
-  BUGSPRAY_ADMIN_PASSWORD: string;
-  BUGSPRAY_CONTAINER: DurableObjectNamespace<BugsprayContainer>;
-  QA_SUITE_PUBLIC_URL: string;
-  QA_SUITE_TOKEN: string;
+const API_PORT = 3737;
+const bindings = env as BugsprayBindings;
+const apiServer = createServer(createWorkerApp(bindings));
+apiServer.listen(API_PORT);
+const apiHandler = httpServerHandler({ port: API_PORT });
+
+export class BugsprayContainer extends Container<BugsprayBindings> {
+  sleepAfter = "30s";
+  enableInternet = true;
 }
 
-const bindings = env as BugsprayEnv;
-
-export class BugsprayContainer extends Container {
-  defaultPort = 3737;
-  envVars = {
-    BUGSPRAY_ADMIN_PASSWORD: bindings.BUGSPRAY_ADMIN_PASSWORD,
-    QA_SUITE_PUBLIC_URL: bindings.QA_SUITE_PUBLIC_URL,
-    QA_SUITE_TOKEN: bindings.QA_SUITE_TOKEN
-  };
-}
+type WorkerBindings = BugsprayBindings & {
+  REPRO_CONTAINER: DurableObjectNamespace<BugsprayContainer>;
+};
 
 export default {
-  fetch(request: Request, requestBindings: BugsprayEnv) {
-    return getContainer(requestBindings.BUGSPRAY_CONTAINER).fetch(request);
+  async fetch(request, requestBindings, context) {
+    const pathname = new URL(request.url).pathname;
+    let response: Response;
+    if (pathname === "/mcp") {
+      response = await handleMcpRequest(request, requestBindings);
+    } else if (pathname.startsWith("/api/")) {
+      response = await apiHandler.fetch!(request, requestBindings, context);
+    } else {
+      response = await requestBindings.ASSETS.fetch(request);
+    }
+    return withSecurityHeaders(response);
+  },
+
+  async queue(batch: MessageBatch<RunnerQueueMessage>, requestBindings: WorkerBindings) {
+    for (const message of batch.messages) {
+      const jobId = message.body?.jobId;
+      const token = message.body?.token;
+      if (typeof jobId !== "string" || !jobId || typeof token !== "string" || !token) {
+        message.ack();
+        continue;
+      }
+
+      const job = await first(requestBindings.DB, "SELECT * FROM runner_jobs WHERE id = ?", [jobId]);
+      if (!job || job.status === "finished" || job.status === "running") {
+        message.ack();
+        continue;
+      }
+
+      try {
+        await run(
+          requestBindings.DB,
+          "UPDATE runner_jobs SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')",
+          [jobId]
+        );
+        const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
+        await container.start({
+          envVars: {
+            RUN_ID: jobId,
+            RUNNER_BASE_URL: requestBindings.QA_SUITE_PUBLIC_URL,
+            RUNNER_TOKEN: token,
+            ...(requestBindings.CF_ACCESS_CLIENT_ID && requestBindings.CF_ACCESS_CLIENT_SECRET
+              ? {
+                  CF_ACCESS_CLIENT_ID: requestBindings.CF_ACCESS_CLIENT_ID,
+                  CF_ACCESS_CLIENT_SECRET: requestBindings.CF_ACCESS_CLIENT_SECRET
+                }
+              : {})
+          },
+          enableInternet: true,
+          labels: { job: String(job.kind) }
+        });
+        await run(
+          requestBindings.DB,
+          "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
+          [jobId]
+        );
+        if (job.repro_run_id) {
+          await run(
+            requestBindings.DB,
+            "UPDATE repro_runs SET runner_status = 'running' WHERE id = ? AND runner_status IN ('queued', 'starting')",
+            [String(job.repro_run_id)]
+          );
+        }
+        message.ack();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        if (message.attempts < 3) {
+          await run(requestBindings.DB, "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
+          message.retry({ delaySeconds: Math.min(message.attempts * 5, 30) });
+          continue;
+        }
+        await finishFailedJob(requestBindings, job, detail);
+        message.ack();
+      }
+    }
+  },
+
+  scheduled(_event, requestBindings, context) {
+    context.waitUntil(runScheduledCleanup(requestBindings));
   }
-};
+} satisfies ExportedHandler<WorkerBindings, RunnerQueueMessage>;
+
+async function handleMcpRequest(
+  request: Request,
+  requestBindings: WorkerBindings
+) {
+  if (request.headers.get("authorization") !== `Bearer ${requestBindings.QA_SUITE_TOKEN}`) {
+    return jsonResponse(401, { error: "Provide a valid bugspray service token." }, {
+      "WWW-Authenticate": "Bearer"
+    });
+  }
+  const origin = request.headers.get("origin");
+  if (origin && origin !== requestBindings.QA_SUITE_PUBLIC_URL) {
+    return jsonResponse(403, { error: "The request origin does not match this bugspray deployment." });
+  }
+  if (request.method !== "POST") {
+    return jsonResponse(405, {
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Method not allowed." },
+      id: null
+    }, { Allow: "POST" });
+  }
+
+  const contentLength = Number(request.headers.get("content-length") || 0);
+  if (Number.isFinite(contentLength) && contentLength > 40 * 1024 * 1024) {
+    return jsonResponse(413, { error: "MCP requests may not exceed 40 MB." });
+  }
+  const requestBody = await request.arrayBuffer();
+  if (requestBody.byteLength > 40 * 1024 * 1024) {
+    return jsonResponse(413, { error: "MCP requests may not exceed 40 MB." });
+  }
+  const boundedRequest = new Request(request, { body: requestBody });
+
+  const server = createBugsprayMcpServer({
+    apiBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
+    apiToken: requestBindings.QA_SUITE_TOKEN,
+    apiRequest: createWorkerMcpApiRequest(requestBindings),
+    artifactMode: "inline",
+    localAuthentication: false,
+    publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL
+  });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(transport);
+  return withMcpHeaders(await transport.handleRequest(boundedRequest));
+}
+
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers }
+  });
+}
+
+function withMcpHeaders(response: Response) {
+  const headers = new Headers(response.headers);
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function withSecurityHeaders(response: Response) {
+  const headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  headers.set(
+    "Content-Security-Policy",
+    "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+  );
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+async function finishFailedJob(
+  requestBindings: WorkerBindings,
+  job: Record<string, unknown>,
+  error: string
+) {
+  const timestamp = new Date().toISOString();
+  const updates = [
+    statement(
+      requestBindings.DB,
+      "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+      [timestamp, error, String(job.id)]
+    )
+  ];
+  if (job.repro_run_id) {
+    updates.push(statement(
+      requestBindings.DB,
+      `UPDATE repro_runs
+       SET runner_status = 'finished', finished_at = ?, outcome = 'failed_to_run', summary = ?, error = ?
+       WHERE id = ?`,
+      [timestamp, "The disposable runner could not start.", error, String(job.repro_run_id)]
+    ));
+  }
+  if (job.auth_profile_id) {
+    const profile = await first(
+      requestBindings.DB,
+      "SELECT storage_state_object_key FROM auth_profiles WHERE id = ?",
+      [String(job.auth_profile_id)]
+    );
+    updates.push(statement(
+      requestBindings.DB,
+      "UPDATE auth_profiles SET status = ?, updated_at = ?, error = ? WHERE id = ?",
+      [profile?.storage_state_object_key ? "ready" : "invalid", timestamp, error, String(job.auth_profile_id)]
+    ));
+    try {
+      await requestBindings.ARTIFACTS.delete(`auth-pending/${String(job.id)}.json.enc`);
+    } catch (deleteError) {
+      console.error(`Could not delete pending auth state for ${String(job.id)}:`, deleteError);
+    }
+  }
+  await requestBindings.DB.batch(updates);
+}
+
+async function runScheduledCleanup(requestBindings: WorkerBindings) {
+  const timestamp = new Date().toISOString();
+  await run(requestBindings.DB, "DELETE FROM login_failures WHERE failed_at < ?", [Date.now() - 15 * 60 * 1000]);
+  const expiredJobs = await requestBindings.DB.prepare(
+    "SELECT * FROM runner_jobs WHERE status != 'finished' AND token_expires_at <= ? ORDER BY created_at LIMIT 100"
+  ).bind(timestamp).all<Record<string, unknown>>();
+  for (const job of expiredJobs.results) {
+    try {
+      await finishFailedJob(requestBindings, job, "The disposable runner did not complete before its callback token expired.");
+    } catch (error) {
+      console.error(`Could not finish expired runner job ${String(job.id)}:`, error);
+    }
+  }
+
+  const expiredUploads = await requestBindings.DB.prepare(
+    "SELECT * FROM staged_uploads WHERE expires_at <= ? ORDER BY created_at LIMIT 100"
+  ).bind(timestamp).all<Record<string, unknown>>();
+  for (const upload of expiredUploads.results) {
+    const status = String(upload.status);
+    try {
+      if (status === "pending") {
+        try {
+          await requestBindings.ARTIFACTS.resumeMultipartUpload(
+            String(upload.object_key),
+            String(upload.upload_id)
+          ).abort();
+        } catch (abortError) {
+          const completedObject = await requestBindings.ARTIFACTS.head(String(upload.object_key));
+          if (!completedObject) throw abortError;
+          await requestBindings.ARTIFACTS.delete(String(upload.object_key));
+        }
+      } else if (status !== "consumed") {
+        await requestBindings.ARTIFACTS.delete(String(upload.object_key));
+      }
+      await run(requestBindings.DB, "DELETE FROM staged_uploads WHERE id = ?", [String(upload.id)]);
+    } catch (error) {
+      console.error(`Could not clean staged upload ${String(upload.id)}:`, error);
+    }
+  }
+}

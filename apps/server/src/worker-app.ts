@@ -1,0 +1,1791 @@
+import type {
+  Artifact,
+  ArtifactKind,
+  AuthProfile,
+  AuthProfileStatus,
+  ConsoleLogEntry,
+  Finding,
+  FindingDetail,
+  FindingStatus,
+  GitHubIssueLink,
+  IngestionEvent,
+  IngestionOutcome,
+  IngestionStats,
+  LinearIssueLink,
+  NetworkLogEntry,
+  ReproOutcome,
+  ReproRun,
+  Settings
+} from "../../shared/types.js";
+import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
+import { issueDescription } from "../../shared/issues.js";
+import express from "express";
+import multer from "multer";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { createAccessControl } from "./access.js";
+import {
+  all,
+  type BugsprayBindings,
+  decryptJson,
+  encryptJson,
+  first,
+  hashToken,
+  run,
+  type SqlValue,
+  statement,
+  validateDataKey
+} from "./cloudflare-storage.js";
+import { escapeLikePattern } from "./utils.js";
+import { badRequest, HttpError, parseFindingMetadata, validateTags } from "./validation.js";
+
+const MAX_REPRO_TIMEOUT_SECONDS = 600;
+const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
+const UPLOAD_PART_BYTES = 20 * 1024 * 1024;
+const RUNNER_TOKEN_TTL_MS = 15 * 60 * 1000;
+const LINEAR_API_URL = "https://api.linear.app/graphql";
+const GITHUB_API_URL = "https://api.github.com";
+const GITHUB_API_VERSION = "2026-03-10";
+
+const statuses = new Set<FindingStatus>(["open", "addressed", "dismissed", "duplicate", "needs_review"]);
+const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
+
+const uploadRules: Record<
+  string,
+  { kind: ArtifactKind; maxBytes: number; mimes?: string[]; extensions?: string[]; maxCount: number }
+> = {
+  video: {
+    kind: "video",
+    maxBytes: 500 * 1024 * 1024,
+    mimes: ["video/webm", "video/mp4"],
+    extensions: [".webm", ".mp4"],
+    maxCount: 1
+  },
+  trace: {
+    kind: "trace",
+    maxBytes: 200 * 1024 * 1024,
+    mimes: ["application/zip", "application/x-zip-compressed"],
+    extensions: [".zip"],
+    maxCount: 1
+  },
+  screenshot: {
+    kind: "screenshot",
+    maxBytes: 25 * 1024 * 1024,
+    mimes: ["image/png", "image/jpeg", "image/webp"],
+    maxCount: 20
+  },
+  consoleLog: {
+    kind: "console_log",
+    maxBytes: 25 * 1024 * 1024,
+    mimes: ["application/json", "text/json", "text/plain"],
+    maxCount: 1
+  },
+  networkLog: {
+    kind: "network_log",
+    maxBytes: 25 * 1024 * 1024,
+    mimes: ["application/json", "text/json", "text/plain"],
+    maxCount: 1
+  },
+  reproScript: {
+    kind: "repro_script",
+    maxBytes: 2 * 1024 * 1024,
+    extensions: [".ts", ".js", ".mjs"],
+    maxCount: 1
+  }
+};
+
+type StoredUpload = {
+  field: string;
+  filename: string;
+  mimeType: string | null;
+  sizeBytes: number;
+  objectKey: string;
+  stagedId?: string;
+};
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function makeId(prefix: string) {
+  return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+}
+
+function routeParam(value: string | string[]) {
+  if (typeof value !== "string" || !value) throw badRequest("Route parameter is required.");
+  return value;
+}
+
+function parseJson<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || !value) return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function sanitizeFilename(filename: string) {
+  const base = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
+  return base || "artifact";
+}
+
+function requiredHttpUrl(value: unknown, field: string) {
+  if (typeof value !== "string" || !value.trim()) throw badRequest(`${field} is required.`);
+  const trimmed = value.trim();
+  if (!URL.canParse(trimmed)) throw badRequest(`${field} must be an absolute http or https URL.`);
+  const url = new URL(trimmed);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw badRequest(`${field} must be an absolute http or https URL without credentials.`);
+  }
+  return trimmed;
+}
+
+function asFinding(row: Record<string, unknown>): Finding {
+  return {
+    id: String(row.id),
+    title: String(row.title),
+    description: String(row.description),
+    url: row.url ? String(row.url) : null,
+    severity: Number(row.severity),
+    status: String(row.status) as FindingStatus,
+    falsePositiveFeedback: row.false_positive_feedback ? String(row.false_positive_feedback) : null,
+    reproSteps: parseJson<string[]>(row.repro_steps, []),
+    tags: parseJson<string[]>(row.tags, []),
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
+    requiresAuth: Number(row.requires_auth) === 1,
+    authProfileId: row.auth_profile_id ? String(row.auth_profile_id) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    lastReproRunId: row.last_repro_run_id ? String(row.last_repro_run_id) : null,
+    linearIssueId: row.linear_issue_id ? String(row.linear_issue_id) : null,
+    linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
+    linearIssueUrl: row.linear_issue_url ? String(row.linear_issue_url) : null,
+    githubIssueNumber: row.github_issue_number === null || row.github_issue_number === undefined
+      ? null
+      : Number(row.github_issue_number),
+    githubIssueUrl: row.github_issue_url ? String(row.github_issue_url) : null,
+    latestOutcome: row.latest_outcome ? String(row.latest_outcome) as ReproOutcome : null,
+    artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
+    hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
+  };
+}
+
+function asAuthProfile(row: Record<string, unknown>): AuthProfile {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    loginUrl: String(row.login_url),
+    verifyUrl: String(row.verify_url),
+    status: String(row.status) as AuthProfileStatus,
+    lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
+    error: row.error ? String(row.error) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
+  };
+}
+
+function asArtifact(row: Record<string, unknown>): Artifact {
+  const id = String(row.id);
+  return {
+    id,
+    findingId: row.finding_id ? String(row.finding_id) : null,
+    reproRunId: row.repro_run_id ? String(row.repro_run_id) : null,
+    kind: String(row.kind) as ArtifactKind,
+    filename: String(row.filename),
+    mimeType: row.mime_type ? String(row.mime_type) : null,
+    sizeBytes: Number(row.size_bytes),
+    storagePath: String(row.object_key || row.storage_path || ""),
+    createdAt: String(row.created_at),
+    url: `/api/artifacts/${id}`
+  };
+}
+
+function asReproRun(row: Record<string, unknown>): ReproRun {
+  return {
+    id: String(row.id),
+    findingId: String(row.finding_id),
+    startedAt: String(row.started_at),
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    outcome: row.outcome ? String(row.outcome) as ReproOutcome : null,
+    summary: row.summary ? String(row.summary) : null,
+    exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
+    error: row.error ? String(row.error) : null,
+    createdArtifacts: parseJson<string[]>(row.created_artifacts, [])
+  };
+}
+
+function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
+  return {
+    id: String(row.id),
+    createdAt: String(row.created_at),
+    outcome: String(row.outcome) as IngestionOutcome,
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    findingId: row.finding_id ? String(row.finding_id) : null,
+    error: row.error ? String(row.error) : null,
+    details: parseJson<string[]>(row.details, []),
+    metadataTitle: row.metadata_title ? String(row.metadata_title) : null,
+    metadataFields: parseJson<string[]>(row.metadata_fields, []),
+    artifactCount: Number(row.artifact_count || 0)
+  };
+}
+
+function ingestionGuide() {
+  return {
+    endpoint: "POST /api/findings",
+    contentType: "multipart/form-data for files under 95 MB; staged R2 uploads for larger files",
+    stagedUploads: {
+      create: "POST /api/uploads",
+      part: "PUT /api/uploads/:id/parts/:partNumber",
+      complete: "POST /api/uploads/:id/complete",
+      submit: "POST /api/findings with JSON { metadata, uploadIds }"
+    },
+    requiredFields: { metadata: "JSON matching metadataSchema" },
+    metadataSchema: {
+      title: "string, required, non-empty",
+      description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
+      url: "string, required, absolute http or https URL",
+      severity: "number, required, 1.0 through 10.0",
+      reproSteps: "string[], required, at least one non-empty step",
+      tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
+      agentName: "string | null, optional",
+      sourceRunId: "string | null, optional",
+      appBaseUrl: "string | null, optional",
+      requiresAuth: "boolean, optional",
+      authProfileId: "string | null, optional; requires requiresAuth"
+    },
+    fileFields: Object.fromEntries(Object.entries(uploadRules).map(([field, rule]) => [field, {
+      kind: rule.kind,
+      maxBytes: rule.maxBytes,
+      acceptedMimeTypes: rule.mimes || null,
+      acceptedExtensions: rule.extensions || null,
+      multiple: rule.maxCount > 1
+    }]))
+  };
+}
+
+function validateFile(field: string, filename: string, mimeType: string | null, sizeBytes: number) {
+  const rule = uploadRules[field];
+  if (!rule) throw badRequest(`Unsupported upload field: ${field}`);
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > rule.maxBytes) {
+    throw badRequest(`${field} must be between 1 and ${rule.maxBytes} bytes.`);
+  }
+  const extension = path.extname(filename).toLowerCase();
+  const mimeAllowed = !rule.mimes || Boolean(mimeType && rule.mimes.includes(mimeType));
+  const extensionAllowed = !rule.extensions || rule.extensions.includes(extension);
+  if (rule.mimes && rule.extensions && !mimeAllowed && !extensionAllowed) {
+    throw badRequest(`${field} must use one of: ${[...rule.mimes, ...rule.extensions].join(", ")}`);
+  }
+  if (rule.mimes && !rule.extensions && !mimeAllowed) throw badRequest(`${field} has an unsupported type.`);
+  if (rule.extensions && !rule.mimes && !extensionAllowed) {
+    throw badRequest(`${field} must use one of: ${rule.extensions.join(", ")}`);
+  }
+  return rule;
+}
+
+function validateUploadCounts(uploads: StoredUpload[]) {
+  if (uploads.length > 30) throw badRequest("A finding may contain at most 30 files.");
+  const counts = new Map<string, number>();
+  for (const upload of uploads) counts.set(upload.field, (counts.get(upload.field) || 0) + 1);
+  for (const [field, count] of counts) {
+    const rule = uploadRules[field];
+    if (!rule || count > rule.maxCount) throw badRequest(`${field} allows at most ${rule?.maxCount || 0} files.`);
+  }
+}
+
+function metadataHint(raw: unknown) {
+  const value = typeof raw === "string" ? raw : JSON.stringify(raw || null);
+  try {
+    const metadata = JSON.parse(value) as Record<string, unknown>;
+    return {
+      fields: Object.keys(metadata),
+      title: typeof metadata.title === "string" ? metadata.title.trim() || null : null,
+      agentName: typeof metadata.agentName === "string" ? metadata.agentName.trim() || null : null,
+      sourceRunId: typeof metadata.sourceRunId === "string" ? metadata.sourceRunId.trim() || null : null
+    };
+  } catch {
+    return { fields: [] as string[], title: null, agentName: null, sourceRunId: null };
+  }
+}
+
+function classifyIngestionError(error: unknown): IngestionOutcome {
+  const status = (error as { status?: number }).status;
+  const message = error instanceof Error ? error.message : String(error);
+  const details = (error as { details?: string[] }).details || [];
+  if (status === 400 && (
+    message.startsWith("metadata ") ||
+    message.includes("finding schema") ||
+    details.some((detail) => detail.startsWith("metadata."))
+  )) return "schema_error";
+  return status === 400 ? "upload_error" : "server_error";
+}
+
+export function createWorkerApp(env: BugsprayBindings) {
+  validateBindings(env);
+  const app = express();
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_DIRECT_UPLOAD_BYTES, files: 30 }
+  });
+
+  const getFinding = (id: string) => getWorkerFinding(env, id);
+  const getAuthProfile = (id: string) => getWorkerAuthProfile(env, id);
+  const listArtifacts = (where: string, values: SqlValue[] = []) => listWorkerArtifacts(env, where, values);
+  const getSettings = () => getWorkerSettings(env);
+  const validateAuthSelection = (requiresAuth: boolean, authProfileId: string | null) =>
+    validateWorkerAuthSelection(env, requiresAuth, authProfileId);
+
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+    );
+    next();
+  });
+
+  const accessControl = createAccessControl({
+    enabled: true,
+    adminPassword: env.BUGSPRAY_ADMIN_PASSWORD,
+    apiToken: env.QA_SUITE_TOKEN,
+    publicOrigin: env.QA_SUITE_PUBLIC_URL,
+    secureCookie: true,
+    loginFailureStore: {
+      async recentFailures(clientKey, since) {
+        const rows = await all<{ failed_at: number }>(
+          env.DB,
+          "SELECT failed_at FROM login_failures WHERE client_key = ? AND failed_at >= ? ORDER BY failed_at",
+          [await hashToken(clientKey), since]
+        );
+        return rows.map((row) => Number(row.failed_at));
+      },
+      async recordFailure(clientKey, at) {
+        await run(env.DB, "INSERT INTO login_failures (client_key, failed_at) VALUES (?, ?)", [
+          await hashToken(clientKey),
+          at
+        ]);
+      },
+      async clearFailures(clientKey) {
+        await run(env.DB, "DELETE FROM login_failures WHERE client_key = ?", [await hashToken(clientKey)]);
+      }
+    }
+  });
+
+  registerInternalRunnerRoutes(app, env, upload, getFinding, getAuthProfile, getSettings);
+
+  app.put(
+    "/api/uploads/:id/parts/:partNumber",
+    express.raw({ type: "application/octet-stream", limit: `${UPLOAD_PART_BYTES + 1024}b` }),
+    asyncRoute(async (req, res) => {
+      await requireRequestAccess(req, env);
+      const uploadId = routeParam(req.params.id);
+      const partNumber = Number(routeParam(req.params.partNumber));
+      if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10_000) {
+        throw badRequest("partNumber must be between 1 and 10000.");
+      }
+      const staged = await first(env.DB, "SELECT * FROM staged_uploads WHERE id = ?", [uploadId]);
+      if (!staged || staged.status !== "pending" || String(staged.expires_at) <= nowIso()) {
+        throw new HttpError(404, "Staged upload not found or expired.");
+      }
+      const bytes = req.body as Buffer;
+      if (!Buffer.isBuffer(bytes) || bytes.length < 1 || bytes.length > UPLOAD_PART_BYTES) {
+        throw badRequest(`Each upload part must be between 1 and ${UPLOAD_PART_BYTES} bytes.`);
+      }
+      const multipart = env.ARTIFACTS.resumeMultipartUpload(String(staged.object_key), String(staged.upload_id));
+      const uploaded = await multipart.uploadPart(partNumber, bytes);
+      await run(
+        env.DB,
+        `INSERT INTO staged_upload_parts (upload_id, part_number, etag)
+         VALUES (?, ?, ?)
+         ON CONFLICT(upload_id, part_number) DO UPDATE SET etag = excluded.etag`,
+        [uploadId, partNumber, uploaded.etag]
+      );
+      res.json({ partNumber, etag: uploaded.etag });
+    })
+  );
+
+  app.use(express.json({ limit: "42mb" }));
+  app.use("/api", (_req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    next();
+  });
+
+  app.get("/api/health", asyncRoute(async (_req, res) => {
+    await first(env.DB, "SELECT 1 AS ok");
+    res.json({ ok: true });
+  }));
+  app.get("/api/session", accessControl.sessionStatus);
+  app.post("/api/session", accessControl.login);
+  app.delete("/api/session", accessControl.logout);
+  app.use("/api", accessControl.requireApiAccess);
+
+  registerApplicationRoutes(app, env, upload, {
+    getFinding,
+    getAuthProfile,
+    getSettings,
+    listArtifacts,
+    validateAuthSelection
+  });
+
+  app.use("/api", (_req, res) => res.status(404).json({ error: "API route not found." }));
+  app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const status = error instanceof multer.MulterError
+      ? error.code === "LIMIT_FILE_SIZE" ? 413 : 400
+      : (error as Error & { status?: number }).status || 500;
+    const message = error instanceof Error ? error.message : String(error);
+    const details = (error as Error & { details?: string[] }).details;
+    const ingestionHelp = status === 400 && req.method === "POST" && req.path === "/api/findings"
+      ? { helpUrl: "/api/findings/schema", ingestion: ingestionGuide() }
+      : {};
+    if (status >= 500) console.error(message);
+    res.status(status).json({ error: message, ...(details ? { details } : {}), ...ingestionHelp });
+  });
+
+  return app;
+}
+
+function asyncRoute(
+  handler: (req: express.Request, res: express.Response) => Promise<unknown>
+): express.RequestHandler {
+  return (req, res, next) => void handler(req, res).catch(next);
+}
+
+async function requireRequestAccess(req: express.Request, env: BugsprayBindings) {
+  const authorization = req.header("authorization") || "";
+  if (authorization === `Bearer ${env.QA_SUITE_TOKEN}`) return;
+  throw new HttpError(401, "Provide a valid bugspray service token.");
+}
+
+function validateBindings(env: BugsprayBindings) {
+  if (!URL.canParse(env.QA_SUITE_PUBLIC_URL) || !env.QA_SUITE_PUBLIC_URL.startsWith("https://")) {
+    throw new Error("QA_SUITE_PUBLIC_URL must be an HTTPS origin.");
+  }
+  if (env.BUGSPRAY_ADMIN_PASSWORD.length < 12) throw new Error("BUGSPRAY_ADMIN_PASSWORD must contain at least 12 characters.");
+  if (env.QA_SUITE_TOKEN.length < 32) throw new Error("QA_SUITE_TOKEN must contain at least 32 characters.");
+  validateDataKey(env.BUGSPRAY_DATA_KEY);
+}
+
+async function getWorkerFinding(env: BugsprayBindings, id: string) {
+  const row = await first(env.DB, "SELECT * FROM findings WHERE id = ? AND archived_at IS NULL", [id]);
+  return row ? asFinding(row) : null;
+}
+
+async function getWorkerAuthProfile(env: BugsprayBindings, id: string) {
+  const row = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [id]);
+  return row ? asAuthProfile(row) : null;
+}
+
+async function listWorkerArtifacts(env: BugsprayBindings, where: string, values: SqlValue[] = []) {
+  return (await all(env.DB, `SELECT * FROM artifacts WHERE ${where} ORDER BY created_at ASC`, values)).map(asArtifact);
+}
+
+async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
+  const row = await first(env.DB, "SELECT * FROM settings WHERE id = 1");
+  if (!row) throw new Error("The settings row is missing. Apply the D1 migrations before starting bugspray.");
+  return {
+    appBaseUrl: String(row.app_base_url || ""),
+    trustedReproExecution: Number(row.trusted_repro_execution) === 1,
+    reproExecutionAvailable: true,
+    localAuthBrowserAvailable: false,
+    reproTimeoutSeconds: Number(row.repro_timeout_seconds),
+    linearApiKeyConfigured: Boolean(row.linear_api_key),
+    linearTeamId: String(row.linear_team_id || ""),
+    githubTokenConfigured: Boolean(row.github_token),
+    githubRepository: String(row.github_repository || "")
+  };
+}
+
+async function validateWorkerAuthSelection(
+  env: BugsprayBindings,
+  requiresAuth: boolean,
+  authProfileId: string | null
+) {
+  if (!requiresAuth && authProfileId) throw badRequest("authProfileId requires requiresAuth to be true.");
+  if (!authProfileId) return;
+  const profile = await getWorkerAuthProfile(env, authProfileId);
+  if (!profile) throw badRequest("authProfileId does not match an authentication profile.");
+  if (profile.status !== "ready") throw badRequest("authProfileId must reference a ready authentication profile.");
+}
+
+async function getWorkerIngestionStats(env: BugsprayBindings): Promise<IngestionStats> {
+  const byOutcome: Record<IngestionOutcome, number> = {
+    success: 0,
+    schema_error: 0,
+    upload_error: 0,
+    server_error: 0
+  };
+  for (const row of await all(env.DB, "SELECT outcome, COUNT(*) AS count FROM ingestion_events GROUP BY outcome")) {
+    const outcome = String(row.outcome) as IngestionOutcome;
+    if (outcome in byOutcome) byOutcome[outcome] = Number(row.count);
+  }
+  const total = Object.values(byOutcome).reduce((sum, count) => sum + count, 0);
+  const successes = byOutcome.success;
+  const errors = total - successes;
+  return {
+    total,
+    successes,
+    errors,
+    successRate: total ? successes / total * 100 : 0,
+    errorRate: total ? errors / total * 100 : 0,
+    byOutcome,
+    recentEvents: (await all(env.DB, "SELECT * FROM ingestion_events ORDER BY created_at DESC LIMIT 50"))
+      .map(asIngestionEvent)
+  };
+}
+
+export function createWorkerMcpApiRequest(env: BugsprayBindings) {
+  validateBindings(env);
+  return async (pathname: string, init?: RequestInit): Promise<unknown> => {
+    const url = new URL(`/api${pathname.startsWith("/") ? pathname : `/${pathname}`}`, env.QA_SUITE_PUBLIC_URL);
+    const method = (init?.method || "GET").toUpperCase();
+
+    if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
+    if (method === "GET" && url.pathname === "/api/ingestion-stats") return getWorkerIngestionStats(env);
+    if (method === "GET" && url.pathname === "/api/auth-profiles") {
+      return {
+        authProfiles: (await all(env.DB, "SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE")).map(asAuthProfile)
+      };
+    }
+    if (method === "GET" && url.pathname.startsWith("/api/auth-profiles/")) {
+      const profile = await getWorkerAuthProfile(env, decodeRouteSegment(url.pathname.slice("/api/auth-profiles/".length)));
+      if (!profile) throw new HttpError(404, "Authentication profile not found.");
+      return profile;
+    }
+    if (method === "GET" && url.pathname === "/api/findings") {
+      return listWorkerFindings(env, url.searchParams);
+    }
+    if (method === "GET" && url.pathname.startsWith("/api/findings/")) {
+      const detail = await getWorkerFindingDetail(env, decodeRouteSegment(url.pathname.slice("/api/findings/".length)));
+      if (!detail) throw new HttpError(404, "Finding not found.");
+      return detail;
+    }
+    if (method === "POST" && url.pathname === "/api/findings") {
+      const body = parseMcpJsonBody(init?.body);
+      return submitFinding(env, body.metadata, Array.isArray(body.inlineFiles) ? body.inlineFiles.length : 0, {
+        loadUploads: (uploadedObjectKeys) => putInlineUploads(env, body.inlineFiles, uploadedObjectKeys),
+        validateAuthSelection: (requiresAuth, authProfileId) =>
+          validateWorkerAuthSelection(env, requiresAuth, authProfileId)
+      });
+    }
+    throw new HttpError(404, `The hosted MCP API does not support ${method} ${url.pathname}.`);
+  };
+}
+
+function parseMcpJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
+  if (typeof body !== "string") throw badRequest("The hosted MCP request body must be JSON.");
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    return parsed as Record<string, unknown>;
+  } catch {
+    throw badRequest("The hosted MCP request body must be a JSON object.");
+  }
+}
+
+function decodeRouteSegment(value: string) {
+  try {
+    const decoded = decodeURIComponent(value);
+    if (!decoded || decoded.includes("/")) throw new Error("invalid route segment");
+    return decoded;
+  } catch {
+    throw badRequest("The requested ID is invalid.");
+  }
+}
+
+type AppDependencies = {
+  getFinding: (id: string) => Promise<Finding | null>;
+  getAuthProfile: (id: string) => Promise<AuthProfile | null>;
+  getSettings: () => Promise<Settings>;
+  listArtifacts: (where: string, values?: SqlValue[]) => Promise<Artifact[]>;
+  validateAuthSelection: (requiresAuth: boolean, authProfileId: string | null) => Promise<void>;
+};
+
+function registerApplicationRoutes(
+  app: express.Express,
+  env: BugsprayBindings,
+  upload: multer.Multer,
+  dependencies: AppDependencies
+) {
+  const { getFinding, getAuthProfile, getSettings, listArtifacts, validateAuthSelection } = dependencies;
+
+  app.get("/api/auth-profiles", asyncRoute(async (_req, res) => {
+    const profiles = (await all(env.DB, "SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE")).map(asAuthProfile);
+    res.json({ authProfiles: profiles });
+  }));
+
+  app.get("/api/auth-profiles/:id", asyncRoute(async (req, res) => {
+    const profile = await getAuthProfile(routeParam(req.params.id));
+    if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
+    res.json(profile);
+  }));
+
+  app.post("/api/auth-profiles", asyncRoute(async (req, res) => {
+    if (typeof req.body.name !== "string" || !req.body.name.trim()) throw badRequest("name is required.");
+    const name = req.body.name.trim();
+    if (name.length > 80) throw badRequest("name must be 80 characters or fewer.");
+    if (/[\u0000-\u001f\u007f]/.test(name)) throw badRequest("name must not contain control characters.");
+    if (await first(env.DB, "SELECT 1 AS found FROM auth_profiles WHERE name = ? COLLATE NOCASE", [name])) {
+      throw new HttpError(409, "An authentication profile with that name already exists.");
+    }
+    const id = makeId("auth");
+    const timestamp = nowIso();
+    await run(
+      env.DB,
+      `INSERT INTO auth_profiles
+        (id, name, login_url, verify_url, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'not_authenticated', ?, ?)`,
+      [
+        id,
+        name,
+        requiredHttpUrl(req.body.loginUrl, "loginUrl"),
+        requiredHttpUrl(req.body.verifyUrl, "verifyUrl"),
+        timestamp,
+        timestamp
+      ]
+    );
+    res.status(201).json(await getAuthProfile(id));
+  }));
+
+  app.delete("/api/auth-profiles/:id", asyncRoute(async (req, res) => {
+    const profileId = routeParam(req.params.id);
+    const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [profileId]);
+    if (!profileRow) return res.status(404).json({ error: "Authentication profile not found." });
+    const references = await first<{ count: number }>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM findings WHERE auth_profile_id = ? AND archived_at IS NULL",
+      [profileId]
+    );
+    if (Number(references?.count || 0) > 0) {
+      throw new HttpError(409, "Remove this profile from its findings before deleting it.");
+    }
+    await env.DB.batch([
+      statement(
+        env.DB,
+        "UPDATE findings SET auth_profile_id = NULL, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NOT NULL",
+        [nowIso(), profileId]
+      ),
+      statement(env.DB, "DELETE FROM auth_profiles WHERE id = ?", [profileId])
+    ]);
+    if (profileRow.storage_state_object_key) await env.ARTIFACTS.delete(String(profileRow.storage_state_object_key));
+    res.json({ deleted: true });
+  }));
+
+  app.post("/api/auth-profiles/:id/authenticate", (_req, res) => {
+    res.status(409).json({
+      error: "This deployment cannot open a local browser. Authenticate through the bugspray MCP server."
+    });
+  });
+
+  app.put("/api/auth-profiles/:id/storage-state", asyncRoute(async (req, res) => {
+    const profile = await getAuthProfile(routeParam(req.params.id));
+    if (!profile) return res.status(404).json({ error: "Authentication profile not found." });
+    validateStorageState(req.body);
+    const job = await createRunnerJob(env, { kind: "validate_auth", authProfileId: profile.id });
+    await env.ARTIFACTS.put(
+      `auth-pending/${job.jobId}.json.enc`,
+      await encryptJson(env.BUGSPRAY_DATA_KEY, req.body),
+      { httpMetadata: { contentType: "application/octet-stream" } }
+    );
+    await run(
+      env.DB,
+      "UPDATE auth_profiles SET status = 'authenticating', error = NULL, updated_at = ? WHERE id = ?",
+      [nowIso(), profile.id]
+    );
+    await env.REPRO_QUEUE.send(job);
+    res.status(202).json(await getAuthProfile(profile.id));
+  }));
+
+  app.post("/api/auth-profiles/:id/validate", asyncRoute(async (req, res) => {
+    const profileId = routeParam(req.params.id);
+    const row = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [profileId]);
+    if (!row) return res.status(404).json({ error: "Authentication profile not found." });
+    if (!row.storage_state_object_key) throw new HttpError(409, "Authenticate this profile before validating it.");
+    const job = await createRunnerJob(env, { kind: "validate_auth", authProfileId: profileId });
+    await run(
+      env.DB,
+      "UPDATE auth_profiles SET status = 'authenticating', error = NULL, updated_at = ? WHERE id = ?",
+      [nowIso(), profileId]
+    );
+    await env.REPRO_QUEUE.send(job);
+    res.status(202).json(await getAuthProfile(profileId));
+  }));
+
+  app.get("/api/settings", asyncRoute(async (_req, res) => res.json(await getSettings())));
+
+  app.patch("/api/settings", asyncRoute(async (req, res) => {
+    const current = await getSettings();
+    const appBaseUrl = typeof req.body.appBaseUrl === "string" ? req.body.appBaseUrl.trim() : current.appBaseUrl;
+    const trustedReproExecution = typeof req.body.trustedReproExecution === "boolean"
+      ? req.body.trustedReproExecution
+      : current.trustedReproExecution;
+    const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
+    if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
+      throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
+    }
+    const linearTeamId = req.body.linearTeamId === undefined
+      ? current.linearTeamId
+      : typeof req.body.linearTeamId === "string" ? req.body.linearTeamId.trim() : invalidString("linearTeamId");
+    const githubRepository = req.body.githubRepository === undefined
+      ? current.githubRepository
+      : typeof req.body.githubRepository === "string" ? req.body.githubRepository.trim() : invalidString("githubRepository");
+    if (githubRepository && !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/.test(githubRepository)) {
+      throw badRequest("githubRepository must use the owner/repository format.");
+    }
+    const linearApiKey = await optionalEncryptedSetting(env, req.body.linearApiKey, "linearApiKey");
+    const githubToken = await optionalEncryptedSetting(env, req.body.githubToken, "githubToken");
+    await run(
+      env.DB,
+      `UPDATE settings
+       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
+           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?,
+           github_token = CASE WHEN ? = 1 THEN ? ELSE github_token END, github_repository = ?
+       WHERE id = 1`,
+      [
+        appBaseUrl,
+        trustedReproExecution ? 1 : 0,
+        Math.floor(timeout),
+        linearApiKey.provided ? 1 : 0,
+        linearApiKey.value,
+        linearTeamId,
+        githubToken.provided ? 1 : 0,
+        githubToken.value,
+        githubRepository
+      ]
+    );
+    res.json(await getSettings());
+  }));
+
+  app.get("/api/ingestion-stats", asyncRoute(async (_req, res) => res.json(await getWorkerIngestionStats(env))));
+
+  app.get("/api/findings/schema", (_req, res) => res.json(ingestionGuide()));
+
+  registerStagedUploadRoutes(app, env);
+
+  app.post(
+    "/api/findings",
+    upload.fields([
+      { name: "video", maxCount: 1 },
+      { name: "trace", maxCount: 1 },
+      { name: "screenshot", maxCount: 20 },
+      { name: "consoleLog", maxCount: 1 },
+      { name: "networkLog", maxCount: 1 },
+      { name: "reproScript", maxCount: 1 }
+    ]),
+    asyncRoute(async (req, res) => {
+      const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+      const isJson = req.is("application/json");
+      const inlineFiles = req.body?.inlineFiles;
+      const artifactCount = files
+        ? Object.values(files).flat().length
+        : Array.isArray(inlineFiles) ? inlineFiles.length : 0;
+      const created = await submitFinding(env, req.body.metadata, artifactCount, {
+        loadUploads: (uploadedObjectKeys) => isJson
+          ? Array.isArray(inlineFiles)
+            ? putInlineUploads(env, inlineFiles, uploadedObjectKeys)
+            : consumeStagedUploadRows(env, req.body?.uploadIds)
+          : putDirectUploads(env, files, uploadedObjectKeys),
+        validateAuthSelection
+      });
+      res.status(201).json(created);
+    })
+  );
+
+  registerFindingRoutes(app, env, dependencies);
+}
+
+function invalidString(field: string): never {
+  throw badRequest(`${field} must be a string.`);
+}
+
+async function optionalEncryptedSetting(env: BugsprayBindings, value: unknown, field: string) {
+  if (value === undefined) return { provided: false, value: null };
+  if (value === null) return { provided: true, value: null };
+  if (typeof value !== "string" || !value.trim()) throw badRequest(`${field} must be a non-empty string or null.`);
+  return { provided: true, value: await encryptJson(env.BUGSPRAY_DATA_KEY, value.trim()) };
+}
+
+function validateStorageState(value: unknown): asserts value is { cookies: unknown[]; origins: unknown[] } {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw badRequest("storageState must be a Playwright storage state object.");
+  }
+  const state = value as Record<string, unknown>;
+  if (!Array.isArray(state.cookies) || !Array.isArray(state.origins)) {
+    throw badRequest("storageState must include cookies and origins arrays.");
+  }
+  if (Buffer.byteLength(JSON.stringify(value)) > 5 * 1024 * 1024) {
+    throw new HttpError(413, "storageState exceeds the 5 MB limit.");
+  }
+}
+
+function registerStagedUploadRoutes(app: express.Express, env: BugsprayBindings) {
+  app.post("/api/uploads", asyncRoute(async (req, res) => {
+    const field = typeof req.body.field === "string" ? req.body.field : "";
+    const filename = typeof req.body.filename === "string" ? sanitizeFilename(req.body.filename) : "";
+    const mimeType = typeof req.body.mimeType === "string" && req.body.mimeType ? req.body.mimeType : null;
+    const sizeBytes = Number(req.body.sizeBytes);
+    validateFile(field, filename, mimeType, sizeBytes);
+    const id = makeId("upload");
+    const objectKey = `staged/${id}/${filename}`;
+    const multipart = await env.ARTIFACTS.createMultipartUpload(objectKey, {
+      httpMetadata: { contentType: mimeType || "application/octet-stream" }
+    });
+    try {
+      await run(
+        env.DB,
+        `INSERT INTO staged_uploads
+          (id, object_key, upload_id, field, filename, mime_type, size_bytes, status, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        [
+          id,
+          objectKey,
+          multipart.uploadId,
+          field,
+          filename,
+          mimeType,
+          sizeBytes,
+          new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+          nowIso()
+        ]
+      );
+    } catch (error) {
+      await multipart.abort().catch((abortError) => console.error(`Could not abort untracked upload ${id}:`, abortError));
+      throw error;
+    }
+    res.status(201).json({ id, partSize: UPLOAD_PART_BYTES, sizeBytes });
+  }));
+
+  app.post("/api/uploads/:id/complete", asyncRoute(async (req, res) => {
+    const uploadId = routeParam(req.params.id);
+    const staged = await first(env.DB, "SELECT * FROM staged_uploads WHERE id = ?", [uploadId]);
+    if (!staged || staged.status !== "pending" || String(staged.expires_at) <= nowIso()) {
+      throw new HttpError(404, "Staged upload not found or expired.");
+    }
+    const parts = await all(env.DB, "SELECT part_number, etag FROM staged_upload_parts WHERE upload_id = ? ORDER BY part_number", [uploadId]);
+    if (!parts.length) throw badRequest("Upload has no parts.");
+    const multipart = env.ARTIFACTS.resumeMultipartUpload(String(staged.object_key), String(staged.upload_id));
+    const completed = await multipart.complete(parts.map((part) => ({
+      partNumber: Number(part.part_number),
+      etag: String(part.etag)
+    })));
+    if (completed.size !== Number(staged.size_bytes)) {
+      await env.ARTIFACTS.delete(String(staged.object_key));
+      await run(env.DB, "UPDATE staged_uploads SET status = 'aborted' WHERE id = ?", [uploadId]);
+      throw badRequest(`Completed upload size ${completed.size} did not match declared size ${staged.size_bytes}.`);
+    }
+    await run(
+      env.DB,
+      "UPDATE staged_uploads SET status = 'completed', completed_at = ? WHERE id = ?",
+      [nowIso(), uploadId]
+    );
+    res.json({ id: uploadId, sizeBytes: completed.size });
+  }));
+}
+
+async function consumeStagedUploadRows(env: BugsprayBindings, value: unknown): Promise<StoredUpload[]> {
+  if (!Array.isArray(value) || !value.length || value.some((id) => typeof id !== "string" || !id)) {
+    throw badRequest("uploadIds must be a non-empty array of staged upload IDs.");
+  }
+  if (new Set(value).size !== value.length) throw badRequest("uploadIds must be unique.");
+  const placeholders = value.map(() => "?").join(", ");
+  const rows = await all(
+    env.DB,
+    `SELECT * FROM staged_uploads WHERE id IN (${placeholders}) AND status = 'completed' AND expires_at > ?`,
+    [...value, nowIso()]
+  );
+  if (rows.length !== value.length) throw badRequest("One or more staged uploads are missing, expired, or already consumed.");
+  const uploads = rows.map((row) => ({
+    field: String(row.field),
+    filename: String(row.filename),
+    mimeType: row.mime_type ? String(row.mime_type) : null,
+    sizeBytes: Number(row.size_bytes),
+    objectKey: String(row.object_key),
+    stagedId: String(row.id)
+  }));
+  for (const upload of uploads) validateFile(upload.field, upload.filename, upload.mimeType, upload.sizeBytes);
+  validateUploadCounts(uploads);
+  return uploads;
+}
+
+async function putDirectUploads(
+  env: BugsprayBindings,
+  files: Record<string, Express.Multer.File[]> | undefined,
+  uploadedObjectKeys: string[]
+): Promise<StoredUpload[]> {
+  const uploads: StoredUpload[] = [];
+  for (const [field, fieldFiles] of Object.entries(files || {})) {
+    for (const file of fieldFiles) {
+      const filename = sanitizeFilename(file.originalname);
+      const rule = validateFile(field, filename, file.mimetype || null, file.size);
+      const id = makeId("object");
+      const objectKey = `findings/pending/${id}/${filename}`;
+      const mimeType = file.mimetype && file.mimetype !== "application/octet-stream"
+        ? file.mimetype
+        : inferredMimeType(rule.kind, filename);
+      await env.ARTIFACTS.put(objectKey, file.buffer, {
+        httpMetadata: { contentType: mimeType || "application/octet-stream" }
+      });
+      uploadedObjectKeys.push(objectKey);
+      uploads.push({ field, filename, mimeType, sizeBytes: file.size, objectKey });
+    }
+  }
+  validateUploadCounts(uploads);
+  return uploads;
+}
+
+async function putInlineUploads(
+  env: BugsprayBindings,
+  value: unknown,
+  uploadedObjectKeys: string[]
+): Promise<StoredUpload[]> {
+  if (!Array.isArray(value) || !value.length || value.length > 30) {
+    throw badRequest("inlineFiles must contain between 1 and 30 files.");
+  }
+  const uploads: StoredUpload[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw badRequest("Each inline file must be an object.");
+    const input = item as Record<string, unknown>;
+    const field = typeof input.field === "string" ? input.field : "";
+    const filename = typeof input.filename === "string" ? input.filename : "";
+    if (!filename || /[\\/\u0000-\u001f\u007f]/.test(filename)) {
+      throw badRequest(`${field || "inline file"} filename must not contain a path or control characters.`);
+    }
+    if (typeof input.dataBase64 !== "string" || input.dataBase64.length % 4 !== 0 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input.dataBase64)) {
+      throw badRequest(`${field || "inline file"} dataBase64 must be valid padded base64.`);
+    }
+    const bytes = Buffer.from(input.dataBase64, "base64");
+    const mimeType = inferredMimeType(uploadRules[field]?.kind, filename);
+    validateFile(field, filename, mimeType, bytes.length);
+    const objectKey = `findings/pending/${makeId("object")}/${filename}`;
+    await env.ARTIFACTS.put(objectKey, bytes, {
+      httpMetadata: { contentType: mimeType || "application/octet-stream" }
+    });
+    uploadedObjectKeys.push(objectKey);
+    uploads.push({ field, filename, mimeType, sizeBytes: bytes.length, objectKey });
+  }
+  validateUploadCounts(uploads);
+  return uploads;
+}
+
+function inferredMimeType(kind: ArtifactKind | undefined, filename: string) {
+  const extension = path.extname(filename).toLowerCase();
+  if (kind === "video" && extension === ".webm") return "video/webm";
+  if (kind === "video" && extension === ".mp4") return "video/mp4";
+  if (kind === "repro_script") return "text/plain";
+  if (kind === "screenshot" && extension === ".png") return "image/png";
+  if (kind === "screenshot" && extension === ".webp") return "image/webp";
+  if (kind === "screenshot" && [".jpg", ".jpeg"].includes(extension)) return "image/jpeg";
+  if ((kind === "console_log" || kind === "network_log") && extension === ".json") return "application/json";
+  if (kind === "trace" && extension === ".zip") return "application/zip";
+  return null;
+}
+
+async function submitFinding(
+  env: BugsprayBindings,
+  rawMetadata: unknown,
+  artifactCount: number,
+  dependencies: {
+    loadUploads: (uploadedObjectKeys: string[]) => Promise<StoredUpload[]>;
+    validateAuthSelection: AppDependencies["validateAuthSelection"];
+  }
+) {
+  const hint = metadataHint(rawMetadata);
+  const uploadedObjectKeys: string[] = [];
+  try {
+    const uploads = await dependencies.loadUploads(uploadedObjectKeys);
+    return await createFinding(env, rawMetadata, uploads, dependencies.validateAuthSelection);
+  } catch (error) {
+    if (uploadedObjectKeys.length) {
+      await env.ARTIFACTS.delete(uploadedObjectKeys)
+        .catch((cleanupError) => console.error("Could not clean rejected finding uploads", cleanupError));
+    }
+    await logIngestionEvent(env, {
+      outcome: classifyIngestionError(error),
+      agentName: hint.agentName,
+      sourceRunId: hint.sourceRunId,
+      error: error instanceof Error ? error.message : String(error),
+      details: (error as { details?: string[] }).details || [],
+      metadataTitle: hint.title,
+      metadataFields: hint.fields,
+      artifactCount
+    }).catch((logError) => console.error("Failed to log ingestion error", logError));
+    throw error;
+  }
+}
+
+async function createFinding(
+  env: BugsprayBindings,
+  rawMetadata: unknown,
+  uploads: StoredUpload[],
+  validateAuthSelection: AppDependencies["validateAuthSelection"]
+) {
+  const metadataText = typeof rawMetadata === "string" ? rawMetadata : JSON.stringify(rawMetadata);
+  const metadata = parseFindingMetadata(metadataText);
+  await validateAuthSelection(metadata.requiresAuth, metadata.authProfileId);
+  if (!uploads.some((upload) => upload.field === "video" || upload.field === "screenshot")) {
+    throw badRequest("At least one video or screenshot is required.");
+  }
+  const findingId = makeId("finding");
+  const timestamp = nowIso();
+  const statements = [
+    statement(
+      env.DB,
+      `INSERT INTO findings
+        (id, title, description, url, severity, status, repro_steps, tags, agent_name, source_run_id,
+         app_base_url, requires_auth, auth_profile_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        findingId,
+        metadata.title,
+        metadata.description,
+        metadata.url,
+        metadata.severity,
+        JSON.stringify(metadata.reproSteps),
+        JSON.stringify(metadata.tags),
+        metadata.agentName,
+        metadata.sourceRunId,
+        metadata.appBaseUrl,
+        metadata.requiresAuth ? 1 : 0,
+        metadata.authProfileId,
+        timestamp,
+        timestamp
+      ]
+    )
+  ];
+  for (const upload of uploads) {
+    const rule = uploadRules[upload.field];
+    statements.push(statement(
+      env.DB,
+      `INSERT INTO artifacts
+        (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
+      [
+        makeId("artifact"),
+        findingId,
+        rule.kind,
+        upload.filename,
+        upload.mimeType,
+        upload.sizeBytes,
+        upload.objectKey,
+        timestamp
+      ]
+    ));
+    if (upload.stagedId) {
+      statements.push(statement(
+        env.DB,
+        "UPDATE staged_uploads SET status = 'consumed' WHERE id = ? AND status = 'completed'",
+        [upload.stagedId]
+      ));
+    }
+  }
+  const hint = metadataHint(rawMetadata);
+  statements.push(statement(
+    env.DB,
+    `INSERT INTO ingestion_events
+      (id, created_at, outcome, agent_name, source_run_id, finding_id, error, details,
+       metadata_title, metadata_fields, artifact_count)
+     VALUES (?, ?, 'success', ?, ?, ?, NULL, '[]', ?, ?, ?)`,
+    [
+      makeId("ingest"),
+      timestamp,
+      metadata.agentName,
+      metadata.sourceRunId,
+      findingId,
+      metadata.title,
+      JSON.stringify(hint.fields),
+      uploads.length
+    ]
+  ));
+  await env.DB.batch(statements);
+  return { id: findingId, status: "needs_review", artifactCount: uploads.length };
+}
+
+async function logIngestionEvent(
+  env: BugsprayBindings,
+  input: {
+    outcome: IngestionOutcome;
+    agentName?: string | null;
+    sourceRunId?: string | null;
+    findingId?: string | null;
+    error?: string | null;
+    details?: string[];
+    metadataTitle?: string | null;
+    metadataFields?: string[];
+    artifactCount?: number;
+  }
+) {
+  await run(
+    env.DB,
+    `INSERT INTO ingestion_events
+      (id, created_at, outcome, agent_name, source_run_id, finding_id, error, details,
+       metadata_title, metadata_fields, artifact_count)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      makeId("ingest"),
+      nowIso(),
+      input.outcome,
+      input.agentName || null,
+      input.sourceRunId || null,
+      input.findingId || null,
+      input.error || null,
+      JSON.stringify(input.details || []),
+      input.metadataTitle || null,
+      JSON.stringify(input.metadataFields || []),
+      input.artifactCount || 0
+    ]
+  );
+}
+
+async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearchParams) {
+  const sortMap = { createdAt: "f.created_at", severity: "f.severity", status: "f.status" } as const;
+  const requestedSort = searchParams.get("sort") || "createdAt";
+  const sort = requestedSort in sortMap ? requestedSort as keyof typeof sortMap : "createdAt";
+  const direction = searchParams.get("direction") === "asc" ? "ASC" : "DESC";
+  const where = ["f.archived_at IS NULL"];
+  const values: SqlValue[] = [];
+  const status = searchParams.get("status");
+  if (status) {
+    if (!statuses.has(status as FindingStatus)) throw badRequest("Unsupported status.");
+    where.push("f.status = ?");
+    values.push(status);
+  }
+  const minSeverity = searchParams.get("minSeverity");
+  if (minSeverity !== null) {
+    const severity = Number(minSeverity);
+    if (!Number.isFinite(severity)) throw badRequest("minSeverity must be a number.");
+    where.push("f.severity >= ?");
+    values.push(severity);
+  }
+  const maxSeverity = searchParams.get("maxSeverity");
+  if (maxSeverity !== null) {
+    const severity = Number(maxSeverity);
+    if (!Number.isFinite(severity)) throw badRequest("maxSeverity must be a number.");
+    where.push("f.severity <= ?");
+    values.push(severity);
+  }
+  const search = searchParams.get("q")?.trim().replace(/^#/, "");
+  if (search) {
+    const pattern = `%${escapeLikePattern(search)}%`;
+    where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
+    values.push(pattern, pattern, pattern, pattern);
+  }
+  const rows = await all(
+    env.DB,
+    `SELECT f.*,
+      latest.outcome AS latest_outcome,
+      (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
+      EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script
+     FROM findings f
+     LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
+     WHERE ${where.join(" AND ")}
+     ORDER BY ${sortMap[sort]} ${direction}, f.created_at DESC
+     LIMIT 500`,
+    values
+  );
+  return { findings: rows.map(asFinding) };
+}
+
+async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promise<FindingDetail | null> {
+  const finding = await getWorkerFinding(env, id);
+  if (!finding) return null;
+  const artifacts = await listWorkerArtifacts(env, "finding_id = ?", [finding.id]);
+  const runRows = await all(env.DB, "SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC", [finding.id]);
+  const reproRuns = await Promise.all(runRows.map(async (row) => {
+    const reproRun = asReproRun(row);
+    reproRun.artifacts = await listWorkerArtifacts(env, "repro_run_id = ?", [reproRun.id]);
+    return reproRun;
+  }));
+  const consoleEntries = (await Promise.all(artifacts
+    .filter((artifact) => artifact.kind === "console_log")
+    .map((artifact) => readJsonArtifact<ConsoleLogEntry>(env, artifact)))).flat();
+  const networkEntries = (await Promise.all(artifacts
+    .filter((artifact) => artifact.kind === "network_log")
+    .map((artifact) => readJsonArtifact<NetworkLogEntry>(env, artifact)))).flat();
+  return {
+    ...finding,
+    artifacts,
+    reproRuns,
+    latestReproRun: reproRuns[0] || null,
+    consoleEntries,
+    networkEntries
+  };
+}
+
+function registerFindingRoutes(app: express.Express, env: BugsprayBindings, dependencies: AppDependencies) {
+  const { getFinding, getAuthProfile, getSettings, listArtifacts, validateAuthSelection } = dependencies;
+
+  app.get("/api/findings", asyncRoute(async (req, res) => {
+    res.json(await listWorkerFindings(env, new URL(req.originalUrl, "https://bugspray.invalid").searchParams));
+  }));
+
+  app.get("/api/findings/:id", asyncRoute(async (req, res) => {
+    const detail = await getWorkerFindingDetail(env, routeParam(req.params.id));
+    if (!detail) return res.status(404).json({ error: "Finding not found." });
+    res.json(detail);
+  }));
+
+  app.patch("/api/findings/:id", asyncRoute(async (req, res) => {
+    const findingId = routeParam(req.params.id);
+    const finding = await getFinding(findingId);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const updates: string[] = [];
+    const values: SqlValue[] = [];
+    let falsePositiveFeedback = finding.falsePositiveFeedback;
+    if (req.body.requiresAuth !== undefined || req.body.authProfileId !== undefined) {
+      let requiresAuth = finding.requiresAuth;
+      let authProfileId = finding.authProfileId;
+      if (req.body.requiresAuth !== undefined) {
+        if (typeof req.body.requiresAuth !== "boolean") throw badRequest("requiresAuth must be a boolean.");
+        requiresAuth = req.body.requiresAuth;
+        if (!requiresAuth) authProfileId = null;
+      }
+      if (req.body.authProfileId !== undefined) {
+        if (req.body.authProfileId !== null &&
+          (typeof req.body.authProfileId !== "string" || !req.body.authProfileId.trim())) {
+          throw badRequest("authProfileId must be a non-empty string or null.");
+        }
+        authProfileId = typeof req.body.authProfileId === "string" ? req.body.authProfileId.trim() : null;
+        if (authProfileId) requiresAuth = true;
+      }
+      await validateAuthSelection(requiresAuth, authProfileId);
+      updates.push("requires_auth = ?", "auth_profile_id = ?");
+      values.push(requiresAuth ? 1 : 0, authProfileId);
+    }
+    if (req.body.status !== undefined) {
+      if (typeof req.body.status !== "string" || !statuses.has(req.body.status as FindingStatus)) {
+        throw badRequest("Unsupported status.");
+      }
+      updates.push("status = ?");
+      values.push(req.body.status);
+    }
+    if (req.body.falsePositiveFeedback !== undefined) {
+      if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
+        throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
+      }
+      falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
+      updates.push("false_positive_feedback = ?");
+      values.push(falsePositiveFeedback);
+    }
+    if (req.body.status === "dismissed" && !falsePositiveFeedback) {
+      throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
+    }
+    if (req.body.severity !== undefined) {
+      const severity = Number(req.body.severity);
+      if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
+        throw badRequest("severity must be between 1.0 and 10.0.");
+      }
+      updates.push("severity = ?");
+      values.push(severity);
+    }
+    if (req.body.title !== undefined) {
+      if (typeof req.body.title !== "string" || !req.body.title.trim()) throw badRequest("title is required.");
+      updates.push("title = ?");
+      values.push(req.body.title.trim());
+    }
+    if (req.body.description !== undefined) {
+      if (typeof req.body.description !== "string" || !req.body.description.trim()) throw badRequest("description is required.");
+      updates.push("description = ?");
+      values.push(req.body.description.trim());
+    }
+    if (req.body.tags !== undefined) {
+      const details: string[] = [];
+      const tags = validateTags(req.body.tags, details, "tags");
+      if (details.length) throw badRequest("tags do not match the finding schema.", details);
+      updates.push("tags = ?");
+      values.push(JSON.stringify(tags));
+    }
+    if (!updates.length) throw badRequest("No supported updates provided.");
+    updates.push("updated_at = ?");
+    values.push(nowIso(), findingId);
+    await run(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`, values);
+    res.json(await getFinding(findingId));
+  }));
+
+  app.delete("/api/findings/:id", asyncRoute(async (req, res) => {
+    const findingId = routeParam(req.params.id);
+    const timestamp = nowIso();
+    const result = await run(
+      env.DB,
+      "UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+      [timestamp, timestamp, findingId]
+    );
+    if (!result.meta.changes) return res.status(404).json({ error: "Finding not found." });
+    res.json({ archived: true });
+  }));
+
+  app.post("/api/findings/:id/linear", asyncRoute(async (req, res) => {
+    const finding = await getFinding(routeParam(req.params.id));
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (finding.linearIssueUrl) return res.json({ created: false, issue: {
+      id: finding.linearIssueId || "",
+      identifier: finding.linearIssueIdentifier || "",
+      url: finding.linearIssueUrl
+    } });
+    const created = await createLinearIssue(env, finding, `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`);
+    await run(
+      env.DB,
+      `UPDATE findings SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ? WHERE id = ?`,
+      [created.id, created.identifier, created.url, nowIso(), finding.id]
+    );
+    res.status(201).json({ created: true, issue: created });
+  }));
+
+  app.post("/api/findings/:id/github", asyncRoute(async (req, res) => {
+    const finding = await getFinding(routeParam(req.params.id));
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (finding.githubIssueUrl) return res.json({ created: false, issue: {
+      number: finding.githubIssueNumber || 0,
+      url: finding.githubIssueUrl
+    } });
+    const created = await createGitHubIssue(env, finding, `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`);
+    await run(
+      env.DB,
+      "UPDATE findings SET github_issue_number = ?, github_issue_url = ?, updated_at = ? WHERE id = ?",
+      [created.number, created.url, nowIso(), finding.id]
+    );
+    res.status(201).json({ created: true, issue: created });
+  }));
+
+  app.post("/api/findings/:id/repro", asyncRoute(async (req, res) => {
+    const finding = await getFinding(routeParam(req.params.id));
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const settings = await getSettings();
+    if (!settings.trustedReproExecution) {
+      throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
+    }
+    const script = await first(
+      env.DB,
+      "SELECT 1 AS found FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' LIMIT 1",
+      [finding.id]
+    );
+    if (!script) throw new HttpError(409, "No repro script is attached to this finding.");
+    if (finding.requiresAuth) {
+      if (!finding.authProfileId) throw new HttpError(409, "Assign a ready authentication profile to this finding.");
+      const profile = await getAuthProfile(finding.authProfileId);
+      if (!profile || profile.status !== "ready") throw new HttpError(409, "The assigned authentication profile is not ready.");
+    }
+    const reproRunId = makeId("repro");
+    const timestamp = nowIso();
+    const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
+    await env.DB.batch([
+      statement(
+        env.DB,
+        `INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts, runner_status)
+         VALUES (?, ?, ?, '[]', 'queued')`,
+        [reproRunId, finding.id, timestamp]
+      ),
+      statement(
+        env.DB,
+        `INSERT INTO runner_jobs
+          (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
+         VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`,
+        [job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp]
+      ),
+      statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
+        reproRunId,
+        timestamp,
+        finding.id
+      ])
+    ]);
+    await env.REPRO_QUEUE.send({ jobId: job.jobId, token: job.token });
+    res.status(202).json({ reproRunId, status: "queued" });
+  }));
+
+  app.get("/api/repro-runs/:id", asyncRoute(async (req, res) => {
+    const row = await first(env.DB, "SELECT * FROM repro_runs WHERE id = ?", [routeParam(req.params.id)]);
+    if (!row) return res.status(404).json({ error: "Repro run not found." });
+    const reproRun = asReproRun(row);
+    reproRun.artifacts = await listArtifacts("repro_run_id = ?", [reproRun.id]);
+    res.json(reproRun);
+  }));
+
+  app.get("/api/artifacts/:id", asyncRoute(async (req, res) => {
+    const row = await first(env.DB, "SELECT * FROM artifacts WHERE id = ?", [routeParam(req.params.id)]);
+    if (!row) return res.status(404).json({ error: "Artifact not found." });
+    if (!row.object_key) throw new HttpError(410, "This legacy artifact has not been imported into R2.");
+    const size = Number(row.size_bytes);
+    const range = parseByteRange(req.header("range"), size);
+    const object = await env.ARTIFACTS.get(String(row.object_key), range ? { range } : undefined);
+    if (!object) return res.status(404).json({ error: "Artifact object not found." });
+    res.setHeader("Accept-Ranges", "bytes");
+    res.setHeader("ETag", object.httpEtag);
+    res.type(row.mime_type ? String(row.mime_type) : "application/octet-stream");
+    if (req.query.download === "1") res.attachment(String(row.filename));
+    if (range) {
+      res.status(206);
+      res.setHeader("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
+      res.setHeader("Content-Length", String(range.length));
+    } else {
+      res.setHeader("Content-Length", String(object.size));
+    }
+    Readable.fromWeb(object.body as never).pipe(res);
+  }));
+}
+
+async function readJsonArtifact<T>(env: BugsprayBindings, artifact: Artifact): Promise<T[]> {
+  if (!artifact.storagePath) return [];
+  const object = await env.ARTIFACTS.get(artifact.storagePath);
+  if (!object) return [];
+  try {
+    const parsed = JSON.parse(await object.text()) as unknown;
+    if (Array.isArray(parsed)) return parsed as T[];
+    if (parsed && typeof parsed === "object" && Array.isArray((parsed as { entries?: unknown }).entries)) {
+      return (parsed as { entries: T[] }).entries;
+    }
+    return [parsed as T];
+  } catch {
+    return [];
+  }
+}
+
+function parseByteRange(value: string | undefined, size: number) {
+  if (!value) return null;
+  const match = /^bytes=(\d+)-(\d*)$/.exec(value);
+  if (!match) throw new HttpError(416, "Unsupported Range header.");
+  const offset = Number(match[1]);
+  const end = match[2] ? Number(match[2]) : size - 1;
+  if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(end) || offset < 0 || end < offset || end >= size) {
+    throw new HttpError(416, "Requested range is outside the artifact.");
+  }
+  return { offset, length: end - offset + 1 };
+}
+
+async function createLinearIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<LinearIssueLink> {
+  const settings = await first(env.DB, "SELECT linear_api_key, linear_team_id FROM settings WHERE id = 1");
+  const encryptedKey = String(settings?.linear_api_key || "");
+  const teamId = String(settings?.linear_team_id || "");
+  if (!encryptedKey || !teamId) throw badRequest("Linear is not configured. Add an API key and team ID in Settings.");
+  const apiKey = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedKey);
+  const response = await fetch(LINEAR_API_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: apiKey },
+    body: JSON.stringify({
+      query: `mutation CreateIssue($input: IssueCreateInput!) {
+        issueCreate(input: $input) { success issue { id identifier url } }
+      }`,
+      variables: { input: { teamId, title: finding.title, description: issueDescription(finding, bugsprayUrl) } }
+    }),
+    signal: AbortSignal.timeout(15_000)
+  });
+  const body = await response.json().catch(() => null) as
+    | { data?: { issueCreate?: { success?: boolean; issue?: LinearIssueLink } }; errors?: Array<{ message?: string }> }
+    | null;
+  if (!response.ok) throw new HttpError(502, `Linear request failed with HTTP ${response.status}.`);
+  if (body?.errors?.length) {
+    throw new HttpError(502, `Linear rejected the issue: ${body.errors.map((error) => error.message).filter(Boolean).join("; ")}`);
+  }
+  const issue = body?.data?.issueCreate?.issue;
+  if (!body?.data?.issueCreate?.success || !issue?.url) throw new HttpError(502, "Linear did not return a created issue.");
+  return issue;
+}
+
+async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
+  const settings = await first(env.DB, "SELECT github_token, github_repository FROM settings WHERE id = 1");
+  const encryptedToken = String(settings?.github_token || "");
+  const repository = String(settings?.github_repository || "");
+  if (!encryptedToken || !repository) {
+    throw badRequest("GitHub is not configured. Add a token and repository in Settings.");
+  }
+  const token = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
+  const response = await fetch(`${GITHUB_API_URL}/repos/${repository}/issues`, {
+    method: "POST",
+    headers: {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      "X-GitHub-Api-Version": GITHUB_API_VERSION
+    },
+    body: JSON.stringify({ title: finding.title, body: issueDescription(finding, bugsprayUrl) }),
+    signal: AbortSignal.timeout(15_000)
+  });
+  const body = await response.json().catch(() => null) as { number?: number; html_url?: string; message?: string } | null;
+  if (!response.ok) throw new HttpError(502, `GitHub rejected the issue${body?.message ? `: ${body.message}` : ""}.`);
+  if (!Number.isInteger(body?.number) || !body?.html_url) throw new HttpError(502, "GitHub did not return a created issue.");
+  return { number: body.number!, url: body.html_url };
+}
+
+async function createRunnerJob(
+  env: BugsprayBindings,
+  input: { kind: "repro"; reproRunId: string } | { kind: "validate_auth"; authProfileId: string },
+  persist = true
+) {
+  const jobId = makeId("runner");
+  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+  const tokenHash = await hashToken(token);
+  const expiresAt = new Date(Date.now() + RUNNER_TOKEN_TTL_MS).toISOString();
+  if (persist) {
+    await run(
+      env.DB,
+      `INSERT INTO runner_jobs
+        (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
+       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`,
+      [
+        jobId,
+        input.kind,
+        input.kind === "repro" ? input.reproRunId : null,
+        input.kind === "validate_auth" ? input.authProfileId : null,
+        tokenHash,
+        expiresAt,
+        nowIso()
+      ]
+    );
+  }
+  return { jobId, token, tokenHash, expiresAt };
+}
+
+type RunnerJobRow = Record<string, unknown> & {
+  id: string;
+  kind: "repro" | "validate_auth";
+  status: "queued" | "starting" | "running" | "finished";
+};
+
+function registerInternalRunnerRoutes(
+  app: express.Express,
+  env: BugsprayBindings,
+  upload: multer.Multer,
+  getFinding: AppDependencies["getFinding"],
+  getAuthProfile: AppDependencies["getAuthProfile"],
+  getSettings: AppDependencies["getSettings"]
+) {
+  const runnerAuth: express.RequestHandler = (req, _res, next) => {
+    void verifyRunnerRequest(env, req).then((job) => {
+      (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob = job;
+      next();
+    }, next);
+  };
+
+  app.get("/api/internal/repro-runs/:id/bundle", runnerAuth, asyncRoute(async (req, res) => {
+    const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+    await run(env.DB, "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status != 'finished'", [job.id]);
+    if (job.kind === "validate_auth") {
+      const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
+      if (!profileRow) throw new HttpError(404, "Authentication profile no longer exists.");
+      const pendingKey = `auth-pending/${job.id}.json.enc`;
+      const pending = await env.ARTIFACTS.get(pendingKey);
+      const objectKey = pending ? pendingKey : String(profileRow.storage_state_object_key || "");
+      const object = pending || (objectKey ? await env.ARTIFACTS.get(objectKey) : null);
+      if (!object) throw new HttpError(404, "Authentication state is missing.");
+      const storageState = await decryptJson<Record<string, unknown>>(env.BUGSPRAY_DATA_KEY, await object.text());
+      return res.json({
+        mode: "validate_auth",
+        storageState,
+        loginUrl: String(profileRow.login_url),
+        verifyUrl: String(profileRow.verify_url),
+        timeoutSeconds: 30
+      });
+    }
+    const runRow = await first(env.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
+    if (!runRow) throw new HttpError(404, "Repro run no longer exists.");
+    const finding = await getFinding(String(runRow.finding_id));
+    if (!finding) throw new HttpError(404, "Finding no longer exists.");
+    const scriptRow = await first(
+      env.DB,
+      "SELECT * FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1",
+      [finding.id]
+    );
+    if (!scriptRow?.object_key) throw new HttpError(404, "Repro script is missing.");
+    const scriptObject = await env.ARTIFACTS.get(String(scriptRow.object_key));
+    if (!scriptObject) throw new HttpError(404, "Repro script object is missing.");
+    let storageState: Record<string, unknown> | undefined;
+    let loginUrl: string | undefined;
+    let verifyUrl: string | undefined;
+    if (finding.requiresAuth && finding.authProfileId) {
+      const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [finding.authProfileId]);
+      if (!profileRow?.storage_state_object_key) throw new HttpError(409, "Authentication profile is not ready.");
+      const stateObject = await env.ARTIFACTS.get(String(profileRow.storage_state_object_key));
+      if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
+      storageState = await decryptJson(env.BUGSPRAY_DATA_KEY, await stateObject.text());
+      loginUrl = String(profileRow.login_url);
+      verifyUrl = String(profileRow.verify_url);
+    }
+    const settings = await getSettings();
+    await run(env.DB, "UPDATE repro_runs SET runner_status = 'running' WHERE id = ?", [String(job.repro_run_id)]);
+    res.json({
+      mode: "repro",
+      findingId: finding.id,
+      script: {
+        filename: String(scriptRow.filename),
+        contentBase64: Buffer.from(await scriptObject.arrayBuffer()).toString("base64")
+      },
+      storageState,
+      loginUrl,
+      verifyUrl,
+      appBaseUrl: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
+      timeoutSeconds: Math.min(settings.reproTimeoutSeconds, MAX_REPRO_TIMEOUT_SECONDS)
+    });
+  }));
+
+  app.post(
+    "/api/internal/repro-runs/:id/artifacts",
+    runnerAuth,
+    upload.single("file"),
+    asyncRoute(async (req, res) => {
+      const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+      if (job.kind !== "repro") throw badRequest("Authentication validation jobs cannot upload artifacts.");
+      if (!req.file) throw badRequest("file is required.");
+      const kind = String(req.body.kind || "") as ArtifactKind;
+      if (!["video", "trace", "screenshot", "stdout", "stderr", "other"].includes(kind)) {
+        throw badRequest("Unsupported runner artifact kind.");
+      }
+      const totals = await first<{ size: number }>(
+        env.DB,
+        "SELECT COALESCE(SUM(size_bytes), 0) AS size FROM artifacts WHERE repro_run_id = ?",
+        [String(job.repro_run_id)]
+      );
+      if (Number(totals?.size || 0) + req.file.size > 500 * 1024 * 1024) {
+        throw new HttpError(413, "Runner artifacts exceed the 500 MB total limit.");
+      }
+      const artifactId = makeId("artifact");
+      const filename = sanitizeFilename(req.file.originalname);
+      const objectKey = `runs/${job.repro_run_id}/${artifactId}/${filename}`;
+      await env.ARTIFACTS.put(objectKey, req.file.buffer, {
+        httpMetadata: { contentType: req.file.mimetype || "application/octet-stream" }
+      });
+      try {
+        await run(
+          env.DB,
+          `INSERT INTO artifacts
+            (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+           VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+          [artifactId, String(job.repro_run_id), kind, filename, req.file.mimetype || null, req.file.size, objectKey, nowIso()]
+        );
+      } catch (error) {
+        await env.ARTIFACTS.delete(objectKey);
+        throw error;
+      }
+      res.status(201).json({ artifactId });
+    })
+  );
+
+  app.post(
+    "/api/internal/repro-runs/:id/complete",
+    runnerAuth,
+    express.json({ limit: "64kb" }),
+    asyncRoute(async (req, res) => {
+      const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+      if (job.status === "finished") return res.json({ completed: true });
+      const outcome = String(req.body.outcome || "") as ReproOutcome;
+      if (!outcomes.has(outcome)) throw badRequest("Unsupported repro outcome.");
+      const summary = typeof req.body.summary === "string" && req.body.summary.trim()
+        ? req.body.summary.trim().slice(0, 4_000)
+        : "Runner finished.";
+      const error = typeof req.body.error === "string" && req.body.error ? req.body.error.slice(0, 20_000) : null;
+      if (job.kind === "validate_auth") {
+        await completeAuthValidation(env, job, outcome, error);
+        return res.json({ completed: true });
+      }
+      const artifactRows = await all(env.DB, "SELECT id FROM artifacts WHERE repro_run_id = ? ORDER BY created_at", [
+        String(job.repro_run_id)
+      ]);
+      const runRow = await first(env.DB, "SELECT finding_id FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
+      if (!runRow) throw new HttpError(404, "Repro run no longer exists.");
+      const updates = [
+        statement(
+          env.DB,
+          `UPDATE repro_runs
+           SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?, runner_status = 'finished'
+           WHERE id = ?`,
+          [
+            nowIso(),
+            outcome,
+            summary,
+            Number.isInteger(req.body.exitCode) ? Number(req.body.exitCode) : null,
+            error,
+            JSON.stringify(artifactRows.map((row) => String(row.id))),
+            String(job.repro_run_id)
+          ]
+        ),
+        statement(
+          env.DB,
+          "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+          [nowIso(), error, job.id]
+        )
+      ];
+      if (outcome === "reproduced" || outcome === "not_reproduced") {
+        updates.push(statement(env.DB, "UPDATE findings SET status = ?, updated_at = ? WHERE id = ?", [
+          outcome === "reproduced" ? "open" : "addressed",
+          nowIso(),
+          String(runRow.finding_id)
+        ]));
+      }
+      await env.DB.batch(updates);
+      res.json({ completed: true });
+    })
+  );
+}
+
+async function verifyRunnerRequest(env: BugsprayBindings, req: express.Request) {
+  const job = await first(env.DB, "SELECT * FROM runner_jobs WHERE id = ?", [routeParam(req.params.id)]) as RunnerJobRow | null;
+  if (!job) throw new HttpError(404, "Runner job not found.");
+  const authorization = req.header("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  if (!token || await hashToken(token) !== String(job.token_hash)) throw new HttpError(401, "Invalid runner token.");
+  if (String(job.token_expires_at) <= nowIso()) throw new HttpError(401, "Runner token has expired.");
+  return job;
+}
+
+async function completeAuthValidation(
+  env: BugsprayBindings,
+  job: RunnerJobRow,
+  outcome: ReproOutcome,
+  error: string | null
+) {
+  const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
+  if (!profileRow) throw new HttpError(404, "Authentication profile no longer exists.");
+  const pendingKey = `auth-pending/${job.id}.json.enc`;
+  const pending = await env.ARTIFACTS.head(pendingKey);
+  const valid = outcome === "reproduced";
+  const timestamp = nowIso();
+  if (valid) {
+    const nextKey = pending ? pendingKey : String(profileRow.storage_state_object_key || "");
+    if (!nextKey) throw new HttpError(409, "Validated authentication state is missing.");
+    await env.DB.batch([
+      statement(
+        env.DB,
+        `UPDATE auth_profiles
+         SET status = 'ready', error = NULL, storage_state_object_key = ?, last_validated_at = ?, updated_at = ?
+         WHERE id = ?`,
+        [nextKey, timestamp, timestamp, String(job.auth_profile_id)]
+      ),
+      statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = NULL WHERE id = ?", [
+        timestamp,
+        job.id
+      ])
+    ]);
+    const previousKey = profileRow.storage_state_object_key ? String(profileRow.storage_state_object_key) : null;
+    if (pending && previousKey && previousKey !== nextKey) await env.ARTIFACTS.delete(previousKey);
+    return;
+  }
+  if (pending) await env.ARTIFACTS.delete(pendingKey);
+  const previousKey = profileRow.storage_state_object_key ? String(profileRow.storage_state_object_key) : null;
+  await env.DB.batch([
+    statement(
+      env.DB,
+      "UPDATE auth_profiles SET status = ?, error = ?, updated_at = ? WHERE id = ?",
+      [previousKey ? "ready" : "invalid", error || "The uploaded session could not be validated.", timestamp, String(job.auth_profile_id)]
+    ),
+    statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?", [
+      timestamp,
+      error,
+      job.id
+    ])
+  ]);
+}
+
+function originFromUrl(value: string | null) {
+  if (!value) return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
