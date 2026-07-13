@@ -10,7 +10,9 @@
   "scripts": {
     "dev": "tsx apps/server/src/index.ts",
     "start": "tsx apps/server/src/index.ts",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && tsc --noEmit -p cloudflare/tsconfig.json && vite build",
+    "cloudflare:check": "tsc --noEmit -p cloudflare/tsconfig.json && wrangler deploy --dry-run",
+    "cloudflare:dev": "wrangler dev",
     "test": "tsx apps/server/src/self-check.ts && tsx apps/server/src/api-self-check.ts && tsx apps/server/src/access-self-check.ts && tsx apps/server/src/mcp-self-check.ts",
     "mcp": "tsx apps/server/src/mcp.ts",
     "qa-submit": "tsx apps/server/src/qa-submit.ts"
@@ -34,10 +36,13 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "@cloudflare/containers": "0.3.7",
+    "@cloudflare/workers-types": "5.20260713.1",
     "@types/express": "5.0.3",
     "@types/multer": "1.4.13",
     "@types/node": "24.0.10",
     "@types/react": "19.1.8",
-    "@types/react-dom": "19.1.6"
+    "@types/react-dom": "19.1.6",
+    "wrangler": "4.110.0"
   }
 }

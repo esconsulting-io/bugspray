@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "bugspray",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-07-13",
+  "compatibility_flags": ["nodejs_compat"],
+  "containers": [
+    {
+      "class_name": "BugsprayContainer",
+      "image": "./Dockerfile",
+      "instance_type": "standard-1",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BUGSPRAY_CONTAINER",
+        "class_name": "BugsprayContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BugsprayContainer"]
+    }
+  ],
+  "vars": {
+    "QA_SUITE_PUBLIC_URL": "https://www.bugspray.io"
+  }
+}

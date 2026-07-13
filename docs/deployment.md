@@ -44,6 +44,33 @@ The Compose file is a production-shape smoke environment, not the TLS edge. Put 
 
 For `www.bugspray.io`, create the service first, then point the `www` DNS record to the hostname supplied by that service. Redirect the apex domain to `https://www.bugspray.io` and verify the issued certificate before allowing agent submissions.
 
+## Cloudflare Container compatibility
+
+`wrangler.jsonc` routes every request through one `standard-1` Cloudflare Container running the same production image. Cloudflare Containers require a Workers Paid account, and local builds require Docker. Validate the Worker bundle and image without creating cloud resources:
+
+```bash
+pnpm cloudflare:check
+```
+
+For local Worker-to-Container testing:
+
+```bash
+pnpm exec wrangler dev \
+  --var BUGSPRAY_ADMIN_PASSWORD:local-cloudflare-password \
+  --var QA_SUITE_TOKEN:local-cloudflare-token-at-least-32-characters
+```
+
+An authenticated Cloudflare account can deploy the compatibility build after storing its secrets:
+
+```bash
+pnpm exec wrangler login
+pnpm exec wrangler secret put BUGSPRAY_ADMIN_PASSWORD
+pnpm exec wrangler secret put QA_SUITE_TOKEN
+pnpm exec wrangler deploy
+```
+
+Cloudflare Container disks are ephemeral. This compatibility build is only for runtime validation; do not use it for durable findings until SQLite and local artifacts have been replaced by D1 and R2.
+
 ## Access control
 
 Only `/api/health` and the session endpoints are unauthenticated API routes; the public SPA shell contains no finding data. The UI receives an HTTP-only, secure, same-site session cookie after password sign-in. Agents authenticate with:
