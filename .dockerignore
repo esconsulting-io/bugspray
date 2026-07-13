@@ -2,6 +2,8 @@
 .github
 .env
 .env.*
+.dev.vars*
+.wrangler
 data
 dist
 node_modules
