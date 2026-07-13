@@ -61,7 +61,7 @@ Available tools:
 - `authenticate_profile`
 - `submit_finding`
 
-The submit tool requires final-state verification, at least one absolute screenshot path, and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. On hosted bugspray, `authenticate_profile` opens visible Chrome on the local MCP machine and securely uploads the resulting session after the user closes the browser. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. On hosted bugspray, `authenticate_profile` opens visible Chrome on the local MCP machine and securely uploads the resulting session after the user closes the browser. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 

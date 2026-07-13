@@ -9,9 +9,17 @@ import path from "node:path";
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
 const screenshotPath = path.join(tempDir, "final-state.png");
-await writeFile(screenshotPath, "verified screenshot");
+const videoPath = path.join(tempDir, "interaction.webm");
+const emptyVideoPath = path.join(tempDir, "empty.webm");
+const reproScriptPath = path.join(tempDir, "repro.spec.ts");
+await Promise.all([
+  writeFile(screenshotPath, "verified screenshot"),
+  writeFile(videoPath, "verified video"),
+  writeFile(emptyVideoPath, ""),
+  writeFile(reproScriptPath, "// deterministic repro")
+]);
 
-let submittedBody = "";
+const submittedBodies: string[] = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
@@ -52,9 +60,20 @@ const apiServer = createServer((request, response) => {
     return;
   }
   if (request.method === "POST" && url.pathname === "/api/findings") {
+    let submittedBody = "";
     request.setEncoding("utf8");
     request.on("data", (chunk) => { submittedBody += chunk; });
-    request.on("end", () => response.writeHead(201).end(JSON.stringify({ id: "finding_2", status: "needs_review" })));
+    request.on("end", () => {
+      submittedBodies.push(submittedBody);
+      if (submittedBody.includes("MCP API rejection")) {
+        response.writeHead(400).end(JSON.stringify({
+          error: "metadata does not match the finding schema.",
+          details: ["metadata.title is reserved for the API error self-check."]
+        }));
+        return;
+      }
+      response.writeHead(201).end(JSON.stringify({ id: "finding_2", status: "needs_review" }));
+    });
     return;
   }
   response.writeHead(404).end(JSON.stringify({ error: "not found" }));
@@ -98,9 +117,14 @@ try {
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
-  assert.ok(submitTool?.inputSchema.required?.includes("screenshotPaths"));
+  assert.ok(submitTool?.inputSchema.required?.includes("visualEvidence"));
+  assert.ok(submitTool?.inputSchema.required?.includes("automation"));
   assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
+  assert.ok(!submitTool?.inputSchema.required?.includes("screenshotPaths"));
   assert.match(JSON.stringify(submitTool?.inputSchema), /shortest deterministic sequence/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /static/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /temporal/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /not_automatable/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /cosmetic or minor usability problem/);
 
@@ -117,11 +141,19 @@ try {
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /Never use waitForTimeout/,
     /shortest deterministic sequence/,
-    /Prefer a video/,
-    /Prefer a Playwright repro/,
+    /Use static only when a persistent settled symptom/,
+    /A screenshot of a missing dialog, menu, or toast cannot show/,
+    /Review the recorded video before submission/,
+    /video-only report must visibly reach and hold the settled final state/,
+    /browser-tool state as product behavior/,
+    /about:blank/,
+    /Do not use it merely to save time/,
+    /Never sample isVisible immediately after an action/,
+    /no deterministic final-state signal/,
     /catastrophic system-wide loss or compromise/,
     /at most 2 MB/,
     /replace-with-loading-indicator/,
+    /replace-with-final-state-marker/,
     /retry once/,
     /schema_error, upload_error, or server_error/
   ]) assert.match(guideText, expected);
@@ -151,15 +183,125 @@ try {
   });
   assert.equal(invalidLoadingFinding.isError, true);
 
-  const submitted = await client.callTool({
+  const missingVisualEvidence = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ visualEvidence: undefined })
+  });
+  assert.equal(missingVisualEvidence.isError, true);
+
+  const staticWithoutScreenshot = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ visualEvidence: { basis: "static" } })
+  });
+  assert.equal(staticWithoutScreenshot.isError, true);
+
+  const staticWithUnreviewedVideo = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({
+      visualEvidence: { basis: "static", screenshotPaths: [screenshotPath], videoPath }
+    })
+  });
+  assert.equal(staticWithUnreviewedVideo.isError, true);
+
+  const temporalWithoutVideo = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ visualEvidence: { basis: "temporal" } })
+  });
+  assert.equal(temporalWithoutVideo.isError, true);
+
+  const temporalWithoutReview = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ visualEvidence: { basis: "temporal", videoPath } })
+  });
+  assert.equal(temporalWithoutReview.isError, true);
+
+  const emptyTemporalVideo = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({
+      visualEvidence: {
+        basis: "temporal",
+        videoPath: emptyVideoPath,
+        videoReviewed: true,
+        observedSequence: "The dialog opens and then disappears."
+      }
+    })
+  });
+  assert.equal(emptyTemporalVideo.isError, true);
+  assert.match(JSON.stringify(emptyTemporalVideo.content), /video file is empty/);
+
+  const missingReproScript = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ automation: { status: "attached" } })
+  });
+  assert.equal(missingReproScript.isError, true);
+
+  const missingOmissionReason = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ automation: { status: "blocked" } })
+  });
+  assert.equal(missingOmissionReason.isError, true);
+
+  const screenshotSubmission = await client.callTool({
     name: "submit_finding",
     arguments: validSubmission()
   });
-  assert.match(JSON.stringify(submitted.content), /finding_2/);
+  assert.match(JSON.stringify(screenshotSubmission.content), /finding_2/);
+
+  const videoSubmission = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({
+      title: "MCP video finding",
+      visualEvidence: {
+        basis: "temporal",
+        videoPath,
+        videoReviewed: true,
+        observedSequence: "The control appears, receives focus, and then disappears before the user can act."
+      },
+      automation: {
+        status: "not_automatable",
+        omissionReason: "The symptom depends on OS-native focus outside the browser page."
+      }
+    })
+  });
+  assert.match(JSON.stringify(videoSubmission.content), /finding_2/);
+
+  const combinedSubmission = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({
+      title: "MCP combined evidence finding",
+      visualEvidence: {
+        basis: "temporal",
+        screenshotPaths: [screenshotPath],
+        videoPath,
+        videoReviewed: true,
+        observedSequence: "The dialog opens briefly, closes without input, and the settled page shows the original form."
+      },
+      automation: {
+        status: "blocked",
+        omissionReason: "The required third-party sandbox is unavailable in this environment."
+      }
+    })
+  });
+  assert.match(JSON.stringify(combinedSubmission.content), /finding_2/);
+
+  const apiRejection = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ title: "MCP API rejection" })
+  });
+  assert.equal(apiRejection.isError, true);
+  assert.match(JSON.stringify(apiRejection.content), /metadata\.title is reserved for the API error self-check/);
+
+  const submittedBody = submittedBodies.join("\n");
   assert.match(submittedBody, /final-state\.png/);
+  assert.match(submittedBody, /interaction\.webm/);
+  assert.match(submittedBody, /repro\.spec\.ts/);
   assert.match(submittedBody, /MCP self-check finding/);
   assert.match(submittedBody, /requiresAuth/);
   assert.match(submittedBody, /auth_member/);
+  assert.match(submittedBody, /not_automatable: The symptom depends on OS-native focus/);
+  assert.match(submittedBody, /blocked: The required third-party sandbox is unavailable/);
+  assert.match(submittedBody, /Temporal evidence review/);
+  assert.match(submittedBody, /dialog opens briefly, closes without input/);
   assert.doesNotMatch(submittedBody, /finalStateVerified/);
 } finally {
   await client.close();
@@ -181,9 +323,10 @@ function validSubmission(overrides: Record<string, unknown> = {}) {
     ].join("\n\n"),
     url: "http://localhost:8080/settings",
     severity: 5,
-    reproSteps: ["Open Settings", "Click Save", "Wait for the modal"],
+    reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
     finalStateVerified: true,
-    screenshotPaths: [screenshotPath],
+    visualEvidence: { basis: "static", screenshotPaths: [screenshotPath] },
+    automation: { status: "attached", reproScriptPath },
     authentication: { mode: "profile", profileId: "auth_member" },
     ...overrides
   };
