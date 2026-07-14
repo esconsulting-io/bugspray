@@ -145,6 +145,7 @@ export function MenuSelect({
           <button
             key={option.value}
             type="button"
+            title={option.label}
             role="menuitemradio"
             aria-checked={option.value === value}
             className={cn(
