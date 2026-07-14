@@ -63,6 +63,16 @@ const statusMenuOptions = statuses.map((status) => ({
   className: cn(statusColor(status), "hover:brightness-95")
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
+const lastReproFilterOptions = [
+  { value: "", label: "All last repro" },
+  { value: "reproduced", label: "Still failing" },
+  { value: "not_reproduced", label: "Looks fixed" },
+  { value: "inconclusive", label: "Needs manual review" },
+  { value: "failed_to_run", label: "Runner failed" },
+  { value: "cancelled", label: "Cancelled" },
+  { value: "not_run", label: "Not run" },
+  { value: "no_test", label: "No test attached" }
+];
 const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
@@ -263,6 +273,7 @@ function Dashboard() {
   const lastSearch = useRef(q);
   const [includedTags, setIncludedTags] = useState<string[]>([]);
   const [excludedTags, setExcludedTags] = useState<string[]>([]);
+  const [lastRepro, setLastRepro] = useState("");
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
@@ -406,7 +417,11 @@ function Dashboard() {
   }
 
   const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
-  const visibleFindings = findings.filter((finding) => (includedTags.length === 0 || includedTags.some((tag) => finding.tags.includes(tag))) && !excludedTags.some((tag) => finding.tags.includes(tag)));
+  const visibleFindings = findings.filter((finding) =>
+    (includedTags.length === 0 || includedTags.some((tag) => finding.tags.includes(tag))) &&
+    !excludedTags.some((tag) => finding.tags.includes(tag)) &&
+    (!lastRepro || (finding.latestOutcome || (finding.hasReproScript ? "not_run" : "no_test")) === lastRepro)
+  );
   const runAllUnavailableReason = reproExecutionUnavailableReason(integrationSettings);
 
   return (
@@ -429,6 +444,13 @@ function Dashboard() {
           />
           <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={setIncludedTags} />
           <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={setExcludedTags} />
+          <MenuSelect
+            className="w-48"
+            value={lastRepro}
+            options={lastReproFilterOptions}
+            onValueChange={setLastRepro}
+            aria-label="Filter by last repro"
+          />
           <Button
             className="ml-auto"
             disabled={runAllBusy || Boolean(runAllUnavailableReason)}
