@@ -265,6 +265,8 @@ function Dashboard() {
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
+  const [runAllBusy, setRunAllBusy] = useState(false);
+  const [runAllStatus, setRunAllStatus] = useState("");
   const navigate = useNavigate();
 
   async function load() {
@@ -329,6 +331,34 @@ function Dashboard() {
     navigate(`/findings/${finding.id}`, { viewTransition: true, state: { findingTitle: finding.title } });
   }
 
+  async function runAllTests() {
+    setRunAllBusy(true);
+    setRunAllStatus("");
+    setError("");
+    try {
+      // ponytail: the dashboard API caps active findings at 500; paginate here if that ceiling is raised.
+      const data = await api<{ findings: Finding[] }>("/api/findings?sort=createdAt&direction=desc");
+      const tests = data.findings.filter((finding) => finding.hasReproScript);
+      if (tests.length === 0) throw new Error("No Playwright tests are attached to active findings.");
+      const results = await Promise.allSettled(tests.map((finding) =>
+        api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" })
+      ));
+      const started = results.filter((result) => result.status === "fulfilled").length;
+      const failures = results.length - started;
+      await load();
+      if (started) setRunAllStatus(`${started} Playwright ${started === 1 ? "test" : "tests"} started.`);
+      if (failures) {
+        const firstFailure = results.find((result) => result.status === "rejected");
+        const reason = firstFailure?.status === "rejected" && firstFailure.reason instanceof Error ? ` ${firstFailure.reason.message}` : "";
+        setError(`${failures} Playwright ${failures === 1 ? "test" : "tests"} could not be started.${reason}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunAllBusy(false);
+    }
+  }
+
   async function archiveFinding(finding: Finding) {
     if (!window.confirm(`Archive "${finding.title}"? It will be hidden from the inbox.`)) return;
     try {
@@ -376,6 +406,7 @@ function Dashboard() {
 
   const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
   const visibleFindings = findings.filter((finding) => (includedTags.length === 0 || includedTags.some((tag) => finding.tags.includes(tag))) && !excludedTags.some((tag) => finding.tags.includes(tag)));
+  const runAllUnavailableReason = reproExecutionUnavailableReason(integrationSettings);
 
   return (
     <div className="space-y-4">
@@ -397,7 +428,17 @@ function Dashboard() {
           />
           <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={setIncludedTags} />
           <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={setExcludedTags} />
-          <div className="relative ml-auto">
+          <Button
+            className="ml-auto"
+            disabled={runAllBusy || Boolean(runAllUnavailableReason)}
+            title={runAllUnavailableReason || undefined}
+            aria-label={runAllUnavailableReason ? `Run all tests unavailable: ${runAllUnavailableReason}` : runAllBusy ? "Starting all tests" : "Run all tests"}
+            onClick={() => void runAllTests()}
+          >
+            {runAllBusy ? <span className="repro-running-dot" aria-hidden="true" /> : <Play className="h-4 w-4" />}
+            {runAllBusy ? "Starting tests…" : "Run all tests"}
+          </Button>
+          <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <Input
               className="w-72 pl-9"
@@ -413,6 +454,7 @@ function Dashboard() {
       </Card>
 
       {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+      {runAllStatus && <div role="status" className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{runAllStatus}</div>}
       <Card>
           <div className="overflow-x-auto">
             <Table>
@@ -2345,10 +2387,16 @@ function statusColor(status: FindingStatus) {
   }[status];
 }
 
-function reproUnavailableReason(finding: Finding, profiles: AuthProfile[], settings: Settings | null) {
+function reproExecutionUnavailableReason(settings: Settings | null) {
   if (!settings) return "Checking repro availability";
   if (!settings.reproExecutionAvailable) return "Repro execution is disabled for this deployment";
   if (!settings.trustedReproExecution) return "Trusted repro execution is disabled in Settings";
+  return null;
+}
+
+function reproUnavailableReason(finding: Finding, profiles: AuthProfile[], settings: Settings | null) {
+  const executionReason = reproExecutionUnavailableReason(settings);
+  if (executionReason) return executionReason;
   if (!finding.requiresAuth) return null;
   if (!finding.authProfileId) return "Assign an authentication profile";
   const profile = profiles.find((candidate) => candidate.id === finding.authProfileId);
