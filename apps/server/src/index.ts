@@ -183,7 +183,7 @@ function ingestionGuide() {
       sourceRunId: "string | null, optional",
       appBaseUrl: "string | null, optional",
       requiresAuth: "boolean, optional; true for protected findings",
-      authProfileId: "string | null, optional; requires requiresAuth and must identify a configured profile"
+      authProfileId: "string | null, required when requiresAuth is true; must identify a ready configured profile"
     },
     fileFields: Object.fromEntries(
       Object.entries(uploadRules).map(([field, rule]) => [
@@ -616,9 +616,13 @@ function getAuthProfile(id: string) {
 
 function validateAuthSelection(requiresAuth: boolean, authProfileId: string | null) {
   if (!requiresAuth && authProfileId) throw badRequest("authProfileId requires authentication.");
-  if (authProfileId && !getAuthProfile(authProfileId)) {
+  if (requiresAuth && !authProfileId) throw badRequest("authProfileId is required when authentication is required.");
+  if (!authProfileId) return;
+  const profile = getAuthProfile(authProfileId);
+  if (!profile) {
     throw badRequest("authProfileId does not identify a configured authentication profile.");
   }
+  if (profile.status !== "ready") throw badRequest("authProfileId must identify a ready authentication profile.");
 }
 
 function listAuthProfiles() {
