@@ -65,6 +65,7 @@ const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
 const AUTH_VERIFY_TIMEOUT_MS = 15_000;
 const authProcesses = new Map<string, ChildProcess>();
+const reproProcesses = new Map<string, ChildProcess>();
 
 validateRuntimeConfiguration();
 
@@ -1709,6 +1710,30 @@ app.post("/api/findings/:id/repro", (req, res, next) => {
   }
 });
 
+app.delete("/api/repro-runs/:id", (req, res, next) => {
+  try {
+    const row = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(req.params.id) as Record<string, unknown> | undefined;
+    if (!row) return res.status(404).json({ error: "Repro run not found." });
+    const run = asReproRun(row);
+    if (run.finishedAt) {
+      if (run.outcome === "cancelled") return res.json({ cancelled: true });
+      throw new HttpError(409, "The repro run has already finished.");
+    }
+    finishRepro(run.id, {
+      outcome: "cancelled",
+      summary: "Stopped by user.",
+      exitCode: null,
+      error: null,
+      artifactIds: []
+    });
+    const child = reproProcesses.get(run.id);
+    if (child) stopReproProcess(child);
+    res.json({ cancelled: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/api/repro-runs/:id", (req, res) => {
   const row = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(req.params.id) as
     | Record<string, unknown>
@@ -1740,6 +1765,96 @@ app.get("/api/artifacts/:id", (req, res, next) => {
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API route not found." });
 });
+
+function signalReproProcess(child: ChildProcess, signal: NodeJS.Signals) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    // ponytail: Windows signals only the direct child; add taskkill tree support if local Windows runners are supported.
+    if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+function stopReproProcess(child: ChildProcess) {
+  try {
+    signalReproProcess(child, "SIGTERM");
+  } catch (error) {
+    console.error("Could not stop repro process:", error);
+  }
+  const forceKill = setTimeout(() => {
+    try {
+      signalReproProcess(child, "SIGKILL");
+    } catch (error) {
+      console.error("Could not force-stop repro process:", error);
+    }
+  }, 5_000);
+  forceKill.unref();
+  child.once("exit", () => clearTimeout(forceKill));
+}
+
+function runReproProcess(reproRunId: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) {
+  return new Promise<{ stdout: string; stderr: string; exitCode: number | null }>((resolve, reject) => {
+    const child = spawn("pnpm", args, {
+      cwd: ROOT_DIR,
+      detached: process.platform !== "win32",
+      env,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    reproProcesses.set(reproRunId, child);
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    const maxBuffer = 25 * 1024 * 1024;
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let outputExceeded = false;
+    let timedOut = false;
+    let settled = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      stopReproProcess(child);
+    }, timeoutMs);
+    timeout.unref();
+
+    const collect = (chunks: Buffer[], chunk: Buffer, stream: "stdout" | "stderr") => {
+      if (outputExceeded) return;
+      if (stream === "stdout") stdoutBytes += chunk.length;
+      else stderrBytes += chunk.length;
+      if (stdoutBytes > maxBuffer || stderrBytes > maxBuffer) {
+        outputExceeded = true;
+        stopReproProcess(child);
+        return;
+      }
+      chunks.push(chunk);
+    };
+    child.stdout?.on("data", (chunk: Buffer) => collect(stdout, chunk, "stdout"));
+    child.stderr?.on("data", (chunk: Buffer) => collect(stderr, chunk, "stderr"));
+    child.once("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reproProcesses.delete(reproRunId);
+      reject(error);
+    });
+    child.once("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reproProcesses.delete(reproRunId);
+      const diagnostics = [
+        outputExceeded ? "Playwright output exceeded 25 MiB." : "",
+        timedOut ? "Playwright exceeded the repro timeout." : "",
+        signal ? `Signal: ${signal}` : ""
+      ].filter(Boolean).join("\n");
+      resolve({
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: [Buffer.concat(stderr).toString("utf8"), diagnostics].filter(Boolean).join("\n"),
+        exitCode: code
+      });
+    });
+  });
+}
 
 function reproProcessEnvironment(): NodeJS.ProcessEnv {
   const allowed = [
@@ -1857,6 +1972,9 @@ async function runRepro(reproRunId: string) {
       storageState = authStatePath(profile.id);
     }
 
+    const latestRun = db.prepare("SELECT finished_at FROM repro_runs WHERE id = ?").get(reproRunId) as { finished_at?: string | null } | undefined;
+    if (latestRun?.finished_at) return;
+
     const scriptArtifact = asArtifact(script);
     const timeoutSeconds = Math.min(settings.reproTimeoutSeconds, MAX_REPRO_TIMEOUT_SECONDS);
     const runDir = path.join(RUN_ARTIFACT_DIR, reproRunId);
@@ -1870,35 +1988,27 @@ async function runRepro(reproRunId: string) {
     let stderr = "";
     let exitCode: number | null = 0;
     try {
-      const result = await execFileAsync(
-        "pnpm",
-        [
-          "exec",
-          "playwright",
-          "test",
-          resolveStoragePath(scriptArtifact.storagePath),
-          "--config",
-          path.join(ROOT_DIR, "playwright.repro.config.ts")
-        ],
-        {
-          cwd: ROOT_DIR,
-          env: {
-            ...reproProcessEnvironment(),
-            QA_FINDING_ID: finding.id,
-            QA_REPRO_RUN_ID: reproRunId,
-            QA_REPRO_RESULT_PATH: resultPath,
-            QA_REPRO_OUTPUT_DIR: outputDir,
-            QA_REPRO_TEST_DIR: path.dirname(resolveStoragePath(scriptArtifact.storagePath)),
-            QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
-            APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
-            PLAYWRIGHT_STORAGE_STATE: storageState
-          },
-          timeout: (timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000,
-          maxBuffer: 25 * 1024 * 1024
-        }
-      );
+      const result = await runReproProcess(reproRunId, [
+        "exec",
+        "playwright",
+        "test",
+        resolveStoragePath(scriptArtifact.storagePath),
+        "--config",
+        path.join(ROOT_DIR, "playwright.repro.config.ts")
+      ], {
+        ...reproProcessEnvironment(),
+        QA_FINDING_ID: finding.id,
+        QA_REPRO_RUN_ID: reproRunId,
+        QA_REPRO_RESULT_PATH: resultPath,
+        QA_REPRO_OUTPUT_DIR: outputDir,
+        QA_REPRO_TEST_DIR: path.dirname(resolveStoragePath(scriptArtifact.storagePath)),
+        QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
+        APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
+        PLAYWRIGHT_STORAGE_STATE: storageState
+      }, (timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000);
       stdout = result.stdout;
       stderr = result.stderr;
+      exitCode = result.exitCode;
     } catch (error) {
       const execError = error as Error & { stdout?: string; stderr?: string; code?: number | string; signal?: string };
       stdout = execError.stdout || "";
@@ -1919,14 +2029,17 @@ async function runRepro(reproRunId: string) {
     artifactIds.push(...collectRunArtifacts(reproRunId, outputDir));
 
     const result = readReproResult(resultPath);
-    finishRepro(reproRunId, {
+    const finished = finishRepro(reproRunId, {
       outcome: result.outcome,
       summary: result.summary,
       exitCode,
       error: result.error,
       artifactIds
     });
-    if (result.outcome === "reproduced" || result.outcome === "not_reproduced") {
+    if (!finished && artifactIds.length) {
+      db.prepare("UPDATE repro_runs SET created_artifacts = ? WHERE id = ? AND outcome = 'cancelled'").run(JSON.stringify(artifactIds), reproRunId);
+    }
+    if (finished && (result.outcome === "reproduced" || result.outcome === "not_reproduced")) {
       db.prepare("UPDATE findings SET status = ?, updated_at = ? WHERE id = ?").run(
         result.outcome === "reproduced" ? "open" : "addressed",
         nowIso(),
@@ -2038,10 +2151,10 @@ function finishRepro(
     artifactIds: string[];
   }
 ) {
-  db.prepare(
+  const result = db.prepare(
     `UPDATE repro_runs
      SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?
-     WHERE id = ?`
+     WHERE id = ? AND finished_at IS NULL`
   ).run(
     nowIso(),
     input.outcome,
@@ -2051,6 +2164,7 @@ function finishRepro(
     JSON.stringify(input.artifactIds),
     reproRunId
   );
+  return Number(result.changes) > 0;
 }
 
 app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -2097,6 +2211,7 @@ const httpServer = app.listen(PORT, HOST, () => {
 function shutdown(signal: string) {
   console.log(`Received ${signal}; shutting down.`);
   for (const child of authProcesses.values()) child.kill("SIGTERM");
+  for (const child of reproProcesses.values()) stopReproProcess(child);
   const deadline = setTimeout(() => process.exit(1), 10_000);
   deadline.unref();
   httpServer.close(() => {

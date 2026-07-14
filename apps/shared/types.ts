@@ -1,6 +1,6 @@
 export type FindingStatus = "open" | "addressed" | "dismissed" | "duplicate" | "needs_review";
 
-export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
+export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled";
 
 export type AuthProfileStatus = "not_authenticated" | "authenticating" | "ready" | "expired" | "invalid";
 

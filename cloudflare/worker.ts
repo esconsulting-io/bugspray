@@ -19,7 +19,14 @@ import {
 
 const API_PORT = 3737;
 const bindings = env as BugsprayBindings;
-const apiServer = createServer(createWorkerApp(bindings));
+const apiServer = createServer(createWorkerApp(bindings, async (jobId) => {
+  const container = getContainer((bindings as WorkerBindings).REPRO_CONTAINER, jobId);
+  try {
+    await container.stop("SIGTERM");
+  } catch {
+    await container.destroy();
+  }
+}));
 apiServer.listen(API_PORT);
 const apiHandler = httpServerHandler({ port: API_PORT });
 
@@ -64,11 +71,15 @@ export default {
       }
 
       try {
-        await run(
+        const starting = await run(
           requestBindings.DB,
           "UPDATE runner_jobs SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')",
           [jobId]
         );
+        if (!Number(starting.meta.changes || 0)) {
+          message.ack();
+          continue;
+        }
         const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
         await container.start({
           envVars: {
@@ -85,11 +96,21 @@ export default {
           enableInternet: true,
           labels: { job: String(job.kind) }
         });
-        await run(
+        const running = await run(
           requestBindings.DB,
           "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
           [jobId]
         );
+        if (!Number(running.meta.changes || 0)) {
+          try {
+            await container.stop("SIGTERM");
+          } catch (error) {
+            console.error(`Could not stop cancelled runner job ${jobId}:`, error);
+            await container.destroy().catch((destroyError) => console.error(`Could not destroy cancelled runner job ${jobId}:`, destroyError));
+          }
+          message.ack();
+          continue;
+        }
         if (job.repro_run_id) {
           await run(
             requestBindings.DB,

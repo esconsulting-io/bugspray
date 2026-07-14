@@ -322,7 +322,7 @@ function classifyIngestionError(error: unknown): IngestionOutcome {
   return status === 400 ? "upload_error" : "server_error";
 }
 
-export function createWorkerApp(env: BugsprayBindings) {
+export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: string) => Promise<void>) {
   validateBindings(env);
   const app = express();
   const upload = multer({
@@ -432,7 +432,8 @@ export function createWorkerApp(env: BugsprayBindings) {
     getAuthProfile,
     getSettings,
     listArtifacts,
-    validateAuthSelection
+    validateAuthSelection,
+    stopRunnerJob
   });
 
   app.use("/api", (_req, res) => res.status(404).json({ error: "API route not found." }));
@@ -668,6 +669,7 @@ type AppDependencies = {
   getSettings: () => Promise<Settings>;
   listArtifacts: (where: string, values?: SqlValue[]) => Promise<Artifact[]>;
   validateAuthSelection: (requiresAuth: boolean, authProfileId: string | null) => Promise<void>;
+  stopRunnerJob: (jobId: string) => Promise<void>;
 };
 
 function registerApplicationRoutes(
@@ -1281,8 +1283,53 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
   };
 }
 
+export async function cancelWorkerRepro(
+  env: BugsprayBindings,
+  reproRunId: string,
+  stopRunnerJob: (jobId: string) => Promise<void>
+) {
+  const runRow = await first(env.DB, "SELECT * FROM repro_runs WHERE id = ?", [reproRunId]);
+  if (!runRow) throw new HttpError(404, "Repro run not found.");
+  const reproRun = asReproRun(runRow);
+  if (reproRun.finishedAt) {
+    if (reproRun.outcome === "cancelled") return { cancelled: true };
+    throw new HttpError(409, "The repro run has already finished.");
+  }
+  const job = await first<RunnerJobRow>(env.DB, "SELECT * FROM runner_jobs WHERE repro_run_id = ? ORDER BY created_at DESC LIMIT 1", [reproRunId]);
+  const artifacts = await all(env.DB, "SELECT id FROM artifacts WHERE repro_run_id = ? ORDER BY created_at", [reproRunId]);
+  const timestamp = nowIso();
+  const updates = [statement(
+    env.DB,
+    `UPDATE repro_runs
+     SET runner_status = 'finished', finished_at = ?, outcome = 'cancelled', summary = ?, exit_code = NULL, error = NULL, created_artifacts = ?
+     WHERE id = ? AND finished_at IS NULL`,
+    [timestamp, "Stopped by user.", JSON.stringify(artifacts.map((artifact) => String(artifact.id))), reproRunId]
+  )];
+  if (job) {
+    updates.push(statement(
+      env.DB,
+      "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
+      [timestamp, "Stopped by user.", job.id]
+    ));
+  }
+  const [cancelled] = await env.DB.batch(updates);
+  if (!Number(cancelled.meta.changes || 0)) {
+    const latest = await first(env.DB, "SELECT outcome FROM repro_runs WHERE id = ?", [reproRunId]);
+    if (latest?.outcome === "cancelled") return { cancelled: true };
+    throw new HttpError(409, "The repro run has already finished.");
+  }
+  if (job && ["starting", "running"].includes(String(job.status))) {
+    try {
+      await stopRunnerJob(String(job.id));
+    } catch (error) {
+      console.error(`Could not stop runner job ${String(job.id)}:`, error);
+    }
+  }
+  return { cancelled: true };
+}
+
 function registerFindingRoutes(app: express.Express, env: BugsprayBindings, dependencies: AppDependencies) {
-  const { getFinding, getAuthProfile, getSettings, listArtifacts, validateAuthSelection } = dependencies;
+  const { getFinding, getAuthProfile, getSettings, listArtifacts, validateAuthSelection, stopRunnerJob } = dependencies;
 
   app.get("/api/findings", asyncRoute(async (req, res) => {
     res.json(await listWorkerFindings(env, new URL(req.originalUrl, "https://bugspray.invalid").searchParams));
@@ -1459,6 +1506,10 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     ]);
     await env.REPRO_QUEUE.send({ jobId: job.jobId, token: job.token });
     res.status(202).json({ reproRunId, status: "queued" });
+  }));
+
+  app.delete("/api/repro-runs/:id", asyncRoute(async (req, res) => {
+    res.json(await cancelWorkerRepro(env, routeParam(req.params.id), stopRunnerJob));
   }));
 
   app.get("/api/repro-runs/:id", asyncRoute(async (req, res) => {
@@ -1732,7 +1783,7 @@ function registerInternalRunnerRoutes(
           env.DB,
           `UPDATE repro_runs
            SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?, runner_status = 'finished'
-           WHERE id = ?`,
+           WHERE id = ? AND finished_at IS NULL`,
           [
             nowIso(),
             outcome,
@@ -1745,15 +1796,18 @@ function registerInternalRunnerRoutes(
         ),
         statement(
           env.DB,
-          "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+          "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
           [nowIso(), error, job.id]
         )
       ];
       if (outcome === "reproduced" || outcome === "not_reproduced") {
-        updates.push(statement(env.DB, "UPDATE findings SET status = ?, updated_at = ? WHERE id = ?", [
+        updates.push(statement(env.DB, `UPDATE findings SET status = ?, updated_at = ?
+          WHERE id = ? AND EXISTS (SELECT 1 FROM repro_runs WHERE id = ? AND outcome = ?)`, [
           outcome === "reproduced" ? "open" : "addressed",
           nowIso(),
-          String(runRow.finding_id)
+          String(runRow.finding_id),
+          String(job.repro_run_id),
+          outcome
         ]));
       }
       await env.DB.batch(updates);

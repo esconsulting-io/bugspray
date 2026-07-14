@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BugsprayBindings, SqlValue } from "./cloudflare-storage.js";
-import { createWorkerArtifactResponse, createWorkerMcpApiRequest } from "./worker-app.js";
+import { cancelWorkerRepro, createWorkerArtifactResponse, createWorkerMcpApiRequest } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
@@ -153,6 +153,25 @@ await assert.rejects(() => api("/findings", {
 assert.equal(objects.size, 1, "a rejected submission should remove its uploaded R2 object");
 const statsAfterFailure = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: statsAfterFailure.successes, errors: statsAfterFailure.errors }, { successes: 1, errors: 1 });
+
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, created_artifacts, runner_status)
+  VALUES (?, ?, ?, '[]', 'running')`
+).run("repro_worker_cancel", created.id, "2026-01-02T00:00:00.000Z");
+database.prepare(`INSERT INTO runner_jobs
+  (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+  VALUES (?, 'repro', ?, 'running', ?, ?, ?)`
+).run("job_worker_cancel", "repro_worker_cancel", "token-hash", "2026-01-02T01:00:00.000Z", "2026-01-02T00:00:00.000Z");
+let stoppedJob = "";
+assert.deepEqual(await cancelWorkerRepro(bindings, "repro_worker_cancel", async (jobId) => { stoppedJob = jobId; }), { cancelled: true });
+assert.equal(stoppedJob, "job_worker_cancel");
+const cancelledRun = database.prepare("SELECT outcome, summary, runner_status, finished_at FROM repro_runs WHERE id = ?").get("repro_worker_cancel") as Record<string, unknown>;
+assert.equal(cancelledRun.outcome, "cancelled");
+assert.equal(cancelledRun.summary, "Stopped by user.");
+assert.equal(cancelledRun.runner_status, "finished");
+assert.ok(cancelledRun.finished_at);
+assert.equal((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get("job_worker_cancel") as Record<string, unknown>).status, "finished");
+assert.deepEqual(await cancelWorkerRepro(bindings, "repro_worker_cancel", async () => assert.fail("finished jobs must not stop twice")), { cancelled: true });
 
 database.close();
 console.log("Worker MCP adapter self-check passed");

@@ -34,6 +34,7 @@ import {
   RotateCcw,
   Search,
   Settings as SettingsIcon,
+  Square,
   Trash2,
   Volume2,
   VolumeX,
@@ -566,6 +567,7 @@ function FindingPage() {
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
   const [reproStarting, setReproStarting] = useState(false);
+  const [reproStopping, setReproStopping] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
   const [selectedVideoId, setSelectedVideoId] = useState("");
   const [selectedScreenshotId, setSelectedScreenshotId] = useState("");
@@ -679,7 +681,8 @@ function FindingPage() {
   const allScreenshots = evidenceItems(detail, "screenshot");
   const selectedScreenshot = allScreenshots.find(({ artifact }) => artifact.id === selectedScreenshotId) || allScreenshots[allScreenshots.length - 1];
   const networkEntries = [...detail.networkEntries].sort(networkRank);
-  const reproRunning = reproStarting || Boolean(detail.latestReproRun && !detail.latestReproRun.finishedAt);
+  const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
+  const reproRunning = reproStarting || Boolean(activeReproRun);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository);
   const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
@@ -716,6 +719,21 @@ function FindingPage() {
       await loadFindings();
     } finally {
       setReproStarting(false);
+    }
+  }
+
+  async function stopRepro() {
+    if (!activeReproRun) return;
+    setReproStopping(true);
+    setActionError("");
+    try {
+      await api<{ cancelled: boolean }>(`/api/repro-runs/${activeReproRun.id}`, { method: "DELETE" });
+      await load();
+      await loadFindings();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReproStopping(false);
     }
   }
 
@@ -868,13 +886,18 @@ function FindingPage() {
               </Button>
             </span>
             <Button
-              disabled={!reproScript || reproRunning || Boolean(authUnavailableReason)}
-              title={!reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
-              aria-label={!reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproRunning ? "Repro running" : "Run repro"}
-              onClick={() => void runRepro()}
+              className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
+              disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
+              title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
+              aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
+              onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
             >
-              {reproRunning ? <span className="repro-running-dot" aria-hidden="true" /> : <Play className="h-4 w-4" />}
-              {reproRunning ? "Running repro" : "Run repro"}
+              {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
+                : activeReproRun ? <>
+                  <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> Running repro</span>
+                  <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
+                </>
+                : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
             </Button>
             <StatusSelect
               align="right"
@@ -2555,7 +2578,7 @@ function FindingTags({ tags, limit, className }: { tags: string[]; limit?: numbe
 }
 
 function OutcomeBadge({ outcome }: { outcome: ReproOutcome }) {
-  const color = outcome === "reproduced" ? "border-red-200 bg-red-50 text-red-800" : outcome === "not_reproduced" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800";
+  const color = outcome === "reproduced" ? "border-red-200 bg-red-50 text-red-800" : outcome === "not_reproduced" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : outcome === "cancelled" ? "border-slate-200 bg-slate-50 text-slate-700" : "border-amber-200 bg-amber-50 text-amber-800";
   return <Badge className={color}>{outcomeLabel(outcome)}</Badge>;
 }
 
@@ -2617,7 +2640,8 @@ function outcomeLabel(outcome: ReproOutcome) {
     reproduced: "Still failing",
     not_reproduced: "Looks fixed",
     inconclusive: "Needs manual review",
-    failed_to_run: "Runner failed"
+    failed_to_run: "Runner failed",
+    cancelled: "Cancelled"
   }[outcome];
 }
 

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import type { AuthProfile, Settings } from "../../shared/types.js";
+import type { AuthProfile, ReproRun, Settings } from "../../shared/types.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -267,7 +267,17 @@ try {
     requiresAuth: true,
     authProfileId: authProfile.id
   }));
-  form.append("reproScript", new Blob(["// API self-check repro"], { type: "text/plain" }), "repro.spec.ts");
+  form.append("reproScript", new Blob([`import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "@playwright/test";
+
+test("wait for cancellation", async () => {
+  const outputDir = process.env.QA_REPRO_OUTPUT_DIR!;
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(path.join(outputDir, "started.txt"), "started");
+  await new Promise((resolve) => setTimeout(resolve, 60_000));
+});
+`], { type: "text/plain" }), "repro.spec.ts");
   const created = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
 
   const missingUrlForm = new FormData();
@@ -320,6 +330,43 @@ try {
   );
   assert.equal(loggedOut.requiresAuth, false);
   assert.equal(loggedOut.authProfileId, null);
+
+  const cancellationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  cancellationDb.exec(`
+    INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts)
+    VALUES ('repro_cancel_self_check', '${created.id}', '2026-01-02T00:00:00.000Z', '[]');
+    UPDATE findings SET last_repro_run_id = 'repro_cancel_self_check' WHERE id = '${created.id}';
+  `);
+  cancellationDb.close();
+  assert.deepEqual(await json(`${baseUrl}/api/repro-runs/repro_cancel_self_check`, { method: "DELETE" }), { cancelled: true });
+  const cancelledRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/repro_cancel_self_check`);
+  assert.equal(cancelledRun.outcome, "cancelled");
+  assert.equal(cancelledRun.summary, "Stopped by user.");
+  assert.ok(cancelledRun.finishedAt);
+  assert.deepEqual(await json(`${baseUrl}/api/repro-runs/repro_cancel_self_check`, { method: "DELETE" }), { cancelled: true });
+
+  await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { trustedReproExecution: true }));
+  const startedRepro = await json<{ reproRunId: string }>(`${baseUrl}/api/findings/${created.id}/repro`, { method: "POST" }, 202);
+  const markerPath = path.join(dataDir, "artifacts", "runs", startedRepro.reproRunId, "playwright-output", "started.txt");
+  let processStarted = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      await stat(markerPath);
+      processStarted = true;
+      break;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  assert.equal(processStarted, true, "the repro process should start before cancellation");
+  assert.deepEqual(await json(`${baseUrl}/api/repro-runs/${startedRepro.reproRunId}`, { method: "DELETE" }), { cancelled: true });
+  let stoppedRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${startedRepro.reproRunId}`);
+  for (let attempt = 0; attempt < 100 && !stoppedRun.artifacts?.some((artifact) => artifact.kind === "stderr"); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    stoppedRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${startedRepro.reproRunId}`);
+  }
+  assert.equal(stoppedRun.outcome, "cancelled");
+  assert.ok(stoppedRun.artifacts?.some((artifact) => artifact.kind === "stderr"), "the cancelled process should exit and record its signal");
 
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({
