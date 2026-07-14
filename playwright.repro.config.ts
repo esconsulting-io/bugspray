@@ -7,6 +7,11 @@ const executablePath =
   ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/snap/bin/chromium"].find((candidate) =>
     fs.existsSync(candidate)
   );
+const actionAnnotations = {
+  cursor: "none" as const,
+  duration: 1200,
+  fontSize: 28
+};
 
 export default defineConfig({
   testDir: process.env.QA_REPRO_TEST_DIR || ".",
@@ -19,10 +24,9 @@ export default defineConfig({
     trace: "on",
     video: {
       mode: "on",
+      size: { width: 1280, height: 720 },
       show: {
-        actions: {
-          duration: 800
-        }
+        actions: actionAnnotations
       }
     }
   }
