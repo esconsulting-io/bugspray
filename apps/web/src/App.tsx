@@ -918,8 +918,8 @@ function FindingPage() {
               {selectedScreenshot && (
                 <div className={cn("space-y-3", selectedVideo && "border-t border-slate-200 pt-4")}>
                   <EvidenceStrip items={allScreenshots} selectedId={selectedScreenshot.artifact.id} kind="screenshot" onSelect={setSelectedScreenshotId} />
-                  <a href={selectedScreenshot.artifact.url} target="_blank" rel="noreferrer" className="block rounded-md bg-slate-50 p-2">
-                    <img className="max-h-[70vh] w-full rounded object-contain" src={selectedScreenshot.artifact.url} alt={selectedScreenshot.artifact.filename} />
+                  <a href={selectedScreenshot.artifact.url} target="_blank" rel="noreferrer" className="flex aspect-video items-center justify-center overflow-hidden rounded-md bg-black">
+                    <img className="h-full w-full object-contain" src={selectedScreenshot.artifact.url} alt={selectedScreenshot.artifact.filename} />
                   </a>
                   <EvidenceDetails item={selectedScreenshot} now={durationNow} />
                 </div>
@@ -1704,10 +1704,13 @@ function EvidenceStrip({ items, selectedId, kind, onSelect }: { items: EvidenceI
             {kind === "screenshot" ? (
               <img className="h-full w-full object-cover" src={item.artifact.url} alt="" />
             ) : (
-              <span className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-2 text-center">
-                <Play className="h-4 w-4" aria-hidden="true" />
-                <span className="w-full truncate text-xs font-medium">{item.run?.outcome ? outcomeLabel(item.run.outcome) : "Original"}</span>
-                <span className="w-full truncate text-[10px] text-slate-500">{formatDate(item.timestamp)}</span>
+              <span className="relative h-full w-full bg-black">
+                <video className="pointer-events-none h-full w-full object-cover" src={`${item.artifact.url}#t=1`} preload="metadata" muted playsInline aria-hidden="true" />
+                <span className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/85 via-black/10 to-transparent px-2 pb-1.5 text-center text-white">
+                  <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />
+                  <span className="w-full truncate text-xs font-medium">{item.run?.outcome ? outcomeLabel(item.run.outcome) : "Original"}</span>
+                  <span className="w-full truncate text-[10px] text-white/75">{formatDate(item.timestamp)}</span>
+                </span>
               </span>
             )}
           </button>
