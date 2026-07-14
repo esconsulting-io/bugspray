@@ -15,7 +15,7 @@
     "cloudflare:dev": "wrangler dev",
     "cloudflare:migrate:local": "wrangler d1 migrations apply bugspray --local",
     "cloudflare:migrate": "wrangler d1 migrations apply bugspray --remote",
-    "test": "tsx apps/server/src/self-check.ts && tsx apps/server/src/cloudflare-schema-self-check.ts && tsx apps/server/src/staged-upload-client-self-check.ts && tsx apps/server/src/worker-mcp-adapter-self-check.ts && tsx apps/repro-runner/src/self-check.ts && tsx apps/server/src/api-self-check.ts && tsx apps/server/src/access-self-check.ts && tsx apps/server/src/mcp-self-check.ts",
+    "test": "tsx apps/web/src/evidence-self-check.ts && tsx apps/server/src/self-check.ts && tsx apps/server/src/cloudflare-schema-self-check.ts && tsx apps/server/src/staged-upload-client-self-check.ts && tsx apps/server/src/worker-mcp-adapter-self-check.ts && tsx apps/repro-runner/src/self-check.ts && tsx apps/server/src/api-self-check.ts && tsx apps/server/src/access-self-check.ts && tsx apps/server/src/mcp-self-check.ts",
     "mcp": "tsx apps/server/src/mcp.ts",
     "qa-submit": "tsx apps/server/src/qa-submit.ts"
   },

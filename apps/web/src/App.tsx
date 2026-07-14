@@ -11,6 +11,7 @@ import type {
   IngestionStats,
   LinearIssueLink,
   NetworkLogEntry,
+  ReproRun,
   ReproOutcome,
   Settings
 } from "@shared/types";
@@ -66,6 +67,7 @@ type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | 
 const scrollPositions = new Map<string, number>();
 
 type Session = { accessControl: boolean; authenticated: boolean };
+type EvidenceItem = { artifact: Artifact; run: ReproRun | null; timestamp: string };
 
 function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -523,6 +525,8 @@ function FindingPage() {
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
   const [reproStarting, setReproStarting] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
+  const [selectedVideoId, setSelectedVideoId] = useState("");
+  const [selectedScreenshotId, setSelectedScreenshotId] = useState("");
 
   async function load() {
     if (!id) return;
@@ -582,6 +586,8 @@ function FindingPage() {
 
   useEffect(() => {
     setReproStarting(false);
+    setSelectedVideoId("");
+    setSelectedScreenshotId("");
     void load();
   }, [id]);
 
@@ -620,11 +626,16 @@ function FindingPage() {
     );
   }
 
-  const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
-  const downloadVideo = detail.artifacts.find((artifact) => artifact.kind === "download_video") || originalVideo;
+  const videos = evidenceItems(detail, "video");
+  const selectedVideo = videos.find(({ artifact }) => artifact.id === selectedVideoId) || videos[videos.length - 1];
+  const downloadVideo = selectedVideo?.run
+    ? selectedVideo.artifact
+    : detail.artifacts.find((artifact) => artifact.kind === "download_video") || selectedVideo?.artifact;
   const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
   const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
+  const allScreenshots = evidenceItems(detail, "screenshot");
+  const selectedScreenshot = allScreenshots.find(({ artifact }) => artifact.id === selectedScreenshotId) || allScreenshots[allScreenshots.length - 1];
   const networkEntries = [...detail.networkEntries].sort(networkRank);
   const reproRunning = reproStarting || Boolean(detail.latestReproRun && !detail.latestReproRun.finishedAt);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
@@ -854,15 +865,24 @@ function FindingPage() {
           )}
         >
           <Card>
-            <CardHeader>
-              <CardTitle>Original evidence</CardTitle>
-            </CardHeader>
             <CardContent className="space-y-4">
-              {originalVideo && (
-                <FindingVideo key={detail.id} artifact={originalVideo} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
+              {selectedVideo && (
+                <div className="space-y-3">
+                  <EvidenceStrip items={videos} selectedId={selectedVideo.artifact.id} kind="video" onSelect={setSelectedVideoId} />
+                  <FindingVideo key={selectedVideo.artifact.id} artifact={selectedVideo.artifact} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
+                  <EvidenceDetails item={selectedVideo} now={durationNow} />
+                </div>
               )}
-              {screenshots.length > 0 && <ScreenshotsTab screenshots={screenshots} />}
-              {!originalVideo && screenshots.length === 0 && <EmptyState>No video or screenshots were uploaded for this finding.</EmptyState>}
+              {selectedScreenshot && (
+                <div className={cn("space-y-3", selectedVideo && "border-t border-slate-200 pt-4")}>
+                  <EvidenceStrip items={allScreenshots} selectedId={selectedScreenshot.artifact.id} kind="screenshot" onSelect={setSelectedScreenshotId} />
+                  <a href={selectedScreenshot.artifact.url} target="_blank" rel="noreferrer" className="block rounded-md bg-slate-50 p-2">
+                    <img className="max-h-[70vh] w-full rounded object-contain" src={selectedScreenshot.artifact.url} alt={selectedScreenshot.artifact.filename} />
+                  </a>
+                  <EvidenceDetails item={selectedScreenshot} now={durationNow} />
+                </div>
+              )}
+              {!selectedVideo && !selectedScreenshot && <EmptyState>No video or screenshots were uploaded for this finding.</EmptyState>}
             </CardContent>
           </Card>
 
@@ -947,7 +967,7 @@ function FindingPage() {
                         <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
                         <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
                         <Td>{run.exitCode ?? "N/A"}</Td>
-                        <Td><ReproRunArtifacts artifacts={run.artifacts || []} /></Td>
+                        <Td>{run.artifacts?.length || 0}</Td>
                       </tr>
                     ))}
                   </tbody>
@@ -1621,24 +1641,68 @@ function ScreenshotsTab({ screenshots }: { screenshots: Artifact[] }) {
   );
 }
 
-function ReproRunArtifacts({ artifacts }: { artifacts: Artifact[] }) {
-  if (artifacts.length === 0) return <>0</>;
-  const videos = artifacts.filter((artifact) => artifact.kind === "video");
-  const screenshots = artifacts.filter((artifact) => artifact.kind === "screenshot");
+function EvidenceStrip({ items, selectedId, kind, onSelect }: { items: EvidenceItem[]; selectedId: string; kind: "video" | "screenshot"; onSelect: (id: string) => void }) {
+  if (items.length < 2) return null;
   return (
-    <details className="w-[min(42rem,70vw)]">
-      <summary className="cursor-pointer text-sm font-medium text-slate-700">
-        {artifacts.length} {artifacts.length === 1 ? "artifact" : "artifacts"}
-      </summary>
-      <div className="mt-3 space-y-3">
-        {videos.map((video) => (
-          <video key={video.id} controls preload="metadata" className="aspect-video w-full rounded-md bg-slate-950" src={video.url} aria-label={`Repro video ${video.filename}`} />
-        ))}
-        {screenshots.length > 0 && <ScreenshotsTab screenshots={screenshots} />}
-        <ArtifactsTable artifacts={artifacts} />
-      </div>
-    </details>
+    <div className="flex gap-2 overflow-x-auto pb-1">
+      {items.map((item) => {
+        const selected = item.artifact.id === selectedId;
+        return (
+          <button
+            key={item.artifact.id}
+            type="button"
+            className={cn(
+              "flex h-[72px] w-32 shrink-0 overflow-hidden rounded-md border bg-white text-left outline-none transition hover:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-300",
+              selected ? "border-slate-900 ring-1 ring-slate-900" : "border-slate-200"
+            )}
+            aria-pressed={selected}
+            aria-label={`Show ${kind} from ${item.run ? formatDate(item.run.startedAt) : "the original submission"}`}
+            onClick={() => onSelect(item.artifact.id)}
+          >
+            {kind === "screenshot" ? (
+              <img className="h-full w-full object-cover" src={item.artifact.url} alt="" />
+            ) : (
+              <span className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-2 text-center">
+                <Play className="h-4 w-4" aria-hidden="true" />
+                <span className="w-full truncate text-xs font-medium">{item.run?.outcome ? outcomeLabel(item.run.outcome) : "Original"}</span>
+                <span className="w-full truncate text-[10px] text-slate-500">{formatDate(item.timestamp)}</span>
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
   );
+}
+
+function EvidenceDetails({ item, now }: { item: EvidenceItem; now: number }) {
+  const run = item.run;
+  return (
+    <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-5">
+      <EvidenceDetail label="Run time">{formatDate(run?.startedAt || item.timestamp)}</EvidenceDetail>
+      <EvidenceDetail label="Outcome">{run?.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Original upload"}</EvidenceDetail>
+      <EvidenceDetail label="Summary">{run?.summary || run?.error || (run ? "Running" : "Evidence submitted with the finding.")}</EvidenceDetail>
+      <EvidenceDetail label="Duration">{run ? duration(run.startedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
+      <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
+    </dl>
+  );
+}
+
+function EvidenceDetail({ label, children }: { label: string; children: ReactNode }) {
+  return <div><dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt><dd className="mt-1 text-slate-800">{children}</dd></div>;
+}
+
+export function evidenceItems(detail: FindingDetail, kind: "video" | "screenshot"): EvidenceItem[] {
+  return [
+    ...detail.artifacts.filter((artifact) => artifact.kind === kind && !isInternalVideoFrame(artifact)).map((artifact) => ({ artifact, run: null, timestamp: artifact.createdAt })),
+    ...detail.reproRuns.flatMap((run) => (run.artifacts || [])
+      .filter((artifact) => artifact.kind === kind && !isInternalVideoFrame(artifact))
+      .map((artifact) => ({ artifact, run, timestamp: run.startedAt })))
+  ].sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+}
+
+function isInternalVideoFrame(artifact: Artifact) {
+  return artifact.kind === "screenshot" && /^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(artifact.filename);
 }
 
 function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
