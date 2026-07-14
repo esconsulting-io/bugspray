@@ -1876,20 +1876,7 @@ function SettingsPage() {
         </CardHeader>
         <CardContent className="space-y-6">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-          <div className="space-y-4">
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">General</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                The app base URL is only a repro fallback when a finding does not provide its own. Leave it blank to use the finding URL's origin.
-              </p>
-            </div>
-            <label className="block space-y-2">
-              <span className="block text-sm font-medium text-slate-700">App base URL</span>
-              <Input className="w-full" value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
-            </label>
-          </div>
-
-          <div className="space-y-3 border-t border-slate-200 pt-5">
+          <div className="space-y-3">
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Processing</h3>
               <p className="mt-1 text-xs leading-5 text-slate-500">Control server-side repro runs.</p>
@@ -2093,6 +2080,19 @@ function SettingsPage() {
                 placeholder="owner/repository"
                 onChange={(event) => setSettings({ ...settings, githubRepository: event.target.value })}
               />
+            </label>
+          </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">General</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                The app base URL is only a repro fallback when a finding does not provide its own. Leave it blank to use the finding URL's origin.
+              </p>
+            </div>
+            <label className="block space-y-2">
+              <span className="block text-sm font-medium text-slate-700">App base URL</span>
+              <Input className="w-full" value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
             </label>
           </div>
 
