@@ -511,7 +511,7 @@ function Dashboard() {
                     <Td className="max-w-xs truncate">{finding.url || "No URL"}</Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>{finding.agentName || "Unknown"}</Td>
-                    <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : "None"}</Td>
+                    <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : finding.hasReproScript ? "Not run" : "No test attached"}</Td>
                     <Td>
                       <FindingActionsMenu
                         finding={finding}
