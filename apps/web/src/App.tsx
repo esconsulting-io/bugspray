@@ -1087,6 +1087,7 @@ function FindingVideo({
   const controlsTimerRef = useRef<number | null>(null);
   const speedSliderOpenRef = useRef(false);
   const [playing, setPlaying] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
@@ -1102,6 +1103,7 @@ function FindingVideo({
     const video = videoRef.current;
     if (!video) return;
     setPlaying(false);
+    setEnded(false);
     setCurrentTime(0);
     setVideoDuration(0);
     let removeDurationListener: (() => void) | null = null;
@@ -1210,6 +1212,7 @@ function FindingVideo({
     if (video.paused) {
       showVideoFeedback("play");
       if (video.ended || video.currentTime >= video.duration) {
+        setEnded(false);
         video.currentTime = 0;
         setCurrentTime(0);
       }
@@ -1225,6 +1228,7 @@ function FindingVideo({
     if (!video || !Number.isFinite(video.duration)) return;
     const time = Math.min(video.duration, Math.max(0, video.currentTime + seconds));
     video.currentTime = time;
+    setEnded(false);
     setCurrentTime(time);
     showVideoFeedback(seconds);
     showControls();
@@ -1267,7 +1271,6 @@ function FindingVideo({
     }
   }
 
-  const ended = videoDuration > 0 && currentTime >= videoDuration;
   const progressPercent = videoDuration ? Math.min(currentTime / videoDuration * 100, 100) : 0;
   const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70";
 
@@ -1292,8 +1295,16 @@ function FindingVideo({
         playsInline
         onClick={togglePlayback}
         onDoubleClick={() => void toggleFullscreen()}
-        onPlay={() => setPlaying(true)}
+        onPlay={() => {
+          setPlaying(true);
+          setEnded(false);
+        }}
         onPause={() => setPlaying(false)}
+        onEnded={(event) => {
+          setPlaying(false);
+          setEnded(true);
+          setCurrentTime(event.currentTarget.duration);
+        }}
         onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
         onLoadedMetadata={(event) => setVideoDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
         onDurationChange={(event) => setVideoDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
@@ -1303,6 +1314,18 @@ function FindingVideo({
         }}
         onRateChange={(event) => setPlaybackRate(event.currentTarget.playbackRate)}
       />
+      {ended && (
+        <button
+          type="button"
+          data-video-replay
+          className="absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white shadow-lg transition hover:bg-black/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+          onClick={togglePlayback}
+          aria-label="Replay video"
+          title="Replay"
+        >
+          <RotateCcw className="h-7 w-7" />
+        </button>
+      )}
       {videoFeedback && (
         <div
           key={videoFeedback.id}
@@ -1345,6 +1368,7 @@ function FindingVideo({
           onChange={(event) => {
             const time = Number(event.target.value);
             if (videoRef.current) videoRef.current.currentTime = time;
+            setEnded(false);
             setCurrentTime(time);
           }}
           aria-label="Video progress"
