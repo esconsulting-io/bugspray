@@ -1,0 +1,186 @@
+const GITHUB_API_VERSION = "2026-03-10";
+
+export type GitHubAppConfig = {
+  appId: string;
+  slug: string;
+  privateKey: string;
+  apiUrl: string;
+};
+
+export type GitHubRepository = {
+  id: number;
+  fullName: string;
+  private: boolean;
+};
+
+export function readGitHubAppConfig(values: {
+  appId?: string;
+  slug?: string;
+  privateKey?: string;
+  apiUrl?: string;
+}): GitHubAppConfig | null {
+  const appId = values.appId?.trim() || "";
+  const slug = values.slug?.trim() || "";
+  const privateKey = values.privateKey?.trim().replaceAll("\\n", "\n") || "";
+  if (!appId && !slug && !privateKey) return null;
+  if (!/^\d+$/.test(appId)) throw new Error("BUGSPRAY_GITHUB_APP_ID must be a numeric GitHub App ID.");
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/.test(slug)) {
+    throw new Error("BUGSPRAY_GITHUB_APP_SLUG must be the GitHub App URL slug.");
+  }
+  if (!privateKey.includes("-----BEGIN PRIVATE KEY-----") || !privateKey.includes("-----END PRIVATE KEY-----")) {
+    throw new Error("BUGSPRAY_GITHUB_APP_PRIVATE_KEY must be a PKCS#8 PEM private key.");
+  }
+  return {
+    appId,
+    slug,
+    privateKey,
+    apiUrl: (values.apiUrl?.trim() || "https://api.github.com").replace(/\/$/, "")
+  };
+}
+
+export function githubInstallationUrl(config: GitHubAppConfig, state: string) {
+  return `https://github.com/apps/${config.slug}/installations/new?state=${encodeURIComponent(state)}`;
+}
+
+export async function hashGitHubState(state: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state));
+  return base64Url(new Uint8Array(digest));
+}
+
+export async function getGitHubInstallation(config: GitHubAppConfig, installationId: number) {
+  const response = await githubFetch(config, `/app/installations/${installationId}`, {
+    headers: { Authorization: `Bearer ${await createGitHubAppJwt(config)}` }
+  });
+  const body = await response.json() as { id?: number; account?: { login?: string }; app_id?: number };
+  if (body.id !== installationId || String(body.app_id) !== config.appId || !body.account?.login) {
+    throw new GitHubApiError("GitHub did not return the expected app installation.");
+  }
+  return { id: installationId, account: body.account.login };
+}
+
+export async function listGitHubRepositories(config: GitHubAppConfig, installationId: number) {
+  const token = await createInstallationToken(config, installationId);
+  const repositories: GitHubRepository[] = [];
+  let page = 1;
+  while (true) {
+    const response = await githubFetch(config, `/installation/repositories?per_page=100&page=${page}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const body = await response.json() as {
+      repositories?: Array<{ id?: number; full_name?: string; private?: boolean }>;
+    };
+    const rows = body.repositories || [];
+    for (const repository of rows) {
+      if (Number.isSafeInteger(repository.id) && repository.full_name) {
+        repositories.push({
+          id: repository.id!,
+          fullName: repository.full_name,
+          private: Boolean(repository.private)
+        });
+      }
+    }
+    if (rows.length < 100) return repositories;
+    page += 1;
+  }
+}
+
+export async function createGitHubAppIssue(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepository,
+  title: string,
+  body: string
+) {
+  const token = await createInstallationToken(config, installationId, repository.id);
+  const [owner, name, extra] = repository.fullName.split("/");
+  if (!owner || !name || extra) throw new GitHubApiError("The selected GitHub repository is invalid.");
+  const response = await githubFetch(config, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ title, body })
+  });
+  const result = await response.json() as { number?: number; html_url?: string };
+  if (!Number.isInteger(result.number) || !result.html_url) {
+    throw new GitHubApiError("GitHub did not return a created issue.");
+  }
+  return { number: result.number!, url: result.html_url };
+}
+
+async function createInstallationToken(config: GitHubAppConfig, installationId: number, repositoryId?: number) {
+  const response = await githubFetch(config, `/app/installations/${installationId}/access_tokens`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${await createGitHubAppJwt(config)}`,
+      "Content-Type": "application/json"
+    },
+    body: repositoryId === undefined
+      ? undefined
+      : JSON.stringify({ repository_ids: [repositoryId], permissions: { issues: "write" } })
+  });
+  const body = await response.json() as { token?: string };
+  if (!body.token) throw new GitHubApiError("GitHub did not return an installation access token.");
+  return body.token;
+}
+
+async function createGitHubAppJwt(config: GitHubAppConfig) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64Url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })));
+  const payload = base64Url(new TextEncoder().encode(JSON.stringify({ iat: now - 60, exp: now + 9 * 60, iss: config.appId })));
+  const input = `${header}.${payload}`;
+  const keyBytes = pemBytes(config.privateKey);
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey(
+      "pkcs8",
+      keyBytes,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+  } catch {
+    throw new Error("BUGSPRAY_GITHUB_APP_PRIVATE_KEY could not be imported as a PKCS#8 RSA key.");
+  }
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(input));
+  return `${input}.${base64Url(new Uint8Array(signature))}`;
+}
+
+async function githubFetch(config: GitHubAppConfig, pathname: string, init: RequestInit) {
+  const response = await fetch(`${config.apiUrl}${pathname}`, {
+    ...init,
+    headers: {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": GITHUB_API_VERSION,
+      ...init.headers
+    },
+    signal: AbortSignal.timeout(15_000)
+  });
+  if (response.ok) return response;
+  const body = await response.clone().json().catch(() => null) as { message?: string } | null;
+  throw new GitHubApiError(`GitHub rejected the request${body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`}.`);
+}
+
+class GitHubApiError extends Error {
+  status = 502;
+}
+
+function pemBytes(value: string) {
+  const encoded = value
+    .replace("-----BEGIN PRIVATE KEY-----", "")
+    .replace("-----END PRIVATE KEY-----", "")
+    .replace(/\s/g, "");
+  try {
+    const binary = atob(encoded);
+    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  } catch {
+    throw new Error("BUGSPRAY_GITHUB_APP_PRIVATE_KEY must contain valid base64 PEM data.");
+  }
+}
+
+function base64Url(value: Uint8Array) {
+  let binary = "";
+  for (const byte of value) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}

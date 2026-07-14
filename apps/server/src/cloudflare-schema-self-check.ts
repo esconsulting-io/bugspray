@@ -4,10 +4,13 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
-const migration = await readFile(path.join(rootDir, "migrations/0001_initial.sql"), "utf8");
+const initialMigration = await readFile(path.join(rootDir, "migrations/0001_initial.sql"), "utf8");
+const githubMigration = await readFile(path.join(rootDir, "migrations/0002_github_app.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
-database.exec(migration);
+database.exec(initialMigration);
+database.prepare("UPDATE settings SET github_token = ? WHERE id = 1").run("legacy-token");
+database.exec(githubMigration);
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));
@@ -25,6 +28,13 @@ for (const table of [
 ]) assert.ok(tables.includes(table), `${table} table is missing`);
 
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM settings WHERE id = 1").get()?.count, 1);
+const settings = database.prepare(
+  "SELECT github_token, github_installation_id, github_account, github_repository_id FROM settings WHERE id = 1"
+).get();
+assert.equal(settings?.github_token, null);
+assert.equal(settings?.github_installation_id, null);
+assert.equal(settings?.github_account, "");
+assert.equal(settings?.github_repository_id, null);
 assert.throws(() => database.prepare(
   "INSERT INTO artifacts (id, kind, filename, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)"
 ).run("artifact_invalid", "video", "video.webm", 1, new Date().toISOString()), /CHECK constraint failed/);

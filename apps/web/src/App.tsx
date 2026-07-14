@@ -6,6 +6,7 @@ import type {
   FindingDetail,
   FindingStatus,
   GitHubIssueLink,
+  GitHubRepository,
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
@@ -538,7 +539,11 @@ function Dashboard() {
                       <FindingActionsMenu
                         finding={finding}
                         reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
-                        githubUnavailable={!finding.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository)}
+                        githubUnavailable={!finding.githubIssueUrl && !(
+                          integrationSettings?.githubAppAvailable &&
+                          integrationSettings.githubConnected &&
+                          integrationSettings.githubRepository
+                        )}
                         linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId)}
                         onRunRepro={() => void runRepro(finding)}
                         onArchive={() => void archiveFinding(finding)}
@@ -706,7 +711,11 @@ function FindingPage() {
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const reproRunning = reproStarting || Boolean(activeReproRun);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
-  const githubUnavailable = !detail.githubIssueUrl && !(integrationSettings?.githubTokenConfigured && integrationSettings.githubRepository);
+  const githubUnavailable = !detail.githubIssueUrl && !(
+    integrationSettings?.githubAppAvailable &&
+    integrationSettings.githubConnected &&
+    integrationSettings.githubRepository
+  );
   const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
   const authenticationValue = !detail.requiresAuth
     ? "none"
@@ -1831,10 +1840,12 @@ function SettingsPage() {
   const [authVerifyUrl, setAuthVerifyUrl] = useState("");
   const [authBusy, setAuthBusy] = useState("");
   const [linearApiKey, setLinearApiKey] = useState("");
-  const [githubToken, setGithubToken] = useState("");
+  const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [success, setSuccess] = useState(
+    new URLSearchParams(window.location.search).get("github") === "connected" ? "GitHub connected. Select a repository and save settings." : ""
+  );
 
   useEffect(() => {
     void Promise.all([
@@ -1849,6 +1860,20 @@ function SettingsPage() {
       })
       .catch((err) => setError(err.message));
   }, []);
+
+  useEffect(() => {
+    if (!settings?.githubConnected || !settings.githubAppAvailable) {
+      setGithubRepositories([]);
+      return;
+    }
+    const controller = new AbortController();
+    void api<{ repositories: GitHubRepository[] }>("/api/integrations/github/repositories", { signal: controller.signal })
+      .then(({ repositories }) => setGithubRepositories(repositories))
+      .catch((err) => {
+        if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => controller.abort();
+  }, [settings?.githubAppAvailable, settings?.githubConnected]);
 
   useEffect(() => {
     const refreshProfiles = () => void api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
@@ -1882,7 +1907,6 @@ function SettingsPage() {
         body: JSON.stringify(body)
       }));
       setLinearApiKey("");
-      setGithubToken("");
       setError("");
       setSuccess("Settings saved.");
     } catch (err) {
@@ -1893,10 +1917,24 @@ function SettingsPage() {
   async function save() {
     if (!settings) return;
     await updateSettings({
-      ...settings,
+      appBaseUrl: settings.appBaseUrl,
+      trustedReproExecution: settings.trustedReproExecution,
+      reproTimeoutSeconds: settings.reproTimeoutSeconds,
+      linearTeamId: settings.linearTeamId,
+      ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
       ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}),
-      ...(githubToken.trim() ? { githubToken: githubToken.trim() } : {})
     });
+  }
+
+  async function disconnectGitHub() {
+    try {
+      setSettings(await api<Settings>("/api/integrations/github", { method: "DELETE" }));
+      setGithubRepositories([]);
+      setError("");
+      setSuccess("GitHub disconnected from Bugspray.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function createAuthProfile(event: FormEvent) {
@@ -2141,34 +2179,58 @@ function SettingsPage() {
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Used when opening a finding as a GitHub issue.</p>
-            </div>
-            <label className="block space-y-2">
-              <span className="flex items-center justify-between gap-3 text-sm font-medium text-slate-700">
-                GitHub token
-                <Badge className={settings.githubTokenConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.githubTokenConfigured ? "Configured" : "Not configured"}
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
+                <Badge className={settings.githubConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.githubConnected ? "Connected" : "Not connected"}
                 </Badge>
-              </span>
-              <Input
-                className="w-full"
-                type="password"
-                autoComplete="new-password"
-                value={githubToken}
-                placeholder={settings.githubTokenConfigured ? "Saved" : "github_pat_..."}
-                onChange={(event) => setGithubToken(event.target.value)}
-              />
-            </label>
-            <label className="block space-y-2">
-              <span className="text-sm font-medium text-slate-700">GitHub repository</span>
-              <Input
-                className="w-full"
-                value={settings.githubRepository}
-                placeholder="owner/repository"
-                onChange={(event) => setSettings({ ...settings, githubRepository: event.target.value })}
-              />
-            </label>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Install the Bugspray GitHub App with Issues access on only the repositories Bugspray should use.
+              </p>
+            </div>
+            {settings.githubConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
+                {settings.githubAppAvailable ? (
+                  <label className="block space-y-2">
+                    <span className="text-sm font-medium text-slate-700">Repository</span>
+                    <select
+                      className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                      value={settings.githubRepositoryId ?? ""}
+                      onChange={(event) => {
+                        const repository = githubRepositories.find(({ id }) => id === Number(event.target.value));
+                        setSettings({
+                          ...settings,
+                          githubRepositoryId: repository?.id ?? null,
+                          githubRepository: repository?.fullName ?? ""
+                        });
+                      }}
+                    >
+                      <option value="">Select a repository</option>
+                      {githubRepositories.map((repository) => (
+                        <option key={repository.id} value={repository.id}>{repository.fullName}</option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    Restore the GitHub App deployment secrets before creating issues.
+                  </p>
+                )}
+                <Button type="button" variant="danger" onClick={() => void disconnectGitHub()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect GitHub
+                </Button>
+              </>
+            ) : !settings.githubAppAvailable ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                The deployment administrator must configure the GitHub App secrets before it can be connected.
+              </p>
+            ) : (
+              <Button type="button" onClick={() => window.location.assign("/api/integrations/github/install")}>
+                Connect GitHub
+              </Button>
+            )}
           </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
@@ -2189,11 +2251,6 @@ function SettingsPage() {
             {settings.linearApiKeyConfigured && (
               <Button variant="danger" onClick={() => void updateSettings({ linearApiKey: null })}>
                 <Trash2 className="h-4 w-4" /> Remove Linear key
-              </Button>
-            )}
-            {settings.githubTokenConfigured && (
-              <Button variant="danger" onClick={() => void updateSettings({ githubToken: null })}>
-                <Trash2 className="h-4 w-4" /> Remove GitHub token
               </Button>
             )}
             {success && <span role="status" className="self-center text-sm text-emerald-700">{success}</span>}

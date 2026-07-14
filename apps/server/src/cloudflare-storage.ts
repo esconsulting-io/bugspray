@@ -10,6 +10,10 @@ export type BugsprayBindings = {
   BUGSPRAY_DATA_KEY: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
+  BUGSPRAY_GITHUB_APP_ID?: string;
+  BUGSPRAY_GITHUB_APP_SLUG?: string;
+  BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
+  GITHUB_API_URL?: string;
   QA_SUITE_PUBLIC_URL: string;
   QA_SUITE_TOKEN: string;
 };

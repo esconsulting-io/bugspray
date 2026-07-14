@@ -132,7 +132,9 @@ QA_SUITE_PUBLIC_URL=https://www.bugspray.io
 
 ## GitHub
 
-Enter a fine-grained personal access token and repository in `owner/repository` format on the bugspray **Settings** page to enable **Create issue** on finding detail pages. The token needs repository access with **Issues: write**, is stored by bugspray, and is never returned by the settings API.
+Connect the Bugspray GitHub App on the **Settings** page, grant it access only to the intended repositories, and select the issue target. Bugspray stores the installation and repository IDs, then creates each issue with a short-lived installation token scoped to that repository. No personal access token is stored.
+
+The deployment administrator must register and configure the GitHub App first. See [the deployment guide](docs/deployment.md#github-app).
 
 ## Metadata Schema
 
