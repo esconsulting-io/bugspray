@@ -1479,23 +1479,25 @@ function FindingVideo({
         "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
-        <input
-          className="video-progress h-1 w-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
-          type="range"
-          min="0"
-          max={videoDuration || 0}
-          step="any"
-          value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
-          style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, #8c8b8b ${progressPercent}%)` }}
-          disabled={!videoDuration}
-          onChange={(event) => {
-            const time = Number(event.target.value);
-            if (videoRef.current) videoRef.current.currentTime = time;
-            setEnded(false);
-            setCurrentTime(time);
-          }}
-          aria-label="Video progress"
-        />
+        <div className="group flex h-2 items-center">
+          <input
+            className="video-progress h-1 w-full cursor-pointer transition-[height] duration-150 group-hover:h-2 motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
+            type="range"
+            min="0"
+            max={videoDuration || 0}
+            step="any"
+            value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
+            style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, #8c8b8b ${progressPercent}%)` }}
+            disabled={!videoDuration}
+            onChange={(event) => {
+              const time = Number(event.target.value);
+              if (videoRef.current) videoRef.current.currentTime = time;
+              setEnded(false);
+              setCurrentTime(time);
+            }}
+            aria-label="Video progress"
+          />
+        </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <button type="button" className={cn(controlButtonClass, "bg-black/50 hover:!bg-black/70")} onClick={togglePlayback} aria-label={playing ? "Pause video" : ended ? "Replay video" : "Play video"} title={playing ? "Pause" : ended ? "Replay" : "Play"}>
             {playing ? <Pause className="h-4 w-4" /> : ended ? <RotateCcw className="h-4 w-4" /> : <Play className="h-4 w-4" />}
