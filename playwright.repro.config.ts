@@ -19,7 +19,7 @@ export default defineConfig({
   reporter: "line",
   outputDir: process.env.QA_REPRO_OUTPUT_DIR || "data/artifacts/runs/playwright-output",
   use: {
-    launchOptions: executablePath ? { executablePath } : undefined,
+    launchOptions: { slowMo: 500, ...(executablePath ? { executablePath } : {}) },
     storageState: process.env.PLAYWRIGHT_STORAGE_STATE || undefined,
     trace: "on",
     video: {

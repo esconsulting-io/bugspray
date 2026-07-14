@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   MAX_ARTIFACT_BYTES,
   MAX_TOTAL_ARTIFACT_BYTES,
+  artifactForFile,
   decorateReproScript,
   enforceOutputCaps,
   parseBundle
@@ -48,5 +52,17 @@ assert.throws(
   new RegExp(`${MAX_TOTAL_ARTIFACT_BYTES / 1024 / 1024} MiB`)
 );
 assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro or validate_auth/);
+
+const outputDir = mkdtempSync(path.join(tmpdir(), "bugspray-runner-check-"));
+try {
+  const frame = path.join(outputDir, "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg");
+  const screenshot = path.join(outputDir, "final-state.jpeg");
+  writeFileSync(frame, "frame");
+  writeFileSync(screenshot, "screenshot");
+  assert.equal(artifactForFile(frame), null);
+  assert.equal(artifactForFile(screenshot)?.kind, "screenshot");
+} finally {
+  rmSync(outputDir, { recursive: true, force: true });
+}
 
 console.log("repro runner self-check passed");

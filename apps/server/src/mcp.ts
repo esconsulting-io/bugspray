@@ -76,10 +76,11 @@ Every submission must also make an automation assessment:
 
 Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
 
-When Bugspray runs an attached repro, it automatically records at 1280x720 with a smooth jumbo cursor, click targets, and readable action labels. For videos recorded outside the hosted runner, enable Playwright action annotations with Playwright 1.61 or newer:
+When Bugspray runs an attached repro, it automatically records at 1280x720 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing. For videos recorded outside the hosted runner, use Playwright's native slowMo and action annotations with Playwright 1.61 or newer:
 
 \`\`\`ts
 use: {
+  launchOptions: { slowMo: 500 },
   video: {
     mode: "on",
     size: { width: 1280, height: 720 },
@@ -90,6 +91,7 @@ use: {
 
 - Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - Keep the viewport stable and avoid unrelated tab changes, diagnostics, or cleanup during capture.
+- Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
 - Replay the finished video before submission. The animated cursor, action labels, target highlights, complete action sequence, and settled final symptom must all be visible and easy to follow.
 
@@ -99,6 +101,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. Wait for the real ready state and the specific final-state signal for each action.
+- Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, attach the reviewed video and use automation status blocked with that reason instead of uploading a timing-based script.
 - Do not depend on list order, wall-clock timing, or shared mutable records. Use QA_REPRO_RUN_ID for unique data when creating records.
@@ -126,9 +129,11 @@ test("bug remains after the page settles", async ({ page }, testInfo) => {
     await page.goto(new URL("/replace-with-bug-route", baseUrl).href);
     await expect(page.getByTestId("replace-with-ready-marker")).toBeVisible();
     await expect(page.getByTestId("replace-with-loading-indicator")).toBeHidden();
-    // Perform the repro actions, then wait for their specific final-state signal.
-    await expect(page.getByTestId("replace-with-final-state-marker")).toBeVisible();
-    const reproduced = await page.getByTestId("replace-with-bug-symptom").isVisible();
+    // Perform the repro actions, then wait for either terminal state.
+    const bug = page.getByTestId("replace-with-bug-symptom");
+    const healthy = page.getByTestId("replace-with-healthy-result");
+    await expect(bug.or(healthy).first()).toBeVisible();
+    const reproduced = await bug.isVisible();
     await page.screenshot({ path: testInfo.outputPath("final-state.png"), fullPage: true });
     finish(reproduced ? "reproduced" : "not_reproduced", reproduced ? "The settled state shows the symptom." : "The settled state does not show the symptom.");
     await page.waitForTimeout(1000); // Recording legibility only; never use this to determine the outcome.
