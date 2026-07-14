@@ -36,6 +36,14 @@ import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
 import { badRequest, HttpError, parseFindingMetadata, validateTags } from "./validation.js";
+import {
+  createGitHubAppIssue,
+  getGitHubInstallation,
+  githubInstallationUrl,
+  hashGitHubState,
+  listGitHubRepositories,
+  readGitHubAppConfig
+} from "./github-app.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -58,8 +66,13 @@ const ACCESS_CONTROL_ENABLED = IS_PRODUCTION || Boolean(ADMIN_PASSWORD);
 const REPRO_EXECUTION_AVAILABLE = envFlag("BUGSPRAY_ENABLE_REPRO_EXECUTION", !IS_PRODUCTION);
 const LOCAL_AUTH_BROWSER_AVAILABLE = envFlag("BUGSPRAY_ENABLE_LOCAL_AUTH_BROWSER", !IS_PRODUCTION);
 const LINEAR_API_URL = "https://api.linear.app/graphql";
-const GITHUB_API_URL = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
-const GITHUB_API_VERSION = "2026-03-10";
+const GITHUB_CONFIG = readGitHubAppConfig({
+  appId: process.env.BUGSPRAY_GITHUB_APP_ID,
+  slug: process.env.BUGSPRAY_GITHUB_APP_SLUG,
+  privateKey: process.env.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
+  apiUrl: process.env.GITHUB_API_URL
+});
+const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
@@ -345,7 +358,13 @@ ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "github_token", "TEXT");
 ensureColumn("settings", "github_repository", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("settings", "github_installation_id", "INTEGER");
+ensureColumn("settings", "github_account", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("settings", "github_repository_id", "INTEGER");
+ensureColumn("settings", "github_setup_state_hash", "TEXT");
+ensureColumn("settings", "github_setup_state_expires_at", "INTEGER");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
+db.prepare("UPDATE settings SET github_token = NULL WHERE github_token IS NOT NULL").run();
 db.prepare(
   `UPDATE auth_profiles
    SET status = 'invalid', error = 'Authentication was interrupted by a server restart.', updated_at = ?
@@ -561,39 +580,34 @@ async function createLinearIssue(finding: Finding, bugsprayUrl: string): Promise
 }
 
 async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
-  const row = db.prepare("SELECT github_token, github_repository FROM settings WHERE id = 1").get() as Record<string, unknown>;
-  const token = String(row.github_token || "").trim();
+  const row = db.prepare(
+    "SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
+  ).get() as Record<string, unknown>;
+  const installationId = Number(row.github_installation_id);
+  const repositoryId = Number(row.github_repository_id);
   const repository = String(row.github_repository || "").trim();
-  if (!token || !repository) {
-    throw badRequest("GitHub is not configured. Add a token and repository in Settings.");
+  if (
+    !GITHUB_CONFIG ||
+    !Number.isSafeInteger(installationId) || installationId < 1 ||
+    !Number.isSafeInteger(repositoryId) || repositoryId < 1 ||
+    !repository
+  ) {
+    throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
   }
-
-  const response = await fetch(`${GITHUB_API_URL}/repos/${repository}/issues`, {
-    method: "POST",
-    headers: {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      "X-GitHub-Api-Version": GITHUB_API_VERSION
-    },
-    body: JSON.stringify({ title: finding.title, body: issueDescription(finding, bugsprayUrl) }),
-    signal: AbortSignal.timeout(15_000)
-  });
-  const body = (await response.json().catch(() => null)) as
-    | { number?: number; html_url?: string; message?: string }
-    | null;
-  if (!response.ok) {
-    const detail = body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`;
-    throw Object.assign(new Error(`GitHub rejected the issue${detail}.`), { status: 502 });
-  }
-  if (!Number.isInteger(body?.number) || !body?.html_url) {
-    throw Object.assign(new Error("GitHub did not return a created issue."), { status: 502 });
-  }
-  return { number: body.number!, url: body.html_url };
+  return createGitHubAppIssue(
+    GITHUB_CONFIG,
+    installationId,
+    { id: repositoryId, fullName: repository, private: false },
+    finding.title,
+    issueDescription(finding, bugsprayUrl)
+  );
 }
 
 function getSettings(): Settings {
   const row = db.prepare("SELECT * FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const installationId = row.github_installation_id === null || row.github_installation_id === undefined
+    ? null
+    : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
@@ -602,7 +616,12 @@ function getSettings(): Settings {
     reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearTeamId: String(row.linear_team_id || ""),
-    githubTokenConfigured: Boolean(row.github_token),
+    githubAppAvailable: Boolean(GITHUB_CONFIG),
+    githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
+    githubAccount: String(row.github_account || ""),
+    githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
+      ? null
+      : Number(row.github_repository_id),
     githubRepository: String(row.github_repository || "")
   };
 }
@@ -1138,6 +1157,31 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/session", accessControl.sessionStatus);
 app.post("/api/session", accessControl.login);
 app.delete("/api/session", accessControl.logout);
+app.get("/api/integrations/github/callback", async (req, res, next) => {
+  try {
+    if (!GITHUB_CONFIG) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const installationId = Number(req.query.installation_id);
+    if (!state || !Number.isSafeInteger(installationId) || installationId < 1) {
+      throw badRequest("GitHub returned an invalid installation callback.");
+    }
+    const claimed = db.prepare(
+      `UPDATE settings
+       SET github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
+       WHERE id = 1 AND github_setup_state_hash = ? AND github_setup_state_expires_at >= ?`
+    ).run(await hashGitHubState(state), Date.now());
+    if (!claimed.changes) throw badRequest("The GitHub installation link expired or was already used.");
+    const installation = await getGitHubInstallation(GITHUB_CONFIG, installationId);
+    db.prepare(
+      `UPDATE settings
+       SET github_installation_id = ?, github_account = ?, github_repository_id = NULL, github_repository = ''
+       WHERE id = 1`
+    ).run(installation.id, installation.account);
+    res.redirect(302, "/settings?github=connected");
+  } catch (error) {
+    next(error);
+  }
+});
 app.use("/api", accessControl.requireApiAccess);
 
 app.get("/api/auth-profiles", (_req, res) => {
@@ -1243,11 +1287,51 @@ app.post("/api/auth-profiles/:id/validate", async (req, res, next) => {
   }
 });
 
+app.get("/api/integrations/github/install", async (_req, res, next) => {
+  try {
+    if (!GITHUB_CONFIG) throw new HttpError(409, "Configure the Bugspray GitHub App deployment secrets first.");
+    const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+    db.prepare(
+      "UPDATE settings SET github_setup_state_hash = ?, github_setup_state_expires_at = ? WHERE id = 1"
+    ).run(await hashGitHubState(state), Date.now() + GITHUB_SETUP_STATE_TTL_MS);
+    res.redirect(302, githubInstallationUrl(GITHUB_CONFIG, state));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/integrations/github/repositories", async (_req, res, next) => {
+  try {
+    const row = db.prepare("SELECT github_installation_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
+    const installationId = Number(row.github_installation_id);
+    if (!GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1) {
+      throw new HttpError(409, "Connect the Bugspray GitHub App first.");
+    }
+    res.json({ repositories: await listGitHubRepositories(GITHUB_CONFIG, installationId) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete("/api/integrations/github", (_req, res, next) => {
+  try {
+    db.prepare(
+      `UPDATE settings
+       SET github_installation_id = NULL, github_account = '', github_repository_id = NULL,
+           github_repository = '', github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
+       WHERE id = 1`
+    ).run();
+    res.json(getSettings());
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/api/settings", (_req, res) => {
   res.json(getSettings());
 });
 
-app.patch("/api/settings", (req, res, next) => {
+app.patch("/api/settings", async (req, res, next) => {
   try {
     const current = getSettings();
     const appBaseUrl =
@@ -1275,29 +1359,33 @@ app.patch("/api/settings", (req, res, next) => {
     }
     const linearTeamId =
       typeof req.body.linearTeamId === "string" ? req.body.linearTeamId.trim() : current.linearTeamId;
-    let githubToken: string | null | undefined;
-    if (req.body.githubToken !== undefined) {
-      if (req.body.githubToken === null) {
-        githubToken = null;
-      } else if (typeof req.body.githubToken === "string" && req.body.githubToken.trim()) {
-        githubToken = req.body.githubToken.trim();
+    let githubRepositoryId = current.githubRepositoryId;
+    let githubRepository = current.githubRepository;
+    if (req.body.githubRepositoryId !== undefined) {
+      if (req.body.githubRepositoryId === null) {
+        githubRepositoryId = null;
+        githubRepository = "";
       } else {
-        throw badRequest("githubToken must be a non-empty string or null when provided.");
+        const requestedId = req.body.githubRepositoryId;
+        const row = db.prepare("SELECT github_installation_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
+        const installationId = Number(row.github_installation_id);
+        if (typeof requestedId !== "number" || !Number.isSafeInteger(requestedId) || requestedId < 1) {
+          throw badRequest("githubRepositoryId must be a positive integer or null.");
+        }
+        if (!GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1) {
+          throw new HttpError(409, "Connect the Bugspray GitHub App before selecting a repository.");
+        }
+        const selected = (await listGitHubRepositories(GITHUB_CONFIG, installationId)).find(({ id }) => id === requestedId);
+        if (!selected) throw badRequest("githubRepositoryId must identify a repository granted to the GitHub App installation.");
+        githubRepositoryId = selected.id;
+        githubRepository = selected.fullName;
       }
-    }
-    if (req.body.githubRepository !== undefined && typeof req.body.githubRepository !== "string") {
-      throw badRequest("githubRepository must be a string.");
-    }
-    const githubRepository =
-      typeof req.body.githubRepository === "string" ? req.body.githubRepository.trim() : current.githubRepository;
-    if (githubRepository && !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/.test(githubRepository)) {
-      throw badRequest("githubRepository must use the owner/repository format.");
     }
     db.prepare(
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
            linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?,
-           github_token = CASE WHEN ? = 1 THEN ? ELSE github_token END, github_repository = ?
+           github_repository_id = ?, github_repository = ?
        WHERE id = 1`
     ).run(
       appBaseUrl,
@@ -1306,8 +1394,7 @@ app.patch("/api/settings", (req, res, next) => {
       linearApiKey === undefined ? 0 : 1,
       linearApiKey ?? null,
       linearTeamId,
-      githubToken === undefined ? 0 : 1,
-      githubToken ?? null,
+      githubRepositoryId,
       githubRepository
     );
     res.json(getSettings());

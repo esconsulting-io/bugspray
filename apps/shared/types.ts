@@ -67,6 +67,12 @@ export type GitHubIssueLink = {
   url: string;
 };
 
+export type GitHubRepository = {
+  id: number;
+  fullName: string;
+  private: boolean;
+};
+
 export type Artifact = {
   id: string;
   findingId: string | null;
@@ -135,7 +141,10 @@ export type Settings = {
   reproTimeoutSeconds: number;
   linearApiKeyConfigured: boolean;
   linearTeamId: string;
-  githubTokenConfigured: boolean;
+  githubAppAvailable: boolean;
+  githubConnected: boolean;
+  githubAccount: string;
+  githubRepositoryId: number | null;
   githubRepository: string;
 };
 

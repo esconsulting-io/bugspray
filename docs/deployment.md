@@ -68,6 +68,31 @@ openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'
 
 Keep `BUGSPRAY_DATA_KEY` in a password manager. Losing or changing it makes encrypted integration credentials and authentication state unreadable.
 
+## GitHub App
+
+To enable GitHub issue creation, register a GitHub App with:
+
+- Homepage URL: `https://www.bugspray.io`
+- Setup URL: `https://www.bugspray.io/api/integrations/github/callback`
+- Repository permission: **Issues — Read and write**
+- Webhooks: disabled
+
+Generate a private key for the app. GitHub downloads a PKCS#1 key; convert it to the PKCS#8 format accepted by the Worker runtime:
+
+```bash
+openssl pkcs8 -topk8 -nocrypt -in downloaded-github-app.pem -out bugspray-github-app.pkcs8.pem
+```
+
+Store the app ID, URL slug, and converted private key as Worker secrets:
+
+```bash
+pnpm exec wrangler secret put BUGSPRAY_GITHUB_APP_ID
+pnpm exec wrangler secret put BUGSPRAY_GITHUB_APP_SLUG
+pnpm exec wrangler secret put BUGSPRAY_GITHUB_APP_PRIVATE_KEY < bugspray-github-app.pkcs8.pem
+```
+
+After deployment, sign in to Bugspray, open **Settings**, select **Connect GitHub**, install the app on the intended repositories, and select the issue target. Bugspray stores only the installation and repository IDs. Issue creation uses a short-lived installation token scoped to that repository.
+
 Apply the schema before the first deployment:
 
 ```bash

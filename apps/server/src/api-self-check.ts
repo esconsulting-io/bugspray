@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { generateKeyPairSync, verify } from "node:crypto";
 import path from "node:path";
 import type { AuthProfile, ReproRun, Settings } from "../../shared/types.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
@@ -14,14 +15,56 @@ const ffmpegArgsPath = path.join(dataDir, "ffmpeg-args.txt");
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 const githubPort = await availablePort();
-const githubRequests: Array<{ headers: Record<string, string | string[] | undefined>; body: unknown }> = [];
+const githubKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const githubPrivateKey = githubKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const githubRequests: Array<{
+  method: string;
+  pathname: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: unknown;
+}> = [];
 const githubServer = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
-  githubRequests.push({ headers: req.headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) });
-  res.writeHead(201, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ number: 42, html_url: "https://github.com/acme/widgets/issues/42" }));
+  const text = Buffer.concat(chunks).toString("utf8");
+  const pathname = new URL(req.url || "/", `http://${req.headers.host}`).pathname;
+  const body = text ? JSON.parse(text) : null;
+  githubRequests.push({ method: req.method || "GET", pathname, headers: req.headers, body });
+  if (pathname === "/app/installations/123" && githubAppJwtIsValid(req.headers.authorization)) {
+    return sendJson(res, 200, { id: 123, app_id: 321, account: { login: "acme" } });
+  }
+  if (pathname === "/app/installations/123/access_tokens" && githubAppJwtIsValid(req.headers.authorization)) {
+    return sendJson(res, 201, { token: "installation-token", expires_at: "2026-01-01T01:00:00Z" });
+  }
+  if (pathname === "/installation/repositories" && req.headers.authorization === "Bearer installation-token") {
+    return sendJson(res, 200, {
+      total_count: 1,
+      repositories: [{ id: 456, full_name: "acme/widgets", private: true }]
+    });
+  }
+  if (pathname === "/repos/acme/widgets/issues" && req.headers.authorization === "Bearer installation-token") {
+    return sendJson(res, 201, { number: 42, html_url: "https://github.com/acme/widgets/issues/42" });
+  }
+  sendJson(res, 401, { message: "Bad test GitHub request" });
 });
+
+function githubAppJwtIsValid(authorization: string | undefined) {
+  const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as Record<string, unknown>;
+  return payload.iss === "321" && verify(
+    "RSA-SHA256",
+    Buffer.from(`${parts[0]}.${parts[1]}`),
+    githubKeys.publicKey,
+    Buffer.from(parts[2]!, "base64url")
+  );
+}
+
+function sendJson(res: import("node:http").ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
 await new Promise<void>((resolve, reject) => {
   githubServer.once("error", reject);
   githubServer.listen(githubPort, "127.0.0.1", resolve);
@@ -49,14 +92,19 @@ cp "$source" "$target"
 seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
 const testServer = startTestServer(rootDir, {
+  BUGSPRAY_ADMIN_PASSWORD: "",
   HOST: "127.0.0.1",
   LINEAR_API_KEY: "lin_api_ignored",
   LINEAR_TEAM_ID: "team_ignored",
   PORT: String(port),
   QA_SUITE_DATA_DIR: dataDir,
+  QA_SUITE_TOKEN: "",
   PATH: `${ffmpegBinDir}${path.delimiter}${process.env.PATH || ""}`,
   FFMPEG_ARGS_PATH: ffmpegArgsPath,
-  GITHUB_API_URL: `http://127.0.0.1:${githubPort}`
+  GITHUB_API_URL: `http://127.0.0.1:${githubPort}`,
+  BUGSPRAY_GITHUB_APP_ID: "321",
+  BUGSPRAY_GITHUB_APP_SLUG: "bugspray-test",
+  BUGSPRAY_GITHUB_APP_PRIVATE_KEY: githubPrivateKey
 });
 const server = testServer.child;
 
@@ -72,7 +120,10 @@ try {
     reproTimeoutSeconds: 90,
     linearApiKeyConfigured: false,
     linearTeamId: "",
-    githubTokenConfigured: false,
+    githubAppAvailable: true,
+    githubConnected: false,
+    githubAccount: "",
+    githubRepositoryId: null,
     githubRepository: ""
   });
 
@@ -86,28 +137,51 @@ try {
   }, 400);
   assert.match(unconfiguredGithub.error, /Settings/);
 
-  const configuredSettings = await json<Settings & { linearApiKey?: string; githubToken?: string }>(`${baseUrl}/api/settings`, {
+  const installResponse = await fetch(`${baseUrl}/api/integrations/github/install`, { redirect: "manual" });
+  assert.equal(installResponse.status, 302);
+  const installUrl = new URL(installResponse.headers.get("location") || "");
+  assert.equal(installUrl.origin, "https://github.com");
+  assert.equal(installUrl.pathname, "/apps/bugspray-test/installations/new");
+  const state = installUrl.searchParams.get("state");
+  assert.ok(state);
+  const callbackResponse = await fetch(
+    `${baseUrl}/api/integrations/github/callback?installation_id=123&state=${encodeURIComponent(state)}`,
+    { redirect: "manual" }
+  );
+  assert.equal(callbackResponse.status, 302);
+  assert.equal(callbackResponse.headers.get("location"), "/settings?github=connected");
+  await json(
+    `${baseUrl}/api/integrations/github/callback?installation_id=123&state=${encodeURIComponent(state)}`,
+    undefined,
+    400
+  );
+  const repositories = await json<{ repositories: Array<{ id: number; fullName: string; private: boolean }> }>(
+    `${baseUrl}/api/integrations/github/repositories`
+  );
+  assert.deepEqual(repositories.repositories, [{ id: 456, fullName: "acme/widgets", private: true }]);
+
+  const configuredSettings = await json<Settings & { linearApiKey?: string }>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       linearApiKey: "lin_api_test-secret",
       linearTeamId: "team_test",
-      githubToken: "github_test-secret",
-      githubRepository: "acme/widgets"
+      githubRepositoryId: 456
     })
   });
   assert.equal(configuredSettings.linearApiKeyConfigured, true);
   assert.equal(configuredSettings.linearTeamId, "team_test");
-  assert.equal(configuredSettings.githubTokenConfigured, true);
+  assert.equal(configuredSettings.githubConnected, true);
+  assert.equal(configuredSettings.githubAccount, "acme");
+  assert.equal(configuredSettings.githubRepositoryId, 456);
   assert.equal(configuredSettings.githubRepository, "acme/widgets");
   assert.equal("linearApiKey" in configuredSettings, false);
-  assert.equal("githubToken" in configuredSettings, false);
 
   for (const invalidSettings of [
     { linearApiKey: " " },
     { linearTeamId: 123 },
-    { githubToken: " " },
-    { githubRepository: "https://github.com/acme/widgets" }
+    { githubRepositoryId: "456" },
+    { githubRepositoryId: 999 }
   ]) {
     await json(`${baseUrl}/api/settings`, {
       method: "PATCH",
@@ -122,13 +196,15 @@ try {
     body: JSON.stringify({ appBaseUrl: "http://localhost:3000" })
   });
   assert.equal(resavedSettings.linearApiKeyConfigured, true);
-  assert.equal(resavedSettings.githubTokenConfigured, true);
+  assert.equal(resavedSettings.githubConnected, true);
+  assert.equal(resavedSettings.githubRepositoryId, 456);
   assert.equal(resavedSettings.githubRepository, "acme/widgets");
   assert.equal("linearApiKey" in resavedSettings, false);
-  assert.equal("githubToken" in resavedSettings, false);
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const storedSettings = settingsDb.prepare("SELECT linear_api_key, linear_team_id, github_token, github_repository FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const storedSettings = settingsDb.prepare(
+    "SELECT linear_api_key, linear_team_id, github_token, github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
+  ).get() as Record<string, unknown>;
   settingsDb.exec(`
     INSERT INTO artifacts (id, finding_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
     VALUES ('artifact_original', 'finding_legacy', 'video', 'original.webm', 'video/webm', 1,
@@ -137,7 +213,9 @@ try {
   settingsDb.close();
   assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
   assert.equal(storedSettings.linear_team_id, "team_test");
-  assert.equal(storedSettings.github_token, "github_test-secret");
+  assert.equal(storedSettings.github_token, null);
+  assert.equal(storedSettings.github_installation_id, 123);
+  assert.equal(storedSettings.github_repository_id, 456);
   assert.equal(storedSettings.github_repository, "acme/widgets");
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
@@ -155,11 +233,11 @@ try {
     method: "POST"
   });
   assert.equal(existingGithub.created, false);
-  assert.equal(githubRequests.length, 1);
-  assert.equal(githubRequests[0]?.headers.authorization, "Bearer github_test-secret");
-  assert.equal(githubRequests[0]?.headers.accept, "application/vnd.github+json");
-  assert.equal(githubRequests[0]?.headers["x-github-api-version"], "2026-03-10");
-  assert.deepEqual(githubRequests[0]?.body, {
+  const issueRequest = githubRequests.find(({ pathname }) => pathname === "/repos/acme/widgets/issues");
+  assert.equal(issueRequest?.headers.authorization, "Bearer installation-token");
+  assert.equal(issueRequest?.headers.accept, "application/vnd.github+json");
+  assert.equal(issueRequest?.headers["x-github-api-version"], "2026-03-10");
+  assert.deepEqual(issueRequest?.body, {
     title: "Legacy finding",
     body: [
       `Created from bugspray: ${baseUrl}/findings/finding_legacy`,
@@ -172,6 +250,13 @@ try {
       "- Status: open",
       "- Agent: unknown"
     ].join("\n")
+  });
+  const scopedTokenRequest = githubRequests.find(({ pathname, body }) =>
+    pathname === "/app/installations/123/access_tokens" && Boolean(body)
+  );
+  assert.deepEqual(scopedTokenRequest?.body, {
+    repository_ids: [456],
+    permissions: { issues: "write" }
   });
   const linkedGithub = await json<{ githubIssueNumber: number; githubIssueUrl: string }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.equal(linkedGithub.githubIssueNumber, 42);
@@ -235,21 +320,29 @@ try {
   const clearedSettings = await json<typeof configuredSettings>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ linearApiKey: null, githubToken: null })
+    body: JSON.stringify({ linearApiKey: null })
   });
   assert.equal(clearedSettings.linearApiKeyConfigured, false);
-  assert.equal(clearedSettings.githubTokenConfigured, false);
+  assert.equal(clearedSettings.githubConnected, true);
   assert.equal("linearApiKey" in clearedSettings, false);
   assert.equal(clearedSettings.appBaseUrl, "http://localhost:3000");
   assert.equal(clearedSettings.trustedReproExecution, false);
   assert.equal(clearedSettings.reproTimeoutSeconds, 90);
   assert.equal(clearedSettings.linearTeamId, "team_test");
   assert.equal(clearedSettings.githubRepository, "acme/widgets");
+  const disconnectedSettings = await json<Settings>(`${baseUrl}/api/integrations/github`, { method: "DELETE" });
+  assert.equal(disconnectedSettings.githubConnected, false);
+  assert.equal(disconnectedSettings.githubAccount, "");
+  assert.equal(disconnectedSettings.githubRepositoryId, null);
+  assert.equal(disconnectedSettings.githubRepository, "");
   const clearedDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  const clearedKey = clearedDb.prepare("SELECT linear_api_key, github_token FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const clearedKey = clearedDb.prepare(
+    "SELECT linear_api_key, github_token, github_installation_id FROM settings WHERE id = 1"
+  ).get() as Record<string, unknown>;
   clearedDb.close();
   assert.equal(clearedKey.linear_api_key, null);
   assert.equal(clearedKey.github_token, null);
+  assert.equal(clearedKey.github_installation_id, null);
 
   const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null; requiresAuth: boolean; authProfileId: string | null }> }>(`${baseUrl}/api/findings`);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
