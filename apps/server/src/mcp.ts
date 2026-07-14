@@ -8,17 +8,25 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { AuthProfile } from "../../shared/types.js";
+import {
+  isRemoteBugsprayUrl,
+  prepareUpload,
+  type UploadField,
+  uploadStagedFiles
+} from "./staged-upload-client.js";
 
-const rootDir = path.resolve(import.meta.dirname, "../../..");
+const rootDir = typeof import.meta.dirname === "string" ? path.resolve(import.meta.dirname, "../../..") : "/";
 const localAuthProcesses = new Map<string, ChildProcess>();
 const MAX_INLINE_ARTIFACT_BYTES = 25 * 1024 * 1024;
 const MAX_INLINE_ARTIFACT_BASE64_LENGTH = Math.ceil(MAX_INLINE_ARTIFACT_BYTES / 3) * 4;
+const API_REQUEST_TIMEOUT_MS = 120_000;
 
 type ArtifactMode = "path" | "inline";
 
 export type BugsprayMcpServerOptions = {
   apiBaseUrl?: string;
   apiToken?: string;
+  apiRequest?: (pathname: string, init?: RequestInit) => Promise<unknown>;
   artifactMode?: ArtifactMode;
   localAuthentication?: boolean;
   publicBaseUrl?: string;
@@ -311,12 +319,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const submitSchema = artifactMode === "inline" ? inlineSubmitSchema : localSubmitSchema;
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
-  const api = (pathname: string, init?: RequestInit) => requestApi({
+  const api = options.apiRequest || ((pathname: string, init?: RequestInit) => requestApi({
     bugsprayUrl,
     apiToken: options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "",
     cfAccessClientId,
     cfAccessClientSecret
-  }, pathname, init);
+  }, pathname, init));
 
   const server = new McpServer(
     { name: "bugspray", version: "0.1.0" },
@@ -506,7 +514,6 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input: LocalSubmission | InlineSubmission) => {
-      const form = new FormData();
       const description = [
         input.description,
         ...(input.visualEvidence.basis === "temporal"
@@ -516,7 +523,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           ? []
           : [`Automation assessment:\n${input.automation.status}: ${input.automation.omissionReason}`])
       ].join("\n\n");
-      form.append("metadata", JSON.stringify({
+      const metadata = {
         title: input.title,
         description,
         url: input.url,
@@ -528,7 +535,26 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         appBaseUrl: input.appBaseUrl || null,
         requiresAuth: input.authentication.mode !== "none",
         authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null
-      }));
+      };
+      if (artifactMode === "path" && isRemoteBugsprayUrl(bugsprayUrl)) {
+        const files = await prepareLocalSubmissionFiles(input as LocalSubmission);
+        const uploadIds = await uploadStagedFiles(api, files);
+        return toolResult(await api("/findings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ metadata, uploadIds })
+        }));
+      }
+      if (artifactMode === "inline" && options.apiRequest) {
+        return toolResult(await api("/findings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ metadata, inlineFiles: inlineSubmissionFiles(input as InlineSubmission) })
+        }));
+      }
+
+      const form = new FormData();
+      form.append("metadata", JSON.stringify(metadata));
       await appendSubmissionFiles(form, input, artifactMode);
       return toolResult(await api("/findings", { method: "POST", body: form }));
     }
@@ -606,7 +632,11 @@ async function requestApi(
   }
   let response: Response;
   try {
-    response = await fetch(url, { ...init, headers });
+    response = await fetch(url, {
+      ...init,
+      headers,
+      signal: init?.signal || AbortSignal.timeout(API_REQUEST_TIMEOUT_MS)
+    });
   } catch (error) {
     throw new Error(`Cannot reach the bugspray API at ${bugsprayUrl.href}.`, { cause: error });
   }
@@ -651,6 +681,23 @@ async function appendFiles(form: FormData, field: string, paths: string[]) {
 type LocalSubmission = z.infer<typeof localSubmitSchema>;
 type InlineSubmission = z.infer<typeof inlineSubmitSchema>;
 type InlineArtifact = z.infer<typeof inlineArtifactSchema>;
+
+function localSubmissionPaths(submission: LocalSubmission): ReadonlyArray<readonly [UploadField, string]> {
+  return [
+    ...(submission.visualEvidence.screenshotPaths || []).map((filePath) => ["screenshot", filePath] as const),
+    ...(submission.visualEvidence.basis === "temporal" ? [["video", submission.visualEvidence.videoPath] as const] : []),
+    ...(submission.tracePath ? [["trace", submission.tracePath] as const] : []),
+    ...(submission.consoleLogPath ? [["consoleLog", submission.consoleLogPath] as const] : []),
+    ...(submission.networkLogPath ? [["networkLog", submission.networkLogPath] as const] : []),
+    ...(submission.automation.status === "attached"
+      ? [["reproScript", submission.automation.reproScriptPath] as const]
+      : [])
+  ];
+}
+
+async function prepareLocalSubmissionFiles(submission: LocalSubmission) {
+  return Promise.all(localSubmissionPaths(submission).map(([field, filePath]) => prepareUpload(field, filePath)));
+}
 
 async function appendSubmissionFiles(
   form: FormData,
@@ -713,6 +760,19 @@ async function appendInlineFiles(form: FormData, field: string, artifacts: Inlin
       artifact.filename
     );
   }
+}
+
+function inlineSubmissionFiles(submission: InlineSubmission) {
+  return [
+    ...(submission.visualEvidence.screenshots || []).map((artifact) => ({ field: "screenshot", ...artifact })),
+    ...(submission.visualEvidence.basis === "temporal" ? [{ field: "video", ...submission.visualEvidence.video }] : []),
+    ...(submission.trace ? [{ field: "trace", ...submission.trace }] : []),
+    ...(submission.consoleLog ? [{ field: "consoleLog", ...submission.consoleLog }] : []),
+    ...(submission.networkLog ? [{ field: "networkLog", ...submission.networkLog }] : []),
+    ...(submission.automation.status === "attached"
+      ? [{ field: "reproScript", ...submission.automation.reproScript }]
+      : [])
+  ];
 }
 
 function mimeType(field: string, filePath: string) {

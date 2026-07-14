@@ -13,10 +13,32 @@ type AccessOptions = {
   apiToken: string;
   publicOrigin: string;
   secureCookie: boolean;
+  loginFailureStore?: LoginFailureStore;
+};
+
+export type LoginFailureStore = {
+  recentFailures: (clientKey: string, since: number) => number[] | Promise<number[]>;
+  recordFailure: (clientKey: string, at: number) => void | Promise<void>;
+  clearFailures: (clientKey: string) => void | Promise<void>;
 };
 
 export function createAccessControl(options: AccessOptions) {
   const loginFailures = new Map<string, number[]>();
+  const localFailureStore: LoginFailureStore = {
+    recentFailures(clientKey, since) {
+      const recent = (loginFailures.get(clientKey) || []).filter((time) => time >= since);
+      if (recent.length) loginFailures.set(clientKey, recent);
+      else loginFailures.delete(clientKey);
+      return recent;
+    },
+    recordFailure(clientKey, at) {
+      loginFailures.set(clientKey, [...(loginFailures.get(clientKey) || []), at]);
+    },
+    clearFailures(clientKey) {
+      loginFailures.delete(clientKey);
+    }
+  };
+  const failureStore = options.loginFailureStore || localFailureStore;
 
   function sessionStatus(req: express.Request, res: express.Response) {
     res.json({
@@ -25,27 +47,27 @@ export function createAccessControl(options: AccessOptions) {
     });
   }
 
-  function login(req: express.Request, res: express.Response) {
+  async function login(req: express.Request, res: express.Response) {
     if (!options.enabled) return res.json({ accessControl: false, authenticated: true });
 
     let key = req.ip || req.socket.remoteAddress || "unknown";
-    if (!loginFailures.has(key) && loginFailures.size >= MAX_TRACKED_CLIENTS) key = "overflow";
+    if (!options.loginFailureStore && !loginFailures.has(key) && loginFailures.size >= MAX_TRACKED_CLIENTS) key = "overflow";
     const now = Date.now();
-    const recentFailures = (loginFailures.get(key) || []).filter((time) => now - time < LOGIN_WINDOW_MS);
+    const recentFailures = await failureStore.recentFailures(key, now - LOGIN_WINDOW_MS);
     if (recentFailures.length >= MAX_LOGIN_FAILURES) {
-      const retryAfter = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (now - recentFailures[0])) / 1000));
+      const oldestFailure = Math.min(...recentFailures);
+      const retryAfter = Math.max(1, Math.ceil((LOGIN_WINDOW_MS - (now - oldestFailure)) / 1000));
       res.setHeader("Retry-After", String(retryAfter));
       return res.status(429).json({ error: "Too many sign-in attempts. Try again later." });
     }
 
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     if (!safeEqual(password, options.adminPassword)) {
-      recentFailures.push(now);
-      loginFailures.set(key, recentFailures);
+      await failureStore.recordFailure(key, now);
       return res.status(401).json({ error: "Incorrect password." });
     }
 
-    loginFailures.delete(key);
+    await failureStore.clearFailures(key);
     const expiresAt = now + SESSION_TTL_MS;
     res.cookie(COOKIE_NAME, `${expiresAt}.${sign(expiresAt)}`, {
       httpOnly: true,
@@ -125,6 +147,9 @@ export function createAccessControl(options: AccessOptions) {
 function serviceTokenRoute(req: express.Request) {
   const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
   if (req.method === "POST" && pathname === "/api/findings") return true;
+  if (req.method === "POST" && pathname === "/api/uploads") return true;
+  if (req.method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) return true;
+  if (req.method === "PUT" && /^\/api\/uploads\/[^/]+\/parts\/\d+$/.test(pathname)) return true;
   if (req.method === "PUT" && /^\/api\/auth-profiles\/[^/]+\/storage-state$/.test(pathname)) return true;
   if (req.method !== "GET") return false;
   return pathname === "/api/ingestion-stats" ||

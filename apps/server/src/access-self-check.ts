@@ -276,8 +276,19 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     publicOrigin: "",
     secureCookie: false
   });
+  const apiAccess = createAccessControl({
+    enabled: true,
+    adminPassword: "test admin password",
+    apiToken,
+    publicOrigin: "https://www.bugspray.io",
+    secureCookie: true
+  });
   app.get("/protected", protectedAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
   app.get("/open", openAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
+  app.post("/api/uploads", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.put("/api/uploads/upload_1/parts/1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.post("/api/uploads/upload_1/complete", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.patch("/api/settings", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -288,6 +299,20 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
       headers: { Authorization: `Bearer ${apiToken}` }
     })).status, 200);
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/open`)).status, 200);
+    for (const [method, pathname] of [
+      ["POST", "/api/uploads"],
+      ["PUT", "/api/uploads/upload_1/parts/1"],
+      ["POST", "/api/uploads/upload_1/complete"]
+    ]) {
+      assert.equal((await fetch(`http://127.0.0.1:${address.port}${pathname}`, {
+        method,
+        headers: { Authorization: `Bearer ${apiToken}` }
+      })).status, 200);
+    }
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/settings`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${apiToken}` }
+    })).status, 403);
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

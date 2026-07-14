@@ -6,7 +6,7 @@ bugspray provides both the self-describing MCP server and HTTP API documented be
 
 ## Deploy
 
-bugspray ships as a production container for a private, single-team deployment with password-protected UI access, bearer-token agent access, and persistent SQLite/artifact storage. See [the deployment guide](docs/deployment.md) for the runtime contract, hosted OAuth flow, runner safety boundary, backups, and DNS/TLS checklist.
+bugspray deploys as a private, single-team Cloudflare application: a Worker serves the UI, API, and MCP endpoint; D1 stores application data; R2 stores artifacts; and a Queue starts disposable Containers only for Playwright repros and authentication validation. See [the deployment guide](docs/deployment.md) for provisioning, the hosted OAuth flow, runner boundaries, backups, and DNS/TLS setup.
 
 ## Run Locally
 
@@ -43,7 +43,7 @@ codex mcp add bugspray \
 
 The portal password does not authorize MCP clients. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
 
-The repository also retains a local stdio MCP for development, local visible-browser authentication, and artifact files larger than the hosted MCP's 25 MB-per-file/40 MB-per-request inline limits. Start bugspray with `pnpm dev`, then configure a client to spawn:
+The repository also retains a local stdio MCP for development and visible-browser authentication. When it points at a hosted bugspray origin, it stages artifacts directly into R2 with multipart uploads instead of putting the files inside one MCP request. Start bugspray with `pnpm dev`, then configure a client to spawn:
 
 ```json
 {
@@ -118,7 +118,7 @@ If `QA_SUITE_TOKEN` is set, add:
 
 ## Video Review
 
-Uploaded WebM videos remain the browser playback source. When `ffmpeg` is available, bugspray also creates an H.264 MP4 for the download action; if conversion is unavailable, the original WebM is downloaded instead. Uploaded MP4 videos are used directly.
+The original uploaded video is always retained. Local development can use `ffmpeg` to create an H.264 MP4 download alongside a WebM. The hosted Worker does not transcode during ingestion; it serves and downloads the original R2 object, while repro-runner videos are kept in the format Playwright produced.
 
 ## Linear
 
@@ -177,7 +177,7 @@ Bad submissions return `400` with field-level details:
 }
 ```
 
-Every `POST /api/findings` attempt is logged to SQLite as an ingestion event. Successes, schema errors, upload errors, and server errors are included so success/error-first rates can be reviewed in Settings or through:
+Every `POST /api/findings` attempt is logged as an ingestion event (SQLite locally and D1 when hosted). Successes, schema errors, upload errors, and server errors are included so success/error-first rates can be reviewed in Settings or through:
 
 ```http
 GET /api/ingestion-stats
@@ -204,7 +204,7 @@ pnpm qa-submit \
 
 ## Repro Script Contract
 
-Repro scripts execute on the bugspray server only while the deployment allows execution and **Trusted repro execution** is enabled in Settings. Production disables the deployment-level gate by default. Uploaded scripts are trusted code, not sandboxed workloads. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
+Repro scripts execute only while **Trusted repro execution** is enabled in Settings. Locally they run as child processes; in Cloudflare they run in one disposable Container per Queue job. Uploaded scripts remain trusted team code rather than a hostile multi-tenant sandbox. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
 
 Uploaded Playwright repro scripts receive:
 
@@ -240,20 +240,4 @@ failed_to_run
 
 ## Storage
 
-SQLite lives under `QA_SUITE_DATA_DIR` (the repository `data/` directory locally and `/data` in the container):
-
-```txt
-qa.sqlite
-```
-
-Uploaded finding artifacts live under:
-
-```txt
-artifacts/findings/:findingId/
-```
-
-Repro run artifacts live under:
-
-```txt
-artifacts/runs/:reproRunId/
-```
+Local development stores SQLite and artifacts under `QA_SUITE_DATA_DIR` (the repository `data/` directory by default). A Cloudflare deployment instead stores all application records in D1 and all finding, repro, and encrypted authentication-state objects in a private R2 bucket. Local beta data is not imported, modified, or deleted by deployment.
