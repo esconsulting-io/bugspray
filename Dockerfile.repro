@@ -20,6 +20,7 @@ RUN pnpm install --frozen-lockfile --prod \
 
 COPY playwright.repro.config.ts ./
 COPY apps/repro-runner/src/index.ts apps/repro-runner/src/index.ts
+COPY apps/repro-runner/src/video-cursor.mjs apps/repro-runner/src/video-cursor.mjs
 RUN mkdir -p /app/run && chown node:node /app/run
 
 # Wrangler's local container runtime requires an exposed port even though jobs are started as one-shot processes.
