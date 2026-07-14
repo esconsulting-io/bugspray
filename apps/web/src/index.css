@@ -275,6 +275,7 @@ pre {
   border: 0;
   border-radius: 9999px;
   background: #ef4444;
+  transition: height 150ms ease, margin-top 150ms ease, width 150ms ease;
 }
 
 .video-progress::-moz-range-track,
@@ -291,6 +292,18 @@ pre {
   border: 0;
   border-radius: 9999px;
   background: #ef4444;
+  transition: height 150ms ease, width 150ms ease;
+}
+
+.video-progress-shell:hover .video-progress::-webkit-slider-thumb {
+  width: 19.6px;
+  height: 19.6px;
+  margin-top: -7.8px;
+}
+
+.video-progress-shell:hover .video-progress::-moz-range-thumb {
+  width: 19.6px;
+  height: 19.6px;
 }
 
 .video-feedback-bubble {
@@ -381,6 +394,11 @@ pre {
   .motion-dialog::backdrop,
   .menu-select-trigger > svg,
   .menu-select-popover {
+    transition: none;
+  }
+
+  .video-progress::-webkit-slider-thumb,
+  .video-progress::-moz-range-thumb {
     transition: none;
   }
 }

@@ -1214,6 +1214,7 @@ function FindingVideo({
   const [controlsVisible, setControlsVisible] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
+  const [progressHoverPercent, setProgressHoverPercent] = useState<number | null>(null);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -1395,6 +1396,7 @@ function FindingVideo({
   }
 
   const progressPercent = videoDuration ? Math.min(currentTime / videoDuration * 100, 100) : 0;
+  const progressPreviewEnd = progressHoverPercent !== null && progressHoverPercent > progressPercent ? progressHoverPercent : progressPercent;
   const controlButtonClass = "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70";
 
   return (
@@ -1479,7 +1481,7 @@ function FindingVideo({
         "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
-        <div className="group flex h-2 items-center">
+        <div className="video-progress-shell group flex h-2 items-center">
           <input
             className="video-progress h-1 w-full cursor-pointer transition-[height] duration-150 group-hover:h-2 motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
             type="range"
@@ -1487,8 +1489,13 @@ function FindingVideo({
             max={videoDuration || 0}
             step="any"
             value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
-            style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, #8c8b8b ${progressPercent}%)` }}
+            style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)` }}
             disabled={!videoDuration}
+            onPointerMove={(event) => {
+              const bounds = event.currentTarget.getBoundingClientRect();
+              setProgressHoverPercent(Math.min(100, Math.max(0, (event.clientX - bounds.left) / bounds.width * 100)));
+            }}
+            onPointerLeave={() => setProgressHoverPercent(null)}
             onChange={(event) => {
               const time = Number(event.target.value);
               if (videoRef.current) videoRef.current.currentTime = time;
