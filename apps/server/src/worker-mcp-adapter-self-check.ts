@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BugsprayBindings, SqlValue } from "./cloudflare-storage.js";
-import { createWorkerMcpApiRequest } from "./worker-app.js";
+import { createWorkerArtifactResponse, createWorkerMcpApiRequest } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
@@ -57,6 +57,17 @@ const artifacts = {
   },
   async delete(keys: string | string[]) {
     for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key);
+  },
+  async get(key: string, options?: { range?: { offset: number; length: number } }) {
+    const bytes = objects.get(key);
+    if (!bytes) return null;
+    const range = options?.range;
+    const body = range ? bytes.slice(range.offset, range.offset + range.length) : bytes;
+    return {
+      body: new Blob([body]).stream(),
+      httpEtag: '"self-check"',
+      size: bytes.length
+    };
   }
 };
 
@@ -85,10 +96,11 @@ const metadata = {
   requiresAuth: false,
   authProfileId: null
 };
+const artifactBytes = Uint8Array.from({ length: 12 * 1024 }, (_, index) => index % 251);
 const inlineFiles = [{
   field: "screenshot",
   filename: "final-state.png",
-  dataBase64: Buffer.from("verified screenshot").toString("base64")
+  dataBase64: Buffer.from(artifactBytes).toString("base64")
 }];
 
 const created = await api("/findings", {
@@ -99,9 +111,36 @@ assert.match(created.id, /^finding_/);
 assert.equal(created.status, "needs_review");
 assert.equal(objects.size, 1);
 
-const detail = await api(`/findings/${created.id}`) as { title: string; artifacts: Array<{ filename: string }> };
+const detail = await api(`/findings/${created.id}`) as { title: string; artifacts: Array<{ id: string; filename: string }> };
 assert.equal(detail.title, metadata.title);
 assert.deepEqual(detail.artifacts.map((artifact) => artifact.filename), ["final-state.png"]);
+const artifactUrl = `https://www.bugspray.io/api/artifacts/${detail.artifacts[0].id}`;
+const authorization = { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` };
+const unauthorizedResponse = await createWorkerArtifactResponse(new Request(artifactUrl), bindings);
+assert.equal(unauthorizedResponse.status, 401);
+const fullResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
+assert.equal(fullResponse.status, 200);
+assert.deepEqual(new Uint8Array(await fullResponse.arrayBuffer()), artifactBytes);
+const rangeResponse = await createWorkerArtifactResponse(new Request(artifactUrl, {
+  headers: { ...authorization, Range: "bytes=4090-8199" }
+}), bindings);
+assert.equal(rangeResponse.status, 206);
+assert.equal(rangeResponse.headers.get("Content-Range"), `bytes 4090-8199/${artifactBytes.length}`);
+assert.deepEqual(new Uint8Array(await rangeResponse.arrayBuffer()), artifactBytes.slice(4090, 8200));
+const originalConsoleError = console.error;
+const originalGetArtifact = artifacts.get;
+let loggedArtifactError = "";
+console.error = (message) => { loggedArtifactError = String(message); };
+artifacts.get = async () => { throw new Error("R2 unavailable"); };
+try {
+  const failedResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
+  assert.equal(failedResponse.status, 500);
+  assert.deepEqual(await failedResponse.json(), { error: "R2 unavailable" });
+  assert.equal(loggedArtifactError, "R2 unavailable");
+} finally {
+  artifacts.get = originalGetArtifact;
+  console.error = originalConsoleError;
+}
 const search = await api("/findings?q=worker") as { findings: Array<{ id: string }> };
 assert.deepEqual(search.findings.map((finding) => finding.id), [created.id]);
 const stats = await api("/ingestion-stats") as { successes: number; errors: number };
