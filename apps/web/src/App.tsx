@@ -522,6 +522,7 @@ function FindingPage() {
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
   const [reproStarting, setReproStarting] = useState(false);
+  const [durationNow, setDurationNow] = useState(() => Date.now());
 
   async function load() {
     if (!id) return;
@@ -595,6 +596,13 @@ function FindingPage() {
   useEffect(() => {
     if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
     const timer = window.setInterval(() => void load(), 2000);
+    return () => window.clearInterval(timer);
+  }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
+
+  useEffect(() => {
+    if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
+    setDurationNow(Date.now());
+    const timer = window.setInterval(() => setDurationNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
 
@@ -937,7 +945,7 @@ function FindingPage() {
                         <Td>{formatDate(run.startedAt)}</Td>
                         <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator />}</Td>
                         <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
-                        <Td>{duration(run.startedAt, run.finishedAt)}</Td>
+                        <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
                         <Td>{run.exitCode ?? "N/A"}</Td>
                         <Td>{run.artifacts?.length || 0}</Td>
                       </tr>
@@ -2495,9 +2503,9 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
-function duration(start: string, finished: string | null) {
-  if (!finished) return "Running";
-  const seconds = Math.max(0, Math.round((new Date(finished).getTime() - new Date(start).getTime()) / 1000));
+function duration(start: string, finished: string | null, now: number) {
+  const end = finished ? new Date(finished).getTime() : now;
+  const seconds = Math.max(0, Math.round((end - new Date(start).getTime()) / 1000));
   return `${seconds}s`;
 }
 
