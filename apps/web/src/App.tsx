@@ -1318,7 +1318,7 @@ function FindingVideo({
         <button
           type="button"
           data-video-replay
-          className="absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/60 text-white shadow-lg transition hover:bg-black/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+          className="absolute left-1/2 top-1/2 z-10 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white shadow-lg transition hover:bg-black/[0.65] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
           onClick={togglePlayback}
           aria-label="Replay video"
           title="Replay"
