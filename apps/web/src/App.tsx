@@ -712,10 +712,9 @@ function FindingPage() {
     ? "none"
     : detail.authProfileId
       ? `profile:${detail.authProfileId}`
-      : "required";
+      : "Authentication profile missing";
   const authenticationOptions = [
     { value: "none", label: "Logged out" },
-    { value: "required", label: "Authentication required — unassigned" },
     ...authProfiles.filter((profile) => profile.status === "ready" || profile.id === detail.authProfileId).map((profile) => ({
       value: `profile:${profile.id}`,
       label: `${profile.name} — ${authStatusLabel(profile.status)}`
@@ -762,7 +761,6 @@ function FindingPage() {
   async function updateAuthentication(value: string) {
     try {
       if (value === "none") await patch({ requiresAuth: false, authProfileId: null });
-      else if (value === "required") await patch({ requiresAuth: true, authProfileId: null });
       else await patch({ requiresAuth: true, authProfileId: value.replace(/^profile:/, "") });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));

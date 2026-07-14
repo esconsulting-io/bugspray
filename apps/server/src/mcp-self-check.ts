@@ -164,6 +164,7 @@ try {
     /catastrophic system-wide loss or compromise/,
     /at most 2 MB/,
     /replace-with-loading-indicator/,
+    /Protected findings without a matching ready profile are out of scope/,
     /retry once/,
     /schema_error, upload_error, or server_error/
   ]) assert.match(guideText, expected);
@@ -198,6 +199,12 @@ try {
     arguments: validSubmission({ visualEvidence: undefined })
   });
   assert.equal(missingVisualEvidence.isError, true);
+
+  const unassignedAuthentication = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ authentication: { mode: "required" } })
+  });
+  assert.equal(unassignedAuthentication.isError, true);
 
   const staticWithoutScreenshot = await client.callTool({
     name: "submit_finding",

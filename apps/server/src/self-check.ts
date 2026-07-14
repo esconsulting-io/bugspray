@@ -89,6 +89,16 @@ assert.equal(protectedFinding.requiresAuth, true);
 assert.equal(protectedFinding.authProfileId, "auth_member");
 
 assert.throws(
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, requiresAuth: true })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.authProfileId is required when metadata.requiresAuth is true."
+    ]);
+    return true;
+  }
+);
+
+assert.throws(
   () => parseFindingMetadata(JSON.stringify({
     ...baseMetadata,
     description: validDescription.replace(/\n\nEvidence:[\s\S]*$/, "")

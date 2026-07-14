@@ -228,6 +228,9 @@ try {
   assert.equal((await fetch(`${baseUrl}/@fs/${unusedStatePath}`)).status, 403);
   await json(`${baseUrl}/api/auth-profiles/${unusedProfile.id}`, { method: "DELETE" });
   await assert.rejects(() => stat(unusedStatePath), { code: "ENOENT" });
+  const authDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  authDb.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = ?").run(authProfile.id);
+  authDb.close();
 
   const clearedSettings = await json<typeof configuredSettings>(`${baseUrl}/api/settings`, {
     method: "PATCH",
@@ -293,6 +296,23 @@ test("wait for cancellation", async () => {
   }, 400);
   assert.deepEqual(missingUrl.details, ["metadata.url is required and must be a non-empty string."]);
 
+  const unassignedProfileForm = new FormData();
+  unassignedProfileForm.append("metadata", JSON.stringify({
+    title: "Unassigned profile",
+    description: validDescription,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Open Settings"],
+    requiresAuth: true
+  }));
+  const unassignedProfile = await json<{ details: string[] }>(`${baseUrl}/api/findings`, {
+    method: "POST",
+    body: unassignedProfileForm
+  }, 400);
+  assert.deepEqual(unassignedProfile.details, [
+    "metadata.authProfileId is required when metadata.requiresAuth is true."
+  ]);
+
   const missingProfileForm = new FormData();
   missingProfileForm.append("metadata", JSON.stringify({
     title: "Missing profile",
@@ -317,12 +337,11 @@ test("wait for cancellation", async () => {
   assert.equal(detail.requiresAuth, true);
   assert.equal(detail.authProfileId, authProfile.id);
   await json(`${baseUrl}/api/auth-profiles/${authProfile.id}`, { method: "DELETE" }, 409);
-  const unassigned = await json<{ requiresAuth: boolean; authProfileId: string | null }>(
+  await json(
     `${baseUrl}/api/findings/${created.id}`,
-    jsonRequest("PATCH", { requiresAuth: true, authProfileId: null })
+    jsonRequest("PATCH", { requiresAuth: true, authProfileId: null }),
+    400
   );
-  assert.equal(unassigned.requiresAuth, true);
-  assert.equal(unassigned.authProfileId, null);
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: "auth_missing" }), 400);
   const loggedOut = await json<{ requiresAuth: boolean; authProfileId: string | null }>(
     `${baseUrl}/api/findings/${created.id}`,

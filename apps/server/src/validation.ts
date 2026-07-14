@@ -93,6 +93,9 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
   if (!requiresAuth && authProfileId) {
     details.push("metadata.authProfileId requires metadata.requiresAuth to be true.");
   }
+  if (requiresAuth && !authProfileId) {
+    details.push("metadata.authProfileId is required when metadata.requiresAuth is true.");
+  }
 
   const normalized = {
     title,

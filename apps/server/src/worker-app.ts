@@ -254,7 +254,7 @@ function ingestionGuide() {
       sourceRunId: "string | null, optional",
       appBaseUrl: "string | null, optional",
       requiresAuth: "boolean, optional",
-      authProfileId: "string | null, optional; requires requiresAuth"
+      authProfileId: "string | null, required when requiresAuth is true; must identify a ready profile"
     },
     fileFields: Object.fromEntries(Object.entries(uploadRules).map(([field, rule]) => [field, {
       kind: rule.kind,
@@ -510,6 +510,7 @@ async function validateWorkerAuthSelection(
   authProfileId: string | null
 ) {
   if (!requiresAuth && authProfileId) throw badRequest("authProfileId requires requiresAuth to be true.");
+  if (requiresAuth && !authProfileId) throw badRequest("authProfileId is required when requiresAuth is true.");
   if (!authProfileId) return;
   const profile = await getWorkerAuthProfile(env, authProfileId);
   if (!profile) throw badRequest("authProfileId does not match an authentication profile.");

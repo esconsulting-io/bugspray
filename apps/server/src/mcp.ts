@@ -57,7 +57,7 @@ Use this sequence:
 4. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
 5. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
 6. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Otherwise declare authentication required without inventing state.
+7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching ready profile are out of scope and must not be submitted.
 8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
@@ -156,7 +156,6 @@ const httpUrl = z.string().url().refine(
 
 const authenticationSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("none") }).describe("The finding must run logged out."),
-  z.object({ mode: z.literal("required") }).describe("The finding needs authentication, but no configured profile matches yet."),
   z.object({
     mode: z.literal("profile"),
     profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles.")
@@ -273,7 +272,7 @@ const submitBaseSchema = z.object({
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
   authentication: authenticationSchema.describe(
-    "Declare whether the finding runs logged out, needs an unassigned profile, or uses a configured profile."
+    "Declare whether the finding runs logged out or uses a ready configured profile."
   ),
   finalStateVerified: z.literal(true).describe(
     "Set true only after waiting for and inspecting the settled final state."

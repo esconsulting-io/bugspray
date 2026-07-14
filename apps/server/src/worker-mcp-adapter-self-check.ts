@@ -103,6 +103,19 @@ const inlineFiles = [{
   dataBase64: Buffer.from(artifactBytes).toString("base64")
 }];
 
+await assert.rejects(
+  () => api("/findings", {
+    method: "POST",
+    body: JSON.stringify({ metadata: { ...metadata, requiresAuth: true }, inlineFiles })
+  }),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.authProfileId is required when metadata.requiresAuth is true."
+    ]);
+    return true;
+  }
+);
+
 const created = await api("/findings", {
   method: "POST",
   body: JSON.stringify({ metadata, inlineFiles })
@@ -144,7 +157,7 @@ try {
 const search = await api("/findings?q=worker") as { findings: Array<{ id: string }> };
 assert.deepEqual(search.findings.map((finding) => finding.id), [created.id]);
 const stats = await api("/ingestion-stats") as { successes: number; errors: number };
-assert.deepEqual({ successes: stats.successes, errors: stats.errors }, { successes: 1, errors: 0 });
+assert.deepEqual({ successes: stats.successes, errors: stats.errors }, { successes: 1, errors: 1 });
 
 await assert.rejects(() => api("/findings", {
   method: "POST",
@@ -152,7 +165,7 @@ await assert.rejects(() => api("/findings", {
 }), /finding schema/);
 assert.equal(objects.size, 1, "a rejected submission should remove its uploaded R2 object");
 const statsAfterFailure = await api("/ingestion-stats") as { successes: number; errors: number };
-assert.deepEqual({ successes: statsAfterFailure.successes, errors: statsAfterFailure.errors }, { successes: 1, errors: 1 });
+assert.deepEqual({ successes: statsAfterFailure.successes, errors: statsAfterFailure.errors }, { successes: 1, errors: 2 });
 
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, runner_status)

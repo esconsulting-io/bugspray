@@ -71,7 +71,7 @@ Available tools:
 - `list_auth_profiles`
 - `submit_finding`
 
-The local stdio MCP additionally exposes `authenticate_profile`. The submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings may select a ready server-managed profile returned by `list_auth_profiles` or declare that authentication is required but not yet assigned. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The local stdio MCP additionally exposes `authenticate_profile`. The submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings must select a ready server-managed profile returned by `list_auth_profiles`; findings without one are outside the current supported scope. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 
@@ -156,7 +156,7 @@ The `metadata` multipart field must be a JSON object with only these fields:
   sourceRunId?: string | null;
   appBaseUrl?: string | null;
   requiresAuth?: boolean;  // true for protected findings
-  authProfileId?: string | null; // configured profile; requires requiresAuth
+  authProfileId?: string | null; // ready configured profile; required when requiresAuth is true
 }
 ```
 
