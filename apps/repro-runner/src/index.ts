@@ -14,6 +14,8 @@ export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
 const RUN_ROOT = path.resolve("run");
 const RUNNER_SOURCE = fileURLToPath(import.meta.url);
+const VIDEO_CURSOR_FILENAME = "bugspray-video-cursor.mjs";
+const VIDEO_CURSOR_SOURCE = fileURLToPath(new URL("./video-cursor.mjs", import.meta.url));
 
 type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
 type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot";
@@ -215,6 +217,10 @@ export function enforceOutputCaps(artifacts: Pick<OutputArtifact, "filename" | "
   }
 }
 
+export function decorateReproScript(content: Buffer) {
+  return Buffer.concat([Buffer.from(`import "./${VIDEO_CURSOR_FILENAME}";\n`), content]);
+}
+
 function readReproResult(resultPath: string): Pick<Completion, "outcome" | "summary" | "error"> {
   if (!fs.existsSync(resultPath)) {
     return {
@@ -253,9 +259,12 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   const runDir = prepareRunDirectory(runId);
   const extension = path.extname(bundle.script.filename).toLowerCase();
   const scriptPath = path.join(runDir, `repro.spec${extension}`);
+  const videoCursorPath = path.join(runDir, VIDEO_CURSOR_FILENAME);
   const resultPath = path.join(runDir, "result.json");
   const outputDir = path.join(runDir, "playwright-output");
-  fs.writeFileSync(scriptPath, bundle.script.content, { mode: 0o444 });
+  fs.copyFileSync(VIDEO_CURSOR_SOURCE, videoCursorPath);
+  fs.chmodSync(videoCursorPath, 0o444);
+  fs.writeFileSync(scriptPath, decorateReproScript(bundle.script.content), { mode: 0o444 });
   fs.mkdirSync(outputDir);
   if (process.getuid?.() === 0) fs.chownSync(outputDir, 1000, 1000);
   const statePath = bundle.storageState ? writeStorageState(runDir, bundle.storageState) : "";

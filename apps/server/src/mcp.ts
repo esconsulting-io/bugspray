@@ -76,11 +76,15 @@ Every submission must also make an automation assessment:
 
 Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
 
-Enable Playwright action annotations when recording with Playwright 1.61 or newer. Bugspray already applies this configuration when it runs an attached repro:
+When Bugspray runs an attached repro, it automatically records at 1280x720 with a smooth jumbo cursor, click targets, and readable action labels. For videos recorded outside the hosted runner, enable Playwright action annotations with Playwright 1.61 or newer:
 
 \`\`\`ts
 use: {
-  video: { mode: "on", show: { actions: { duration: 800 } } }
+  video: {
+    mode: "on",
+    size: { width: 1280, height: 720 },
+    show: { actions: { duration: 1200, fontSize: 28 } }
+  }
 }
 \`\`\`
 

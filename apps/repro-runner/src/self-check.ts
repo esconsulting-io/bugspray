@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { MAX_ARTIFACT_BYTES, MAX_TOTAL_ARTIFACT_BYTES, enforceOutputCaps, parseBundle } from "./index.js";
+import {
+  MAX_ARTIFACT_BYTES,
+  MAX_TOTAL_ARTIFACT_BYTES,
+  decorateReproScript,
+  enforceOutputCaps,
+  parseBundle
+} from "./index.js";
 
 const repro = parseBundle({
   findingId: "finding-1",
@@ -12,6 +18,10 @@ const repro = parseBundle({
 });
 assert.equal(repro.mode, "repro");
 assert.equal(repro.script.content.toString(), "// repro");
+assert.equal(
+  decorateReproScript(Buffer.from("// repro")).toString(),
+  'import "./bugspray-video-cursor.mjs";\n// repro'
+);
 
 const auth = parseBundle({
   mode: "validate_auth",
