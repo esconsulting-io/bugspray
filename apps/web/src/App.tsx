@@ -511,7 +511,7 @@ function FindingPage() {
   const [error, setError] = useState("");
   const [findingsError, setFindingsError] = useState("");
   const [debugTab, setDebugTab] = useState("console");
-  const [theaterMode, setTheaterMode] = useState(false);
+  const [theaterMode, setTheaterMode] = useState(true);
   const theaterTransitionVersion = useRef(0);
   const detailRequestVersion = useRef(0);
   const detailTransitionVersion = useRef(0);
