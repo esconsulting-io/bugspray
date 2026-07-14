@@ -612,7 +612,8 @@ function FindingPage() {
     );
   }
 
-  const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
+  const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video")
+    || detail.reproRuns.flatMap((run) => run.artifacts || []).find((artifact) => artifact.kind === "video");
   const downloadVideo = detail.artifacts.find((artifact) => artifact.kind === "download_video") || originalVideo;
   const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
