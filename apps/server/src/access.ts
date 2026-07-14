@@ -22,6 +22,13 @@ export type LoginFailureStore = {
   clearFailures: (clientKey: string) => void | Promise<void>;
 };
 
+export function requestHasReadAccess(request: Request, adminPassword: string, apiToken: string) {
+  return (
+    hasApiTokenValue(request.headers.get("authorization") || "", apiToken) ||
+    hasSessionValue(request.headers.get("cookie") || "", adminPassword, apiToken)
+  );
+}
+
 export function createAccessControl(options: AccessOptions) {
   const loginFailures = new Map<string, number[]>();
   const localFailureStore: LoginFailureStore = {
@@ -114,25 +121,15 @@ export function createAccessControl(options: AccessOptions) {
   }
 
   function hasApiToken(req: express.Request) {
-    const authorization = req.header("authorization") || "";
-    return authorization.startsWith("Bearer ") && safeEqual(authorization.slice(7), options.apiToken);
+    return hasApiTokenValue(req.header("authorization") || "", options.apiToken);
   }
 
   function hasSession(req: express.Request) {
-    const value = readCookie(req, COOKIE_NAME);
-    if (!value) return false;
-    const separator = value.indexOf(".");
-    if (separator < 1) return false;
-    const expiresAt = Number(value.slice(0, separator));
-    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
-    return safeEqual(value.slice(separator + 1), sign(expiresAt));
+    return hasSessionValue(req.header("cookie") || "", options.adminPassword, options.apiToken);
   }
 
   function sign(expiresAt: number) {
-    return crypto
-      .createHmac("sha256", options.adminPassword)
-      .update(`${expiresAt}:${options.apiToken}`)
-      .digest("base64url");
+    return sessionSignature(expiresAt, options.adminPassword, options.apiToken);
   }
 
   function mutationOriginAllowed(req: express.Request) {
@@ -159,8 +156,29 @@ function serviceTokenRoute(req: express.Request) {
     /^\/api\/repro-runs\/[^/]+$/.test(pathname);
 }
 
-function readCookie(req: express.Request, name: string) {
-  for (const pair of (req.header("cookie") || "").split(";")) {
+function hasApiTokenValue(authorization: string, apiToken: string) {
+  return authorization.startsWith("Bearer ") && safeEqual(authorization.slice(7), apiToken);
+}
+
+function hasSessionValue(cookieHeader: string, adminPassword: string, apiToken: string) {
+  const value = readCookie(cookieHeader, COOKIE_NAME);
+  if (!value) return false;
+  const separator = value.indexOf(".");
+  if (separator < 1) return false;
+  const expiresAt = Number(value.slice(0, separator));
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+  return safeEqual(value.slice(separator + 1), sessionSignature(expiresAt, adminPassword, apiToken));
+}
+
+function sessionSignature(expiresAt: number, adminPassword: string, apiToken: string) {
+  return crypto
+    .createHmac("sha256", adminPassword)
+    .update(`${expiresAt}:${apiToken}`)
+    .digest("base64url");
+}
+
+function readCookie(cookieHeader: string, name: string) {
+  for (const pair of cookieHeader.split(";")) {
     const separator = pair.indexOf("=");
     if (separator < 0 || pair.slice(0, separator).trim() !== name) continue;
     try {

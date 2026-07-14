@@ -3,7 +3,11 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import { createServer } from "node:http";
-import { createWorkerApp, createWorkerMcpApiRequest } from "../apps/server/src/worker-app.js";
+import {
+  createWorkerApp,
+  createWorkerArtifactResponse,
+  createWorkerMcpApiRequest
+} from "../apps/server/src/worker-app.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
   first,
@@ -34,6 +38,8 @@ export default {
     let response: Response;
     if (pathname === "/mcp") {
       response = await handleMcpRequest(request, requestBindings);
+    } else if (/^\/api\/artifacts\/[^/]+$/.test(pathname) && ["GET", "HEAD"].includes(request.method)) {
+      response = await createWorkerArtifactResponse(request, requestBindings);
     } else if (pathname.startsWith("/api/")) {
       response = await apiHandler.fetch!(request, requestBindings, context);
     } else {

@@ -6,7 +6,7 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Settings } from "../../shared/types.js";
-import { createAccessControl } from "./access.js";
+import { createAccessControl, requestHasReadAccess } from "./access.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -62,6 +62,8 @@ try {
   assert.match(setCookie, /SameSite=Strict/i);
   assert.match(setCookie, /Secure/i);
   const cookie = setCookie.split(";", 1)[0];
+  assert.equal(requestHasReadAccess(new Request(baseUrl, { headers: { Cookie: cookie } }), adminPassword, apiToken), true);
+  assert.equal(requestHasReadAccess(new Request(baseUrl), adminPassword, apiToken), false);
 
   assert.deepEqual(await responseJson(`${baseUrl}/api/session`, { headers: { Cookie: cookie } }), {
     accessControl: true,

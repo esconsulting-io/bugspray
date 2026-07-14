@@ -22,8 +22,7 @@ import { issueDescription } from "../../shared/issues.js";
 import express from "express";
 import multer from "multer";
 import path from "node:path";
-import { Readable } from "node:stream";
-import { createAccessControl } from "./access.js";
+import { createAccessControl, requestHasReadAccess } from "./access.js";
 import {
   all,
   type BugsprayBindings,
@@ -578,6 +577,68 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings) {
     }
     throw new HttpError(404, `The hosted MCP API does not support ${method} ${url.pathname}.`);
   };
+}
+
+export async function createWorkerArtifactResponse(request: Request, env: BugsprayBindings) {
+  try {
+    return await handleWorkerArtifactRequest(request, env);
+  } catch (error) {
+    const status = error instanceof HttpError ? error.status : 500;
+    const message = error instanceof Error ? error.message : String(error);
+    if (status >= 500) console.error(message);
+    return artifactError(status, message);
+  }
+}
+
+async function handleWorkerArtifactRequest(request: Request, env: BugsprayBindings) {
+  if (!["GET", "HEAD"].includes(request.method)) {
+    return artifactError(405, "Method not allowed.", { Allow: "GET, HEAD" });
+  }
+  if (!requestHasReadAccess(request, env.BUGSPRAY_ADMIN_PASSWORD, env.QA_SUITE_TOKEN)) {
+    return artifactError(401, "Sign in to bugspray or provide a valid service token.");
+  }
+
+  const url = new URL(request.url);
+  const prefix = "/api/artifacts/";
+  const pathname = url.pathname;
+  if (!pathname.startsWith(prefix)) return artifactError(404, "Artifact not found.");
+  let artifactId: string;
+  try {
+    artifactId = decodeRouteSegment(pathname.slice(prefix.length));
+  } catch {
+    return artifactError(400, "The requested ID is invalid.");
+  }
+  const row = await first(env.DB, "SELECT * FROM artifacts WHERE id = ?", [artifactId]);
+  if (!row) return artifactError(404, "Artifact not found.");
+  if (!row.object_key) return artifactError(410, "This legacy artifact has not been imported into R2.");
+
+  const size = Number(row.size_bytes);
+  const range = parseByteRange(request.headers.get("range") || undefined, size);
+  const object = await env.ARTIFACTS.get(String(row.object_key), range ? { range } : undefined);
+  if (!object) return artifactError(404, "Artifact object not found.");
+
+  const headers = new Headers({
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "no-store",
+    "Content-Length": String(range ? range.length : object.size),
+    "Content-Type": row.mime_type ? String(row.mime_type) : "application/octet-stream",
+    ETag: object.httpEtag
+  });
+  if (range) headers.set("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
+  if (url.searchParams.get("download") === "1") {
+    headers.set("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(String(row.filename))}`);
+  }
+  return new Response(request.method === "HEAD" ? null : object.body, {
+    status: range ? 206 : 200,
+    headers
+  });
+}
+
+function artifactError(status: number, message: string, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: { "Cache-Control": "no-store", "Content-Type": "application/json", ...headers }
+  });
 }
 
 function parseMcpJsonBody(body: BodyInit | null | undefined): Record<string, unknown> {
@@ -1406,28 +1467,6 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const reproRun = asReproRun(row);
     reproRun.artifacts = await listArtifacts("repro_run_id = ?", [reproRun.id]);
     res.json(reproRun);
-  }));
-
-  app.get("/api/artifacts/:id", asyncRoute(async (req, res) => {
-    const row = await first(env.DB, "SELECT * FROM artifacts WHERE id = ?", [routeParam(req.params.id)]);
-    if (!row) return res.status(404).json({ error: "Artifact not found." });
-    if (!row.object_key) throw new HttpError(410, "This legacy artifact has not been imported into R2.");
-    const size = Number(row.size_bytes);
-    const range = parseByteRange(req.header("range"), size);
-    const object = await env.ARTIFACTS.get(String(row.object_key), range ? { range } : undefined);
-    if (!object) return res.status(404).json({ error: "Artifact object not found." });
-    res.setHeader("Accept-Ranges", "bytes");
-    res.setHeader("ETag", object.httpEtag);
-    res.type(row.mime_type ? String(row.mime_type) : "application/octet-stream");
-    if (req.query.download === "1") res.attachment(String(row.filename));
-    if (range) {
-      res.status(206);
-      res.setHeader("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
-      res.setHeader("Content-Length", String(range.length));
-    } else {
-      res.setHeader("Content-Length", String(object.size));
-    }
-    Readable.fromWeb(object.body as never).pipe(res);
   }));
 }
 
