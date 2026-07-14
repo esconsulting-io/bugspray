@@ -10,6 +10,7 @@ const outcomes = new Set(["reproduced", "not_reproduced", "inconclusive", "faile
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const MAX_STORAGE_STATE_BYTES = 5 * 1024 * 1024;
 const AUTH_VALIDATION_TIMEOUT_SECONDS = 30;
+const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
 const RUN_ROOT = path.resolve("run");
@@ -179,7 +180,8 @@ function safeFilename(filename: string) {
   return path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 255) || "artifact";
 }
 
-function artifactForFile(fullPath: string): OutputArtifact | null {
+export function artifactForFile(fullPath: string): OutputArtifact | null {
+  if (/^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(path.basename(fullPath))) return null;
   const extension = path.extname(fullPath).toLowerCase();
   const kind = extension === ".webm" || extension === ".mp4"
     ? "video"
@@ -289,9 +291,9 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
           ...(statePath ? { PLAYWRIGHT_STORAGE_STATE: statePath } : {})
         }),
         ...unprivilegedOptions(),
-        timeout: (bundle.timeoutSeconds + 10) * 1000,
+        timeout: (bundle.timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000,
         maxBuffer: 25 * 1024 * 1024,
-        killSignal: "SIGKILL"
+        killSignal: "SIGTERM"
       }
     );
     stdout = result.stdout;

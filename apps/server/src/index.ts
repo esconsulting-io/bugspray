@@ -61,6 +61,7 @@ const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_API_URL = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
 const GITHUB_API_VERSION = "2026-03-10";
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
+const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
 const AUTH_VERIFY_TIMEOUT_MS = 15_000;
 const authProcesses = new Map<string, ChildProcess>();
@@ -1892,7 +1893,7 @@ async function runRepro(reproRunId: string) {
             APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
             PLAYWRIGHT_STORAGE_STATE: storageState
           },
-          timeout: (timeoutSeconds + 10) * 1000,
+          timeout: (timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000,
           maxBuffer: 25 * 1024 * 1024
         }
       );
@@ -2004,6 +2005,7 @@ function collectRunArtifacts(reproRunId: string, dir: string) {
   const artifactIds: string[] = [];
   if (!fs.existsSync(dir)) return artifactIds;
   for (const fullPath of walkFiles(dir)) {
+    if (/^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(path.basename(fullPath))) continue;
     const ext = path.extname(fullPath).toLowerCase();
     if (ext === ".webm" || ext === ".mp4") {
       artifactIds.push(insertFileArtifact(reproRunId, "video", fullPath, ext === ".mp4" ? "video/mp4" : "video/webm"));

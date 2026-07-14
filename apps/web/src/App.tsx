@@ -620,8 +620,7 @@ function FindingPage() {
     );
   }
 
-  const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video")
-    || detail.reproRuns.flatMap((run) => run.artifacts || []).find((artifact) => artifact.kind === "video");
+  const originalVideo = detail.artifacts.find((artifact) => artifact.kind === "video");
   const downloadVideo = detail.artifacts.find((artifact) => artifact.kind === "download_video") || originalVideo;
   const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
@@ -855,14 +854,15 @@ function FindingPage() {
           )}
         >
           <Card>
-            <CardContent>
-              {originalVideo ? (
+            <CardHeader>
+              <CardTitle>Original evidence</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {originalVideo && (
                 <FindingVideo key={detail.id} artifact={originalVideo} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
-              ) : screenshots.length ? (
-                <ScreenshotsTab screenshots={screenshots} />
-              ) : (
-                <EmptyState>No video was uploaded for this finding.</EmptyState>
               )}
+              {screenshots.length > 0 && <ScreenshotsTab screenshots={screenshots} />}
+              {!originalVideo && screenshots.length === 0 && <EmptyState>No video or screenshots were uploaded for this finding.</EmptyState>}
             </CardContent>
           </Card>
 
@@ -947,7 +947,7 @@ function FindingPage() {
                         <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
                         <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
                         <Td>{run.exitCode ?? "N/A"}</Td>
-                        <Td>{run.artifacts?.length || 0}</Td>
+                        <Td><ReproRunArtifacts artifacts={run.artifacts || []} /></Td>
                       </tr>
                     ))}
                   </tbody>
@@ -1618,6 +1618,26 @@ function ScreenshotsTab({ screenshots }: { screenshots: Artifact[] }) {
         </a>
       ))}
     </div>
+  );
+}
+
+function ReproRunArtifacts({ artifacts }: { artifacts: Artifact[] }) {
+  if (artifacts.length === 0) return <>0</>;
+  const videos = artifacts.filter((artifact) => artifact.kind === "video");
+  const screenshots = artifacts.filter((artifact) => artifact.kind === "screenshot");
+  return (
+    <details className="w-[min(42rem,70vw)]">
+      <summary className="cursor-pointer text-sm font-medium text-slate-700">
+        {artifacts.length} {artifacts.length === 1 ? "artifact" : "artifacts"}
+      </summary>
+      <div className="mt-3 space-y-3">
+        {videos.map((video) => (
+          <video key={video.id} controls preload="metadata" className="aspect-video w-full rounded-md bg-slate-950" src={video.url} aria-label={`Repro video ${video.filename}`} />
+        ))}
+        {screenshots.length > 0 && <ScreenshotsTab screenshots={screenshots} />}
+        <ArtifactsTable artifacts={artifacts} />
+      </div>
+    </details>
   );
 }
 
