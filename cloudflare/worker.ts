@@ -24,7 +24,7 @@ apiServer.listen(API_PORT);
 const apiHandler = httpServerHandler({ port: API_PORT });
 
 export class BugsprayContainer extends Container<BugsprayBindings> {
-  sleepAfter = "30s";
+  sleepAfter = "15m";
   enableInternet = true;
 }
 
