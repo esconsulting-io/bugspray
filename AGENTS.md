@@ -20,7 +20,7 @@
 - Fetch `origin` before creating a task branch, and base the task worktree on up-to-date `origin/main`.
 - Preserve all changes you did not make. Never use destructive reset, checkout, or restore commands to discard work.
 - Keep one concern per commit. Commit messages need an imperative title and a body describing what changed, why, and validation performed.
-- After validation and a clean review, commit on the task branch, rebase on current `origin/main` if needed, push the branch, and open a pull request against `main`.
+- After validation and a clean review, commit on the task branch, rebase on current `origin/main` if needed, push the branch, and open a ready-for-review pull request against `main` unless the user explicitly requests a draft.
 - Report the task commit and full pull-request URL separately. “Committed” does not mean “pushed” or “opened as a pull request.”
 
 ## Dependencies and Commands
@@ -52,5 +52,7 @@
 - Port `3737` is the default, not a reservation. Check listeners first and use the next available port rather than stopping or replacing another process.
 - Start alternate instances with `PORT=<free-port> pnpm dev`.
 - Never stop a listener unless you started it in the current task or the user explicitly asks.
-- Before reporting a preview, verify the HTTP response and report the full URL, listener PID, and process cwd.
+- Before handing off any pull request as ready to merge, start its exact task-worktree head on a free local QA port and leave it running for user review.
+- Verify the preview page and `/api/findings`, then report the full URL, listener PID, process cwd, branch, and head commit. An instance from another checkout does not count as preview proof.
+- Keep each preview on that worktree's own SQLite database and artifact directory. If a preview cannot run, report the blocker instead of calling the pull request merge-ready.
 - Leave a requested QA server running after validation.
