@@ -2872,7 +2872,7 @@ function rankNetwork(entry: NetworkLogEntry) {
 }
 
 function statusLabel(status: FindingStatus) {
-  return status === "dismissed" ? "false positive" : status.replaceAll("_", " ");
+  return status === "needs_review" ? "untriaged" : status === "dismissed" ? "false positive" : status.replaceAll("_", " ");
 }
 
 function outcomeLabel(outcome: ReproOutcome) {
