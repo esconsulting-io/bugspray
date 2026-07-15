@@ -122,6 +122,7 @@ try {
       "get_ingestion_stats",
       "get_reporting_guide",
       "list_auth_profiles",
+      "retry_repro_validation",
       "search_findings",
       "submit_feedback",
       "submit_finding"
@@ -171,13 +172,17 @@ try {
 
     const submission = await mcpClient.callTool({
       name: "submit_finding",
-      arguments: remoteSubmission()
+      arguments: remoteSubmission({
+        automation: {
+          status: "blocked",
+          omissionReason: "This deployment intentionally disables repro execution for the access self-check."
+        }
+      })
     });
     assert.match(JSON.stringify(submission.content), /needs_review/);
     const result = JSON.parse(String((submission.content as Array<{ text?: string }>)[0]?.text)) as { id: string };
     const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: result.id } });
     assert.match(JSON.stringify(stored.content), /remote-final-state\.png/);
-    assert.match(JSON.stringify(stored.content), /remote-repro\.spec\.ts/);
 
     const temporalSubmission = await mcpClient.callTool({
       name: "submit_finding",
@@ -305,6 +310,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.post("/api/agent-feedback", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.put("/api/uploads/upload_1/parts/1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/uploads/upload_1/complete", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.post("/api/findings/finding_1/repro-validation", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.patch("/api/settings", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -320,7 +326,8 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
       ["POST", "/api/agent-feedback"],
       ["POST", "/api/uploads"],
       ["PUT", "/api/uploads/upload_1/parts/1"],
-      ["POST", "/api/uploads/upload_1/complete"]
+      ["POST", "/api/uploads/upload_1/complete"],
+      ["POST", "/api/findings/finding_1/repro-validation"]
     ]) {
       assert.equal((await fetch(`http://127.0.0.1:${address.port}${pathname}`, {
         method,

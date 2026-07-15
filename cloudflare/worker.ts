@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import { createServer } from "node:http";
 import {
+  completeWorkerReproValidation,
   createWorkerApp,
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest
@@ -249,6 +250,12 @@ async function finishFailedJob(
     }
   }
   await requestBindings.DB.batch(updates);
+  if (job.repro_run_id) {
+    const reproRun = await first(requestBindings.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
+    if (reproRun?.validation_attempt !== null && reproRun?.validation_attempt !== undefined) {
+      await completeWorkerReproValidation(requestBindings, reproRun, "failed_to_run");
+    }
+  }
 }
 
 async function runScheduledCleanup(requestBindings: WorkerBindings) {

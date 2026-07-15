@@ -191,7 +191,7 @@ try {
 } catch (error) {
   assert.equal((error as { status?: number }).status, 400);
   assert.deepEqual((error as { details?: string[] }).details, [
-    "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId.",
+      "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, reproValidationRequired.",
     "metadata.title must not be empty.",
     "metadata.description is required and must be a non-empty string.",
     "metadata.url is required and must be a non-empty string.",
