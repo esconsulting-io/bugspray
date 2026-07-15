@@ -127,6 +127,14 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_automatable/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /cosmetic or minor usability problem/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /hard-coding shared conversations, files, or record IDs/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /use automation status blocked instead of attaching the script/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
