@@ -19,6 +19,7 @@ import type {
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
+  ArrowUpDown,
   BugOff,
   Check,
   ChevronDown,
@@ -52,13 +53,15 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, In
 import { formatVideoTime, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "addressed", "dismissed", "duplicate"];
-const findingSortOptions = [
+const sideSortOptions = [
   { value: "newest", label: "Newest" },
   { value: "oldest", label: "Oldest" },
   { value: "severity_desc", label: "Severity high to low" },
-  { value: "severity_asc", label: "Severity low to high" }
+  { value: "severity_asc", label: "Severity low to high" },
+  { value: "status", label: "Status" }
 ];
-const sideSortOptions = [...findingSortOptions, { value: "status", label: "Status" }];
+type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "agent" | "lastResult" | "lastRepro";
+type SortDirection = "asc" | "desc";
 const statusMenuOptions = statuses.map((status) => ({
   value: status,
   label: statusLabel(status),
@@ -269,7 +272,8 @@ function Dashboard() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [sortMode, setSortMode] = useState("newest");
+  const [sortField, setSortField] = useState<FindingSortField>("createdAt");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [status, setStatus] = useState("");
   const [q, setQ] = useState("");
   const lastSearch = useRef(q);
@@ -288,10 +292,8 @@ function Dashboard() {
     setError("");
     try {
       const params = new URLSearchParams();
-      const sort = sortMode === "severity_desc" || sortMode === "severity_asc" ? "severity" : "createdAt";
-      const direction = sortMode === "oldest" || sortMode === "severity_asc" ? "asc" : "desc";
-      params.set("sort", sort);
-      params.set("direction", direction);
+      params.set("sort", sortField);
+      params.set("direction", sortDirection);
       if (status) params.set("status", status);
       if (q.trim()) params.set("q", q.trim());
       const data = await api<{ findings: Finding[] }>(`/api/findings?${params.toString()}`);
@@ -305,7 +307,7 @@ function Dashboard() {
 
   useEffect(() => {
     void load();
-  }, [sortMode, status]);
+  }, [sortField, sortDirection, status]);
 
   useEffect(() => {
     if (q === lastSearch.current) return;
@@ -418,6 +420,33 @@ function Dashboard() {
     openFinding(finding);
   }
 
+  function changeSort(field: FindingSortField) {
+    if (field === sortField) {
+      setSortDirection((current) => current === "asc" ? "desc" : "asc");
+      return;
+    }
+    setSortField(field);
+    setSortDirection(field === "createdAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc");
+  }
+
+  function sortHeader(field: FindingSortField, label: string) {
+    const active = field === sortField;
+    return (
+      <Th aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
+        <button
+          type="button"
+          className="group -mx-2 inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+          onClick={() => changeSort(field)}
+        >
+          {label}
+          {active
+            ? <ChevronDown className={cn("h-3.5 w-3.5", sortDirection === "asc" && "rotate-180")} aria-hidden="true" />
+            : <ArrowUpDown className="h-3.5 w-3.5 opacity-30 group-hover:opacity-60" aria-hidden="true" />}
+        </button>
+      </Th>
+    );
+  }
+
   const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
   const visibleFindings = findings.filter((finding) =>
     (includedTags.length === 0 || includedTags.some((tag) => finding.tags.includes(tag))) &&
@@ -430,13 +459,6 @@ function Dashboard() {
     <div className="space-y-4">
       <Card>
         <CardContent className="flex flex-wrap items-center gap-2">
-          <MenuSelect
-            className="w-52"
-            value={sortMode}
-            options={findingSortOptions}
-            onValueChange={setSortMode}
-            aria-label="Sort findings"
-          />
           <MenuSelect
             className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
             value={status}
@@ -485,13 +507,14 @@ function Dashboard() {
             <Table>
               <thead>
                 <tr className="bg-slate-50">
-                  <Th>Status</Th>
-                  <Th>Severity</Th>
-                  <Th>Title</Th>
-                  <Th>Page/URL</Th>
-                  <Th>Found at</Th>
-                  <Th>Agent</Th>
-                  <Th>Last repro</Th>
+                  {sortHeader("status", "Status")}
+                  {sortHeader("severity", "Severity")}
+                  {sortHeader("title", "Title")}
+                  {sortHeader("url", "Page/URL")}
+                  {sortHeader("createdAt", "Found at")}
+                  {sortHeader("agent", "Agent")}
+                  {sortHeader("lastResult", "Last repro result")}
+                  {sortHeader("lastRepro", "Last repro run")}
                   <Th aria-label="Finding actions" />
                 </tr>
               </thead>
@@ -536,6 +559,7 @@ function Dashboard() {
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>{finding.agentName || "Unknown"}</Td>
                     <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : finding.hasReproScript ? "Not run" : "No test attached"}</Td>
+                    <Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</Td>
                     <Td>
                       <FindingActionsMenu
                         finding={finding}

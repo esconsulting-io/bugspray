@@ -194,6 +194,24 @@ try {
 }
 const search = await api("/findings?q=worker") as { findings: Array<{ id: string }> };
 assert.deepEqual(search.findings.map((finding) => finding.id), [created.id]);
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_sort_older', 'Older repro', '', 5, 'open', '[]', '2026-01-02', '2026-01-02')`).run();
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_sort_never', 'Never reproduced', '', 5, 'open', '[]', '2026-01-03', '2026-01-03')`).run();
+database.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+  VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
+database.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+  VALUES ('repro_sort_newer', ?, '2026-03-01')`).run(created.id);
+database.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_older' WHERE id = 'finding_sort_older'").run();
+database.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_newer' WHERE id = ?").run(created.id);
+const newestRepros = await api("/findings?sort=lastRepro&direction=desc") as { findings: Array<{ id: string; latestReproAt: string | null }> };
+const oldestRepros = await api("/findings?sort=lastRepro&direction=asc") as { findings: Array<{ id: string; latestReproAt: string | null }> };
+assert.deepEqual(newestRepros.findings.slice(0, 2).map(({ id }) => id), [created.id, "finding_sort_older"]);
+assert.deepEqual(oldestRepros.findings.slice(0, 2).map(({ id }) => id), ["finding_sort_older", created.id]);
+assert.equal(newestRepros.findings[0].latestReproAt, "2026-03-01");
+assert.ok(oldestRepros.findings.findIndex(({ id }) => id === "finding_sort_never") > 1, "findings without repros stay last");
 const stats = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: stats.successes, errors: stats.errors }, { successes: 1, errors: 1 });
 
