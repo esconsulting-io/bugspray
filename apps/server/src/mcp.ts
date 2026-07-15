@@ -30,6 +30,7 @@ export type BugsprayMcpServerOptions = {
   apiRequest?: (pathname: string, init?: RequestInit) => Promise<unknown>;
   artifactMode?: ArtifactMode;
   localAuthentication?: boolean;
+  authenticatedDiscovery?: boolean;
   publicBaseUrl?: string;
 };
 const findingBar = `Finding bar:
@@ -58,8 +59,8 @@ Use this sequence:
 4. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
 5. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
 6. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching ready profile are out of scope and must not be submitted.
-8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
+7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, capture staged evidence, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching ready profile are out of scope and must not be submitted.
+8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only. Pass staged upload IDs returned by discovery evidence tools instead of copying authentication state or evidence bytes.
 
 An attached repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published. For action_required, improve the script and call retry_repro_validation; for platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry. blocked and not_automatable submissions publish without automated validation because their omission reason is retained as evidence.
 
@@ -216,7 +217,11 @@ const inlineArtifactSchema = z.object({
     "Base64-encoded file contents. Each inline artifact may be at most 25 MB before encoding."
   )
 }).strict();
-const inlineScreenshotsSchema = z.array(inlineArtifactSchema).min(1).max(20);
+const storedArtifactSchema = z.object({
+  uploadId: z.string().trim().min(1).describe("A staged evidence upload ID returned by a bugspray browser evidence tool.")
+}).strict();
+const remoteArtifactSchema = z.union([inlineArtifactSchema, storedArtifactSchema]);
+const inlineScreenshotsSchema = z.array(remoteArtifactSchema).min(1).max(20);
 const inlineVisualEvidenceSchema = z.discriminatedUnion("basis", [
   z.object({
     basis: z.literal("static"),
@@ -226,8 +231,8 @@ const inlineVisualEvidenceSchema = z.discriminatedUnion("basis", [
   }).strict(),
   z.object({
     basis: z.literal("temporal"),
-    video: inlineArtifactSchema.describe(
-      "Reviewed WebM or MP4 encoded inline. Use temporal when sequence, timing, motion, appearance, disappearance, or failure to remain is essential."
+    video: remoteArtifactSchema.describe(
+      "Reviewed WebM or MP4 encoded inline, or a staged upload returned by browser_stop_recording. Use temporal when sequence, timing, motion, appearance, disappearance, or failure to remain is essential."
     ),
     videoReviewed: z.literal(true).describe("Set true only after replaying or otherwise inspecting the recorded video."),
     observedSequence: z.string().trim().min(1).max(500).describe(
@@ -306,6 +311,19 @@ const inlineSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
   networkLog: inlineArtifactSchema.optional().describe("Optional JSON network entries encoded inline.")
 }));
 
+const discoveryLocatorSchema = z.discriminatedUnion("by", [
+  z.object({
+    by: z.literal("role"),
+    role: z.string().trim().min(1),
+    name: z.string().optional(),
+    exact: z.boolean().optional()
+  }).strict(),
+  z.object({ by: z.literal("label"), value: z.string().min(1), exact: z.boolean().optional() }).strict(),
+  z.object({ by: z.literal("testId"), value: z.string().min(1) }).strict(),
+  z.object({ by: z.literal("text"), value: z.string().min(1), exact: z.boolean().optional() }).strict(),
+  z.object({ by: z.literal("css"), value: z.string().min(1) }).strict()
+]).describe("A locator that must resolve to exactly one element. Prefer role, label, or testId over CSS.");
+
 function withFailureToLoadValidation<T extends z.ZodObject>(schema: T) {
   return schema.superRefine((value, context) => {
     if (value.failureToLoad && value.freshReloadVerified !== true) {
@@ -334,6 +352,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     ? z.object({ findingId: z.string().trim().min(1), reproScript: inlineArtifactSchema }).strict()
     : z.object({ findingId: z.string().trim().min(1), reproScriptPath: reproScriptPathSchema }).strict();
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
+  const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
   const api = options.apiRequest || ((pathname: string, init?: RequestInit) => requestApi({
     bugsprayUrl,
@@ -446,6 +465,211 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       });
     }
   );
+
+  if (authenticatedDiscovery) {
+    const sessionSchema = { sessionId: z.string().trim().min(1) };
+    const action = (sessionId: string, body: Record<string, unknown>) => api(
+      `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+    );
+
+    server.registerTool(
+      "start_authenticated_discovery",
+      {
+        title: "Start authenticated browser discovery",
+        description:
+          "Queue an isolated bugspray browser loaded with a ready authentication profile. Poll get_discovery_session until ready before using browser tools. Cookies remain inside bugspray.",
+        inputSchema: z.object({
+          profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles."),
+          sourceRunId: z.string().trim().min(1).max(200).optional()
+        }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      },
+      async (input) => toolResult(await api("/discovery-sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input)
+      }))
+    );
+
+    server.registerTool(
+      "get_discovery_session",
+      {
+        title: "Get authenticated discovery status",
+        description: "Poll an authenticated discovery session until ready, or inspect its expiry and error state.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: readOnlyAnnotations
+      },
+      async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`))
+    );
+
+    server.registerTool(
+      "stop_discovery_session",
+      {
+        title: "Stop authenticated browser discovery",
+        description: "Destroy the isolated authenticated browser. Browser changes are never written back to the saved profile.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
+      },
+      async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE"
+      }))
+    );
+
+    server.registerTool(
+      "browser_snapshot",
+      {
+        title: "Inspect authenticated page",
+        description: "Return the active page URL, title, and accessibility snapshot for an authenticated discovery session.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: readOnlyAnnotations
+      },
+      async ({ sessionId }) => toolResult(await action(sessionId, { action: "snapshot" }))
+    );
+
+    server.registerTool(
+      "browser_navigate",
+      {
+        title: "Navigate authenticated page",
+        description: "Navigate within the authentication profile's application origin and return the settled page snapshot.",
+        inputSchema: z.object({ ...sessionSchema, url: httpUrl }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      },
+      async ({ sessionId, url }) => toolResult(await action(sessionId, { action: "navigate", url }))
+    );
+
+    server.registerTool(
+      "browser_click",
+      {
+        title: "Click authenticated page element",
+        description: "Click one uniquely matched element and return the resulting page snapshot.",
+        inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      },
+      async ({ sessionId, locator }) => toolResult(await action(sessionId, { action: "click", locator }))
+    );
+
+    server.registerTool(
+      "browser_fill",
+      {
+        title: "Fill authenticated page field",
+        description: "Fill one uniquely matched form control and return the resulting page snapshot.",
+        inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, value: z.string() }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      },
+      async ({ sessionId, locator, value }) =>
+        toolResult(await action(sessionId, { action: "fill", locator, value }))
+    );
+
+    server.registerTool(
+      "browser_press",
+      {
+        title: "Press key on authenticated page",
+        description: "Press a Playwright key such as Enter or Escape on one uniquely matched element.",
+        inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, key: z.string().min(1) }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      },
+      async ({ sessionId, locator, key }) =>
+        toolResult(await action(sessionId, { action: "press", locator, value: key }))
+    );
+
+    server.registerTool(
+      "browser_select_option",
+      {
+        title: "Select authenticated page option",
+        description: "Select one or more values in a uniquely matched select control.",
+        inputSchema: z.object({
+          ...sessionSchema,
+          locator: discoveryLocatorSchema,
+          values: z.array(z.string()).min(1)
+        }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      },
+      async ({ sessionId, locator, values }) =>
+        toolResult(await action(sessionId, { action: "select", locator, values }))
+    );
+
+    server.registerTool(
+      "browser_check",
+      {
+        title: "Set authenticated checkbox",
+        description: "Check or uncheck one uniquely matched checkbox and return the resulting page snapshot.",
+        inputSchema: z.object({
+          ...sessionSchema,
+          locator: discoveryLocatorSchema,
+          checked: z.boolean().default(true)
+        }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+      },
+      async ({ sessionId, locator, checked }) =>
+        toolResult(await action(sessionId, { action: "check", locator, checked }))
+    );
+
+    server.registerTool(
+      "browser_console_messages",
+      {
+        title: "Inspect authenticated browser console",
+        description: "Return the most recent console messages from the discovery browser without response bodies or credentials.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: readOnlyAnnotations
+      },
+      async ({ sessionId }) => toolResult(await action(sessionId, { action: "console" }))
+    );
+
+    server.registerTool(
+      "browser_network_requests",
+      {
+        title: "Inspect authenticated browser network",
+        description: "Return recent request methods, URLs, and status codes without headers, bodies, cookies, or credentials.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: readOnlyAnnotations
+      },
+      async ({ sessionId }) => toolResult(await action(sessionId, { action: "network" }))
+    );
+
+    server.registerTool(
+      "browser_take_screenshot",
+      {
+        title: "Capture authenticated discovery screenshot",
+        description: "Capture and inspect a full-page PNG, returning a staged upload ID accepted by submit_finding.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      },
+      async ({ sessionId }) => imageToolResult(await api(
+        `/discovery-sessions/${encodeURIComponent(sessionId)}/screenshot`,
+        { method: "POST" }
+      ))
+    );
+
+    server.registerTool(
+      "browser_start_recording",
+      {
+        title: "Start clean authenticated evidence recording",
+        description:
+          "Restart the isolated context from the saved authentication profile and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+      },
+      async ({ sessionId }) => toolResult(await api(
+        `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/start`,
+        { method: "POST" }
+      ))
+    );
+
+    server.registerTool(
+      "browser_stop_recording",
+      {
+        title: "Finish authenticated evidence recording",
+        description: "Finalize the current WebM and return a staged upload ID accepted by submit_finding.",
+        inputSchema: z.object(sessionSchema).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      },
+      async ({ sessionId }) => toolResult(await api(
+        `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/stop`,
+        { method: "POST" }
+      ))
+    );
+  }
 
   if (localAuthentication) server.registerTool(
     "authenticate_profile",
@@ -583,7 +807,11 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         return toolResult(await api("/findings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ metadata, inlineFiles: inlineSubmissionFiles(input as InlineSubmission) })
+          body: JSON.stringify({
+            metadata,
+            inlineFiles: inlineSubmissionFiles(input as InlineSubmission),
+            uploadIds: stagedSubmissionUploadIds(input as InlineSubmission)
+          })
         }));
       }
 
@@ -730,6 +958,19 @@ function toolResult(data: unknown) {
   };
 }
 
+function imageToolResult(data: unknown) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return toolResult(data);
+  const { dataBase64, ...metadata } = data as Record<string, unknown>;
+  if (typeof dataBase64 !== "string" || typeof metadata.mimeType !== "string") return toolResult(data);
+  return {
+    content: [
+      { type: "text" as const, text: JSON.stringify(metadata, null, 2) },
+      { type: "image" as const, data: dataBase64, mimeType: metadata.mimeType }
+    ],
+    structuredContent: metadata
+  };
+}
+
 async function appendFiles(form: FormData, field: string, paths: string[]) {
   for (const filePath of paths) {
     if (!path.isAbsolute(filePath)) throw new Error(`${field} path must be absolute: ${filePath}`);
@@ -743,6 +984,24 @@ async function appendFiles(form: FormData, field: string, paths: string[]) {
 type LocalSubmission = z.infer<typeof localSubmitSchema>;
 type InlineSubmission = z.infer<typeof inlineSubmitSchema>;
 type InlineArtifact = z.infer<typeof inlineArtifactSchema>;
+type RemoteArtifact = z.infer<typeof remoteArtifactSchema>;
+
+function isInlineArtifact(artifact: RemoteArtifact): artifact is InlineArtifact {
+  return "dataBase64" in artifact;
+}
+
+function remoteSubmissionArtifacts(submission: InlineSubmission): Array<readonly [UploadField, RemoteArtifact]> {
+  return [
+    ...(submission.visualEvidence.screenshots || []).map((artifact) => ["screenshot", artifact] as const),
+    ...(submission.visualEvidence.basis === "temporal" ? [["video", submission.visualEvidence.video] as const] : []),
+    ...(submission.trace ? [["trace", submission.trace] as const] : []),
+    ...(submission.consoleLog ? [["consoleLog", submission.consoleLog] as const] : []),
+    ...(submission.networkLog ? [["networkLog", submission.networkLog] as const] : []),
+    ...(submission.automation.status === "attached"
+      ? [["reproScript", submission.automation.reproScript] as const]
+      : [])
+  ];
+}
 
 function localSubmissionPaths(submission: LocalSubmission): ReadonlyArray<readonly [UploadField, string]> {
   return [
@@ -768,15 +1027,19 @@ async function appendSubmissionFiles(
 ) {
   if (artifactMode === "inline") {
     const submission = input as InlineSubmission;
-    await appendInlineFiles(form, "screenshot", submission.visualEvidence.screenshots || []);
+    const stored = remoteSubmissionArtifacts(submission).filter(([, artifact]) => !isInlineArtifact(artifact));
+    if (stored.length) throw new Error("Staged discovery uploads require the hosted bugspray MCP.");
+    await appendInlineFiles(form, "screenshot", (submission.visualEvidence.screenshots || []).filter(isInlineArtifact));
     await appendInlineFiles(
       form,
       "video",
-      submission.visualEvidence.basis === "temporal" ? [submission.visualEvidence.video] : []
+      submission.visualEvidence.basis === "temporal" && isInlineArtifact(submission.visualEvidence.video)
+        ? [submission.visualEvidence.video]
+        : []
     );
-    await appendInlineFiles(form, "trace", submission.trace ? [submission.trace] : []);
-    await appendInlineFiles(form, "consoleLog", submission.consoleLog ? [submission.consoleLog] : []);
-    await appendInlineFiles(form, "networkLog", submission.networkLog ? [submission.networkLog] : []);
+    await appendInlineFiles(form, "trace", submission.trace && isInlineArtifact(submission.trace) ? [submission.trace] : []);
+    await appendInlineFiles(form, "consoleLog", submission.consoleLog && isInlineArtifact(submission.consoleLog) ? [submission.consoleLog] : []);
+    await appendInlineFiles(form, "networkLog", submission.networkLog && isInlineArtifact(submission.networkLog) ? [submission.networkLog] : []);
     await appendInlineFiles(
       form,
       "reproScript",
@@ -825,16 +1088,14 @@ async function appendInlineFiles(form: FormData, field: string, artifacts: Inlin
 }
 
 function inlineSubmissionFiles(submission: InlineSubmission) {
-  return [
-    ...(submission.visualEvidence.screenshots || []).map((artifact) => ({ field: "screenshot", ...artifact })),
-    ...(submission.visualEvidence.basis === "temporal" ? [{ field: "video", ...submission.visualEvidence.video }] : []),
-    ...(submission.trace ? [{ field: "trace", ...submission.trace }] : []),
-    ...(submission.consoleLog ? [{ field: "consoleLog", ...submission.consoleLog }] : []),
-    ...(submission.networkLog ? [{ field: "networkLog", ...submission.networkLog }] : []),
-    ...(submission.automation.status === "attached"
-      ? [{ field: "reproScript", ...submission.automation.reproScript }]
-      : [])
-  ];
+  return remoteSubmissionArtifacts(submission)
+    .filter((entry): entry is readonly [UploadField, InlineArtifact] => isInlineArtifact(entry[1]))
+    .map(([field, artifact]) => ({ field, ...artifact }));
+}
+
+function stagedSubmissionUploadIds(submission: InlineSubmission) {
+  return remoteSubmissionArtifacts(submission)
+    .flatMap(([, artifact]) => isInlineArtifact(artifact) ? [] : [artifact.uploadId]);
 }
 
 function mimeType(field: string, filePath: string) {

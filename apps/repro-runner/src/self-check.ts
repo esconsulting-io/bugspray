@@ -7,6 +7,7 @@ import {
   MAX_TOTAL_ARTIFACT_BYTES,
   artifactForFile,
   decorateReproScript,
+  discoveryNavigationAllowed,
   enforceOutputCaps,
   parseBundle
 } from "./index.js";
@@ -36,6 +37,17 @@ const auth = parseBundle({
 });
 assert.equal(auth.mode, "validate_auth");
 
+const discovery = parseBundle({
+  mode: "discovery",
+  storageState: { cookies: [], origins: [] },
+  verifyUrl: "https://example.com/settings",
+  allowedOrigin: "https://example.com"
+});
+assert.equal(discovery.mode, "discovery");
+assert.equal(discovery.allowedOrigin, "https://example.com");
+assert.equal(discoveryNavigationAllowed("https://example.com/account", discovery.allowedOrigin), true);
+assert.equal(discoveryNavigationAllowed("https://attacker.example/account", discovery.allowedOrigin), false);
+
 assert.throws(
   () => enforceOutputCaps([{ filename: "large.webm", size: MAX_ARTIFACT_BYTES + 1 }]),
   new RegExp(`${MAX_ARTIFACT_BYTES / 1024 / 1024} MiB`)
@@ -51,7 +63,7 @@ assert.throws(
   ]),
   new RegExp(`${MAX_TOTAL_ARTIFACT_BYTES / 1024 / 1024} MiB`)
 );
-assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro or validate_auth/);
+assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, or discovery/);
 
 const outputDir = mkdtempSync(path.join(tmpdir(), "bugspray-runner-check-"));
 try {

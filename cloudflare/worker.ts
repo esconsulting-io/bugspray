@@ -7,7 +7,8 @@ import {
   completeWorkerReproValidation,
   createWorkerApp,
   createWorkerArtifactResponse,
-  createWorkerMcpApiRequest
+  createWorkerMcpApiRequest,
+  type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
@@ -32,6 +33,7 @@ apiServer.listen(API_PORT);
 const apiHandler = httpServerHandler({ port: API_PORT });
 
 export class BugsprayContainer extends Container<BugsprayBindings> {
+  defaultPort = 8080;
   sleepAfter = "15m";
   enableInternet = true;
 }
@@ -65,24 +67,27 @@ export default {
         continue;
       }
 
-      const job = await first(requestBindings.DB, "SELECT * FROM runner_jobs WHERE id = ?", [jobId]);
+      let job = await first(requestBindings.DB, "SELECT * FROM runner_jobs WHERE id = ?", [jobId]);
+      let discovery = false;
+      if (!job) {
+        job = await first(requestBindings.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [jobId]);
+        discovery = Boolean(job);
+      }
       if (!job || job.status === "finished" || job.status === "running") {
         message.ack();
         continue;
       }
 
       try {
-        const starting = await run(
-          requestBindings.DB,
-          "UPDATE runner_jobs SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')",
-          [jobId]
-        );
+        const starting = await run(requestBindings.DB, discovery
+          ? "UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')"
+          : "UPDATE runner_jobs SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')", [jobId]);
         if (!Number(starting.meta.changes || 0)) {
           message.ack();
           continue;
         }
         const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
-        await container.start({
+        const startOptions = {
           envVars: {
             RUN_ID: jobId,
             RUNNER_BASE_URL: requestBindings.QA_SUITE_PUBLIC_URL,
@@ -95,13 +100,18 @@ export default {
               : {})
           },
           enableInternet: true,
-          labels: { job: String(job.kind) }
-        });
-        const running = await run(
-          requestBindings.DB,
-          "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
-          [jobId]
-        );
+          labels: { job: discovery ? "discovery" : String(job.kind) }
+        };
+        if (discovery) {
+          await container.startAndWaitForPorts({ startOptions, ports: 8080 });
+        } else {
+          await container.start(startOptions);
+        }
+        const timestamp = new Date().toISOString();
+        const running = await run(requestBindings.DB, discovery
+          ? "UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ? AND status = 'starting'"
+          : "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
+        discovery ? [timestamp, jobId] : [jobId]);
         if (!Number(running.meta.changes || 0)) {
           try {
             await container.stop("SIGTERM");
@@ -112,7 +122,7 @@ export default {
           message.ack();
           continue;
         }
-        if (job.repro_run_id) {
+        if (!discovery && job.repro_run_id) {
           await run(
             requestBindings.DB,
             "UPDATE repro_runs SET runner_status = 'running' WHERE id = ? AND runner_status IN ('queued', 'starting')",
@@ -123,11 +133,13 @@ export default {
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         if (message.attempts < 3) {
-          await run(requestBindings.DB, "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
+          await run(requestBindings.DB, discovery
+            ? "UPDATE discovery_sessions SET status = 'queued', error = ? WHERE id = ?"
+            : "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
           message.retry({ delaySeconds: Math.min(message.attempts * 5, 30) });
           continue;
         }
-        await finishFailedJob(requestBindings, job, detail);
+        await finishFailedJob(requestBindings, discovery ? { ...job, kind: "discovery" } : job, detail);
         message.ack();
       }
     }
@@ -172,14 +184,32 @@ async function handleMcpRequest(
   const server = createBugsprayMcpServer({
     apiBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
     apiToken: requestBindings.QA_SUITE_TOKEN,
-    apiRequest: createWorkerMcpApiRequest(requestBindings),
+    apiRequest: createWorkerMcpApiRequest(requestBindings, discoveryContainerControl(requestBindings)),
     artifactMode: "inline",
+    authenticatedDiscovery: true,
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);
   return withMcpHeaders(await transport.handleRequest(boundedRequest));
+}
+
+function discoveryContainerControl(requestBindings: WorkerBindings): DiscoveryContainerControl {
+  return {
+    request(sessionId, pathname, init) {
+      const container = getContainer(requestBindings.REPRO_CONTAINER, sessionId);
+      return container.fetch(new Request(new URL(pathname, "http://container.local"), init));
+    },
+    async stop(sessionId) {
+      const container = getContainer(requestBindings.REPRO_CONTAINER, sessionId);
+      try {
+        await container.stop("SIGTERM");
+      } catch {
+        await container.destroy();
+      }
+    }
+  };
 }
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -219,7 +249,9 @@ async function finishFailedJob(
   const updates = [
     statement(
       requestBindings.DB,
-      "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+      job.kind === "discovery"
+        ? "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = ? WHERE id = ?"
+        : "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
       [timestamp, error, String(job.id)]
     )
   ];
@@ -232,7 +264,7 @@ async function finishFailedJob(
       [timestamp, "The disposable runner could not start.", error, String(job.repro_run_id)]
     ));
   }
-  if (job.auth_profile_id) {
+  if (job.auth_profile_id && job.kind !== "discovery") {
     const profile = await first(
       requestBindings.DB,
       "SELECT storage_state_object_key FROM auth_profiles WHERE id = ?",
@@ -269,6 +301,25 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
       await finishFailedJob(requestBindings, job, "The disposable runner did not complete before its callback token expired.");
     } catch (error) {
       console.error(`Could not finish expired runner job ${String(job.id)}:`, error);
+    }
+  }
+
+  const expiredSessions = await requestBindings.DB.prepare(
+    `SELECT * FROM discovery_sessions
+     WHERE status != 'finished' AND (idle_expires_at <= ? OR hard_expires_at <= ?)
+     ORDER BY created_at LIMIT 100`
+  ).bind(timestamp, timestamp).all<Record<string, unknown>>();
+  const discoveryControl = discoveryContainerControl(requestBindings);
+  for (const session of expiredSessions.results) {
+    await run(
+      requestBindings.DB,
+      "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+      [timestamp, "Discovery session expired.", String(session.id)]
+    );
+    try {
+      await discoveryControl.stop(String(session.id));
+    } catch (error) {
+      console.error(`Could not stop expired discovery session ${String(session.id)}:`, error);
     }
   }
 

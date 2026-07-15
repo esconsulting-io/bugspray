@@ -180,6 +180,10 @@ Use this flow:
 
 The uploaded state is encrypted with `BUGSPRAY_DATA_KEY` before R2 storage and is never returned by UI, finding, artifact, or MCP read APIs. Use dedicated low-privilege test accounts and re-authenticate when sessions expire. Login-page findings should remain explicitly logged out.
 
+Hosted agents can use a ready profile without receiving its storage state. `start_authenticated_discovery` queues a disposable browser Container and immediately returns a session ID; the agent polls `get_discovery_session` until it is ready, then uses the hosted `browser_*` tools through the same bugspray MCP connection. Each browser is isolated, limited to top-level navigation on the profile verification origin, expires after 15 idle minutes or two hours total, and is destroyed without writing changes back to the profile. Screenshot and recording tools create one-hour staged uploads that `submit_finding` consumes by ID.
+
+Apply `migrations/0006_authenticated_discovery.sql` before deploying this capability. The deployment allows at most three active discovery sessions within the existing five-Container platform ceiling.
+
 ## Repro execution
 
 An administrator must enable **Trusted repro execution** in Settings before an attached script can run. Each request is written to D1, sent through the Queue, and assigned its own disposable Container. The runner:

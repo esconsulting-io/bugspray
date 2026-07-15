@@ -9,6 +9,7 @@ const githubMigration = await readFile(path.join(rootDir, "migrations/0002_githu
 const slackMigration = await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8");
 const agentFeedbackMigration = await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8");
 const reproValidationMigration = await readFile(path.join(rootDir, "migrations/0005_repro_validation.sql"), "utf8");
+const discoveryMigration = await readFile(path.join(rootDir, "migrations/0006_authenticated_discovery.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -17,6 +18,7 @@ database.exec(githubMigration);
 database.exec(slackMigration);
 database.exec(agentFeedbackMigration);
 database.exec(reproValidationMigration);
+database.exec(discoveryMigration);
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));
@@ -24,6 +26,7 @@ for (const table of [
   "agent_feedback",
   "artifacts",
   "auth_profiles",
+  "discovery_sessions",
   "findings",
   "ingestion_events",
   "login_failures",
