@@ -8,6 +8,7 @@ import type {
   FindingDetail,
   FindingStatus,
   GitHubIssueLink,
+  GitHubRepository,
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
@@ -15,7 +16,11 @@ import type {
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
-  Settings
+  ServiceToken,
+  ServiceTokenScope,
+  Settings,
+  TenantMember,
+  TenantRole
 } from "../../shared/types.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
@@ -24,6 +29,11 @@ import multer from "multer";
 import path from "node:path";
 import { createAccessControl, requestHasReadAccess } from "./access.js";
 import {
+  createCloudflareAccessVerifier,
+  type AccessIdentity,
+  type AccessJwtVerifier
+} from "./cloudflare-access.js";
+import {
   all,
   type BugsprayBindings,
   decryptJson,
@@ -31,6 +41,7 @@ import {
   first,
   hashToken,
   run,
+  type RunnerQueueMessage,
   type SqlValue,
   statement,
   validateDataKey
@@ -53,6 +64,17 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
+import { readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
+import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
+import {
+  authenticateManagedServiceToken,
+  serviceTokenScopes
+} from "./service-tokens.js";
+import {
+  brokerRequest,
+  readIntegrationBrokerConfig,
+  verifyBrokerResult
+} from "./integration-broker.js";
 
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
@@ -64,6 +86,8 @@ const MAX_DISCOVERY_SESSIONS = 3;
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
+const accessVerifiers = new Map<string, AccessJwtVerifier>();
+const tenantRoles = new Set<TenantRole>(["owner", "admin", "reviewer", "read_only"]);
 
 const statuses = new Set<FindingStatus>(["open", "addressed", "dismissed", "duplicate", "needs_review"]);
 const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
@@ -263,6 +287,28 @@ function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
   };
 }
 
+function asTenantMember(row: Record<string, unknown>): TenantMember {
+  return {
+    email: String(row.email),
+    role: String(row.role) as TenantRole,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
+  };
+}
+
+function asServiceToken(row: Record<string, unknown>): ServiceToken {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    scopes: parseJson<ServiceTokenScope[]>(row.scopes, []),
+    expiresAt: row.expires_at ? String(row.expires_at) : null,
+    revokedAt: row.revoked_at ? String(row.revoked_at) : null,
+    lastUsedAt: row.last_used_at ? String(row.last_used_at) : null,
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at)
+  };
+}
+
 function ingestionGuide() {
   return {
     endpoint: "POST /api/findings",
@@ -356,6 +402,7 @@ function classifyIngestionError(error: unknown): IngestionOutcome {
 
 export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: string) => Promise<void>) {
   validateBindings(env);
+  const tenant = readTenantDeployment(env);
   const app = express();
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -386,7 +433,16 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
 
   const accessControl = createAccessControl({
     enabled: true,
-    adminPassword: env.BUGSPRAY_ADMIN_PASSWORD,
+    accessJwtVerifier: accessVerifier(env),
+    authorizeIdentity: tenant.humanAuthMode === "cloudflare-access"
+      ? (identity, req) => Boolean(identity.role) && tenantRoleAllowsRequest(
+          identity.role!,
+          req.method,
+          new URL(req.originalUrl, env.QA_SUITE_PUBLIC_URL).pathname
+        )
+      : undefined,
+    serviceTokenVerifier: (token, method, pathname) => authenticateManagedServiceToken(env, token, method, pathname),
+    adminPassword: env.BUGSPRAY_ADMIN_PASSWORD || "",
     apiToken: env.QA_SUITE_TOKEN,
     publicOrigin: env.QA_SUITE_PUBLIC_URL,
     secureCookie: true,
@@ -444,6 +500,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
     })
   );
 
+  registerPublicBrokerRoutes(app, env);
   app.use(express.json({ limit: "42mb" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -452,7 +509,11 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
 
   app.get("/api/health", asyncRoute(async (_req, res) => {
     await first(env.DB, "SELECT 1 AS ok");
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      releaseSha: env.BUGSPRAY_RELEASE_SHA?.trim() || null,
+      tenantId: env.BUGSPRAY_TENANT_ID
+    });
   }));
   app.get("/api/session", accessControl.sessionStatus);
   app.post("/api/session", accessControl.login);
@@ -481,7 +542,8 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
       ? { helpUrl: "/api/findings/schema", ingestion: ingestionGuide() }
       : {};
     if (status >= 500) console.error(message);
-    res.status(status).json({ error: message, ...(details ? { details } : {}), ...ingestionHelp });
+    const publicMessage = status >= 500 ? "Bugspray could not complete the request." : message;
+    res.status(status).json({ error: publicMessage, ...(status < 500 && details ? { details } : {}), ...ingestionHelp });
   });
 
   return app;
@@ -518,6 +580,7 @@ function registerPublicGitHubRoutes(app: express.Express, env: BugsprayBindings)
        WHERE id = 1`,
       [installation.id, installation.account]
     );
+    await writeAuditEventBestEffort(env, `github:${installation.account}`, "CONNECT_GITHUB", "/api/integrations/github", 200);
     res.redirect(302, "/settings?github=connected");
   }));
 }
@@ -557,25 +620,128 @@ function registerPublicSlackRoutes(app: express.Express, env: BugsprayBindings) 
         connection.teamName
       ]
     );
+    await writeAuditEventBestEffort(env, `slack:${connection.teamId}`, "CONNECT_SLACK", "/api/integrations/slack", 200);
     res.redirect(302, "/settings?slack=connected");
+  }));
+}
+
+function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings) {
+  const brokerJson = express.json({ limit: "32kb", type: "application/json" });
+  app.post("/api/integrations/broker/slack/callback", brokerJson, asyncRoute(async (req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    if (!broker) throw new HttpError(409, "The integration broker is not configured for this deployment.");
+    const result = typeof req.body?.result === "string" ? req.body.result : "";
+    const payload = await verifyBrokerResult<{
+      accessToken: string;
+      actor: string;
+      teamId: string;
+      teamName: string;
+      tenantState: string;
+    }>(broker, result, env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "slack");
+    if (!payload.accessToken || !payload.teamId || !payload.tenantState) throw badRequest("The broker Slack result is incomplete.");
+    const claimed = await run(
+      env.DB,
+      `UPDATE settings
+       SET slack_access_token = ?, slack_team_id = ?, slack_team_name = ?,
+           slack_channel_id = NULL, slack_channel_name = '',
+           slack_setup_state_hash = NULL, slack_setup_state_expires_at = NULL
+       WHERE id = 1 AND slack_setup_state_hash = ? AND slack_setup_state_expires_at >= ?`,
+      [
+        await encryptJson(env.BUGSPRAY_DATA_KEY, payload.accessToken),
+        payload.teamId,
+        payload.teamName || payload.teamId,
+        await hashToken(payload.tenantState),
+        Date.now()
+      ]
+    );
+    if (!Number(claimed.meta.changes || 0)) throw badRequest("The Slack connection state expired or was already used.");
+    await writeAuditEventBestEffort(env, payload.actor || "integration-broker", "CONNECT_SLACK", "/api/integrations/slack", 200);
+    res.status(204).end();
+  }));
+
+  app.post("/api/integrations/broker/github/callback", brokerJson, asyncRoute(async (req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    if (!broker) throw new HttpError(409, "The integration broker is not configured for this deployment.");
+    const result = typeof req.body?.result === "string" ? req.body.result : "";
+    const payload = await verifyBrokerResult<{
+      account: string;
+      actor: string;
+      installationId: number;
+      tenantState: string;
+    }>(broker, result, env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "github");
+    if (!Number.isSafeInteger(payload.installationId) || payload.installationId < 1 || !payload.account || !payload.tenantState) {
+      throw badRequest("The broker GitHub result is incomplete.");
+    }
+    const claimed = await run(
+      env.DB,
+      `UPDATE settings
+       SET github_installation_id = ?, github_account = ?, github_repository_id = NULL, github_repository = '',
+           github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
+       WHERE id = 1 AND github_setup_state_hash = ? AND github_setup_state_expires_at >= ?`,
+      [payload.installationId, payload.account, await hashToken(payload.tenantState), Date.now()]
+    );
+    if (!Number(claimed.meta.changes || 0)) throw badRequest("The GitHub connection state expired or was already used.");
+    await writeAuditEventBestEffort(env, payload.actor || "integration-broker", "CONNECT_GITHUB", "/api/integrations/github", 200);
+    res.status(204).end();
   }));
 }
 
 async function requireRequestAccess(req: express.Request, env: BugsprayBindings) {
   const authorization = req.header("authorization") || "";
   if (authorization === `Bearer ${env.QA_SUITE_TOKEN}`) return;
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  if (token && await authenticateManagedServiceToken(env, token, req.method, new URL(req.originalUrl, env.QA_SUITE_PUBLIC_URL).pathname)) return;
   throw new HttpError(401, "Provide a valid bugspray service token.");
 }
 
 function validateBindings(env: BugsprayBindings) {
-  if (!URL.canParse(env.QA_SUITE_PUBLIC_URL) || !env.QA_SUITE_PUBLIC_URL.startsWith("https://")) {
-    throw new Error("QA_SUITE_PUBLIC_URL must be an HTTPS origin.");
+  const tenant = readTenantDeployment(env);
+  if (tenant.humanAuthMode === "password" && (env.BUGSPRAY_ADMIN_PASSWORD || "").length < 12) {
+    throw new Error("BUGSPRAY_ADMIN_PASSWORD must contain at least 12 characters in password mode.");
   }
-  if (env.BUGSPRAY_ADMIN_PASSWORD.length < 12) throw new Error("BUGSPRAY_ADMIN_PASSWORD must contain at least 12 characters.");
   if (env.QA_SUITE_TOKEN.length < 32) throw new Error("QA_SUITE_TOKEN must contain at least 32 characters.");
   validateDataKey(env.BUGSPRAY_DATA_KEY);
   githubConfig(env);
   slackConfig(env);
+}
+
+function accessVerifier(env: BugsprayBindings) {
+  const tenant = readTenantDeployment(env);
+  if (tenant.humanAuthMode !== "cloudflare-access") return undefined;
+  const key = `${tenant.accessTeamDomain}\n${tenant.accessAudience}`;
+  let verifier = accessVerifiers.get(key);
+  if (!verifier) {
+    verifier = createCloudflareAccessVerifier(tenant.accessTeamDomain!, tenant.accessAudience!);
+    accessVerifiers.set(key, verifier);
+  }
+  return async (assertion: string) => resolveTenantMember(env, await verifier!(assertion));
+}
+
+export async function resolveTenantMember(env: BugsprayBindings, identity: AccessIdentity): Promise<AccessIdentity> {
+  let row = await first(env.DB, "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [identity.email]);
+  const bootstrapOwner = normalizeEmail(env.BUGSPRAY_BOOTSTRAP_OWNER_EMAIL);
+  if (!row && bootstrapOwner && identity.email === bootstrapOwner) {
+    const timestamp = nowIso();
+    await env.DB.batch([
+      statement(
+        env.DB,
+        `INSERT INTO tenant_memberships (email, role, created_at, updated_at)
+         SELECT ?, 'owner', ?, ? WHERE NOT EXISTS (SELECT 1 FROM tenant_memberships)`,
+        [identity.email, timestamp, timestamp]
+      ),
+      auditStatement(env, identity.email, "BOOTSTRAP_OWNER", "/api/members", 201)
+    ]);
+    row = await first(env.DB, "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [identity.email]);
+  }
+  const role = String(row?.role || "") as TenantRole;
+  if (!tenantRoles.has(role)) throw new Error("The Cloudflare Access identity is not a member of this bugspray tenant.");
+  return { ...identity, role };
+}
+
+function normalizeEmail(value: unknown) {
+  if (typeof value !== "string") return null;
+  const email = value.trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 320 ? email : null;
 }
 
 function githubConfig(env: BugsprayBindings) {
@@ -616,6 +782,7 @@ async function listWorkerArtifacts(env: BugsprayBindings, where: string, values:
 async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
   const row = await first(env.DB, "SELECT * FROM settings WHERE id = 1");
   if (!row) throw new Error("The settings row is missing. Apply the D1 migrations before starting bugspray.");
+  const broker = await readIntegrationBrokerConfig(env);
   const installationId = row.github_installation_id === null || row.github_installation_id === undefined
     ? null
     : Number(row.github_installation_id);
@@ -627,14 +794,14 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     reproTimeoutSeconds: Number(row.repro_timeout_seconds),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearTeamId: String(row.linear_team_id || ""),
-    githubAppAvailable: Boolean(githubConfig(env)),
+    githubAppAvailable: Boolean(broker || githubConfig(env)),
     githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
     githubAccount: String(row.github_account || ""),
     githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
       ? null
       : Number(row.github_repository_id),
     githubRepository: String(row.github_repository || ""),
-    slackAppAvailable: Boolean(slackConfig(env)),
+    slackAppAvailable: Boolean(broker || slackConfig(env)),
     slackConnected: Boolean(row.slack_access_token),
     slackTeamName: String(row.slack_team_name || ""),
     slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : null,
@@ -787,7 +954,7 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
     throw new HttpError(429, `At most ${MAX_DISCOVERY_SESSIONS} discovery sessions may run at once.`);
   }
   try {
-    await env.REPRO_QUEUE.send({ jobId: id, token });
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, { jobId: id, token }));
   } catch (error) {
     await run(env.DB, "DELETE FROM discovery_sessions WHERE id = ?", [id]);
     throw error;
@@ -1007,7 +1174,7 @@ export async function createWorkerArtifactResponse(request: Request, env: Bugspr
     const status = error instanceof HttpError ? error.status : 500;
     const message = error instanceof Error ? error.message : String(error);
     if (status >= 500) console.error(message);
-    return artifactError(status, message);
+    return artifactError(status, status >= 500 ? "Bugspray could not load this artifact." : message);
   }
 }
 
@@ -1015,7 +1182,13 @@ async function handleWorkerArtifactRequest(request: Request, env: BugsprayBindin
   if (!["GET", "HEAD"].includes(request.method)) {
     return artifactError(405, "Method not allowed.", { Allow: "GET, HEAD" });
   }
-  if (!requestHasReadAccess(request, env.BUGSPRAY_ADMIN_PASSWORD, env.QA_SUITE_TOKEN)) {
+  if (!await requestHasReadAccess(
+    request,
+    env.BUGSPRAY_ADMIN_PASSWORD || "",
+    env.QA_SUITE_TOKEN,
+    accessVerifier(env),
+    (token, method, pathname) => authenticateManagedServiceToken(env, token, method, pathname)
+  )) {
     return artifactError(401, "Sign in to bugspray or provide a valid service token.");
   }
 
@@ -1100,6 +1273,112 @@ function registerApplicationRoutes(
 ) {
   const { getFinding, getAuthProfile, getSettings, listArtifacts, validateAuthSelection } = dependencies;
 
+  app.get("/api/members", asyncRoute(async (_req, res) => {
+    const members = (await all(env.DB, "SELECT * FROM tenant_memberships ORDER BY email COLLATE NOCASE"))
+      .map(asTenantMember);
+    res.json({ members });
+  }));
+
+  app.get("/api/audit-events", asyncRoute(async (_req, res) => {
+    res.json({
+      events: await all(env.DB, "SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 200")
+    });
+  }));
+
+  app.get("/api/service-tokens", asyncRoute(async (_req, res) => {
+    const tokens = (await all(env.DB, "SELECT * FROM service_tokens ORDER BY created_at DESC")).map(asServiceToken);
+    res.json({ tokens });
+  }));
+
+  app.post("/api/service-tokens", asyncRoute(async (req, res) => {
+    const name = typeof req.body.name === "string" ? req.body.name.trim() : "";
+    if (!name || name.length > 100 || /[\u0000-\u001f\u007f]/.test(name)) {
+      throw badRequest("name must contain between 1 and 100 printable characters.");
+    }
+    if (await first(env.DB, "SELECT 1 AS found FROM service_tokens WHERE name = ? COLLATE NOCASE", [name])) {
+      throw new HttpError(409, "A service token with that name already exists.");
+    }
+    const scopes = requiredServiceTokenScopes(req.body.scopes);
+    const createdAt = nowIso();
+    const expiresAt = serviceTokenExpiration(req.body.expiresAt);
+    const id = makeId("token");
+    const plaintext = `bs_${env.BUGSPRAY_TENANT_ID}_${crypto.randomUUID().replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "")}`;
+    await env.DB.batch([
+      statement(
+        env.DB,
+        `INSERT INTO service_tokens
+          (id, name, token_hash, scopes, expires_at, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [id, name, await hashToken(plaintext), JSON.stringify(scopes), expiresAt, responseActor(res), createdAt]
+      ),
+      auditStatement(env, responseActor(res), "CREATE_SERVICE_TOKEN", `/api/service-tokens/${id}`, 201)
+    ]);
+    const token = asServiceToken((await first(env.DB, "SELECT * FROM service_tokens WHERE id = ?", [id]))!);
+    res.status(201).json({ token, plaintext });
+  }));
+
+  app.delete("/api/service-tokens/:id", asyncRoute(async (req, res) => {
+    const id = routeParam(req.params.id);
+    const existing = await first(env.DB, "SELECT * FROM service_tokens WHERE id = ?", [id]);
+    if (!existing) throw new HttpError(404, "Service token not found.");
+    await env.DB.batch([
+      statement(env.DB, "UPDATE service_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?", [nowIso(), id]),
+      auditStatement(env, responseActor(res), "REVOKE_SERVICE_TOKEN", `/api/service-tokens/${id}`, 200)
+    ]);
+    res.json(asServiceToken((await first(env.DB, "SELECT * FROM service_tokens WHERE id = ?", [id]))!));
+  }));
+
+  app.post("/api/members", asyncRoute(async (req, res) => {
+    const email = requiredEmail(req.body.email);
+    const role = requiredTenantRole(req.body.role);
+    if (await first(env.DB, "SELECT 1 AS found FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email])) {
+      throw new HttpError(409, "That email is already a tenant member.");
+    }
+    const timestamp = nowIso();
+    await env.DB.batch([
+      statement(
+        env.DB,
+        "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        [email, role, timestamp, timestamp]
+      ),
+      auditStatement(env, responseActor(res), "CREATE_MEMBER", `/api/members/${email}`, 201)
+    ]);
+    res.status(201).json(asTenantMember((await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ?", [email]))!));
+  }));
+
+  app.patch("/api/members/:email", asyncRoute(async (req, res) => {
+    const email = requiredEmail(routeParam(req.params.email));
+    const role = requiredTenantRole(req.body.role);
+    const current = await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]);
+    if (!current) throw new HttpError(404, "Tenant member not found.");
+    if (current.role === "owner" && role !== "owner" && await ownerCount(env) === 1) {
+      throw new HttpError(409, "A tenant must retain at least one owner.");
+    }
+    await env.DB.batch([
+      statement(env.DB, "UPDATE tenant_memberships SET role = ?, updated_at = ? WHERE email = ? COLLATE NOCASE", [
+        role,
+        nowIso(),
+        email
+      ]),
+      auditStatement(env, responseActor(res), "UPDATE_MEMBER", `/api/members/${email}`, 200)
+    ]);
+    res.json(asTenantMember((await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ?", [email]))!));
+  }));
+
+  app.delete("/api/members/:email", asyncRoute(async (req, res) => {
+    const email = requiredEmail(routeParam(req.params.email));
+    const current = await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]);
+    if (!current) throw new HttpError(404, "Tenant member not found.");
+    if (current.role === "owner" && await ownerCount(env) === 1) {
+      throw new HttpError(409, "A tenant must retain at least one owner.");
+    }
+    await env.DB.batch([
+      statement(env.DB, "DELETE FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]),
+      auditStatement(env, responseActor(res), "DELETE_MEMBER", `/api/members/${email}`, 200)
+    ]);
+    res.json({ deleted: true });
+  }));
+
   app.get("/api/auth-profiles", asyncRoute(async (_req, res) => {
     const profiles = (await all(env.DB, "SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE")).map(asAuthProfile);
     res.json({ authProfiles: profiles });
@@ -1135,6 +1414,7 @@ function registerApplicationRoutes(
         timestamp
       ]
     );
+    await writeAuditEvent(env, responseActor(res), "CREATE_AUTH_PROFILE", `/api/auth-profiles/${id}`, 201);
     res.status(201).json(await getAuthProfile(id));
   }));
 
@@ -1159,6 +1439,7 @@ function registerApplicationRoutes(
       statement(env.DB, "DELETE FROM auth_profiles WHERE id = ?", [profileId])
     ]);
     if (profileRow.storage_state_object_key) await env.ARTIFACTS.delete(String(profileRow.storage_state_object_key));
+    await writeAuditEvent(env, responseActor(res), "DELETE_AUTH_PROFILE", `/api/auth-profiles/${profileId}`, 200);
     res.json({ deleted: true });
   }));
 
@@ -1183,7 +1464,8 @@ function registerApplicationRoutes(
       "UPDATE auth_profiles SET status = 'authenticating', error = NULL, updated_at = ? WHERE id = ?",
       [nowIso(), profile.id]
     );
-    await env.REPRO_QUEUE.send(job);
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
+    await writeAuditEvent(env, responseActor(res), "UPLOAD_AUTH_STATE", `/api/auth-profiles/${profile.id}`, 202);
     res.status(202).json(await getAuthProfile(profile.id));
   }));
 
@@ -1198,30 +1480,49 @@ function registerApplicationRoutes(
       "UPDATE auth_profiles SET status = 'authenticating', error = NULL, updated_at = ? WHERE id = ?",
       [nowIso(), profileId]
     );
-    await env.REPRO_QUEUE.send(job);
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
+    await writeAuditEvent(env, responseActor(res), "VALIDATE_AUTH_PROFILE", `/api/auth-profiles/${profileId}`, 202);
     res.status(202).json(await getAuthProfile(profileId));
   }));
 
   app.get("/api/integrations/github/install", asyncRoute(async (_req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
     const config = githubConfig(env);
-    if (!config) throw new HttpError(409, "Configure the Bugspray GitHub App deployment secrets first.");
+    if (!broker && !config) throw new HttpError(409, "Configure the Bugspray integration broker or GitHub App first.");
     const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
     await run(
       env.DB,
       "UPDATE settings SET github_setup_state_hash = ?, github_setup_state_expires_at = ? WHERE id = 1",
       [await hashGitHubState(state), Date.now() + GITHUB_SETUP_STATE_TTL_MS]
     );
-    res.redirect(302, githubInstallationUrl(config, state));
+    await writeAuditEvent(env, responseActor(res), "START_GITHUB_CONNECT", "/api/integrations/github", 302);
+    if (broker) {
+      const result = await brokerRequest<{ url: string }>(broker, "/internal/github/authorize", env.BUGSPRAY_TENANT_ID, {
+        actor: responseActor(res),
+        state
+      });
+      return res.redirect(302, result.url);
+    }
+    res.redirect(302, githubInstallationUrl(config!, state));
   }));
 
   app.get("/api/integrations/github/repositories", asyncRoute(async (_req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
     const config = githubConfig(env);
     const settings = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
     const installationId = Number(settings?.github_installation_id);
-    if (!config || !Number.isSafeInteger(installationId) || installationId < 1) {
+    if ((!config && !broker) || !Number.isSafeInteger(installationId) || installationId < 1) {
       throw new HttpError(409, "Connect the Bugspray GitHub App first.");
     }
-    res.json({ repositories: await listGitHubRepositories(config, installationId) });
+    if (broker) {
+      return res.json(await brokerRequest<{ repositories: GitHubRepository[] }>(
+        broker,
+        "/internal/github/repositories",
+        env.BUGSPRAY_TENANT_ID,
+        { installationId }
+      ));
+    }
+    res.json({ repositories: await listGitHubRepositories(config!, installationId) });
   }));
 
   app.delete("/api/integrations/github", asyncRoute(async (_req, res) => {
@@ -1232,20 +1533,30 @@ function registerApplicationRoutes(
            github_repository = '', github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
        WHERE id = 1`
     );
+    await writeAuditEvent(env, responseActor(res), "DISCONNECT_GITHUB", "/api/integrations/github", 200);
     res.json(await getSettings());
   }));
 
   app.get("/api/integrations/slack/install", asyncRoute(async (_req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
     const config = slackConfig(env);
-    if (!config) throw new HttpError(409, "Configure the Bugspray Slack app deployment secrets first.");
+    if (!broker && !config) throw new HttpError(409, "Configure the Bugspray integration broker or Slack app first.");
     const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
     await run(
       env.DB,
       "UPDATE settings SET slack_setup_state_hash = ?, slack_setup_state_expires_at = ? WHERE id = 1",
       [await hashToken(state), Date.now() + SLACK_SETUP_STATE_TTL_MS]
     );
+    await writeAuditEvent(env, responseActor(res), "START_SLACK_CONNECT", "/api/integrations/slack", 302);
+    if (broker) {
+      const result = await brokerRequest<{ url: string }>(broker, "/internal/slack/authorize", env.BUGSPRAY_TENANT_ID, {
+        actor: responseActor(res),
+        state
+      });
+      return res.redirect(302, result.url);
+    }
     res.redirect(302, slackAuthorizationUrl(
-      config,
+      config!,
       `${env.QA_SUITE_PUBLIC_URL}/api/integrations/slack/callback`,
       state
     ));
@@ -1268,6 +1579,7 @@ function registerApplicationRoutes(
            slack_setup_state_hash = NULL, slack_setup_state_expires_at = NULL
        WHERE id = 1`
     );
+    await writeAuditEvent(env, responseActor(res), "DISCONNECT_SLACK", "/api/integrations/slack", 200);
     res.json(await getSettings());
   }));
 
@@ -1275,6 +1587,7 @@ function registerApplicationRoutes(
 
   app.patch("/api/settings", asyncRoute(async (req, res) => {
     const current = await getSettings();
+    const broker = await readIntegrationBrokerConfig(env);
     const appBaseUrl = typeof req.body.appBaseUrl === "string" ? req.body.appBaseUrl.trim() : current.appBaseUrl;
     const trustedReproExecution = typeof req.body.trustedReproExecution === "boolean"
       ? req.body.trustedReproExecution
@@ -1301,10 +1614,18 @@ function registerApplicationRoutes(
         if (typeof requestedId !== "number" || !Number.isSafeInteger(requestedId) || requestedId < 1) {
           throw badRequest("githubRepositoryId must be a positive integer or null.");
         }
-        if (!config || !Number.isSafeInteger(installationId) || installationId < 1) {
+        if ((!config && !broker) || !Number.isSafeInteger(installationId) || installationId < 1) {
           throw new HttpError(409, "Connect the Bugspray GitHub App before selecting a repository.");
         }
-        const selected = (await listGitHubRepositories(config, installationId)).find(({ id }) => id === requestedId);
+        const repositories = broker
+          ? (await brokerRequest<{ repositories: GitHubRepository[] }>(
+              broker,
+              "/internal/github/repositories",
+              env.BUGSPRAY_TENANT_ID,
+              { installationId }
+            )).repositories
+          : await listGitHubRepositories(config!, installationId);
+        const selected = repositories.find(({ id }) => id === requestedId);
         if (!selected) throw badRequest("githubRepositoryId must identify a repository granted to the GitHub App installation.");
         githubRepositoryId = selected.id;
         githubRepository = selected.fullName;
@@ -1358,6 +1679,7 @@ function registerApplicationRoutes(
         slackChannelName
       ]
     );
+    await writeAuditEvent(env, responseActor(res), "UPDATE_SETTINGS", "/api/settings", 200);
     res.json(await getSettings());
   }));
 
@@ -1405,6 +1727,86 @@ function registerApplicationRoutes(
 
 function invalidString(field: string): never {
   throw badRequest(`${field} must be a string.`);
+}
+
+function requiredEmail(value: unknown) {
+  const email = normalizeEmail(value);
+  if (!email) throw badRequest("email must be a valid email address.");
+  return email;
+}
+
+function requiredTenantRole(value: unknown): TenantRole {
+  const role = typeof value === "string" ? value : "";
+  if (!tenantRoles.has(role as TenantRole)) throw badRequest("role must be owner, admin, reviewer, or read_only.");
+  return role as TenantRole;
+}
+
+function requiredServiceTokenScopes(value: unknown): ServiceTokenScope[] {
+  if (!Array.isArray(value) || !value.length) throw badRequest("scopes must contain at least one service-token scope.");
+  const scopes = [...new Set(value)];
+  if (scopes.some((scope) => typeof scope !== "string" || !serviceTokenScopes.has(scope as ServiceTokenScope))) {
+    throw badRequest("scopes may contain read, submit, auth_state, and mcp.");
+  }
+  return scopes as ServiceTokenScope[];
+}
+
+function serviceTokenExpiration(value: unknown) {
+  const now = Date.now();
+  if (value === undefined || value === null || value === "") return new Date(now + 90 * 24 * 60 * 60 * 1000).toISOString();
+  if (typeof value !== "string") throw badRequest("expiresAt must be an ISO timestamp.");
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp) || timestamp <= now || timestamp > now + 365 * 24 * 60 * 60 * 1000) {
+    throw badRequest("expiresAt must be in the future and no more than 365 days away.");
+  }
+  return new Date(timestamp).toISOString();
+}
+
+async function ownerCount(env: BugsprayBindings) {
+  const row = await first<{ count: number }>(env.DB, "SELECT COUNT(*) AS count FROM tenant_memberships WHERE role = 'owner'");
+  return Number(row?.count || 0);
+}
+
+function responseActor(res: express.Response) {
+  const actor = res.locals.bugsprayActor;
+  return typeof actor === "string" && actor ? actor : "unknown";
+}
+
+async function writeAuditEvent(
+  env: BugsprayBindings,
+  actor: string,
+  action: string,
+  target: string,
+  status: number
+) {
+  await auditStatement(env, actor, action, target, status).run();
+}
+
+async function writeAuditEventBestEffort(
+  env: BugsprayBindings,
+  actor: string,
+  action: string,
+  target: string,
+  status: number
+) {
+  try {
+    await writeAuditEvent(env, actor, action, target, status);
+  } catch (error) {
+    console.error(`Could not record ${action} audit event:`, error);
+  }
+}
+
+function auditStatement(
+  env: BugsprayBindings,
+  actor: string,
+  action: string,
+  target: string,
+  status: number
+) {
+  return statement(
+    env.DB,
+    "INSERT INTO audit_events (id, actor, action, target, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    [makeId("audit"), actor.slice(0, 320), action, target.slice(0, 1000), status, nowIso()]
+  );
 }
 
 async function optionalEncryptedSetting(env: BugsprayBindings, value: unknown, field: string) {
@@ -1744,7 +2146,7 @@ async function createFinding(
   let validationStatus = runnerJob ? "pending" : "not_required";
   if (runnerJob && reproRunId) {
     try {
-      await env.REPRO_QUEUE.send({ jobId: runnerJob.jobId, token: runnerJob.token });
+      await env.REPRO_QUEUE.send(runnerQueueMessage(env, runnerJob));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       await env.DB.batch([
@@ -2144,7 +2546,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         finding.id
       ])
     ]);
-    await env.REPRO_QUEUE.send({ jobId: job.jobId, token: job.token });
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
     res.status(202).json({ reproRunId, status: "queued" });
   }));
 
@@ -2219,7 +2621,7 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
     ]);
     persisted = true;
     try {
-      await env.REPRO_QUEUE.send({ jobId: job.jobId, token: job.token });
+      await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       await env.DB.batch([
@@ -2309,17 +2711,27 @@ async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugspr
   const installationId = Number(settings?.github_installation_id);
   const repositoryId = Number(settings?.github_repository_id);
   const repository = String(settings?.github_repository || "");
+  const broker = await readIntegrationBrokerConfig(env);
   const config = githubConfig(env);
   if (
-    !config ||
+    (!config && !broker) ||
     !Number.isSafeInteger(installationId) || installationId < 1 ||
     !Number.isSafeInteger(repositoryId) || repositoryId < 1 ||
     !repository
   ) {
     throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
   }
+  if (broker) {
+    return brokerRequest<GitHubIssueLink>(broker, "/internal/github/issues", env.BUGSPRAY_TENANT_ID, {
+      installationId,
+      repositoryId,
+      repository,
+      title: finding.title,
+      body: issueDescription(finding, bugsprayUrl)
+    });
+  }
   return createGitHubAppIssue(
-    config,
+    config!,
     installationId,
     { id: repositoryId, fullName: repository, private: false },
     finding.title,
@@ -2354,6 +2766,13 @@ async function createRunnerJob(
     );
   }
   return { jobId, token, tokenHash, expiresAt };
+}
+
+function runnerQueueMessage(
+  env: BugsprayBindings,
+  job: Pick<RunnerQueueMessage, "jobId" | "token">
+): RunnerQueueMessage {
+  return { jobId: job.jobId, tenantId: env.BUGSPRAY_TENANT_ID, token: job.token };
 }
 
 type RunnerJobRow = Record<string, unknown> & {
@@ -2618,7 +3037,7 @@ async function queueWorkerPlatformRetry(env: BugsprayBindings, previousRun: Reco
     ])
   ]);
   try {
-    await env.REPRO_QUEUE.send({ jobId: job.jobId, token: job.token });
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     await env.DB.batch([
@@ -2635,6 +3054,13 @@ async function queueWorkerPlatformRetry(env: BugsprayBindings, previousRun: Reco
 }
 
 async function verifyRunnerRequest(env: BugsprayBindings, req: express.Request) {
+  if (!requestHasTenantHeader(
+    new Headers(req.headers as Record<string, string>),
+    env.BUGSPRAY_TENANT_ID,
+    env.BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS?.trim() === "1"
+  )) {
+    throw new HttpError(401, "The runner tenant does not match this bugspray deployment.");
+  }
   const id = routeParam(req.params.id);
   let job = await first(env.DB, "SELECT * FROM runner_jobs WHERE id = ?", [id]) as RunnerJobRow | null;
   if (!job) {

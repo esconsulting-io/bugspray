@@ -2,12 +2,20 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { encryptJson, type BugsprayBindings, type SqlValue } from "./cloudflare-storage.js";
+import {
+  encryptJson,
+  hashToken,
+  type BugsprayBindings,
+  type RunnerQueueMessage,
+  type SqlValue
+} from "./cloudflare-storage.js";
+import { authenticateManagedServiceToken } from "./service-tokens.js";
 import {
   cancelWorkerRepro,
   completeWorkerReproValidation,
   createWorkerArtifactResponse,
-  createWorkerMcpApiRequest
+  createWorkerMcpApiRequest,
+  resolveTenantMember
 } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -19,6 +27,8 @@ database.exec(await readFile(path.join(rootDir, "migrations/0003_slack_notificat
 database.exec(await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0005_repro_validation.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0006_authenticated_discovery.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0007_tenant_memberships.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0008_service_tokens.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -80,17 +90,63 @@ const artifacts = {
     };
   }
 };
-const queuedJobs: Array<{ jobId: string; token: string }> = [];
+const queuedJobs: RunnerQueueMessage[] = [];
 
 const bindings = {
   ARTIFACTS: artifacts,
   DB: db,
-  REPRO_QUEUE: { async send(message: { jobId: string; token: string }) { queuedJobs.push(message); } },
+  REPRO_QUEUE: { async send(message: RunnerQueueMessage) { queuedJobs.push(message); } },
   BUGSPRAY_ADMIN_PASSWORD: "local-cloudflare-password",
+  BUGSPRAY_BOOTSTRAP_OWNER_EMAIL: "owner@example.com",
   BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  BUGSPRAY_TENANT_ID: "self-check",
+  BUGSPRAY_TENANT_NAME: "Worker self-check",
   QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
   QA_SUITE_TOKEN: "local-cloudflare-token-at-least-32-characters"
 } as unknown as BugsprayBindings;
+assert.deepEqual(await resolveTenantMember(bindings, {
+  id: "access-owner",
+  email: "owner@example.com",
+  name: "Owner"
+}), {
+  id: "access-owner",
+  email: "owner@example.com",
+  name: "Owner",
+  role: "owner"
+});
+await assert.rejects(() => resolveTenantMember(bindings, {
+  id: "access-outsider",
+  email: "outsider@example.com",
+  name: null
+}), /not a member/);
+database.prepare(
+  "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, 'reviewer', ?, ?)"
+).run("reviewer@example.com", new Date().toISOString(), new Date().toISOString());
+assert.equal((await resolveTenantMember(bindings, {
+  id: "access-reviewer",
+  email: "reviewer@example.com",
+  name: null
+})).role, "reviewer");
+const managedPlaintext = "bs_self_check_1234567890123456789012345678901234567890";
+database.prepare(
+  `INSERT INTO service_tokens (id, name, token_hash, scopes, expires_at, created_by, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?)`
+).run(
+  "token_managed",
+  "Managed self-check",
+  await hashToken(managedPlaintext),
+  '["read"]',
+  new Date(Date.now() + 60_000).toISOString(),
+  "owner@example.com",
+  new Date().toISOString()
+);
+assert.equal(
+  (await authenticateManagedServiceToken(bindings, managedPlaintext, "GET", "/api/findings"))?.id,
+  "token_managed"
+);
+assert.equal(await authenticateManagedServiceToken(bindings, managedPlaintext, "POST", "/mcp"), null);
+database.prepare("UPDATE service_tokens SET revoked_at = ? WHERE id = ?").run(new Date().toISOString(), "token_managed");
+assert.equal(await authenticateManagedServiceToken(bindings, managedPlaintext, "GET", "/api/findings"), null);
 database.prepare(
   "UPDATE settings SET slack_access_token = ?, slack_channel_id = ?, slack_channel_name = ? WHERE id = 1"
 ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");
@@ -131,6 +187,7 @@ assert.match(discovery.id, /^discovery_/);
 assert.equal(discovery.status, "queued");
 assert.equal(discovery.ready, false);
 assert.equal(queuedJobs[0]?.jobId, discovery.id);
+assert.equal(queuedJobs[0]?.tenantId, "self-check");
 assert.ok(queuedJobs[0]?.token);
 database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
   .run("2026-01-01T00:00:01.000Z", discovery.id);
@@ -266,7 +323,7 @@ artifacts.get = async () => { throw new Error("R2 unavailable"); };
 try {
   const failedResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
   assert.equal(failedResponse.status, 500);
-  assert.deepEqual(await failedResponse.json(), { error: "R2 unavailable" });
+  assert.deepEqual(await failedResponse.json(), { error: "Bugspray could not load this artifact." });
   assert.equal(loggedArtifactError, "R2 unavailable");
 } finally {
   artifacts.get = originalGetArtifact;

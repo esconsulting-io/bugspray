@@ -1,170 +1,237 @@
-# Deploying bugspray to Cloudflare
+# Operating tenant-isolated bugspray
 
-bugspray is a private, single-team service. The web UI uses one administrator password and agents use one service token. It is not a multi-tenant SaaS boundary.
+bugspray uses one data-plane deployment per tenant. Syncly, ABC Corp, and Acme each receive a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, service credentials, and Cloudflare Access application. A request cannot choose a tenant or database; the deployment bindings are the tenant boundary.
 
-## Runtime architecture
+The shared integration broker owns the Bugspray Slack client secret and GitHub App private key. Tenant administrators still connect their own Slack workspace and GitHub installation from Settings. The resulting installation, selected channel/repository, Slack token, findings, and artifacts remain in that tenant's data plane.
 
-The hosted application uses Cloudflare-native storage for all durable state:
+The accepted architecture and threat model are in [tenant-isolation-plan.md](tenant-isolation-plan.md).
 
-- a Worker serves the React application, Express API, and Streamable HTTP MCP endpoint;
-- D1 stores findings, settings, authentication-profile metadata, ingestion events, and repro job state;
-- a private R2 bucket stores finding artifacts and encrypted authentication state;
-- a Queue starts one disposable Container for each authentication validation or Playwright repro; and
-- the Container exits after the job and never owns durable state.
+## Responsibility split
 
-Normal UI, API, and MCP traffic does not start a Container. Containers are retained only because Chromium and untrusted-in-process Playwright execution do not fit the Worker runtime. The Worker can otherwise run on the Cloudflare free tier, but running repro Containers requires the Workers Paid plan.
+Bugspray engineering performs the one-time platform setup and provisions each tenant. A tenant owner then uses the normal Settings UI to:
 
-Local development remains intentionally separate: `pnpm dev` runs the Express/SQLite application and uses `data/`. A Cloudflare deployment starts with an empty D1 database and does not modify or import local beta data.
+- add or remove members and assign roles;
+- issue scoped, expiring agent tokens;
+- connect that tenant's Slack workspace and choose a channel;
+- install the GitHub App and choose a repository; and
+- configure authentication profiles and other tenant-local settings.
+
+Customers do not receive Cloudflare, database, provider-app, or encryption-key access.
 
 ## Prerequisites
 
-- Node.js 22.12+, pnpm, Docker, and Wrangler authentication for the correct Cloudflare account.
-- `bugspray.io` active in that account's Cloudflare DNS.
-- Workers Paid enabled if hosted Playwright repros or server-side authentication validation will be used.
+- Node.js 22.12+, pnpm, Docker, and Wrangler authentication for the intended Cloudflare account.
+- A Bugspray DNS zone in that account.
+- Workers Paid when hosted Playwright repros or authentication validation are enabled.
+- An identity provider connected to Cloudflare Access.
+- Managed secret storage for platform, tenant, backup, and recovery keys.
 
-Confirm the account before creating resources:
+Confirm the account before creating anything:
 
 ```bash
 pnpm exec wrangler whoami
 ```
 
-## Provision resources once
+Provisioning commands create external resources and must run intentionally from an operations branch. Non-secret manifest changes are reviewed and merged normally. Production releases run only from a clean `main` at the fetched `origin/main` commit.
 
-Create the D1 database and copy the returned database ID into `wrangler.jsonc`, replacing the all-zero placeholder:
+## One-time integration broker setup
 
-```bash
-pnpm exec wrangler d1 create bugspray
-```
+The broker has its own Worker, hostname, D1 database, signing key, provider credentials, and audit log. It stores tenant broker-token hashes and GitHub installation ownership, but no findings, artifacts, Slack tokens, or tenant encryption keys.
 
-Create the private R2 bucket and Queue using the names already referenced by `wrangler.jsonc`:
+1. Set the account, Worker name, hostname, and D1 name in `broker/manifest.json`. Tenant Workers currently use a Cloudflare service binding, so they must be provisioned in this same account.
+2. Generate the ES256 signing key and back up the ignored private key in managed secret storage:
 
-```bash
-pnpm exec wrangler r2 bucket create bugspray-artifacts
-pnpm exec wrangler queues create bugspray-repro
-```
+   ```bash
+   pnpm broker:keygen
+   ```
 
-Do not make the R2 bucket public. Artifacts are read through authenticated application routes.
+   Key generation refuses to overwrite an existing key. Rotation requires a separate reviewed overlap procedure so in-flight signed callbacks remain verifiable.
 
-Store three independent Worker secrets:
+3. Provision the broker D1 database:
 
-```bash
-pnpm exec wrangler secret put BUGSPRAY_ADMIN_PASSWORD
-pnpm exec wrangler secret put QA_SUITE_TOKEN
-pnpm exec wrangler secret put BUGSPRAY_DATA_KEY
-```
+   ```bash
+   pnpm broker:provision
+   ```
 
-Requirements:
+4. Review and merge the resulting non-secret `broker/manifest.json` changes.
+5. Create one distributed Slack app with redirect URL `https://integrations.bugspray.io/oauth/slack/callback`, bot scopes `chat:write`, `channels:read`, and `groups:read`, and no event subscriptions or incoming webhooks.
+6. Create one GitHub App with setup URL `https://integrations.bugspray.io/oauth/github/callback`, webhooks disabled, and repository permission **Issues: read and write**.
+7. Create a Cloudflare Access service token permitted to reach the signed broker callback routes on tenant applications.
+8. Store the broker signing key, provider credentials, and Access service-token pair through Wrangler's secure prompts, then run the dry check:
 
-- `BUGSPRAY_ADMIN_PASSWORD`: at least 12 characters; humans use it on the web sign-in page.
-- `QA_SUITE_TOKEN`: at least 32 random characters; MCP and API clients send it as a bearer token.
-- `BUGSPRAY_DATA_KEY`: exactly 32 random bytes encoded as unpadded base64url. It encrypts integration tokens and authentication state.
+   ```bash
+   pnpm broker:secrets
+   pnpm broker:check
+   ```
 
-Generate suitable token and data-key values without printing them into shell history:
+9. From clean, fetched `main`, load `BUGSPRAY_BACKUP_KEY` and deploy. The command encrypts a broker D1 export before applying migrations and verifies the exact release SHA:
 
-```bash
-openssl rand -hex 32
-openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'
-```
+   ```bash
+   pnpm broker:deploy -- /secure/bugspray-backups
+   ```
 
-Keep `BUGSPRAY_DATA_KEY` in a password manager. Losing or changing it makes encrypted integration credentials and authentication state unreadable.
+`workers.dev` and version preview URLs are disabled. Only the configured broker hostname is a public route. OAuth state is signed, expires after ten minutes, is bound to the tenant and initiating actor, and is single-use.
 
-## GitHub App
+## Provision a tenant
 
-To enable GitHub issue creation, register a GitHub App with:
-
-- Homepage URL: `https://www.bugspray.io`
-- Setup URL: `https://www.bugspray.io/api/integrations/github/callback`
-- Repository permission: **Issues — Read and write**
-- Webhooks: disabled
-
-Generate a private key for the app. GitHub downloads a PKCS#1 key; convert it to the PKCS#8 format accepted by the Worker runtime:
+Use an immutable lowercase tenant ID. The create command writes a manifest and idempotently creates that tenant's D1 database, private R2 bucket, and Queue; it never deletes an existing resource.
 
 ```bash
-openssl pkcs8 -topk8 -nocrypt -in downloaded-github-app.pem -out bugspray-github-app.pkcs8.pem
+pnpm tenant:create -- abccorp "ABC Corp" abccorp.bugspray.io db61949d6479ca4de95394f23ef6fd09
 ```
 
-Store the app ID, URL slug, and converted private key as Worker secrets:
+Create the non-customer canary the same way with a final `canary` argument. Every ordinary customer manifest defaults to the `production` tier.
+
+Provisioning records the D1 ID and explicit R2/Queue ownership claims after each successful creation. It refuses to adopt a pre-existing same-name resource or recreate a claimed resource that disappears. Resolve any collision through reviewed operator investigation; never flip a claim merely to make the command pass.
+
+Configure a Cloudflare Access self-hosted application for the exact tenant hostname. Its policy should allow the intended people and the required service tokens. Record its team-domain issuer and application audience:
 
 ```bash
-pnpm exec wrangler secret put BUGSPRAY_GITHUB_APP_ID
-pnpm exec wrangler secret put BUGSPRAY_GITHUB_APP_SLUG
-pnpm exec wrangler secret put BUGSPRAY_GITHUB_APP_PRIVATE_KEY < bugspray-github-app.pkcs8.pem
+pnpm tenant:access -- abccorp https://example.cloudflareaccess.com ACCESS_AUDIENCE
+pnpm tenant:broker -- abccorp broker/manifest.json
 ```
 
-After deployment, sign in to Bugspray, open **Settings**, select **Connect GitHub**, install the app on the intended repositories, and select the issue target. Bugspray stores only the installation and repository IDs. Issue creation uses a short-lived installation token scoped to that repository.
+Set unique tenant secrets. In Access mode the command prompts for:
 
-## Slack App
-
-Create a Slack app for the team workspace with:
-
-- OAuth redirect URL: `https://www.bugspray.io/api/integrations/slack/callback`
-- Bot token scopes: `chat:write`, `channels:read`, and `groups:read`
-- Event subscriptions and webhooks: disabled
-- Token rotation: disabled
-
-Store its client ID and client secret as Worker secrets:
+- `BUGSPRAY_DATA_KEY`: exactly 32 random bytes encoded as unpadded base64url;
+- `QA_SUITE_TOKEN`: a unique bootstrap agent token with at least 32 characters;
+- `BUGSPRAY_BOOTSTRAP_OWNER_EMAIL`: the exact Access email of the first owner;
+- `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`: a service token limited to this tenant for runner callbacks.
 
 ```bash
-pnpm exec wrangler secret put BUGSPRAY_SLACK_CLIENT_ID
-pnpm exec wrangler secret put BUGSPRAY_SLACK_CLIENT_SECRET
+pnpm tenant:secrets -- abccorp
 ```
 
-After deployment, sign in to Bugspray, open **Settings**, select **Connect Slack**, and choose a notification channel. Bugspray lists public and private channels where its bot is a member; invite the app to the intended channel first. The hosted access token is encrypted with `BUGSPRAY_DATA_KEY`, is never returned by the settings API, and is cleared when Slack is disconnected.
+The data key encrypts Slack access tokens, Linear credentials, and browser authentication state. Losing or changing it makes those values unreadable. Store it separately from database and artifact backups.
 
-Apply the schema before the first deployment:
+Register the tenant with the broker. This rotates a high-entropy broker credential, stores only its hash in the broker D1 database, and sends the plaintext directly into the tenant Worker secret prompt without printing it:
 
 ```bash
-pnpm cloudflare:migrate
+pnpm broker:register-tenant -- abccorp
 ```
 
-## Validate and deploy
-
-Build the web application, type-check both runtimes, build the repro image, and produce a dry-run Worker bundle:
+Apply migrations to the new empty database and validate its generated configuration:
 
 ```bash
-pnpm cloudflare:check
+pnpm tenant:migrate -- abccorp
+pnpm tenant:check -- abccorp
 ```
 
-Deploy the Worker, assets, and Container image:
+Review and merge the tenant manifest. Deploy it through the release workflow below. Do not use a shared database, R2 bucket, Queue, data key, agent token, or Access audience for another tenant.
+
+## First owner and tenant-managed setup
+
+After deployment, the bootstrap owner visits the tenant hostname and authenticates through Cloudflare Access. The application independently validates the Access JWT issuer, audience, signature, and lifetime, then creates the first owner only when the membership table is empty and the email exactly matches the bootstrap value.
+
+The owner opens Settings to add people as `owner`, `admin`, `reviewer`, or `read_only`. The database prevents removal or demotion of the final owner. Membership, credential, and integration mutations are written to the tenant audit log.
+
+The owner should create named, scoped service tokens for agents and rotate away from `QA_SUITE_TOKEN`. Managed tokens are shown once, stored only as SHA-256 hashes, expire after 90 days by default, and can be revoked without affecting other tenants.
+
+To connect Slack, the owner selects **Connect Slack**, approves the distributed app for the tenant's workspace, invites the bot to the intended channel, and selects that channel in Settings. Every accepted finding then posts to that tenant's chosen channel. The customer never handles a Slack client secret.
+
+The broker assigns each Slack workspace and GitHub installation to exactly one Bugspray tenant. A concurrent or later attempt to attach the same provider installation to another tenant is rejected before any credential is delivered.
+
+## Releases
+
+The release command builds one commit, renders every requested tenant config, and dry-runs every Worker before any remote mutation. A batch is limited to ten tenants and stops on the first failure.
+
+Plan a release without changing remote state:
 
 ```bash
-pnpm exec wrangler deploy
+pnpm release:tenants -- syncly abccorp
 ```
 
-`wrangler.jsonc` attaches the Worker to `www.bugspray.io` as a custom domain. In Cloudflare DNS, leave `www` managed by the Worker custom domain. Configure a redirect from the apex `bugspray.io` to `https://www.bugspray.io` separately if both names should work.
+For a production release, load `BUGSPRAY_BACKUP_KEY` from managed secret storage. It must be a separate base64url-encoded 32-byte key. If Cloudflare Access protects health checks, also load the verification `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
 
-## Test the Cloudflare runtime locally
+First deploy only the non-customer canary from a clean, up-to-date `main`:
 
-Cloudflare-local testing does not use `data/qa.sqlite`. Give Wrangler a disposable persistence directory so it cannot overlap another checkout:
+```bash
+pnpm release:tenants -- --deploy --backup-dir /secure/bugspray-backups canary
+```
+
+Run the canary smoke suite and observe it for the release window. Then deploy production tenants in bounded batches. `--canary` verifies that the already observed canary is healthy on the exact same commit before any production backup or migration begins:
+
+```bash
+pnpm release:tenants -- --deploy --backup-dir /secure/bugspray-backups --canary canary syncly abccorp
+```
+
+Before each tenant migration, the command exports D1 and immediately wraps the export with authenticated AES-256-GCM encryption. It deploys the exact Git commit SHA, verifies the tenant response header, tenant ID, database health, hostname, and release SHA, then continues. Release records are written under ignored `.wrangler/releases/` for operator evidence. Cloudflare's D1 migration table and Worker deployment history remain the remote sources of truth.
+
+Artifact backup is a separate required control: copy each private R2 bucket to tenant-specific protected backup storage using the organization's approved backup system. A D1 export alone is not a complete Bugspray backup.
+
+## Backup and restore drills
+
+Create an on-demand encrypted D1 export outside the repository:
+
+```bash
+pnpm tenant:backup -- abccorp /secure/bugspray-backups
+```
+
+The command refuses repository-local destinations and never writes the backup key or tenant data key into the backup metadata. To inspect or restore an export, load the same backup key and decrypt to a protected temporary path:
+
+```bash
+pnpm tenant:decrypt-backup -- /secure/bugspray-backups/abccorp/TIMESTAMP/d1.sql.enc /secure/restore/abccorp.sql
+```
+
+Restore drills must target a newly provisioned non-production tenant and hostname. Render its config, import the SQL into that empty D1 database, restore the matching R2 objects into its private bucket, supply the original tenant data key only through secret storage, and test through a restricted Access policy. Never point a restore drill at a production manifest or resource ID.
+
+Use D1 Time Travel for short-window recovery in addition to encrypted exports. Test both D1 and R2 recovery before treating the backup as usable.
+
+## Suspension and offboarding
+
+Suspend a tenant without deleting data:
+
+```bash
+pnpm tenant:suspend -- abccorp
+```
+
+The command fail-closes the tenant Worker and deactivates the tenant at the integration broker. UI, API, MCP, broker callbacks, scheduled cleanup, and new repro execution stop; data and encryption keys remain. Also change the Cloudflare Access policy to deny customer users when suspension is administrative rather than technical.
+
+Resume only after the reason for suspension is resolved:
+
+```bash
+pnpm tenant:resume -- abccorp
+```
+
+Deletion is deliberately not automated. Offboarding requires reviewed authorization, verified exports, the contractual retention period, credential revocation, key destruction, and then explicit deletion of only the resource IDs recorded in that tenant's manifest.
+
+## Syncly migration
+
+`tenants/syncly.json` binds the existing Bugspray Worker, D1 database, R2 bucket, and Queue, so the first release does not copy or replace Syncly findings. The initial manifest keeps the existing password and direct provider credentials as a migration bridge.
+
+It also temporarily accepts runner queue messages and callbacks created by the pre-tenant release, which did not carry a tenant header. After the old 15-minute runner-token window has elapsed and no pre-release jobs remain, set `acceptLegacyRunnerCallbacks` to `false`, remove the matching root Wrangler variable, and deploy that cleanup. New external tenants never enable this compatibility flag.
+
+After the isolated-deployment release is stable:
+
+1. create the Syncly Cloudflare Access application and bootstrap owner;
+2. change the manifest to Access mode with `tenant:access`;
+3. change it to broker mode with `tenant:broker`;
+4. register Syncly with the broker and deploy through the release workflow;
+5. confirm Slack and GitHub in Settings; and
+6. rotate the legacy password, bootstrap agent token, Slack client secret, and GitHub private key out of the tenant Worker.
+
+The existing data key must not change during this migration.
+
+## Local development
+
+`pnpm dev` remains a local single-instance SQLite application using `data/`. It is not a tenant security boundary and must never share a writable database or artifact directory with another checkout.
+
+For a disposable Cloudflare-local runtime, use a unique persistence directory:
 
 ```bash
 pnpm cloudflare:migrate:local --persist-to /tmp/bugspray-worker
 pnpm exec wrangler dev --persist-to /tmp/bugspray-worker \
+  --var BUGSPRAY_ENFORCE_PUBLIC_ORIGIN:0 \
   --var BUGSPRAY_ADMIN_PASSWORD:local-cloudflare-password \
   --var QA_SUITE_TOKEN:local-cloudflare-token-at-least-32-characters \
   --var BUGSPRAY_DATA_KEY:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 ```
 
-Wrangler requires Docker because the repro Container is part of the deployment. The fixed local data key above is only for disposable local testing.
+Never use the fixed local values in a hosted deployment.
 
-## Access control
+## Repro boundary
 
-Only `/api/health` and the session endpoints are unauthenticated API routes. The SPA shell contains no finding data. Humans receive an HTTP-only, secure, same-site cookie after password sign-in. Agents authenticate to `/mcp` and permitted ingestion/read routes with:
-
-```http
-Authorization: Bearer <QA_SUITE_TOKEN>
-```
-
-The service token cannot change settings, triage findings, create external issues, or start repros. Those actions require the administrator's browser session. The hosted MCP accepts inline artifacts up to 25 MB each and 40 MB for the encoded request. The local stdio MCP automatically uses staged R2 multipart uploads when it points at the hosted origin, so it supports larger artifacts without routing them through one Worker request.
-
-The built-in password is a small single-team boundary. Put Cloudflare Access in front of the application when per-person identity, revocation, or access logs matter. If Access also protects agent and runner traffic, create an Access service token and store both values as Worker secrets:
-
-```bash
-pnpm exec wrangler secret put CF_ACCESS_CLIENT_ID
-pnpm exec wrangler secret put CF_ACCESS_CLIENT_SECRET
-```
-
-Configure the same values in the local MCP environment. Both the bridge and disposable runner send the Access headers in addition to their scoped bugspray bearer tokens.
+Each tenant has its own Queue and Container/Durable Object namespace. Queue messages and runner callbacks carry the immutable tenant ID and are rejected on mismatch. Containers receive only the job ID, tenant callback origin, single-use callback token, and optional Access service-token headers; application, integration, encryption, and broker secrets are not forwarded.
 
 ## Authentication profiles
 
@@ -173,7 +240,7 @@ Google and other OAuth providers often block scripted headless login. Hosted bug
 Use this flow:
 
 1. Create an authentication profile in bugspray Settings with its login and protected verification URLs.
-2. Run the local stdio MCP bridge on a trusted workstation, pointing `BUGSPRAY_URL` at `https://www.bugspray.io` and supplying `QA_SUITE_TOKEN`.
+2. Run the local stdio MCP bridge on a trusted workstation, pointing `BUGSPRAY_URL` at the tenant's HTTPS origin and supplying a tenant service token.
 3. With the user present, call `authenticate_profile`.
 4. Complete sign-in in the visible local Chrome window, then close it.
 5. The bridge uploads the Playwright storage state over the protected API. A disposable Container verifies it against the profile's verification URL before it becomes ready.
@@ -194,27 +261,4 @@ An administrator must enable **Trusted repro execution** in Settings before an a
 - limits execution to 600 seconds, each retained artifact to 90 MiB, and total retained output to 500 MiB; and
 - uploads outputs through authenticated callbacks before exiting.
 
-Uploaded scripts still have outbound internet access and should be treated as trusted team code. The isolation is substantially narrower than running them in the core application, but it is not a hostile multi-tenant sandbox.
-
-## Persistence and recovery
-
-D1 and R2 are the complete hosted source of truth. Container disks are disposable and should never be backed up.
-
-- Use D1 Time Travel and periodic exports according to the recovery window the team needs.
-- Protect R2 with the desired object-retention or backup policy; keep the bucket private.
-- Preserve `BUGSPRAY_DATA_KEY` with the backups.
-- Test restoring D1 and R2 into non-production resource names before depending on the procedure.
-
-Local `data/qa.sqlite` and `data/artifacts/` remain local beta data. They are neither deployed nor deleted by this migration.
-
-## Release verification
-
-After each deployment:
-
-```bash
-curl -fsS https://www.bugspray.io/api/health
-curl -fsS -H "Authorization: Bearer $QA_SUITE_TOKEN" \
-  https://www.bugspray.io/api/findings/schema
-```
-
-Then sign in through the UI, submit one small finding through MCP, confirm its R2-backed artifact loads, and inspect D1 ingestion stats. When repro execution is intentionally enabled, run one harmless test script and verify its Queue job, Container callback, and output artifacts. Validate one ready authentication profile separately.
+Uploaded scripts still have outbound internet access and are trusted tenant code. Customers that require hostile-code isolation need a separate egress-controlled runner tier.

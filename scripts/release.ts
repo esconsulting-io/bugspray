@@ -1,0 +1,171 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const root = path.resolve(import.meta.dirname, "..");
+const processArgs = process.argv.slice(2);
+const rawArgs = processArgs[0] === "--" ? processArgs.slice(1) : processArgs;
+const deploy = rawArgs.includes("--deploy");
+const backupFlag = rawArgs.indexOf("--backup-dir");
+const backupDir = backupFlag >= 0 ? rawArgs[backupFlag + 1] : undefined;
+const canaryFlag = rawArgs.indexOf("--canary");
+const canaryId = canaryFlag >= 0 ? rawArgs[canaryFlag + 1] : undefined;
+const consumed = new Set<number>();
+if (backupFlag >= 0) {
+  consumed.add(backupFlag);
+  consumed.add(backupFlag + 1);
+}
+if (canaryFlag >= 0) {
+  consumed.add(canaryFlag);
+  consumed.add(canaryFlag + 1);
+}
+const tenantIds = rawArgs.filter((arg, index) => arg !== "--deploy" && !consumed.has(index));
+const releaseSha = git(["rev-parse", "HEAD"]);
+let activeTenant: { id: string; status: string } | null = null;
+const record = {
+  commit: releaseSha,
+  completedAt: null as string | null,
+  latestMigration: readdirSync(path.join(root, "migrations")).filter((name) => name.endsWith(".sql")).sort().at(-1) || null,
+  mode: deploy ? "deploy" : "plan",
+  startedAt: new Date().toISOString(),
+  verifiedCanary: canaryId || null,
+  tenants: [] as Array<{ id: string; status: string }>
+};
+
+try {
+  validateArguments();
+  if (deploy) validateReleaseCheckout();
+  console.log(`Building release ${releaseSha} once for tenant order: ${tenantIds.join(" -> ")}.`);
+  run("pnpm", ["build"]);
+
+  const configs = new Map<string, string>();
+  for (const id of tenantIds) {
+    const config = runCapture("pnpm", ["exec", "tsx", "scripts/tenant.ts", "config", id]).split("\n").filter(Boolean).at(-1);
+    if (!config) throw new Error(`Could not render the Wrangler configuration for ${id}.`);
+    configs.set(id, config);
+    run("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--config", config]);
+    record.tenants.push({ id, status: "checked" });
+  }
+
+  if (deploy) {
+    if (canaryId) {
+      console.log(`Verifying previously observed canary ${canaryId} at ${releaseSha}.`);
+      run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "verify", canaryId], [
+        "CF_ACCESS_CLIENT_ID",
+        "CF_ACCESS_CLIENT_SECRET"
+      ]);
+    }
+    for (const tenant of record.tenants) {
+      activeTenant = tenant;
+      console.log(`Backing up and deploying ${tenant.id}; a failure stops the remaining batch.`);
+      run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "backup", tenant.id, backupDir!], ["BUGSPRAY_BACKUP_KEY"]);
+      const config = configs.get(tenant.id)!;
+      run("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "DB", "--remote", "--config", config]);
+      run("pnpm", ["exec", "wrangler", "deploy", "--config", config]);
+      run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "verify", tenant.id], [
+        "CF_ACCESS_CLIENT_ID",
+        "CF_ACCESS_CLIENT_SECRET"
+      ]);
+      tenant.status = "verified";
+      activeTenant = null;
+      writeRecord();
+    }
+  }
+
+  record.completedAt = new Date().toISOString();
+  writeRecord();
+  console.log(deploy
+    ? `Release ${releaseSha} completed for ${tenantIds.length} tenant(s).`
+    : `Release ${releaseSha} passed dry-run checks for ${tenantIds.length} tenant(s); no remote state was changed.`);
+} catch (error) {
+  if (activeTenant) activeTenant.status = "failed";
+  record.completedAt = new Date().toISOString();
+  writeRecord();
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+
+function validateArguments() {
+  if (backupFlag >= 0 && (!backupDir || backupDir.startsWith("--"))) {
+    throw new Error("--backup-dir requires a directory outside the repository.");
+  }
+  if (canaryFlag >= 0 && (!canaryId || canaryId.startsWith("--"))) throw new Error("--canary requires a tenant id.");
+  const knownFlags = new Set(["--deploy", "--backup-dir", "--canary"]);
+  const unknown = rawArgs.find((arg) => arg.startsWith("--") && !knownFlags.has(arg));
+  if (unknown) throw new Error(`Unknown release option: ${unknown}`);
+  if (!tenantIds.length) throw new Error("List one or more tenant ids to check or deploy.");
+  if (tenantIds.length > 10) throw new Error("A release batch may contain at most 10 tenants.");
+  if (new Set(tenantIds).size !== tenantIds.length) throw new Error("A tenant may appear only once in a release batch.");
+  if (deploy && !backupDir) throw new Error("Production releases require --backup-dir and BUGSPRAY_BACKUP_KEY.");
+  const productionTenants = tenantIds.filter((id) => tenantTier(id) === "production");
+  if (deploy && productionTenants.length) {
+    if (!canaryId) throw new Error("Production tenant releases require --canary with a previously deployed and observed canary.");
+    if (tenantIds.includes(canaryId)) throw new Error("Deploy and observe the canary in a separate release before production tenants.");
+    if (tenantTier(canaryId) !== "canary") throw new Error(`${canaryId} is not declared as a canary tenant.`);
+  }
+}
+
+function validateReleaseCheckout() {
+  if (git(["branch", "--show-current"]) !== "main") throw new Error("Production tenant releases must run from main.");
+  if (git(["status", "--porcelain"])) throw new Error("Production tenant releases require a clean worktree.");
+  run("git", ["fetch", "--quiet", "origin", "main"]);
+  if (git(["rev-parse", "origin/main"]) !== releaseSha) {
+    throw new Error("Production tenant releases require HEAD to match the fetched origin/main.");
+  }
+}
+
+function writeRecord() {
+  const directory = path.join(root, ".wrangler", "releases");
+  mkdirSync(directory, { recursive: true });
+  const filename = `${record.startedAt.replaceAll(":", "-")}-${releaseSha.slice(0, 12)}.json`;
+  writeFileSync(path.join(directory, filename), `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+}
+
+function git(args: string[]) {
+  return runCapture("git", args);
+}
+
+function tenantTier(id: string) {
+  if (!/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/.test(id)) throw new Error(`Invalid tenant id: ${id}`);
+  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
+    deploymentTier?: unknown;
+  };
+  if (manifest.deploymentTier !== "canary" && manifest.deploymentTier !== "production") {
+    throw new Error(`${id} has no valid deploymentTier.`);
+  }
+  return manifest.deploymentTier;
+}
+
+function runCapture(command: string, args: string[]) {
+  const result = spawnSync(command, args, { cwd: root, encoding: "utf8", env: childEnvironment() });
+  if (result.status !== 0) throw new Error(result.stderr || `${command} ${args.join(" ")} failed.`);
+  return result.stdout.trim();
+}
+
+function run(command: string, args: string[], allowedSecrets: string[] = []) {
+  const result = spawnSync(command, args, {
+    cwd: root,
+    env: childEnvironment(allowedSecrets),
+    stdio: "inherit"
+  });
+  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}.`);
+}
+
+function childEnvironment(allowedSecrets: string[] = []) {
+  const environment = { ...process.env };
+  for (const name of [
+    "BUGSPRAY_ADMIN_PASSWORD",
+    "BUGSPRAY_BACKUP_KEY",
+    "BUGSPRAY_BROKER_SIGNING_JWK",
+    "BUGSPRAY_BROKER_TOKEN",
+    "BUGSPRAY_DATA_KEY",
+    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
+    "BUGSPRAY_SLACK_CLIENT_SECRET",
+    "CF_ACCESS_CLIENT_ID",
+    "CF_ACCESS_CLIENT_SECRET",
+    "QA_SUITE_TOKEN"
+  ]) {
+    if (!allowedSecrets.includes(name)) delete environment[name];
+  }
+  return environment;
+}

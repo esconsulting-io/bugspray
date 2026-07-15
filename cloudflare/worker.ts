@@ -13,11 +13,14 @@ import {
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
   first,
+  hashToken,
   run,
   statement,
   type BugsprayBindings,
   type RunnerQueueMessage
 } from "../apps/server/src/cloudflare-storage.js";
+import { readTenantDeployment, requestMatchesTenantOrigin } from "../apps/server/src/tenant.js";
+import { authenticateManagedServiceToken } from "../apps/server/src/service-tokens.js";
 
 const API_PORT = 3737;
 const bindings = env as BugsprayBindings;
@@ -44,6 +47,19 @@ type WorkerBindings = BugsprayBindings & {
 
 export default {
   async fetch(request, requestBindings, context) {
+    const tenant = readTenantDeployment(requestBindings);
+    if (!requestMatchesTenantOrigin(request, tenant)) {
+      return withSecurityHeaders(jsonResponse(421, {
+        error: "The request host does not match this bugspray tenant deployment."
+      }), tenant.id);
+    }
+    if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") {
+      return withSecurityHeaders(jsonResponse(503, {
+        error: "This bugspray tenant is suspended.",
+        suspended: true,
+        tenantId: tenant.id
+      }, { "Retry-After": "3600" }), tenant.id);
+    }
     const pathname = new URL(request.url).pathname;
     let response: Response;
     if (pathname === "/mcp") {
@@ -55,14 +71,40 @@ export default {
     } else {
       response = await requestBindings.ASSETS.fetch(request);
     }
-    return withSecurityHeaders(response);
+    return withSecurityHeaders(response, tenant.id);
   },
 
   async queue(batch: MessageBatch<RunnerQueueMessage>, requestBindings: WorkerBindings) {
+    const tenant = readTenantDeployment(requestBindings);
+    if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") {
+      for (const message of batch.messages) {
+        const jobId = message.body?.jobId;
+        const tenantMatches = message.body?.tenantId === tenant.id || (
+          !message.body?.tenantId && requestBindings.BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS?.trim() === "1"
+        );
+        if (tenantMatches && typeof jobId === "string" && jobId) {
+          let job = await first(requestBindings.DB, "SELECT * FROM runner_jobs WHERE id = ?", [jobId]);
+          if (!job) {
+            const discovery = await first(requestBindings.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [jobId]);
+            if (discovery) job = { ...discovery, kind: "discovery" };
+          }
+          if (job && job.status !== "finished") {
+            await finishFailedJob(requestBindings, job, "The bugspray tenant was suspended.");
+          }
+        }
+        message.ack();
+      }
+      return;
+    }
     for (const message of batch.messages) {
       const jobId = message.body?.jobId;
+      const tenantId = message.body?.tenantId;
       const token = message.body?.token;
-      if (typeof jobId !== "string" || !jobId || typeof token !== "string" || !token) {
+      const tenantMatches = tenantId === tenant.id || (
+        !tenantId && requestBindings.BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS?.trim() === "1"
+      );
+      if (!tenantMatches || typeof jobId !== "string" || !jobId || typeof token !== "string" || !token) {
+        console.error(`Rejected a malformed or cross-tenant runner queue message for ${tenant.id}.`);
         message.ack();
         continue;
       }
@@ -74,6 +116,11 @@ export default {
         discovery = Boolean(job);
       }
       if (!job || job.status === "finished" || job.status === "running") {
+        message.ack();
+        continue;
+      }
+      if (await hashToken(token) !== job.token_hash) {
+        console.error(`Rejected a runner queue token that did not match job ${jobId} for ${tenant.id}.`);
         message.ack();
         continue;
       }
@@ -91,6 +138,7 @@ export default {
           envVars: {
             RUN_ID: jobId,
             RUNNER_BASE_URL: requestBindings.QA_SUITE_PUBLIC_URL,
+            RUNNER_TENANT_ID: tenant.id,
             RUNNER_TOKEN: token,
             ...(requestBindings.CF_ACCESS_CLIENT_ID && requestBindings.CF_ACCESS_CLIENT_SECRET
               ? {
@@ -146,6 +194,7 @@ export default {
   },
 
   scheduled(_event, requestBindings, context) {
+    if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") return;
     context.waitUntil(runScheduledCleanup(requestBindings));
   }
 } satisfies ExportedHandler<WorkerBindings, RunnerQueueMessage>;
@@ -154,7 +203,12 @@ async function handleMcpRequest(
   request: Request,
   requestBindings: WorkerBindings
 ) {
-  if (request.headers.get("authorization") !== `Bearer ${requestBindings.QA_SUITE_TOKEN}`) {
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  const managedToken = token && token !== requestBindings.QA_SUITE_TOKEN
+    ? await authenticateManagedServiceToken(requestBindings, token, request.method, "/mcp")
+    : null;
+  if (token !== requestBindings.QA_SUITE_TOKEN && !managedToken) {
     return jsonResponse(401, { error: "Provide a valid bugspray service token." }, {
       "WWW-Authenticate": "Bearer"
     });
@@ -226,8 +280,9 @@ function withMcpHeaders(response: Response) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-function withSecurityHeaders(response: Response) {
+function withSecurityHeaders(response: Response, tenantId: string) {
   const headers = new Headers(response.headers);
+  headers.set("X-Bugspray-Tenant", tenantId);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");

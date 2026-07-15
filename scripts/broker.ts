@@ -1,0 +1,356 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { exportJWK, generateKeyPair } from "jose";
+import { z } from "zod";
+import { encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
+
+const root = path.resolve(import.meta.dirname, "..");
+const manifestFile = path.join(root, "broker", "manifest.json");
+const generatedConfig = path.join(root, ".wrangler", "broker.json");
+const privateKeyFile = path.join(root, ".wrangler", "broker-signing-private.jwk");
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const manifestSchema = z.object({
+  accountId: z.string().regex(/^[a-f0-9]{32}$/),
+  workerName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
+  publicUrl: z.string().url(),
+  databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
+  databaseId: z.string().regex(uuid).nullable(),
+  publicJwk: z.string()
+}).strict();
+type BrokerManifest = z.infer<typeof manifestSchema>;
+
+const [command, ...rawArgs] = process.argv.slice(2);
+const commandArgs = rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;
+const [argument] = commandArgs;
+try {
+  switch (command) {
+    case "keygen":
+      await keygen();
+      break;
+    case "provision":
+      provision();
+      break;
+    case "config":
+      console.log(renderConfig(readManifest(true)));
+      break;
+    case "secrets":
+      configureSecrets();
+      break;
+    case "migrate":
+      wrangler(["d1", "migrations", "apply", "CONTROL_DB", "--remote", "--config", renderConfig(readManifest(true))]);
+      break;
+    case "check": {
+      const config = renderConfig(readManifest(true));
+      pnpm(["build"]);
+      wrangler(["deploy", "--dry-run", "--config", config]);
+      break;
+    }
+    case "deploy": {
+      if (!argument) throw new Error("A backup directory outside the repository is required.");
+      validateReleaseCheckout();
+      const config = renderConfig(readManifest(true));
+      pnpm(["build"]);
+      wrangler(["deploy", "--dry-run", "--config", config]);
+      backupBroker(argument, config);
+      wrangler(["d1", "migrations", "apply", "CONTROL_DB", "--remote", "--config", config]);
+      wrangler(["deploy", "--config", config]);
+      await verifyBroker();
+      break;
+    }
+    case "backup":
+      if (!argument) throw new Error("A backup directory outside the repository is required.");
+      backupBroker(argument, renderConfig(readManifest(true)));
+      break;
+    case "register-tenant":
+      if (!argument) throw new Error("A tenant id is required.");
+      registerTenant(argument);
+      break;
+    case "suspend-tenant":
+    case "resume-tenant":
+      if (!argument) throw new Error("A tenant id is required.");
+      setTenantActive(argument, command === "resume-tenant");
+      break;
+    default:
+      throw new Error("Use broker:keygen, broker:provision, broker:config, broker:secrets, broker:migrate, broker:check, broker:backup, broker:deploy, broker:register-tenant, broker:suspend-tenant, or broker:resume-tenant.");
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+
+async function keygen() {
+  const manifest = readManifest(false);
+  if (existsSync(privateKeyFile) || manifest.publicJwk) {
+    throw new Error("Broker signing keys already exist. Refusing to overwrite them; use a reviewed key-rotation procedure.");
+  }
+  const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
+  const privateJwk = JSON.stringify({ ...await exportJWK(privateKey), alg: "ES256", use: "sig" });
+  const publicJwk = JSON.stringify({ ...await exportJWK(publicKey), alg: "ES256", use: "sig" });
+  mkdirSync(path.dirname(privateKeyFile), { recursive: true });
+  writeFileSync(privateKeyFile, `${privateJwk}\n`, { flag: "wx", mode: 0o600 });
+  chmodSync(privateKeyFile, 0o600);
+  manifest.publicJwk = publicJwk;
+  writeJson(manifestFile, manifest);
+  console.log(`Saved the private signing key to ignored file ${privateKeyFile} with mode 600.`);
+  console.log("Saved the public signing key in broker/manifest.json. Back up the private key before deployment.");
+}
+
+function provision() {
+  const manifest = readManifest(false);
+  const bootstrap = bootstrapConfig(manifest);
+  let database = wranglerJson(["d1", "info", manifest.databaseName, "--json", "--config", bootstrap], true);
+  if (database && !manifest.databaseId) {
+    throw new Error(`Broker D1 database ${manifest.databaseName} already exists but is not claimed by broker/manifest.json.`);
+  }
+  if (!database && manifest.databaseId) {
+    throw new Error(`Claimed broker D1 database ${manifest.databaseName} could not be found; refusing to create a replacement.`);
+  }
+  if (!database) {
+    wrangler(["d1", "create", manifest.databaseName, "--config", bootstrap]);
+    database = wranglerJson(["d1", "info", manifest.databaseName, "--json", "--config", bootstrap]);
+  }
+  const databaseId = String(database?.uuid || "");
+  if (!uuid.test(databaseId)) throw new Error("Wrangler returned an invalid broker D1 ID.");
+  if (manifest.databaseId && manifest.databaseId !== databaseId) throw new Error("The broker manifest points at a different D1 database.");
+  manifest.databaseId = databaseId;
+  writeJson(manifestFile, manifest);
+  if (manifest.publicJwk) console.log(renderConfig(readManifest(true)));
+  console.log("Provisioned the broker D1 database. No existing resource was deleted.");
+}
+
+function configureSecrets() {
+  const config = renderConfig(readManifest(true));
+  const privateJwk = readFileSync(privateKeyFile, "utf8").trim();
+  secretPut(config, "BUGSPRAY_BROKER_SIGNING_JWK", privateJwk);
+  for (const name of [
+    "BUGSPRAY_SLACK_CLIENT_ID",
+    "BUGSPRAY_SLACK_CLIENT_SECRET",
+    "BUGSPRAY_GITHUB_APP_ID",
+    "BUGSPRAY_GITHUB_APP_SLUG",
+    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
+    "CF_ACCESS_CLIENT_ID",
+    "CF_ACCESS_CLIENT_SECRET"
+  ]) {
+    console.log(`Enter ${name} in Wrangler's secure prompt.`);
+    wrangler(["secret", "put", name, "--config", config]);
+  }
+}
+
+function registerTenant(id: string) {
+  if (!/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/.test(id)) throw new Error("Tenant id must be a lowercase slug.");
+  const tenantManifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
+    id?: unknown;
+    publicUrl?: unknown;
+  };
+  if (tenantManifest.id !== id || typeof tenantManifest.publicUrl !== "string") throw new Error("Tenant manifest is invalid.");
+  const tenantOrigin = new URL(tenantManifest.publicUrl);
+  if (tenantOrigin.protocol !== "https:" || tenantOrigin.origin !== tenantManifest.publicUrl) {
+    throw new Error("Tenant publicUrl must be an HTTPS origin.");
+  }
+  const tenantConfigResult = spawnSync("pnpm", ["tenant:config", "--", id], {
+    cwd: root,
+    encoding: "utf8",
+    env: childEnvironment()
+  });
+  if (tenantConfigResult.status !== 0) throw new Error(tenantConfigResult.stderr || "Could not render tenant config.");
+  const tenantConfig = tenantConfigResult.stdout.trim().split("\n").at(-1) || "";
+  const token = `broker_${id}_${crypto.randomUUID().replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "")}`;
+  secretPut(tenantConfig, "BUGSPRAY_BROKER_TOKEN", token);
+  const tokenHash = createHash("sha256").update(token).digest("base64url");
+  const now = new Date().toISOString();
+  const sql = `INSERT INTO broker_tenants (id, public_origin, token_hash, active, created_at, updated_at) VALUES (${sqlLiteral(id)}, ${sqlLiteral(tenantOrigin.origin)}, ${sqlLiteral(tokenHash)}, 1, ${sqlLiteral(now)}, ${sqlLiteral(now)}) ON CONFLICT(id) DO UPDATE SET public_origin = excluded.public_origin, token_hash = excluded.token_hash, active = 1, updated_at = excluded.updated_at`;
+  wrangler(["d1", "execute", "CONTROL_DB", "--remote", "--command", sql, "--config", renderConfig(readManifest(true))]);
+  console.log(`Registered ${id} with a rotated broker credential; the plaintext token was not printed or committed.`);
+}
+
+function setTenantActive(id: string, active: boolean) {
+  if (!/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/.test(id)) throw new Error("Tenant id must be a lowercase slug.");
+  const now = new Date().toISOString();
+  const action = active ? "RESUME_TENANT" : "SUSPEND_TENANT";
+  const sql = `UPDATE broker_tenants SET active = ${active ? 1 : 0}, updated_at = ${sqlLiteral(now)} WHERE id = ${sqlLiteral(id)}; INSERT INTO broker_audit_events (id, tenant_id, action, target, status, created_at) SELECT ${sqlLiteral(crypto.randomUUID())}, id, ${sqlLiteral(action)}, public_origin, 200, ${sqlLiteral(now)} FROM broker_tenants WHERE id = ${sqlLiteral(id)}`;
+  wrangler(["d1", "execute", "CONTROL_DB", "--remote", "--command", sql, "--config", renderConfig(readManifest(true))]);
+  console.log(`${id} is ${active ? "active" : "suspended"} in the integration broker.`);
+}
+
+function backupBroker(destination: string, config: string) {
+  const key = parseBackupKey(process.env.BUGSPRAY_BACKUP_KEY?.trim() || "");
+  const backupRoot = path.resolve(destination);
+  const relativeToRepository = path.relative(root, backupRoot);
+  if (!relativeToRepository.startsWith("..") && !path.isAbsolute(relativeToRepository)) {
+    throw new Error("Backups must be written outside the repository to dedicated encrypted storage.");
+  }
+  const directory = path.join(backupRoot, "integration-broker", new Date().toISOString().replaceAll(":", "-"));
+  if (existsSync(directory)) throw new Error(`Backup destination already exists: ${directory}`);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(directory, 0o700);
+  const plaintext = path.join(directory, "d1.sql");
+  const encrypted = `${plaintext}.enc`;
+  try {
+    wrangler(["d1", "export", "CONTROL_DB", "--remote", "--skip-confirmation", "--output", plaintext, "--config", config]);
+    chmodSync(plaintext, 0o600);
+    writeFileSync(encrypted, encryptBackupBytes(readFileSync(plaintext), key), { flag: "wx", mode: 0o600 });
+  } finally {
+    if (existsSync(plaintext)) unlinkSync(plaintext);
+  }
+  writeJson(path.join(directory, "backup.json"), {
+    algorithm: "AES-256-GCM",
+    createdAt: new Date().toISOString(),
+    databaseId: readManifest(true).databaseId,
+    file: path.basename(encrypted),
+    releaseSha: currentReleaseSha()
+  });
+  chmodSync(path.join(directory, "backup.json"), 0o600);
+  console.log(`Saved an authenticated encrypted integration-broker D1 export under ${directory}.`);
+}
+
+async function verifyBroker() {
+  const manifest = readManifest(true);
+  const response = await fetch(`${manifest.publicUrl}/health`, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000)
+  });
+  const body = await response.json().catch(() => null) as { ok?: unknown; releaseSha?: unknown } | null;
+  if (!response.ok || body?.ok !== true || body.releaseSha !== currentReleaseSha()) {
+    throw new Error(`Integration broker verification failed: ${response.status} ${JSON.stringify(body)}`);
+  }
+}
+
+function renderConfig(manifest: BrokerManifest) {
+  if (!manifest.databaseId || !manifest.publicJwk) throw new Error("Provision the broker and generate its signing key first.");
+  const url = new URL(manifest.publicUrl);
+  if (url.protocol !== "https:" || url.origin !== manifest.publicUrl || url.port) {
+    throw new Error("Broker publicUrl must be an HTTPS origin without a custom port.");
+  }
+  const publicJwk = JSON.parse(manifest.publicJwk) as Record<string, unknown>;
+  if (publicJwk.kty !== "EC" || publicJwk.crv !== "P-256" || publicJwk.d) throw new Error("Broker publicJwk must be a public P-256 key.");
+  writeJson(generatedConfig, {
+    $schema: "../node_modules/wrangler/config-schema.json",
+    name: manifest.workerName,
+    account_id: manifest.accountId,
+    main: "../cloudflare/integration-broker.ts",
+    compatibility_date: "2026-07-13",
+    compatibility_flags: ["nodejs_compat"],
+    workers_dev: false,
+    preview_urls: false,
+    routes: [{ pattern: url.hostname, custom_domain: true }],
+    d1_databases: [{
+      binding: "CONTROL_DB",
+      database_name: manifest.databaseName,
+      database_id: manifest.databaseId,
+      migrations_dir: "../broker-migrations"
+    }],
+    triggers: { crons: ["0 * * * *"] },
+    vars: {
+      BUGSPRAY_BROKER_PUBLIC_JWK: manifest.publicJwk,
+      BUGSPRAY_BROKER_PUBLIC_URL: manifest.publicUrl,
+      BUGSPRAY_RELEASE_SHA: currentReleaseSha()
+    }
+  });
+  return generatedConfig;
+}
+
+function bootstrapConfig(manifest: BrokerManifest) {
+  const file = path.join(root, ".wrangler", "broker.bootstrap.json");
+  writeJson(file, {
+    name: manifest.workerName,
+    account_id: manifest.accountId,
+    main: "../cloudflare/integration-broker.ts",
+    compatibility_date: "2026-07-13"
+  });
+  return file;
+}
+
+function readManifest(ready: boolean) {
+  const parsed = manifestSchema.parse(JSON.parse(readFileSync(manifestFile, "utf8")));
+  if (ready && (!parsed.databaseId || !parsed.publicJwk)) throw new Error("Provision the broker and run broker:keygen first.");
+  return parsed;
+}
+
+function validateReleaseCheckout() {
+  if (git(["branch", "--show-current"]) !== "main") throw new Error("Broker releases must run from main.");
+  if (git(["status", "--porcelain"])) throw new Error("Broker releases require a clean worktree.");
+  runCommand("git", ["fetch", "--quiet", "origin", "main"]);
+  if (git(["rev-parse", "origin/main"]) !== currentReleaseSha()) {
+    throw new Error("Broker releases require HEAD to match the fetched origin/main.");
+  }
+}
+
+function currentReleaseSha() {
+  const sha = git(["rev-parse", "HEAD"]);
+  if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Could not determine the current Git release SHA.");
+  return sha;
+}
+
+function git(args: string[]) {
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: childEnvironment() });
+  if (result.status !== 0) throw new Error(result.stderr || `git ${args.join(" ")} failed.`);
+  return result.stdout.trim();
+}
+
+function runCommand(command: string, args: string[]) {
+  const result = spawnSync(command, args, { cwd: root, env: childEnvironment(), stdio: "inherit" });
+  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed.`);
+}
+
+function secretPut(config: string, name: string, value: string) {
+  const result = spawnSync("pnpm", ["exec", "wrangler", "secret", "put", name, "--config", config], {
+    cwd: root,
+    encoding: "utf8",
+    env: childEnvironment(),
+    input: `${value}\n`
+  });
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.status !== 0) throw new Error(`Could not set ${name}.`);
+}
+
+function wrangler(args: string[]) {
+  const result = spawnSync("pnpm", ["exec", "wrangler", ...args], { cwd: root, env: childEnvironment(), stdio: "inherit" });
+  if (result.status !== 0) throw new Error(`wrangler ${args.slice(0, 3).join(" ")} failed.`);
+}
+
+function wranglerJson(args: string[], optional = false) {
+  const result = spawnSync("pnpm", ["exec", "wrangler", ...args], {
+    cwd: root,
+    encoding: "utf8",
+    env: childEnvironment()
+  });
+  if (result.status !== 0) {
+    if (optional) return null;
+    throw new Error(result.stderr || "Wrangler failed.");
+  }
+  return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+function pnpm(args: string[]) {
+  const result = spawnSync("pnpm", args, { cwd: root, env: childEnvironment(), stdio: "inherit" });
+  if (result.status !== 0) throw new Error(`pnpm ${args.join(" ")} failed.`);
+}
+
+function writeJson(file: string, value: unknown) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+function sqlLiteral(value: string) {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+function childEnvironment() {
+  const environment = { ...process.env };
+  for (const name of [
+    "BUGSPRAY_ADMIN_PASSWORD",
+    "BUGSPRAY_BACKUP_KEY",
+    "BUGSPRAY_BROKER_SIGNING_JWK",
+    "BUGSPRAY_BROKER_TOKEN",
+    "BUGSPRAY_DATA_KEY",
+    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
+    "BUGSPRAY_SLACK_CLIENT_SECRET",
+    "CF_ACCESS_CLIENT_ID",
+    "CF_ACCESS_CLIENT_SECRET",
+    "QA_SUITE_TOKEN"
+  ]) delete environment[name];
+  return environment;
+}

@@ -1,9 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "bugspray",
+  "account_id": "db61949d6479ca4de95394f23ef6fd09",
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-07-13",
   "compatibility_flags": ["nodejs_compat", "enable_nodejs_http_server_modules"],
+  "workers_dev": false,
+  "preview_urls": false,
   "routes": [
     {
       "pattern": "www.bugspray.io",
@@ -72,6 +75,11 @@
     }
   ],
   "vars": {
+    "BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS": "1",
+    "BUGSPRAY_ENFORCE_PUBLIC_ORIGIN": "1",
+    "BUGSPRAY_HUMAN_AUTH_MODE": "password",
+    "BUGSPRAY_TENANT_ID": "syncly",
+    "BUGSPRAY_TENANT_NAME": "Syncly",
     "QA_SUITE_PUBLIC_URL": "https://www.bugspray.io"
   }
 }

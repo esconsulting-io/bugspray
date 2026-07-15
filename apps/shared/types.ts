@@ -82,6 +82,28 @@ export type SlackChannel = {
   name: string;
 };
 
+export type TenantRole = "owner" | "admin" | "reviewer" | "read_only";
+
+export type TenantMember = {
+  email: string;
+  role: TenantRole;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ServiceTokenScope = "read" | "submit" | "auth_state" | "mcp";
+
+export type ServiceToken = {
+  id: string;
+  name: string;
+  scopes: ServiceTokenScope[];
+  expiresAt: string | null;
+  revokedAt: string | null;
+  lastUsedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+};
+
 export type Artifact = {
   id: string;
   findingId: string | null;

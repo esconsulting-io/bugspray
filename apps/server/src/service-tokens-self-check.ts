@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { hashToken, type BugsprayBindings } from "./cloudflare-storage.js";
+import { authenticateManagedServiceToken, requiredServiceTokenScope } from "./service-tokens.js";
+
+const tenantAToken = "bs_tenant_a_1234567890123456789012345678901234567890";
+const tenantBToken = "bs_tenant_b_1234567890123456789012345678901234567890";
+const tenantA = bindingsWithToken("tenant-a", await hashToken(tenantAToken));
+const tenantB = bindingsWithToken("tenant-b", await hashToken(tenantBToken));
+
+assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/repro-validation"), "submit");
+
+assert.equal(
+  (await authenticateManagedServiceToken(tenantA, tenantAToken, "GET", "/api/findings"))?.id,
+  "token-tenant-a"
+);
+assert.equal(await authenticateManagedServiceToken(tenantB, tenantAToken, "GET", "/api/findings"), null);
+assert.equal(await authenticateManagedServiceToken(tenantA, tenantBToken, "GET", "/api/findings"), null);
+assert.equal(
+  (await authenticateManagedServiceToken(tenantB, tenantBToken, "GET", "/api/findings"))?.id,
+  "token-tenant-b"
+);
+
+console.log("service token isolation self-check passed");
+
+function bindingsWithToken(tenantId: string, tokenHash: string) {
+  const row: Record<string, unknown> = {
+    id: `token-${tenantId}`,
+    name: `${tenantId} agent`,
+    token_hash: tokenHash,
+    scopes: '["read"]',
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    revoked_at: null,
+    last_used_at: new Date().toISOString()
+  };
+  const DB = {
+    prepare() {
+      return {
+        bind(...values: unknown[]) {
+          return {
+            async first() {
+              return values[0] === tokenHash ? row : null;
+            },
+            async run() {
+              return { success: true, meta: { changes: 1 }, results: [] };
+            }
+          };
+        }
+      };
+    }
+  };
+  return { BUGSPRAY_TENANT_ID: tenantId, DB } as unknown as BugsprayBindings;
+}

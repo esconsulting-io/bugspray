@@ -6,7 +6,7 @@ bugspray provides both the self-describing MCP server and HTTP API documented be
 
 ## Deploy
 
-bugspray deploys as a private, single-team Cloudflare application: a Worker serves the UI, API, and MCP endpoint; D1 stores application data; R2 stores artifacts; and a Queue starts disposable Containers only for Playwright repros and authentication validation. See [the deployment guide](docs/deployment.md) for provisioning, the hosted OAuth flow, runner boundaries, backups, and DNS/TLS setup.
+Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and Cloudflare Access application. A shared integration broker enables customer self-service Slack and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md) and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
 
 ## Run Locally
 
@@ -33,15 +33,17 @@ http://localhost:3737/api
 
 bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.
 
-Set the agent's `QA_SUITE_TOKEN` to the bugspray service token, then connect Codex to a deployed instance:
+Set the agent's `QA_SUITE_TOKEN` environment variable to a scoped service token issued by that tenant's owner, then connect Codex to that tenant's deployed instance:
 
 ```bash
 codex mcp add bugspray \
-  --url https://www.bugspray.io/mcp \
+  --url https://TENANT.bugspray.io/mcp \
   --bearer-token-env-var QA_SUITE_TOKEN
 ```
 
-The portal password does not authorize MCP clients. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
+Use the exact hostname shown by that tenant's Settings page (`https://www.bugspray.io/mcp` for the existing Syncly tenant).
+
+Cloudflare Access and portal passwords do not authorize MCP clients. Agent tokens are tenant-bound, scoped, expiring, revocable, and stored only as hashes. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
 
 The repository also retains a local stdio MCP for development and visible-browser authentication. When it points at a hosted bugspray origin, it stages artifacts directly into R2 with multipart uploads instead of putting the files inside one MCP request. Start bugspray with `pnpm dev`, then configure a client to spawn:
 
@@ -135,13 +137,13 @@ QA_SUITE_PUBLIC_URL=https://www.bugspray.io
 
 Connect the Bugspray GitHub App on the **Settings** page, grant it access only to the intended repositories, and select the issue target. Bugspray stores the installation and repository IDs, then creates each issue with a short-lived installation token scoped to that repository. No personal access token is stored.
 
-The deployment administrator must register and configure the GitHub App first. See [the deployment guide](docs/deployment.md#github-app).
+Bugspray engineering registers the distributed GitHub App once. Each tenant owner installs it only for that tenant's repositories through Settings. See [the deployment guide](docs/deployment.md#one-time-integration-broker-setup).
 
 ## Slack
 
 Connect Slack on the bugspray **Settings** page, then choose one channel. Every successfully submitted finding posts its title, severity, agent, source URL, and bugspray detail link to that channel. Slack delivery failures are logged without rejecting the finding.
 
-The deployment administrator must register and configure the Slack app first. See [the deployment guide](docs/deployment.md#slack-app).
+Bugspray engineering registers the distributed Slack app once. Each tenant owner connects that tenant's workspace and channel through Settings. See [the deployment guide](docs/deployment.md#one-time-integration-broker-setup).
 
 ## Metadata Schema
 

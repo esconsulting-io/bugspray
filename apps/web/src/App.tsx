@@ -15,7 +15,8 @@ import type {
   ReproRun,
   ReproOutcome,
   SlackChannel,
-  Settings
+  Settings,
+  TenantRole
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import {
@@ -49,6 +50,7 @@ import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { McpSetupCard } from "./components/mcp-setup-card";
+import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, videoShortcut } from "@shared/video";
 
@@ -82,7 +84,12 @@ const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
 
-type Session = { accessControl: boolean; authenticated: boolean };
+type Session = {
+  accessControl: boolean;
+  authenticated: boolean;
+  authMode?: "cloudflare-access";
+  user?: { email: string; name: string | null; role?: TenantRole } | null;
+};
 type EvidenceGroup = { id: string; artifacts: Artifact[]; run: ReproRun | null; timestamp: string };
 
 function App() {
@@ -90,8 +97,10 @@ function App() {
 
   useEffect(() => {
     const unauthenticated = () => setSession((current) => ({
+      ...current,
       accessControl: current?.accessControl ?? true,
-      authenticated: false
+      authenticated: false,
+      user: null
     }));
     window.addEventListener("bugspray:unauthorized", unauthenticated);
     void fetch("/api/session")
@@ -105,17 +114,25 @@ function App() {
   }, []);
 
   if (!session) {
-    return <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading bugspray…</div>;
+    return <div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading bugspray…</div>;
   }
   if (!session.authenticated) {
-    return <LoginPage onAuthenticated={() => setSession({ accessControl: true, authenticated: true })} />;
+    return <LoginPage authMode={session.authMode} onAuthenticated={() => setSession({ ...session, authenticated: true })} />;
   }
-  return <AuthenticatedApp onSignOut={session.accessControl ? () => setSession({ ...session, authenticated: false }) : null} />;
+  return <AuthenticatedApp
+    session={session}
+    onSignOut={session.accessControl ? () => setSession({ ...session, authenticated: false }) : null}
+  />;
 }
 
-function AuthenticatedApp({ onSignOut }: { onSignOut: (() => void) | null }) {
+function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut: (() => void) | null }) {
   async function signOut() {
-    await fetch("/api/session", { method: "DELETE" });
+    const response = await fetch("/api/session", { method: "DELETE" });
+    const result = await response.json() as { logoutUrl?: string };
+    if (result.logoutUrl) {
+      window.location.assign(result.logoutUrl);
+      return;
+    }
     onSignOut?.();
   }
 
@@ -143,14 +160,20 @@ function AuthenticatedApp({ onSignOut }: { onSignOut: (() => void) | null }) {
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/settings" element={<SettingsPage session={session} />} />
         </Routes>
       </main>
     </div>
   );
 }
 
-function LoginPage({ onAuthenticated }: { onAuthenticated: () => void }) {
+function LoginPage({
+  authMode,
+  onAuthenticated
+}: {
+  authMode?: "cloudflare-access";
+  onAuthenticated: () => void;
+}) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -174,6 +197,24 @@ function LoginPage({ onAuthenticated }: { onAuthenticated: () => void }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (authMode === "cloudflare-access") {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+        <Card className="w-full max-w-sm">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-lg">
+              <BugOff aria-hidden="true" className="h-6 w-6 text-red-600" /> bugspray
+            </CardTitle>
+            <p className="pt-1 text-sm text-slate-600">Cloudflare Access did not provide an authorized tenant identity.</p>
+          </CardHeader>
+          <CardContent>
+            <Button className="w-full" onClick={() => window.location.reload()}>Try sign-in again</Button>
+          </CardContent>
+        </Card>
+      </main>
+    );
   }
 
   return (
@@ -1902,7 +1943,7 @@ function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
   );
 }
 
-function SettingsPage() {
+function SettingsPage({ session }: { session: Session }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
   const [authName, setAuthName] = useState("");
@@ -2103,9 +2144,10 @@ function SettingsPage() {
   return (
     <div className="content-reveal space-y-4">
       <McpSetupCard />
+      {session.authMode === "cloudflare-access" && <TenantAccessCard user={session.user || null} />}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
+          <CardTitle className="flex items-center gap-2"><SettingsIcon aria-hidden="true" className="h-4 w-4" /> Settings</CardTitle>
         </CardHeader>
         <CardContent className="space-y-6">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
