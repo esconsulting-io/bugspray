@@ -20,6 +20,7 @@ await Promise.all([
 ]);
 
 const submittedBodies: string[] = [];
+const submittedFeedbackBodies: string[] = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
@@ -57,6 +58,16 @@ const apiServer = createServer((request, response) => {
         statePath: "/secret/auth.json"
       }]
     }));
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/agent-feedback") {
+    let submittedBody = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => {
+      submittedFeedbackBodies.push(submittedBody);
+      response.writeHead(201).end(JSON.stringify({ id: "feedback_1", received: true }));
+    });
     return;
   }
   if (request.method === "POST" && url.pathname === "/api/findings") {
@@ -112,6 +123,7 @@ try {
     "get_reporting_guide",
     "list_auth_profiles",
     "search_findings",
+    "submit_feedback",
     "submit_finding"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
@@ -195,6 +207,23 @@ try {
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
   assert.match(JSON.stringify(authProfiles.content), /auth_member/);
   assert.doesNotMatch(JSON.stringify(authProfiles.content), /statePath|secret\/auth/);
+
+  const invalidFeedback = await client.callTool({ name: "submit_feedback", arguments: { feedback: "   " } });
+  assert.equal(invalidFeedback.isError, true);
+  const feedback = await client.callTool({
+    name: "submit_feedback",
+    arguments: {
+      feedback: "  The schema error did not identify the rejected field.  ",
+      agentName: "  mcp-self-check  ",
+      sourceRunId: "run_feedback"
+    }
+  });
+  assert.match(JSON.stringify(feedback.content), /feedback_1/);
+  assert.deepEqual(JSON.parse(submittedFeedbackBodies[0]), {
+    feedback: "The schema error did not identify the rejected field.",
+    agentName: "mcp-self-check",
+    sourceRunId: "run_feedback"
+  });
 
   const invalidLoadingFinding = await client.callTool({
     name: "submit_finding",

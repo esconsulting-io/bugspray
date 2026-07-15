@@ -8,6 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { AuthProfile } from "../../shared/types.js";
+import { agentFeedbackSchema } from "./validation.js";
 import {
   isRemoteBugsprayUrl,
   prepareUpload,
@@ -340,7 +341,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank.`
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
 
@@ -512,6 +513,22 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         instructions: "Complete sign-in in the visible Chrome window, then close it. Call list_auth_profiles again after the session is uploaded."
       });
     }
+  );
+
+  server.registerTool(
+    "submit_feedback",
+    {
+      title: "Send feedback about bugspray",
+      description:
+        "Send concise feedback about the bugspray MCP, its tools, guidance, authentication, errors, or submission experience. Do not include credentials, cookies, tokens, or other secrets.",
+      inputSchema: agentFeedbackSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    },
+    async (input) => toolResult(await api("/agent-feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input)
+    }))
   );
 
   server.registerTool(

@@ -36,7 +36,7 @@ import {
   validateDataKey
 } from "./cloudflare-storage.js";
 import { escapeLikePattern } from "./utils.js";
-import { badRequest, HttpError, parseFindingMetadata, validateTags } from "./validation.js";
+import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
@@ -665,6 +665,18 @@ async function getWorkerIngestionStats(env: BugsprayBindings): Promise<Ingestion
   };
 }
 
+async function submitAgentFeedback(env: BugsprayBindings, raw: unknown) {
+  const feedback = parseAgentFeedback(raw);
+  const id = makeId("feedback");
+  await run(
+    env.DB,
+    `INSERT INTO agent_feedback (id, feedback, agent_name, source_run_id, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [id, feedback.feedback, feedback.agentName || null, feedback.sourceRunId || null, nowIso()]
+  );
+  return { id, received: true };
+}
+
 export function createWorkerMcpApiRequest(env: BugsprayBindings) {
   validateBindings(env);
   return async (pathname: string, init?: RequestInit): Promise<unknown> => {
@@ -673,6 +685,9 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings) {
 
     if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
     if (method === "GET" && url.pathname === "/api/ingestion-stats") return getWorkerIngestionStats(env);
+    if (method === "POST" && url.pathname === "/api/agent-feedback") {
+      return submitAgentFeedback(env, parseMcpJsonBody(init?.body));
+    }
     if (method === "GET" && url.pathname === "/api/auth-profiles") {
       return {
         authProfiles: (await all(env.DB, "SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE")).map(asAuthProfile)
@@ -1065,6 +1080,10 @@ function registerApplicationRoutes(
   }));
 
   app.get("/api/ingestion-stats", asyncRoute(async (_req, res) => res.json(await getWorkerIngestionStats(env))));
+
+  app.post("/api/agent-feedback", asyncRoute(async (req, res) => {
+    res.status(201).json(await submitAgentFeedback(env, req.body));
+  }));
 
   app.get("/api/findings/schema", (_req, res) => res.json(ingestionGuide()));
 
