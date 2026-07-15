@@ -30,11 +30,12 @@ export function TenantAccessCard({
   const [role, setRole] = useState<TenantRole>("reviewer");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const actionGate = useRef(createActionGate()).current;
   const [tokenName, setTokenName] = useState("");
   const [tokenScopes, setTokenScopes] = useState<ServiceTokenScope[]>(["mcp"]);
   const [newToken, setNewToken] = useState("");
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (user?.role !== "owner") return;
@@ -116,6 +117,7 @@ export function TenantAccessCard({
       });
       setTokens((current) => [created.token, ...current]);
       setNewToken(created.plaintext);
+      setCopied(false);
       setTokenName("");
       setError("");
     } catch (err) {
@@ -143,8 +145,10 @@ export function TenantAccessCard({
   async function copyToken() {
     try {
       await navigator.clipboard.writeText(newToken);
+      setCopied(true);
       setError("");
     } catch {
+      setCopied(false);
       setError("Could not copy the token. Select it and copy it manually.");
     }
   }
@@ -232,8 +236,8 @@ export function TenantAccessCard({
                   <p className="text-sm font-medium text-amber-900">Copy this token now. Bugspray will not show it again.</p>
                   <code className="block break-all rounded bg-white p-2 text-xs text-slate-900">{newToken}</code>
                   <div className="flex flex-wrap gap-2">
-                    <Button type="button" variant="secondary" onClick={() => void copyToken()}>Copy token</Button>
-                    <Button type="button" variant="ghost" onClick={() => setNewToken("")}>I've saved it</Button>
+                    <Button type="button" variant="secondary" onClick={() => void copyToken()}>{copied ? "Copied" : "Copy token"}</Button>
+                    <Button type="button" variant="ghost" onClick={() => { setNewToken(""); setCopied(false); }}>I've saved it</Button>
                   </div>
                 </div>
               )}

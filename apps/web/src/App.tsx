@@ -114,7 +114,7 @@ function App() {
   }, []);
 
   if (!session) {
-    return <div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading bugspray…</div>;
+    return <div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading bugspray…</div>;
   }
   if (!session.authenticated) {
     return <LoginPage authMode={session.authMode} onAuthenticated={() => setSession({ ...session, authenticated: true })} />;
@@ -205,7 +205,7 @@ function LoginPage({
         <Card className="w-full max-w-sm">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-lg">
-              <BugOff className="h-6 w-6 text-red-600" /> bugspray
+              <BugOff aria-hidden="true" className="h-6 w-6 text-red-600" /> bugspray
             </CardTitle>
             <p className="pt-1 text-sm text-slate-600">Cloudflare Access did not provide an authorized tenant identity.</p>
           </CardHeader>
@@ -2147,7 +2147,7 @@ function SettingsPage({ session }: { session: Session }) {
       {session.authMode === "cloudflare-access" && <TenantAccessCard user={session.user || null} />}
       <Card>
         <CardHeader>
-          <CardTitle className="flex items-center gap-2"><SettingsIcon className="h-4 w-4" /> Settings</CardTitle>
+          <CardTitle className="flex items-center gap-2"><SettingsIcon aria-hidden="true" className="h-4 w-4" /> Settings</CardTitle>
         </CardHeader>
         <CardContent className="space-y-6">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
