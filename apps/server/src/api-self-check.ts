@@ -493,6 +493,24 @@ test("wait for cancellation", async () => {
   assert.equal(slackNotification?.body.channel, "CBUGS");
   assert.ok(String(slackNotification?.body.text).includes(`${baseUrl}/findings/${created.id}`));
 
+  const sortDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  sortDb.prepare(`INSERT INTO findings
+    (id, title, description, severity, status, repro_steps, created_at, updated_at)
+    VALUES ('finding_sort_older', 'Older repro', '', 5, 'open', '[]', '2026-01-02', '2026-01-02')`).run();
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+    VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+    VALUES ('repro_sort_newer', ?, '2026-03-01')`).run(created.id);
+  sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_older' WHERE id = 'finding_sort_older'").run();
+  sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_newer' WHERE id = ?").run(created.id);
+  sortDb.close();
+  const newestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=desc`);
+  const oldestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=asc`);
+  assert.deepEqual(newestRepros.findings.slice(0, 2).map(({ id }) => id), [created.id, "finding_sort_older"]);
+  assert.deepEqual(oldestRepros.findings.slice(0, 2).map(({ id }) => id), ["finding_sort_older", created.id]);
+  assert.equal(newestRepros.findings[0].latestReproAt, "2026-03-01");
+  assert.ok(oldestRepros.findings.findIndex(({ id }) => id === "finding_legacy") > 1, "findings without repros stay last");
+
   const missingUrlForm = new FormData();
   missingUrlForm.append("metadata", JSON.stringify({
     title: "Missing URL",

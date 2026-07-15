@@ -183,6 +183,7 @@ function asFinding(row: Record<string, unknown>): Finding {
       : Number(row.github_issue_number),
     githubIssueUrl: row.github_issue_url ? String(row.github_issue_url) : null,
     latestOutcome: row.latest_outcome ? String(row.latest_outcome) as ReproOutcome : null,
+    latestReproAt: row.latest_repro_at === undefined ? undefined : row.latest_repro_at ? String(row.latest_repro_at) : null,
     artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
     hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
   };
@@ -1492,10 +1493,20 @@ async function logIngestionEvent(
 }
 
 async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearchParams) {
-  const sortMap = { createdAt: "f.created_at", severity: "f.severity", status: "f.status" } as const;
+  const sortMap = {
+    createdAt: "f.created_at",
+    severity: "f.severity",
+    status: "f.status",
+    title: "f.title COLLATE NOCASE",
+    url: "f.url COLLATE NOCASE",
+    agent: "f.agent_name COLLATE NOCASE",
+    lastResult: "latest.outcome",
+    lastRepro: "latest.started_at"
+  } as const;
   const requestedSort = searchParams.get("sort") || "createdAt";
   const sort = requestedSort in sortMap ? requestedSort as keyof typeof sortMap : "createdAt";
   const direction = searchParams.get("direction") === "asc" ? "ASC" : "DESC";
+  const nullsLast = sort === "url" || sort === "agent" || sort === "lastResult" || sort === "lastRepro";
   const where = ["f.archived_at IS NULL"];
   const values: SqlValue[] = [];
   const status = searchParams.get("status");
@@ -1528,12 +1539,13 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
     env.DB,
     `SELECT f.*,
       latest.outcome AS latest_outcome,
+      latest.started_at AS latest_repro_at,
       (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
       EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script
      FROM findings f
      LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
      WHERE ${where.join(" AND ")}
-     ORDER BY ${sortMap[sort]} ${direction}, f.created_at DESC
+     ORDER BY ${nullsLast ? `${sortMap[sort]} IS NULL, ` : ""}${sortMap[sort]} ${direction}, f.created_at DESC
      LIMIT 500`,
     values
   );

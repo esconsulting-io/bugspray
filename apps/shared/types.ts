@@ -52,6 +52,7 @@ export type Finding = {
   githubIssueNumber: number | null;
   githubIssueUrl: string | null;
   latestOutcome?: ReproOutcome | null;
+  latestReproAt?: string | null;
   artifactCount?: number;
   hasReproScript?: boolean;
 };
