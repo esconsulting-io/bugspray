@@ -1863,6 +1863,10 @@ function SettingsPage() {
   );
 
   useEffect(() => {
+    if (window.location.search) window.history.replaceState({}, "", window.location.pathname);
+  }, []);
+
+  useEffect(() => {
     void Promise.all([
       api<Settings>("/api/settings"),
       api<IngestionStats>("/api/ingestion-stats"),
@@ -1957,6 +1961,7 @@ function SettingsPage() {
   }
 
   async function disconnectGitHub() {
+    if (!window.confirm("Disconnect GitHub? Creating GitHub issues from findings will stop until you reconnect.")) return;
     try {
       setSettings(await api<Settings>("/api/integrations/github", { method: "DELETE" }));
       setGithubRepositories([]);
@@ -1968,6 +1973,7 @@ function SettingsPage() {
   }
 
   async function disconnectSlack() {
+    if (!window.confirm("Disconnect Slack? New finding notifications will stop until you reconnect.")) return;
     try {
       setSettings(await api<Settings>("/api/integrations/slack", { method: "DELETE" }));
       setSlackChannels([]);
