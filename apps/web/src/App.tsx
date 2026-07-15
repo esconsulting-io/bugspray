@@ -2547,7 +2547,7 @@ function severityPresentation(severity: number) {
 
 function SeverityBadge({ severity }: { severity: number }) {
   const { level, classes } = severityPresentation(severity);
-  return <Badge className={classes}>{severity.toFixed(1)} {level}</Badge>;
+  return <span className={cn("inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium", classes)}>{severity.toFixed(1)} {level}</span>;
 }
 
 function SeveritySlider({
@@ -2576,7 +2576,7 @@ function SeveritySlider({
     const popover = popoverRef.current;
     if (!trigger || !popover) return;
     const triggerRect = trigger.getBoundingClientRect();
-    const width = 208;
+    const width = 128;
     popover.style.left = `${Math.min(Math.max(8, triggerRect.left + triggerRect.width / 2 - width / 2), window.innerWidth - width - 8)}px`;
     popover.style.top = `${Math.max(8, triggerRect.top - 46)}px`;
     if (!popover.matches(":popover-open")) window.requestAnimationFrame(() => sliderRef.current?.focus());
@@ -2601,13 +2601,13 @@ function SeveritySlider({
         ref={triggerRef}
         type="button"
         popoverTarget={popoverId}
-        className="rounded-full border-0 bg-transparent p-0 outline-none transition hover:brightness-95 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-slate-300 focus-visible:ring-offset-2"
+        className="rounded-md border-0 bg-transparent p-0 outline-none transition hover:brightness-95 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-slate-300 focus-visible:ring-offset-2"
         aria-label={ariaLabel}
         aria-haspopup="dialog"
         aria-controls={popoverId}
         onClick={positionSlider}
       >
-        <SeverityBadge severity={severity} />
+        <SeverityBadge severity={draft} />
       </button>
       <div
         ref={popoverRef}
@@ -2615,10 +2615,9 @@ function SeveritySlider({
         popover="auto"
         role="dialog"
         aria-label={ariaLabel}
-        className={cn("fixed m-0 w-52 rounded-full border p-0 text-xs font-medium shadow-xl", classes)}
+        className={cn("fixed m-0 w-32 rounded-md border p-0 shadow-xl", classes)}
       >
-        <div className="flex h-10 items-center gap-2 px-2.5">
-          <span className="min-w-[68px] whitespace-nowrap">{draft.toFixed(1)} {level}</span>
+        <div className="flex h-10 items-center justify-center px-2">
           <input
             ref={sliderRef}
             className="h-4 w-24 cursor-pointer accent-current outline-none disabled:cursor-wait"
