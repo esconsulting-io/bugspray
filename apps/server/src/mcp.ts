@@ -164,6 +164,8 @@ const authenticationSchema = z.discriminatedUnion("mode", [
 const screenshotPathsSchema = z.array(z.string().min(1)).min(1).max(20);
 const videoPathSchema = z.string().min(1);
 const reproScriptPathSchema = z.string().min(1);
+const rerunnableReproContract =
+  "Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create required state with QA_REPRO_RUN_ID instead of hard-coding shared conversations, files, or record IDs, and explicitly handle both the bug and healthy terminal states. If setup or preconditions cannot be made reliable, use automation status blocked instead of attaching the script. Use inconclusive only when neither state can be verified during an otherwise reliable run.";
 const localVisualEvidenceSchema = z.discriminatedUnion("basis", [
   z.object({
     basis: z.literal("static"),
@@ -189,7 +191,7 @@ const localAutomationSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("attached"),
     reproScriptPath: reproScriptPathSchema.describe(
-      "Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file of at most 2 MB."
+      `Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file of at most 2 MB. ${rerunnableReproContract}`
     )
   }).strict().describe("Use only when stable browser actions and a concrete final-state signal can verify the bug."),
   z.object({
@@ -237,7 +239,7 @@ const inlineAutomationSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("attached"),
     reproScript: inlineArtifactSchema.describe(
-      "A deterministic, self-contained Playwright .ts, .js, or .mjs file encoded inline and no larger than 2 MB."
+      `A deterministic, self-contained Playwright .ts, .js, or .mjs file encoded inline and no larger than 2 MB. ${rerunnableReproContract}`
     )
   }).strict().describe("Use only when stable browser actions and a concrete final-state signal can verify the bug."),
   z.object({
