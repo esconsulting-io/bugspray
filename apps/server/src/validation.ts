@@ -62,6 +62,10 @@ export function parseAgentFeedback(raw: unknown) {
   );
 }
 
+export function isHalfPointSeverity(value: number) {
+  return Number.isFinite(value) && value >= 1 && value <= 10 && Number.isInteger(value * 2);
+}
+
 export function parseFindingMetadata(raw: unknown): FindingMetadata {
   if (typeof raw !== "string") {
     throw badRequest("metadata must be a JSON string.", [
@@ -192,6 +196,8 @@ function requiredSeverity(metadata: Record<string, unknown>, details: string[]) 
   }
   if (value < 1 || value > 10) {
     details.push("metadata.severity must be between 1.0 and 10.0.");
+  } else if (!isHalfPointSeverity(value)) {
+    details.push("metadata.severity must use 0.5 increments.");
   }
   return value;
 }

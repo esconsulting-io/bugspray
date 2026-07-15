@@ -357,7 +357,7 @@ try {
       "## Repro steps",
       "1. Open page",
       "## Metadata",
-      "- Severity: 5",
+      "- Severity: 6.5",
       "- Status: open",
       "- Agent: unknown"
     ].join("\n")
@@ -455,7 +455,8 @@ try {
   assert.equal(clearedKey.github_token, null);
   assert.equal(clearedKey.github_installation_id, null);
 
-  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null; requiresAuth: boolean; authProfileId: string | null }> }>(`${baseUrl}/api/findings`);
+  const initialList = await json<{ findings: Array<{ id: string; severity: number; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null; requiresAuth: boolean; authProfileId: string | null }> }>(`${baseUrl}/api/findings`);
+  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.severity, 6.5);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.hasReproScript, false);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.falsePositiveFeedback, null);
@@ -553,6 +554,12 @@ test("wait for cancellation", async () => {
     400
   );
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: "auth_missing" }), 400);
+  const invalidSeverity = await json<{ error: string }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { severity: 6.3 }),
+    400
+  );
+  assert.match(invalidSeverity.error, /0\.5 increments/);
   const loggedOut = await json<{ requiresAuth: boolean; authProfileId: string | null }>(
     `${baseUrl}/api/findings/${created.id}`,
     jsonRequest("PATCH", { requiresAuth: false })
@@ -729,7 +736,7 @@ function seedLegacyDatabase(dbPath: string) {
     INSERT INTO findings
       (id, title, description, severity, status, repro_steps, created_at, updated_at)
     VALUES
-      ('finding_legacy', 'Legacy finding', 'Created before tags existed.', 5, 'open', '["Open page"]',
+      ('finding_legacy', 'Legacy finding', 'Created before tags existed.', 6.3, 'open', '["Open page"]',
        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
 
     CREATE TABLE settings (

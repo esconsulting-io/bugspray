@@ -80,6 +80,16 @@ assert.deepEqual(valid.tags, ["UI", "settings"]);
 assert.equal(valid.requiresAuth, false);
 assert.equal(valid.authProfileId, null);
 
+assert.throws(
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, severity: 6.3 })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.severity must use 0.5 increments."
+    ]);
+    return true;
+  }
+);
+
 const protectedFinding = parseFindingMetadata(JSON.stringify({
   ...baseMetadata,
   requiresAuth: true,

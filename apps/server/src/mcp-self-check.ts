@@ -139,6 +139,7 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_automatable/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /cosmetic or minor usability problem/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /"multipleOf":0\.5/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
@@ -230,6 +231,12 @@ try {
     arguments: validSubmission({ failureToLoad: true })
   });
   assert.equal(invalidLoadingFinding.isError, true);
+
+  const invalidSeverity = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ severity: 6.3 })
+  });
+  assert.equal(invalidSeverity.isError, true);
 
   const missingVisualEvidence = await client.callTool({
     name: "submit_finding",

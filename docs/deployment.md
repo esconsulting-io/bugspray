@@ -111,7 +111,7 @@ pnpm exec wrangler secret put BUGSPRAY_SLACK_CLIENT_SECRET
 
 After deployment, sign in to Bugspray, open **Settings**, select **Connect Slack**, and choose a notification channel. Bugspray lists public and private channels where its bot is a member; invite the app to the intended channel first. The hosted access token is encrypted with `BUGSPRAY_DATA_KEY`, is never returned by the settings API, and is cleared when Slack is disconnected.
 
-Apply the schema before the first deployment:
+Apply pending schema migrations before deployment:
 
 ```bash
 pnpm cloudflare:migrate

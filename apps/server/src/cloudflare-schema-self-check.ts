@@ -8,6 +8,7 @@ const initialMigration = await readFile(path.join(rootDir, "migrations/0001_init
 const githubMigration = await readFile(path.join(rootDir, "migrations/0002_github_app.sql"), "utf8");
 const slackMigration = await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8");
 const agentFeedbackMigration = await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8");
+const severityMigration = await readFile(path.join(rootDir, "migrations/0005_half_point_severity.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -15,6 +16,20 @@ database.prepare("UPDATE settings SET github_token = ? WHERE id = 1").run("legac
 database.exec(githubMigration);
 database.exec(slackMigration);
 database.exec(agentFeedbackMigration);
+for (const [id, severity] of [["low", 2.9], ["medium", 4.2], ["limited", 6.9], ["high", 8.9], ["critical", 9.9]] as const) {
+  database.prepare(`INSERT INTO findings
+    (id, title, description, severity, status, repro_steps, created_at, updated_at)
+    VALUES (?, ?, '', ?, 'open', '[]', '', '')`).run(id, id, severity);
+}
+database.exec(severityMigration);
+assert.deepEqual(
+  database.prepare("SELECT severity FROM findings ORDER BY severity").all().map((row) => row.severity),
+  [2.5, 4, 6.5, 8.5, 9.5]
+);
+assert.throws(() => database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('invalid', 'invalid', '', 6.3, 'open', '[]', '', '')`).run(), /0.5 increments/);
+assert.throws(() => database.prepare("UPDATE findings SET severity = 4.2 WHERE id = 'medium'").run(), /0.5 increments/);
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));

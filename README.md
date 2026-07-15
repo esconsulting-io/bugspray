@@ -158,7 +158,7 @@ The `metadata` multipart field must be a JSON object with only these fields:
   title: string;           // required, non-empty
   description: string;     // required; sections: What happened, Expected behavior, Actual behavior, User impact, Evidence
   url: string;             // required, absolute http(s) URL where the bug occurred
-  severity: number;        // required, 1.0 through 10.0
+  severity: number;        // required, 1.0 through 10.0 in 0.5 increments
   reproSteps: string[];    // required, at least one non-empty step
   tags?: string[];         // optional, up to 10 unique non-empty tags, 32 characters each
   agentName?: string | null;

@@ -35,7 +35,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
-import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
+import { badRequest, HttpError, isHalfPointSeverity, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
@@ -204,7 +204,7 @@ function ingestionGuide() {
       title: "string, required, non-empty",
       description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
       url: "string, required, absolute http or https URL for the page where the bug occurred",
-      severity: "number, required, 1.0 through 10.0",
+      severity: "number, required, 1.0 through 10.0 in 0.5 increments",
       reproSteps: "string[], required, at least one non-empty step",
       tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
       agentName: "string | null, optional",
@@ -361,6 +361,33 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS ingestion_events_created_at_idx ON ingestion_events(created_at);
   CREATE INDEX IF NOT EXISTS ingestion_events_outcome_idx ON ingestion_events(outcome);
   CREATE INDEX IF NOT EXISTS agent_feedback_created_at_idx ON agent_feedback(created_at);
+`);
+
+db.exec(`
+  UPDATE findings
+  SET severity = CASE
+    WHEN severity < 3 THEN MAX(1.0, MIN(2.5, ROUND(severity * 2) / 2.0))
+    WHEN severity < 5 THEN MIN(4.5, ROUND(severity * 2) / 2.0)
+    WHEN severity < 7 THEN MIN(6.5, ROUND(severity * 2) / 2.0)
+    WHEN severity < 9 THEN MIN(8.5, ROUND(severity * 2) / 2.0)
+    WHEN severity < 10 THEN MIN(9.5, ROUND(severity * 2) / 2.0)
+    ELSE 10.0
+  END
+  WHERE severity < 1 OR severity > 10 OR severity * 2 != CAST(severity * 2 AS INTEGER);
+
+  CREATE TRIGGER IF NOT EXISTS findings_half_point_severity_insert
+  BEFORE INSERT ON findings
+  WHEN NEW.severity < 1 OR NEW.severity > 10 OR NEW.severity * 2 != CAST(NEW.severity * 2 AS INTEGER)
+  BEGIN
+    SELECT RAISE(ABORT, 'severity must be between 1.0 and 10.0 in 0.5 increments');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS findings_half_point_severity_update
+  BEFORE UPDATE OF severity ON findings
+  WHEN NEW.severity < 1 OR NEW.severity > 10 OR NEW.severity * 2 != CAST(NEW.severity * 2 AS INTEGER)
+  BEGIN
+    SELECT RAISE(ABORT, 'severity must be between 1.0 and 10.0 in 0.5 increments');
+  END;
 `);
 
 function ensureColumn(table: string, column: string, definition: string) {
@@ -1850,8 +1877,8 @@ app.patch("/api/findings/:id", (req, res, next) => {
     }
     if (req.body.severity !== undefined) {
       const severity = Number(req.body.severity);
-      if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
-        throw badRequest("severity must be between 1.0 and 10.0.");
+      if (!isHalfPointSeverity(severity)) {
+        throw badRequest("severity must be between 1.0 and 10.0 in 0.5 increments.");
       }
       updates.push("severity = ?");
       params.push(severity);

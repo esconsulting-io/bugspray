@@ -36,7 +36,7 @@ import {
   validateDataKey
 } from "./cloudflare-storage.js";
 import { escapeLikePattern } from "./utils.js";
-import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
+import { badRequest, HttpError, isHalfPointSeverity, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
@@ -263,7 +263,7 @@ function ingestionGuide() {
       title: "string, required, non-empty",
       description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
       url: "string, required, absolute http or https URL",
-      severity: "number, required, 1.0 through 10.0",
+      severity: "number, required, 1.0 through 10.0 in 0.5 increments",
       reproSteps: "string[], required, at least one non-empty step",
       tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
       agentName: "string | null, optional",
@@ -1671,8 +1671,8 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     }
     if (req.body.severity !== undefined) {
       const severity = Number(req.body.severity);
-      if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
-        throw badRequest("severity must be between 1.0 and 10.0.");
+      if (!isHalfPointSeverity(severity)) {
+        throw badRequest("severity must be between 1.0 and 10.0 in 0.5 increments.");
       }
       updates.push("severity = ?");
       values.push(severity);

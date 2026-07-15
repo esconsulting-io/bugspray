@@ -37,6 +37,7 @@ const findingBar = `Finding bar:
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
 - Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
 const severityRubric = `Severity rubric:
+- Use only 0.5 increments from 1.0 through 10.0.
 - 1.0-2.9: cosmetic or minor usability problem; the task still succeeds.
 - 3.0-4.9: non-core behavior is broken or causes significant friction; an easy workaround exists.
 - 5.0-6.9: an important feature or workflow is partially or fully broken, but impact is limited or a reasonable workaround exists.
@@ -61,7 +62,7 @@ Use this sequence:
 7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching ready profile are out of scope and must not be submitted.
 8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
-Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
+Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0 in 0.5 increments, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
 ${severityRubric}
 
@@ -264,7 +265,7 @@ const submitBaseSchema = z.object({
     "Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections."
   ),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
-  severity: z.number().min(1).max(10).describe(severityRubric),
+  severity: z.number().min(1).max(10).multipleOf(0.5).describe(severityRubric),
   reproSteps: z.array(z.string().trim().min(1)).min(1).describe(
     "The shortest deterministic sequence from a known start to the symptom: required user actions plus the final observation only. Omit diagnostics, evidence capture, optional setup, alternatives, commentary, and cleanup."
   ),
