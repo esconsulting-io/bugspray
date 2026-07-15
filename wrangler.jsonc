@@ -36,7 +36,7 @@
     {
       "binding": "DB",
       "database_name": "bugspray",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "6d32b6e7-5c5e-4af7-8d5b-059f87561a37",
       "migrations_dir": "migrations"
     }
   ],

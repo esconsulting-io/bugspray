@@ -5,17 +5,23 @@
 - These instructions apply to the entire repository, including task worktrees outside `/home/pi/sn`.
 - bugspray is a local-first TypeScript application: React/Vite in `apps/web`, Express/SQLite in `apps/server`, and shared contracts in `apps/shared`.
 - Executable source, tests, and live API behavior are authoritative when documentation differs.
-- This repository currently has no remote. Do not invent push, pull request, CI, deployment, or remote-review steps. Add those only after a remote workflow exists.
+- This repository uses `origin` for its remote workflow. Push task branches and open pull requests against `main`; never push implementation commits directly to `main`.
+
+## Primary Checkout vs Task Worktrees (Required)
+
+- **Primary checkout** means `/home/pi/sn/qa-suite`. Keep it clean on `main`; opening it in an IDE does not authorize implementation work there.
+- **Task worktree** means any additional git worktree whose root is not `/home/pi/sn/qa-suite`, commonly under `/home/pi/sn-worktrees/`.
+- **Default for implementation:** Make all feature, fix, and refactor edits only in a task worktree on a task branch. Do not modify implementation files in the primary checkout unless the user explicitly directs you to work there.
+- **Required preflight:** Before the first implementation edit, run `git rev-parse --show-toplevel`, `git status --short --branch`, `git worktree list`, and `git branch --show-current`. If the repository root is `/home/pi/sn/qa-suite` and the user did not explicitly allow primary-checkout work, stop and create or enter a task worktree before editing.
+- Read-only inspection in the primary checkout is allowed.
 
 ## Working Lifecycle
 
-- Before editing, run `git rev-parse --show-toplevel`, `git status --short --branch`, and `git worktree list`.
-- Keep the primary checkout `/home/pi/sn/qa-suite` clean on local `main`. Make implementation changes in a new task worktree and task branch based on current local `main`.
-- Because there is no remote, do not fetch or assume `origin/main` exists. Recheck local `main` immediately before integrating in case another agent advanced it.
+- Fetch `origin` before creating a task branch, and base the task worktree on up-to-date `origin/main`.
 - Preserve all changes you did not make. Never use destructive reset, checkout, or restore commands to discard work.
 - Keep one concern per commit. Commit messages need an imperative title and a body describing what changed, why, and validation performed.
-- After validation and a clean review, commit on the task branch. Rebase on current local `main` if needed, then fast-forward local `main` from the clean primary checkout.
-- Report the task commit and integrated `main` head separately. “Committed” does not mean “integrated into main.”
+- After validation and a clean review, commit on the task branch, rebase on current `origin/main` if needed, push the branch, and open a pull request against `main`.
+- Report the task commit and full pull-request URL separately. “Committed” does not mean “pushed” or “opened as a pull request.”
 
 ## Dependencies and Commands
 
