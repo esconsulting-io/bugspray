@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { BugsprayBindings, SqlValue } from "./cloudflare-storage.js";
+import { encryptJson, type BugsprayBindings, type SqlValue } from "./cloudflare-storage.js";
 import { cancelWorkerRepro, createWorkerArtifactResponse, createWorkerMcpApiRequest } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(await readFile(path.join(rootDir, "migrations/0001_initial.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0002_github_app.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -79,6 +81,9 @@ const bindings = {
   QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
   QA_SUITE_TOKEN: "local-cloudflare-token-at-least-32-characters"
 } as unknown as BugsprayBindings;
+database.prepare(
+  "UPDATE settings SET slack_access_token = ?, slack_channel_id = ?, slack_channel_name = ? WHERE id = 1"
+).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");
 const api = createWorkerMcpApiRequest(bindings);
 const metadata = {
   title: "Worker MCP adapter self-check",
@@ -108,21 +113,37 @@ await assert.rejects(
     method: "POST",
     body: JSON.stringify({ metadata: { ...metadata, requiresAuth: true }, inlineFiles })
   }),
-  (error: unknown) => {
-    assert.deepEqual((error as { details?: string[] }).details, [
-      "metadata.authProfileId is required when metadata.requiresAuth is true."
-    ]);
-    return true;
-  }
+  (error: unknown) => (error as { details?: string[] }).details?.[0] ===
+    "metadata.authProfileId is required when metadata.requiresAuth is true."
 );
 
-const created = await api("/findings", {
-  method: "POST",
-  body: JSON.stringify({ metadata, inlineFiles })
-}) as { id: string; status: string };
+const originalFetch = globalThis.fetch;
+const slackRequests: Array<{ authorization: string | null; body: Record<string, unknown> }> = [];
+globalThis.fetch = async (_input, init) => {
+  slackRequests.push({
+    authorization: new Headers(init?.headers).get("authorization"),
+    body: JSON.parse(String(init?.body)) as Record<string, unknown>
+  });
+  return new Response(JSON.stringify({ ok: true, channel: "CWORKER", ts: "123.456" }), {
+    headers: { "Content-Type": "application/json" }
+  });
+};
+let created: { id: string; status: string };
+try {
+  created = await api("/findings", {
+    method: "POST",
+    body: JSON.stringify({ metadata, inlineFiles })
+  }) as { id: string; status: string };
+} finally {
+  globalThis.fetch = originalFetch;
+}
 assert.match(created.id, /^finding_/);
 assert.equal(created.status, "needs_review");
 assert.equal(objects.size, 1);
+const slackRequest = slackRequests[0];
+assert.equal(slackRequest?.authorization, "Bearer xoxb-worker-test");
+assert.equal(slackRequest?.body.channel, "CWORKER");
+assert.match(String(slackRequest?.body.text), /Worker MCP adapter self-check/);
 
 const detail = await api(`/findings/${created.id}`) as { title: string; artifacts: Array<{ id: string; filename: string }> };
 assert.equal(detail.title, metadata.title);

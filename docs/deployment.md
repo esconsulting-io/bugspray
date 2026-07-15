@@ -93,6 +93,24 @@ pnpm exec wrangler secret put BUGSPRAY_GITHUB_APP_PRIVATE_KEY < bugspray-github-
 
 After deployment, sign in to Bugspray, open **Settings**, select **Connect GitHub**, install the app on the intended repositories, and select the issue target. Bugspray stores only the installation and repository IDs. Issue creation uses a short-lived installation token scoped to that repository.
 
+## Slack App
+
+Create a Slack app for the team workspace with:
+
+- OAuth redirect URL: `https://www.bugspray.io/api/integrations/slack/callback`
+- Bot token scopes: `chat:write`, `channels:read`, and `groups:read`
+- Event subscriptions and webhooks: disabled
+- Token rotation: disabled
+
+Store its client ID and client secret as Worker secrets:
+
+```bash
+pnpm exec wrangler secret put BUGSPRAY_SLACK_CLIENT_ID
+pnpm exec wrangler secret put BUGSPRAY_SLACK_CLIENT_SECRET
+```
+
+After deployment, sign in to Bugspray, open **Settings**, select **Connect Slack**, and choose a notification channel. Bugspray lists public and private channels where its bot is a member; invite the app to the intended channel first. The hosted access token is encrypted with `BUGSPRAY_DATA_KEY`, is never returned by the settings API, and is cleared when Slack is disconnected.
+
 Apply the schema before the first deployment:
 
 ```bash

@@ -73,6 +73,11 @@ export type GitHubRepository = {
   private: boolean;
 };
 
+export type SlackChannel = {
+  id: string;
+  name: string;
+};
+
 export type Artifact = {
   id: string;
   findingId: string | null;
@@ -146,6 +151,11 @@ export type Settings = {
   githubAccount: string;
   githubRepositoryId: number | null;
   githubRepository: string;
+  slackAppAvailable: boolean;
+  slackConnected: boolean;
+  slackTeamName: string;
+  slackChannelId: string | null;
+  slackChannelName: string;
 };
 
 export type IngestionOutcome = "success" | "schema_error" | "upload_error" | "server_error";

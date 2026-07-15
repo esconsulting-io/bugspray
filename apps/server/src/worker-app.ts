@@ -45,6 +45,14 @@ import {
   listGitHubRepositories,
   readGitHubAppConfig
 } from "./github-app.js";
+import {
+  DEFAULT_SLACK_API_URL,
+  exchangeSlackCode,
+  listSlackChannels,
+  postFindingToSlack,
+  readSlackAppConfig,
+  slackAuthorizationUrl
+} from "./slack.js";
 
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
@@ -52,6 +60,7 @@ const UPLOAD_PART_BYTES = 20 * 1024 * 1024;
 const RUNNER_TOKEN_TTL_MS = 15 * 60 * 1000;
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
+const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 
 const statuses = new Set<FindingStatus>(["open", "addressed", "dismissed", "duplicate", "needs_review"]);
 const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
@@ -433,6 +442,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   app.post("/api/session", accessControl.login);
   app.delete("/api/session", accessControl.logout);
   registerPublicGitHubRoutes(app, env);
+  registerPublicSlackRoutes(app, env);
   app.use("/api", accessControl.requireApiAccess);
 
   registerApplicationRoutes(app, env, upload, {
@@ -496,6 +506,45 @@ function registerPublicGitHubRoutes(app: express.Express, env: BugsprayBindings)
   }));
 }
 
+function registerPublicSlackRoutes(app: express.Express, env: BugsprayBindings) {
+  app.get("/api/integrations/slack/callback", asyncRoute(async (req, res) => {
+    const config = slackConfig(env);
+    if (!config) throw new HttpError(409, "The Slack app is not configured for this deployment.");
+    if (typeof req.query.error === "string" && req.query.error) {
+      throw badRequest(`Slack authorization failed: ${req.query.error}.`);
+    }
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    if (!state || !code) throw badRequest("Slack returned an invalid authorization callback.");
+    const claimed = await run(
+      env.DB,
+      `UPDATE settings
+       SET slack_setup_state_hash = NULL, slack_setup_state_expires_at = NULL
+       WHERE id = 1 AND slack_setup_state_hash = ? AND slack_setup_state_expires_at >= ?`,
+      [await hashToken(state), Date.now()]
+    );
+    if (!Number(claimed.meta.changes || 0)) throw badRequest("The Slack connection link expired or was already used.");
+    const connection = await exchangeSlackCode(
+      config,
+      `${env.QA_SUITE_PUBLIC_URL}/api/integrations/slack/callback`,
+      code
+    );
+    await run(
+      env.DB,
+      `UPDATE settings
+       SET slack_access_token = ?, slack_team_id = ?, slack_team_name = ?,
+           slack_channel_id = NULL, slack_channel_name = ''
+       WHERE id = 1`,
+      [
+        await encryptJson(env.BUGSPRAY_DATA_KEY, connection.accessToken),
+        connection.teamId,
+        connection.teamName
+      ]
+    );
+    res.redirect(302, "/settings?slack=connected");
+  }));
+}
+
 async function requireRequestAccess(req: express.Request, env: BugsprayBindings) {
   const authorization = req.header("authorization") || "";
   if (authorization === `Bearer ${env.QA_SUITE_TOKEN}`) return;
@@ -510,6 +559,7 @@ function validateBindings(env: BugsprayBindings) {
   if (env.QA_SUITE_TOKEN.length < 32) throw new Error("QA_SUITE_TOKEN must contain at least 32 characters.");
   validateDataKey(env.BUGSPRAY_DATA_KEY);
   githubConfig(env);
+  slackConfig(env);
 }
 
 function githubConfig(env: BugsprayBindings) {
@@ -519,6 +569,18 @@ function githubConfig(env: BugsprayBindings) {
     privateKey: env.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
     apiUrl: env.GITHUB_API_URL
   });
+}
+
+function slackConfig(env: BugsprayBindings) {
+  return readSlackAppConfig({
+    clientId: env.BUGSPRAY_SLACK_CLIENT_ID,
+    clientSecret: env.BUGSPRAY_SLACK_CLIENT_SECRET,
+    apiUrl: slackApiUrl(env)
+  });
+}
+
+function slackApiUrl(env: BugsprayBindings) {
+  return (env.SLACK_API_URL?.trim() || DEFAULT_SLACK_API_URL).replace(/\/$/, "");
 }
 
 async function getWorkerFinding(env: BugsprayBindings, id: string) {
@@ -555,7 +617,12 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
       ? null
       : Number(row.github_repository_id),
-    githubRepository: String(row.github_repository || "")
+    githubRepository: String(row.github_repository || ""),
+    slackAppAvailable: Boolean(slackConfig(env)),
+    slackConnected: Boolean(row.slack_access_token),
+    slackTeamName: String(row.slack_team_name || ""),
+    slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : null,
+    slackChannelName: String(row.slack_channel_name || "")
   };
 }
 
@@ -871,6 +938,42 @@ function registerApplicationRoutes(
     res.json(await getSettings());
   }));
 
+  app.get("/api/integrations/slack/install", asyncRoute(async (_req, res) => {
+    const config = slackConfig(env);
+    if (!config) throw new HttpError(409, "Configure the Bugspray Slack app deployment secrets first.");
+    const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+    await run(
+      env.DB,
+      "UPDATE settings SET slack_setup_state_hash = ?, slack_setup_state_expires_at = ? WHERE id = 1",
+      [await hashToken(state), Date.now() + SLACK_SETUP_STATE_TTL_MS]
+    );
+    res.redirect(302, slackAuthorizationUrl(
+      config,
+      `${env.QA_SUITE_PUBLIC_URL}/api/integrations/slack/callback`,
+      state
+    ));
+  }));
+
+  app.get("/api/integrations/slack/channels", asyncRoute(async (_req, res) => {
+    const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id = 1");
+    const encryptedToken = String(settings?.slack_access_token || "");
+    if (!encryptedToken) throw new HttpError(409, "Connect Slack first.");
+    const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
+    res.json({ channels: await listSlackChannels(slackApiUrl(env), accessToken) });
+  }));
+
+  app.delete("/api/integrations/slack", asyncRoute(async (_req, res) => {
+    await run(
+      env.DB,
+      `UPDATE settings
+       SET slack_access_token = NULL, slack_team_id = '', slack_team_name = '',
+           slack_channel_id = NULL, slack_channel_name = '',
+           slack_setup_state_hash = NULL, slack_setup_state_expires_at = NULL
+       WHERE id = 1`
+    );
+    res.json(await getSettings());
+  }));
+
   app.get("/api/settings", asyncRoute(async (_req, res) => res.json(await getSettings())));
 
   app.patch("/api/settings", asyncRoute(async (req, res) => {
@@ -910,12 +1013,40 @@ function registerApplicationRoutes(
         githubRepository = selected.fullName;
       }
     }
+    let slackChannelId = current.slackChannelId;
+    let slackChannelName = current.slackChannelName;
+    if (req.body.slackChannelId !== undefined) {
+      if (req.body.slackChannelId === null) {
+        slackChannelId = null;
+        slackChannelName = "";
+      } else {
+        const requestedId = req.body.slackChannelId;
+        if (typeof requestedId !== "string" || !requestedId.trim()) {
+          throw badRequest("slackChannelId must be a non-empty string or null.");
+        }
+        if (requestedId.trim() === current.slackChannelId) {
+          slackChannelId = current.slackChannelId;
+          slackChannelName = current.slackChannelName;
+        } else {
+          const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id = 1");
+          const encryptedToken = String(settings?.slack_access_token || "");
+          if (!encryptedToken) throw new HttpError(409, "Connect Slack before selecting a channel.");
+          const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
+          const selected = (await listSlackChannels(slackApiUrl(env), accessToken))
+            .find(({ id }) => id === requestedId.trim());
+          if (!selected) throw badRequest("slackChannelId must identify a Slack channel available to Bugspray.");
+          slackChannelId = selected.id;
+          slackChannelName = selected.name;
+        }
+      }
+    }
     await run(
       env.DB,
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
            linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?,
-           github_repository_id = ?, github_repository = ?
+           github_repository_id = ?, github_repository = ?,
+           slack_channel_id = ?, slack_channel_name = ?
        WHERE id = 1`,
       [
         appBaseUrl,
@@ -925,7 +1056,9 @@ function registerApplicationRoutes(
         linearApiKey.value,
         linearTeamId,
         githubRepositoryId,
-        githubRepository
+        githubRepository,
+        slackChannelId,
+        slackChannelName
       ]
     );
     res.json(await getSettings());
@@ -1273,7 +1406,34 @@ async function createFinding(
     ]
   ));
   await env.DB.batch(statements);
+  await tryNotifyWorkerSlackFinding(env, findingId, metadata);
   return { id: findingId, status: "needs_review", artifactCount: uploads.length };
+}
+
+async function tryNotifyWorkerSlackFinding(
+  env: BugsprayBindings,
+  findingId: string,
+  finding: Pick<Finding, "title" | "severity" | "agentName" | "url">
+) {
+  try {
+    const settings = await first(
+      env.DB,
+      "SELECT slack_access_token, slack_channel_id FROM settings WHERE id = 1"
+    );
+    const encryptedToken = String(settings?.slack_access_token || "");
+    const channelId = String(settings?.slack_channel_id || "");
+    if (!encryptedToken || !channelId) return;
+    const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
+    await postFindingToSlack(
+      slackApiUrl(env),
+      accessToken,
+      channelId,
+      finding,
+      `${env.QA_SUITE_PUBLIC_URL}/findings/${findingId}`
+    );
+  } catch (error) {
+    console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
+  }
 }
 
 async function logIngestionEvent(

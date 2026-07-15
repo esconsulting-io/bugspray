@@ -15,6 +15,7 @@ const ffmpegArgsPath = path.join(dataDir, "ffmpeg-args.txt");
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 const githubPort = await availablePort();
+const slackPort = await availablePort();
 const githubKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const githubPrivateKey = githubKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const githubRequests: Array<{
@@ -23,6 +24,13 @@ const githubRequests: Array<{
   headers: Record<string, string | string[] | undefined>;
   body: unknown;
 }> = [];
+const slackRequests: Array<{
+  method: string;
+  pathname: string;
+  authorization: string | undefined;
+  body: Record<string, unknown>;
+}> = [];
+let failSlackPosts = false;
 const githubServer = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -47,6 +55,45 @@ const githubServer = createServer(async (req, res) => {
   }
   sendJson(res, 401, { message: "Bad test GitHub request" });
 });
+const slackServer = createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const text = Buffer.concat(chunks).toString("utf8");
+  const url = new URL(req.url || "/", `http://${req.headers.host}`);
+  const body = req.headers["content-type"]?.startsWith("application/json")
+    ? JSON.parse(text || "{}") as Record<string, unknown>
+    : Object.fromEntries(new URLSearchParams(text));
+  slackRequests.push({
+    method: req.method || "GET",
+    pathname: url.pathname,
+    authorization: req.headers.authorization,
+    body
+  });
+  if (url.pathname === "/oauth.v2.access" && body.code === "slack-code") {
+    return sendJson(res, 200, {
+      ok: true,
+      access_token: "xoxb-test-token",
+      team: { id: "TTEST", name: "Test Workspace" }
+    });
+  }
+  if (url.pathname === "/conversations.list" && req.headers.authorization === "Bearer xoxb-test-token") {
+    return sendJson(res, 200, {
+      ok: true,
+      channels: [
+        { id: "CGENERAL", name: "general", is_member: true, is_archived: false },
+        { id: "CBUGS", name: "bugs", is_member: true, is_archived: false },
+        { id: "COTHER", name: "other", is_member: false, is_archived: false },
+        { id: "COLD", name: "old", is_member: true, is_archived: true }
+      ],
+      response_metadata: { next_cursor: "" }
+    });
+  }
+  if (url.pathname === "/chat.postMessage" && req.headers.authorization === "Bearer xoxb-test-token") {
+    if (failSlackPosts) return sendJson(res, 503, { ok: false, error: "temporarily_unavailable" });
+    return sendJson(res, 200, { ok: true, channel: "CBUGS", ts: "123.456" });
+  }
+  sendJson(res, 401, { ok: false, error: "bad_test_slack_request" });
+});
 
 function githubAppJwtIsValid(authorization: string | undefined) {
   const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
@@ -68,6 +115,10 @@ function sendJson(res: import("node:http").ServerResponse, status: number, body:
 await new Promise<void>((resolve, reject) => {
   githubServer.once("error", reject);
   githubServer.listen(githubPort, "127.0.0.1", resolve);
+});
+await new Promise<void>((resolve, reject) => {
+  slackServer.once("error", reject);
+  slackServer.listen(slackPort, "127.0.0.1", resolve);
 });
 const validDescription = [
   "What happened:\nThe finding was submitted.",
@@ -104,7 +155,10 @@ const testServer = startTestServer(rootDir, {
   GITHUB_API_URL: `http://127.0.0.1:${githubPort}`,
   BUGSPRAY_GITHUB_APP_ID: "321",
   BUGSPRAY_GITHUB_APP_SLUG: "bugspray-test",
-  BUGSPRAY_GITHUB_APP_PRIVATE_KEY: githubPrivateKey
+  BUGSPRAY_GITHUB_APP_PRIVATE_KEY: githubPrivateKey,
+  SLACK_API_URL: `http://127.0.0.1:${slackPort}`,
+  BUGSPRAY_SLACK_CLIENT_ID: "123.456",
+  BUGSPRAY_SLACK_CLIENT_SECRET: "slack-client-secret"
 });
 const server = testServer.child;
 
@@ -124,7 +178,12 @@ try {
     githubConnected: false,
     githubAccount: "",
     githubRepositoryId: null,
-    githubRepository: ""
+    githubRepository: "",
+    slackAppAvailable: true,
+    slackConnected: false,
+    slackTeamName: "",
+    slackChannelId: null,
+    slackChannelName: ""
   });
 
   await json(`${baseUrl}/api/settings/submission-skill`, undefined, 404);
@@ -160,13 +219,48 @@ try {
   );
   assert.deepEqual(repositories.repositories, [{ id: 456, fullName: "acme/widgets", private: true }]);
 
+  const slackInstallResponse = await fetch(`${baseUrl}/api/integrations/slack/install`, { redirect: "manual" });
+  assert.equal(slackInstallResponse.status, 302);
+  const slackInstallUrl = new URL(slackInstallResponse.headers.get("location") || "");
+  assert.equal(slackInstallUrl.origin, "https://slack.com");
+  assert.equal(slackInstallUrl.pathname, "/oauth/v2/authorize");
+  assert.equal(slackInstallUrl.searchParams.get("scope"), "channels:read,groups:read,chat:write");
+  assert.equal(slackInstallUrl.searchParams.get("redirect_uri"), `${baseUrl}/api/integrations/slack/callback`);
+  const slackState = slackInstallUrl.searchParams.get("state");
+  assert.ok(slackState);
+  const slackCallbackResponse = await fetch(
+    `${baseUrl}/api/integrations/slack/callback?code=slack-code&state=${encodeURIComponent(slackState)}`,
+    { redirect: "manual" }
+  );
+  assert.equal(slackCallbackResponse.status, 302);
+  assert.equal(slackCallbackResponse.headers.get("location"), "/settings?slack=connected");
+  const slackExchange = slackRequests.find(({ pathname }) => pathname === "/oauth.v2.access");
+  assert.equal(slackExchange?.authorization, `Basic ${btoa("123.456:slack-client-secret")}`);
+  assert.deepEqual(slackExchange?.body, {
+    code: "slack-code",
+    redirect_uri: `${baseUrl}/api/integrations/slack/callback`
+  });
+  await json(
+    `${baseUrl}/api/integrations/slack/callback?code=slack-code&state=${encodeURIComponent(slackState)}`,
+    undefined,
+    400
+  );
+  const slackChannels = await json<{ channels: Array<{ id: string; name: string }> }>(
+    `${baseUrl}/api/integrations/slack/channels`
+  );
+  assert.deepEqual(slackChannels.channels, [
+    { id: "CBUGS", name: "bugs" },
+    { id: "CGENERAL", name: "general" }
+  ]);
+
   const configuredSettings = await json<Settings & { linearApiKey?: string }>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       linearApiKey: "lin_api_test-secret",
       linearTeamId: "team_test",
-      githubRepositoryId: 456
+      githubRepositoryId: 456,
+      slackChannelId: "CBUGS"
     })
   });
   assert.equal(configuredSettings.linearApiKeyConfigured, true);
@@ -175,13 +269,20 @@ try {
   assert.equal(configuredSettings.githubAccount, "acme");
   assert.equal(configuredSettings.githubRepositoryId, 456);
   assert.equal(configuredSettings.githubRepository, "acme/widgets");
+  assert.equal(configuredSettings.slackConnected, true);
+  assert.equal(configuredSettings.slackTeamName, "Test Workspace");
+  assert.equal(configuredSettings.slackChannelId, "CBUGS");
+  assert.equal(configuredSettings.slackChannelName, "bugs");
   assert.equal("linearApiKey" in configuredSettings, false);
+  assert.equal("slackAccessToken" in configuredSettings, false);
 
   for (const invalidSettings of [
     { linearApiKey: " " },
     { linearTeamId: 123 },
     { githubRepositoryId: "456" },
-    { githubRepositoryId: 999 }
+    { githubRepositoryId: 999 },
+    { slackChannelId: 123 },
+    { slackChannelId: "CMISSING" }
   ]) {
     await json(`${baseUrl}/api/settings`, {
       method: "PATCH",
@@ -199,11 +300,16 @@ try {
   assert.equal(resavedSettings.githubConnected, true);
   assert.equal(resavedSettings.githubRepositoryId, 456);
   assert.equal(resavedSettings.githubRepository, "acme/widgets");
+  assert.equal(resavedSettings.slackChannelId, "CBUGS");
+  assert.equal(resavedSettings.slackChannelName, "bugs");
   assert.equal("linearApiKey" in resavedSettings, false);
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const storedSettings = settingsDb.prepare(
-    "SELECT linear_api_key, linear_team_id, github_token, github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
+    `SELECT linear_api_key, linear_team_id, github_token, github_installation_id, github_repository_id,
+            github_repository, slack_access_token, slack_team_id, slack_team_name, slack_channel_id,
+            slack_channel_name
+     FROM settings WHERE id = 1`
   ).get() as Record<string, unknown>;
   settingsDb.exec(`
     INSERT INTO artifacts (id, finding_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
@@ -217,6 +323,11 @@ try {
   assert.equal(storedSettings.github_installation_id, 123);
   assert.equal(storedSettings.github_repository_id, 456);
   assert.equal(storedSettings.github_repository, "acme/widgets");
+  assert.equal(storedSettings.slack_access_token, "xoxb-test-token");
+  assert.equal(storedSettings.slack_team_id, "TTEST");
+  assert.equal(storedSettings.slack_team_name, "Test Workspace");
+  assert.equal(storedSettings.slack_channel_id, "CBUGS");
+  assert.equal(storedSettings.slack_channel_name, "bugs");
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
 
@@ -375,6 +486,12 @@ test("wait for cancellation", async () => {
 });
 `], { type: "text/plain" }), "repro.spec.ts");
   const created = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
+  const slackNotification = slackRequests.find(({ pathname, body }) =>
+    pathname === "/chat.postMessage" && String(body.text || "").includes("Tagged API smoke")
+  );
+  assert.equal(slackNotification?.authorization, "Bearer xoxb-test-token");
+  assert.equal(slackNotification?.body.channel, "CBUGS");
+  assert.ok(String(slackNotification?.body.text).includes(`${baseUrl}/findings/${created.id}`));
 
   const missingUrlForm = new FormData();
   missingUrlForm.append("metadata", JSON.stringify({
@@ -480,6 +597,7 @@ test("wait for cancellation", async () => {
   assert.equal(stoppedRun.outcome, "cancelled");
   assert.ok(stoppedRun.artifacts?.some((artifact) => artifact.kind === "stderr"), "the cancelled process should exit and record its signal");
 
+  failSlackPosts = true;
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({
     title: "Video download API smoke",
@@ -562,6 +680,16 @@ test("wait for cancellation", async () => {
   assert.equal(archivedRow.auth_profile_id, null);
   assert.equal(archivedArtifactCount.count, 1);
 
+  const disconnectedSlack = await json<Settings>(`${baseUrl}/api/integrations/slack`, { method: "DELETE" });
+  assert.equal(disconnectedSlack.slackConnected, false);
+  assert.equal(disconnectedSlack.slackTeamName, "");
+  assert.equal(disconnectedSlack.slackChannelId, null);
+  assert.equal(disconnectedSlack.slackChannelName, "");
+  const slackDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const disconnectedToken = slackDb.prepare("SELECT slack_access_token FROM settings WHERE id = 1").get();
+  slackDb.close();
+  assert.equal(disconnectedToken?.slack_access_token, null);
+
   console.log("api self-check passed");
 } finally {
   if (server.exitCode === null && server.signalCode === null) {
@@ -569,6 +697,7 @@ test("wait for cancellation", async () => {
     await once(server, "exit");
   }
   await new Promise<void>((resolve, reject) => githubServer.close((error) => error ? reject(error) : resolve()));
+  await new Promise<void>((resolve, reject) => slackServer.close((error) => error ? reject(error) : resolve()));
   await rm(dataDir, { recursive: true, force: true });
 }
 

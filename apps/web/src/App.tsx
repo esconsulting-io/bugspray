@@ -14,6 +14,7 @@ import type {
   NetworkLogEntry,
   ReproRun,
   ReproOutcome,
+  SlackChannel,
   Settings
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
@@ -1886,11 +1887,20 @@ function SettingsPage() {
   const [authBusy, setAuthBusy] = useState("");
   const [linearApiKey, setLinearApiKey] = useState("");
   const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
+  const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState(
-    new URLSearchParams(window.location.search).get("github") === "connected" ? "GitHub connected. Select a repository and save settings." : ""
+    new URLSearchParams(window.location.search).get("github") === "connected"
+      ? "GitHub connected. Select a repository and save settings."
+      : new URLSearchParams(window.location.search).get("slack") === "connected"
+        ? "Slack connected. Select a channel and save settings."
+        : ""
   );
+
+  useEffect(() => {
+    if (window.location.search) window.history.replaceState({}, "", window.location.pathname);
+  }, []);
 
   useEffect(() => {
     void Promise.all([
@@ -1919,6 +1929,20 @@ function SettingsPage() {
       });
     return () => controller.abort();
   }, [settings?.githubAppAvailable, settings?.githubConnected]);
+
+  useEffect(() => {
+    if (!settings?.slackConnected) {
+      setSlackChannels([]);
+      return;
+    }
+    const controller = new AbortController();
+    void api<{ channels: SlackChannel[] }>("/api/integrations/slack/channels", { signal: controller.signal })
+      .then(({ channels }) => setSlackChannels(channels))
+      .catch((err) => {
+        if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => controller.abort();
+  }, [settings?.slackConnected]);
 
   useEffect(() => {
     const refreshProfiles = () => void api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
@@ -1967,16 +1991,30 @@ function SettingsPage() {
       reproTimeoutSeconds: settings.reproTimeoutSeconds,
       linearTeamId: settings.linearTeamId,
       ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
+      ...(settings.slackConnected ? { slackChannelId: settings.slackChannelId } : {}),
       ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}),
     });
   }
 
   async function disconnectGitHub() {
+    if (!window.confirm("Disconnect GitHub? Creating GitHub issues from findings will stop until you reconnect.")) return;
     try {
       setSettings(await api<Settings>("/api/integrations/github", { method: "DELETE" }));
       setGithubRepositories([]);
       setError("");
       setSuccess("GitHub disconnected from Bugspray.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function disconnectSlack() {
+    if (!window.confirm("Disconnect Slack? New finding notifications will stop until you reconnect.")) return;
+    try {
+      setSettings(await api<Settings>("/api/integrations/slack", { method: "DELETE" }));
+      setSlackChannels([]);
+      setError("");
+      setSuccess("Slack disconnected from Bugspray.");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -2220,6 +2258,62 @@ function SettingsPage() {
                 onChange={(event) => setSettings({ ...settings, linearTeamId: event.target.value })}
               />
             </label>
+          </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
+                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.slackConnected ? "Connected" : "Not connected"}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Notify one Slack channel whenever a new finding is submitted.
+              </p>
+            </div>
+            {settings.slackConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
+                <label className="block space-y-2">
+                  <span className="text-sm font-medium text-slate-700">Notification channel</span>
+                  <select
+                    data-testid="slack-channel"
+                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    value={settings.slackChannelId ?? ""}
+                    onChange={(event) => {
+                      const channel = slackChannels.find(({ id }) => id === event.target.value);
+                      setSettings({
+                        ...settings,
+                        slackChannelId: channel?.id ?? null,
+                        slackChannelName: channel?.name ?? ""
+                      });
+                    }}
+                  >
+                    <option value="">Select a channel</option>
+                    {slackChannels.map((channel) => (
+                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
+                    ))}
+                  </select>
+                </label>
+                {slackChannels.length === 0 && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    Invite the Bugspray Slack app to a channel, then refresh this page.
+                  </p>
+                )}
+                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect Slack
+                </Button>
+              </>
+            ) : !settings.slackAppAvailable ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                The deployment administrator must configure the Slack app secrets before it can be connected.
+              </p>
+            ) : (
+              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
+                Connect Slack
+              </Button>
+            )}
           </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">

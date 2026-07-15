@@ -136,6 +136,12 @@ Connect the Bugspray GitHub App on the **Settings** page, grant it access only t
 
 The deployment administrator must register and configure the GitHub App first. See [the deployment guide](docs/deployment.md#github-app).
 
+## Slack
+
+Connect Slack on the bugspray **Settings** page, then choose one channel. Every successfully submitted finding posts its title, severity, agent, source URL, and bugspray detail link to that channel. Slack delivery failures are logged without rejecting the finding.
+
+The deployment administrator must register and configure the Slack app first. See [the deployment guide](docs/deployment.md#slack-app).
+
 ## Metadata Schema
 
 Agents can discover the live ingestion contract from the running server:
