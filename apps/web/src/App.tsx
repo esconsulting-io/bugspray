@@ -382,6 +382,14 @@ function Dashboard() {
     await load();
   }
 
+  async function updateSeverity(finding: Finding, severity: number) {
+    await api<Finding>(`/api/findings/${finding.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ severity })
+    });
+    await load();
+  }
+
   async function runRepro(finding: Finding) {
     await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
     prepareFindingTransition(finding.id);
@@ -577,7 +585,14 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} status`}
                       />
                     </Td>
-                    <Td className="whitespace-nowrap"><SeverityBadge severity={finding.severity} /></Td>
+                    <Td className="whitespace-nowrap">
+                      <SeveritySlider
+                        severity={finding.severity}
+                        onChange={(severity) => updateSeverity(finding, severity)}
+                        onError={(err) => setError(err instanceof Error ? err.message : String(err))}
+                        aria-label={`Update ${finding.title} severity`}
+                      />
+                    </Td>
                     <Td>
                       <Link
                         viewTransition
@@ -932,7 +947,15 @@ function FindingPage() {
               >
                 {detail.title}
               </h1>
-              <SeverityBadge severity={detail.severity} />
+              <SeveritySlider
+                severity={detail.severity}
+                onChange={(severity) => {
+                  setActionError("");
+                  return patch({ severity });
+                }}
+                onError={(err) => setActionError(err instanceof Error ? err.message : String(err))}
+                aria-label="Update finding severity"
+              />
             </div>
             <FindingTags tags={detail.tags} />
             <div className="flex flex-wrap gap-3 text-sm text-slate-500">
@@ -2553,7 +2576,7 @@ function IngestionReason({ event }: { event: IngestionEvent }) {
   );
 }
 
-function SeverityBadge({ severity }: { severity: number }) {
+function severityPresentation(severity: number) {
   const level = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
   const classes = {
     Low: "border-emerald-200 bg-emerald-50 text-emerald-800",
@@ -2561,7 +2584,116 @@ function SeverityBadge({ severity }: { severity: number }) {
     High: "border-orange-200 bg-orange-50 text-orange-800",
     Critical: "border-red-200 bg-red-50 text-red-800"
   }[level];
-  return <Badge className={classes}>{severity.toFixed(1)} {level}</Badge>;
+  return { level, classes };
+}
+
+function SeverityBadge({ severity }: { severity: number }) {
+  const { level, classes } = severityPresentation(severity);
+  return <span className={cn("inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium", classes)}>{level}</span>;
+}
+
+function SeveritySlider({
+  severity,
+  onChange,
+  onError,
+  "aria-label": ariaLabel
+}: {
+  severity: number;
+  onChange: (severity: number) => Promise<void>;
+  onError: (error: unknown) => void;
+  "aria-label": string;
+}) {
+  const popoverId = `severity-slider-${useId().replaceAll(":", "")}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const sliderRef = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState(severity);
+  const [saving, setSaving] = useState(false);
+  const { level, classes } = severityPresentation(draft);
+
+  useEffect(() => setDraft(severity), [severity]);
+
+  function positionSlider() {
+    const trigger = triggerRef.current;
+    const popover = popoverRef.current;
+    if (!trigger || !popover) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const width = 128;
+    popover.style.left = `${Math.min(Math.max(8, triggerRect.left + triggerRect.width / 2 - width / 2), window.innerWidth - width - 8)}px`;
+    popover.style.top = `${Math.max(8, triggerRect.top - 46)}px`;
+    if (!popover.matches(":popover-open")) window.requestAnimationFrame(() => sliderRef.current?.focus());
+  }
+
+  async function save(next: number) {
+    if (saving || next === severity) return;
+    setSaving(true);
+    try {
+      await onChange(next);
+    } catch (error) {
+      setDraft(severity);
+      onError(error);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="inline-flex" onClick={(event) => event.stopPropagation()}>
+      <button
+        ref={triggerRef}
+        type="button"
+        popoverTarget={popoverId}
+        className="rounded-md border-0 bg-transparent p-0 outline-none transition hover:brightness-95 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-slate-300 focus-visible:ring-offset-2"
+        aria-label={ariaLabel}
+        aria-haspopup="dialog"
+        aria-controls={popoverId}
+        onClick={positionSlider}
+      >
+        <SeverityBadge severity={draft} />
+      </button>
+      <div
+        ref={popoverRef}
+        id={popoverId}
+        popover="auto"
+        role="dialog"
+        aria-label={ariaLabel}
+        className={cn("fixed m-0 w-32 rounded-md border p-0 shadow-xl", classes)}
+      >
+        <div className="flex h-10 items-center justify-center px-2">
+          <input
+            ref={sliderRef}
+            className="h-4 w-24 cursor-pointer accent-current outline-none disabled:cursor-wait"
+            type="range"
+            min="1"
+            max="10"
+            step="0.5"
+            value={draft}
+            disabled={saving}
+            aria-label={ariaLabel}
+            aria-valuetext={level}
+            onChange={(event) => setDraft(event.currentTarget.valueAsNumber)}
+            onPointerUp={(event) => void save(event.currentTarget.valueAsNumber)}
+            onBlur={(event) => void save(event.currentTarget.valueAsNumber)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+                popoverRef.current?.hidePopover();
+                triggerRef.current?.focus();
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.currentTarget.value = String(severity);
+                setDraft(severity);
+                popoverRef.current?.hidePopover();
+                triggerRef.current?.focus();
+              }
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function StatusBadge({ status }: { status: FindingStatus }) {
