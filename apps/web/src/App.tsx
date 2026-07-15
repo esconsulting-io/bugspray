@@ -2592,7 +2592,7 @@ function SeveritySlider({
         type="range"
         min="1"
         max="10"
-        step="0.1"
+        step="0.5"
         value={draft}
         disabled={saving}
         aria-label={ariaLabel}
