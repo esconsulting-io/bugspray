@@ -329,20 +329,16 @@ function Dashboard() {
     return () => window.removeEventListener("focus", loadSettings);
   }, []);
 
-  async function patchFinding(finding: Finding, update: Partial<Finding>) {
-    await api<Finding>(`/api/findings/${finding.id}`, {
-      method: "PATCH",
-      body: JSON.stringify(update)
-    });
-    await load();
-  }
-
   async function updateStatus(finding: Finding, nextStatus: FindingStatus) {
     if (nextStatus === "dismissed") {
       setFalsePositiveFinding(finding);
       return;
     }
-    await patchFinding(finding, { status: nextStatus });
+    await api<Finding>(`/api/findings/${finding.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: nextStatus })
+    });
+    await load();
   }
 
   async function runRepro(finding: Finding) {
@@ -540,14 +536,7 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} status`}
                       />
                     </Td>
-                    <Td className="whitespace-nowrap">
-                      <SeverityBadge
-                        severity={finding.severity}
-                        onChange={(severity) => patchFinding(finding, { severity })}
-                        onError={(err) => setError(err instanceof Error ? err.message : String(err))}
-                        aria-label={`Update ${finding.title} severity`}
-                      />
-                    </Td>
+                    <Td className="whitespace-nowrap"><SeverityBadge severity={finding.severity} /></Td>
                     <Td>
                       <Link
                         viewTransition
@@ -902,15 +891,7 @@ function FindingPage() {
               >
                 {detail.title}
               </h1>
-              <SeverityBadge
-                severity={detail.severity}
-                onChange={(severity) => {
-                  setActionError("");
-                  return patch({ severity });
-                }}
-                onError={(err) => setActionError(err instanceof Error ? err.message : String(err))}
-                aria-label="Update finding severity"
-              />
+              <SeverityBadge severity={detail.severity} />
             </div>
             <FindingTags tags={detail.tags} />
             <div className="flex flex-wrap gap-3 text-sm text-slate-500">
@@ -2530,17 +2511,7 @@ function IngestionReason({ event }: { event: IngestionEvent }) {
   );
 }
 
-function SeverityBadge({
-  severity,
-  onChange,
-  onError,
-  "aria-label": ariaLabel
-}: {
-  severity: number;
-  onChange?: (severity: number) => Promise<void>;
-  onError?: (error: unknown) => void;
-  "aria-label"?: string;
-}) {
+function SeverityBadge({ severity }: { severity: number }) {
   const level = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
   const classes = {
     Low: "border-emerald-200 bg-emerald-50 text-emerald-800",
@@ -2548,51 +2519,6 @@ function SeverityBadge({
     High: "border-orange-200 bg-orange-50 text-orange-800",
     Critical: "border-red-200 bg-red-50 text-red-800"
   }[level];
-  if (onChange) {
-    return (
-      <label
-        className={cn("inline-flex h-8 cursor-text items-center gap-1 rounded-md border px-2 text-xs font-medium transition hover:brightness-95 hover:shadow-sm focus-within:ring-2 focus-within:ring-slate-300", classes)}
-        title="Edit severity from 1.0 to 10.0 in 0.5 increments"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <input
-          className="w-12 bg-transparent text-right font-medium tabular-nums outline-none"
-          type="number"
-          min="1"
-          max="10"
-          step="0.5"
-          defaultValue={severity.toFixed(1)}
-          aria-label={ariaLabel || "Update severity"}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-            if (event.key === "Escape") {
-              event.currentTarget.value = severity.toFixed(1);
-              event.currentTarget.blur();
-            }
-          }}
-          onBlur={(event) => {
-            const input = event.currentTarget;
-            const next = input.valueAsNumber;
-            if (!input.checkValidity()) {
-              input.value = severity.toFixed(1);
-              onError?.(new Error("Severity must be between 1.0 and 10.0 in 0.5 increments."));
-              return;
-            }
-            if (next === severity) {
-              input.value = severity.toFixed(1);
-              return;
-            }
-            input.value = next.toFixed(1);
-            void onChange(next).catch((error) => {
-              input.value = severity.toFixed(1);
-              onError?.(error);
-            });
-          }}
-        />
-        <span>{level}</span>
-      </label>
-    );
-  }
   return <Badge className={classes}>{severity.toFixed(1)} {level}</Badge>;
 }
 
