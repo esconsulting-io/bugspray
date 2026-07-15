@@ -232,8 +232,8 @@ export function TenantAccessCard({
                 <p className="mt-1 text-xs text-slate-500">Tokens are tenant-scoped, expire after 90 days by default, and are stored only as hashes.</p>
               </div>
               {newToken && (
-                <div role="status" aria-live="polite" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
-                  <p className="text-sm font-medium text-amber-900">Copy this token now. Bugspray will not show it again.</p>
+                <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                  <p role="status" aria-live="polite" className="text-sm font-medium text-amber-900">Copy this token now. Bugspray will not show it again.</p>
                   <code className="block break-all rounded bg-white p-2 text-xs text-slate-900">{newToken}</code>
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" variant="secondary" onClick={() => void copyToken()}>{copied ? "Copied" : "Copy token"}</Button>
