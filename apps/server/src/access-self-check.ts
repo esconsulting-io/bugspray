@@ -94,6 +94,11 @@ try {
     headers: { Authorization: `Bearer ${apiToken}` }
   });
   assert.equal(serviceSchema.endpoint, "POST /api/findings");
+  const invalidFeedback = await responseJson<{ details: string[] }>(`${baseUrl}/api/agent-feedback`, {
+    ...jsonRequest("POST", { feedback: "" }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` }
+  }, 400);
+  assert.match(invalidFeedback.details[0], /feedback must not be empty/);
 
   const missingMcpToken = await fetch(`${baseUrl}/mcp`, { method: "POST" });
   assert.equal(missingMcpToken.status, 401);
@@ -118,6 +123,7 @@ try {
       "get_reporting_guide",
       "list_auth_profiles",
       "search_findings",
+      "submit_feedback",
       "submit_finding"
     ]);
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
@@ -127,6 +133,14 @@ try {
     assert.doesNotMatch(submitSchema, /screenshotPaths|reproScriptPath/);
     const reportingGuide = await mcpClient.callTool({ name: "get_reporting_guide", arguments: {} });
     assert.match(JSON.stringify(reportingGuide.content), /https:\/\/www\.bugspray\.io/);
+    const feedback = await mcpClient.callTool({
+      name: "submit_feedback",
+      arguments: {
+        feedback: "The authentication error should suggest checking the profile status.",
+        agentName: "http-self-check"
+      }
+    });
+    assert.match(JSON.stringify(feedback.content), /feedback_/);
 
     const invalidInlineArtifact = await mcpClient.callTool({
       name: "submit_finding",
@@ -288,6 +302,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.get("/protected", protectedAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
   app.get("/open", openAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
   app.post("/api/uploads", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.post("/api/agent-feedback", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.put("/api/uploads/upload_1/parts/1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/uploads/upload_1/complete", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.patch("/api/settings", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
@@ -302,6 +317,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     })).status, 200);
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/open`)).status, 200);
     for (const [method, pathname] of [
+      ["POST", "/api/agent-feedback"],
       ["POST", "/api/uploads"],
       ["PUT", "/api/uploads/upload_1/parts/1"],
       ["POST", "/api/uploads/upload_1/complete"]

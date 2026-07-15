@@ -1,5 +1,6 @@
 import { missingDescriptionSections } from "../../shared/descriptions.js";
 import type { Finding } from "../../shared/types.js";
+import { z } from "zod";
 
 type FindingMetadata = Pick<
   Finding,
@@ -32,6 +33,12 @@ const findingMetadataKeys = [
 ] as const;
 const allowedFindingMetadataKeys = new Set<string>(findingMetadataKeys);
 
+export const agentFeedbackSchema = z.object({
+  feedback: z.string().trim().min(1, "feedback must not be empty.").max(5000, "feedback must be 5000 characters or fewer."),
+  agentName: z.string().trim().min(1).max(100).optional(),
+  sourceRunId: z.string().trim().min(1).max(200).optional()
+}).strict();
+
 export class HttpError extends Error {
   constructor(
     public status: number,
@@ -44,6 +51,15 @@ export class HttpError extends Error {
 
 export function badRequest(message: string, details?: string[]) {
   return new HttpError(400, message, details);
+}
+
+export function parseAgentFeedback(raw: unknown) {
+  const result = agentFeedbackSchema.safeParse(raw);
+  if (result.success) return result.data;
+  throw badRequest(
+    "feedback does not match the agent feedback schema.",
+    result.error.issues.map((issue) => `${issue.path.join(".") || "feedback"}: ${issue.message}`)
+  );
 }
 
 export function parseFindingMetadata(raw: unknown): FindingMetadata {

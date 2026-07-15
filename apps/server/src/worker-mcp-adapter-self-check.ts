@@ -11,6 +11,7 @@ database.exec("PRAGMA foreign_keys = ON");
 database.exec(await readFile(path.join(rootDir, "migrations/0001_initial.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0002_github_app.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -85,6 +86,22 @@ database.prepare(
   "UPDATE settings SET slack_access_token = ?, slack_channel_id = ?, slack_channel_name = ? WHERE id = 1"
 ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");
 const api = createWorkerMcpApiRequest(bindings);
+const feedback = await api("/agent-feedback", {
+  method: "POST",
+  body: JSON.stringify({
+    feedback: "The submission error did not identify the rejected field.",
+    agentName: "worker-self-check",
+    sourceRunId: "run_feedback"
+  })
+}) as { id: string; received: boolean };
+assert.match(feedback.id, /^feedback_/);
+assert.equal(feedback.received, true);
+const storedFeedback = database.prepare(
+  "SELECT feedback, agent_name, source_run_id FROM agent_feedback WHERE id = ?"
+).get(feedback.id);
+assert.equal(storedFeedback?.feedback, "The submission error did not identify the rejected field.");
+assert.equal(storedFeedback?.agent_name, "worker-self-check");
+assert.equal(storedFeedback?.source_run_id, "run_feedback");
 const metadata = {
   title: "Worker MCP adapter self-check",
   description: [

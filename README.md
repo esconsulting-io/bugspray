@@ -69,9 +69,10 @@ Available tools:
 - `get_finding`
 - `get_ingestion_stats`
 - `list_auth_profiles`
+- `submit_feedback`
 - `submit_finding`
 
-The local stdio MCP additionally exposes `authenticate_profile`. The submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings must select a ready server-managed profile returned by `list_auth_profiles`; findings without one are outside the current supported scope. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The local stdio MCP additionally exposes `authenticate_profile`. Agents can use `submit_feedback` when bugspray's tools, guidance, authentication, errors, or submission experience are confusing or block reporting. The finding submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings must select a ready server-managed profile returned by `list_auth_profiles`; findings without one are outside the current supported scope. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 

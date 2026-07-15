@@ -7,16 +7,19 @@ const rootDir = path.resolve(import.meta.dirname, "../../..");
 const initialMigration = await readFile(path.join(rootDir, "migrations/0001_initial.sql"), "utf8");
 const githubMigration = await readFile(path.join(rootDir, "migrations/0002_github_app.sql"), "utf8");
 const slackMigration = await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8");
+const agentFeedbackMigration = await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
 database.prepare("UPDATE settings SET github_token = ? WHERE id = 1").run("legacy-token");
 database.exec(githubMigration);
 database.exec(slackMigration);
+database.exec(agentFeedbackMigration);
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));
 for (const table of [
+  "agent_feedback",
   "artifacts",
   "auth_profiles",
   "findings",

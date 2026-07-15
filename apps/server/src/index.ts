@@ -35,7 +35,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
-import { badRequest, HttpError, parseFindingMetadata, validateTags } from "./validation.js";
+import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
@@ -344,6 +344,14 @@ db.exec(`
     artifact_count INTEGER NOT NULL DEFAULT 0
   );
 
+  CREATE TABLE IF NOT EXISTS agent_feedback (
+    id TEXT PRIMARY KEY,
+    feedback TEXT NOT NULL,
+    agent_name TEXT,
+    source_run_id TEXT,
+    created_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS findings_status_idx ON findings(status);
   CREATE INDEX IF NOT EXISTS findings_created_at_idx ON findings(created_at);
   CREATE INDEX IF NOT EXISTS findings_severity_idx ON findings(severity);
@@ -352,6 +360,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS repro_runs_finding_id_idx ON repro_runs(finding_id);
   CREATE INDEX IF NOT EXISTS ingestion_events_created_at_idx ON ingestion_events(created_at);
   CREATE INDEX IF NOT EXISTS ingestion_events_outcome_idx ON ingestion_events(outcome);
+  CREATE INDEX IF NOT EXISTS agent_feedback_created_at_idx ON agent_feedback(created_at);
 `);
 
 function ensureColumn(table: string, column: string, definition: string) {
@@ -1585,6 +1594,20 @@ app.get("/api/ingestion-stats", (_req, res, next) => {
       recentEvents
     };
     res.json(stats);
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/agent-feedback", (req, res, next) => {
+  try {
+    const feedback = parseAgentFeedback(req.body);
+    const id = makeId("feedback");
+    db.prepare(
+      `INSERT INTO agent_feedback (id, feedback, agent_name, source_run_id, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).run(id, feedback.feedback, feedback.agentName || null, feedback.sourceRunId || null, nowIso());
+    res.status(201).json({ id, received: true });
   } catch (error) {
     next(error);
   }
