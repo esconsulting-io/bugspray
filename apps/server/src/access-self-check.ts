@@ -62,8 +62,8 @@ try {
   assert.match(setCookie, /SameSite=Strict/i);
   assert.match(setCookie, /Secure/i);
   const cookie = setCookie.split(";", 1)[0];
-  assert.equal(requestHasReadAccess(new Request(baseUrl, { headers: { Cookie: cookie } }), adminPassword, apiToken), true);
-  assert.equal(requestHasReadAccess(new Request(baseUrl), adminPassword, apiToken), false);
+  assert.equal(await requestHasReadAccess(new Request(baseUrl, { headers: { Cookie: cookie } }), adminPassword, apiToken), true);
+  assert.equal(await requestHasReadAccess(new Request(baseUrl), adminPassword, apiToken), false);
 
   assert.deepEqual(await responseJson(`${baseUrl}/api/session`, { headers: { Cookie: cookie } }), {
     accessControl: true,
@@ -302,7 +302,22 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     adminPassword: "test admin password",
     apiToken,
     publicOrigin: "https://www.bugspray.io",
-    secureCookie: true
+    secureCookie: true,
+    serviceTokenVerifier: async (token, method, pathname) =>
+      token === "managed-submit-token-that-is-at-least-32-characters" && method === "POST" && pathname === "/api/uploads"
+        ? { id: "token-managed", name: "Managed submit token" }
+        : null
+  });
+  const cloudflareAccess = createAccessControl({
+    enabled: true,
+    adminPassword: "",
+    apiToken,
+    publicOrigin: "https://tenant.bugspray.io",
+    secureCookie: true,
+    accessJwtVerifier: async (assertion) => {
+      if (assertion !== "valid-access-jwt") throw new Error("invalid assertion");
+      return { id: "user-1", email: "owner@example.com", name: "Tenant Owner" };
+    }
   });
   app.get("/protected", protectedAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
   app.get("/open", openAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
@@ -312,6 +327,10 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.post("/api/uploads/upload_1/complete", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/findings/finding_1/repro-validation", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.patch("/api/settings", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.get("/access/session", cloudflareAccess.sessionStatus);
+  app.post("/access/session", cloudflareAccess.login);
+  app.delete("/access/session", cloudflareAccess.logout);
+  app.patch("/access/settings", cloudflareAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -334,10 +353,36 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
         headers: { Authorization: `Bearer ${apiToken}` }
       })).status, 200);
     }
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/uploads`, {
+      method: "POST",
+      headers: { Authorization: "Bearer managed-submit-token-that-is-at-least-32-characters" }
+    })).status, 200);
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/settings`, {
       method: "PATCH",
       headers: { Authorization: `Bearer ${apiToken}` }
     })).status, 403);
+    assert.deepEqual(await responseJson(`http://127.0.0.1:${address.port}/access/session`, {
+      headers: { "Cf-Access-Jwt-Assertion": "valid-access-jwt" }
+    }), {
+      accessControl: true,
+      authenticated: true,
+      authMode: "cloudflare-access",
+      user: { email: "owner@example.com", name: "Tenant Owner" }
+    });
+    await responseJson(`http://127.0.0.1:${address.port}/access/session`, jsonRequest("POST", {
+      password: "not-used"
+    }), 409);
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/access/settings`, {
+      method: "PATCH",
+      headers: {
+        "Cf-Access-Jwt-Assertion": "valid-access-jwt",
+        Origin: "https://tenant.bugspray.io"
+      }
+    })).status, 200);
+    assert.deepEqual(await responseJson(`http://127.0.0.1:${address.port}/access/session`, {
+      method: "DELETE",
+      headers: { "Cf-Access-Jwt-Assertion": "valid-access-jwt" }
+    }), { authenticated: false, logoutUrl: "/cdn-cgi/access/logout" });
   } finally {
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

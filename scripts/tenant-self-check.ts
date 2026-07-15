@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { exportJWK, generateKeyPair } from "jose";
+
+const root = path.resolve(import.meta.dirname, "..");
+const generated = path.join(root, ".wrangler", "tenants", "syncly.json");
+const result = spawnSync("pnpm", ["exec", "tsx", "scripts/tenant.ts", "config", "--", "syncly"], {
+  cwd: root,
+  encoding: "utf8"
+});
+assert.equal(result.status, 0, result.stderr);
+const config = JSON.parse(readFileSync(generated, "utf8")) as Record<string, unknown>;
+const releaseSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+assert.equal(config.name, "bugspray");
+assert.equal(config.workers_dev, false);
+assert.equal(config.preview_urls, false);
+assert.deepEqual(config.vars, {
+  BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1",
+  BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
+  BUGSPRAY_HUMAN_AUTH_MODE: "password",
+  BUGSPRAY_RELEASE_SHA: releaseSha,
+  BUGSPRAY_TENANT_ID: "syncly",
+  BUGSPRAY_TENANT_NAME: "Syncly",
+  QA_SUITE_PUBLIC_URL: "https://www.bugspray.io"
+});
+assert.equal((config.d1_databases as Array<Record<string, unknown>>)[0]?.database_id, "6d32b6e7-5c5e-4af7-8d5b-059f87561a37");
+assert.equal((config.routes as Array<Record<string, unknown>>)[0]?.pattern, "www.bugspray.io");
+rmSync(generated, { force: true });
+
+const externalId = "tenant-cli-self-check";
+const externalManifest = path.join(root, "tenants", `${externalId}.json`);
+const externalConfig = path.join(root, ".wrangler", "tenants", `${externalId}.json`);
+const { publicKey } = await generateKeyPair("ES256", { extractable: true });
+const publicJwk = JSON.stringify({ ...await exportJWK(publicKey), alg: "ES256", use: "sig" });
+try {
+  const manifest = {
+    id: externalId,
+    name: "Tenant CLI self-check",
+    accountId: "db61949d6479ca4de95394f23ef6fd09",
+    publicUrl: "https://tenant-cli-self-check.bugspray.io",
+    workerName: "bugspray-tenant-cli-self-check",
+    databaseName: "bugspray-tenant-cli-self-check",
+    databaseId: "12345678-1234-4234-8234-123456789abc",
+    artifactsBucket: "bugspray-tenant-cli-self-check-artifacts",
+    reproQueue: "bugspray-tenant-cli-self-check-repro",
+    deploymentTier: "canary",
+    resourceClaims: { artifactsBucket: true, reproQueue: true },
+    migrationExceptions: { directIntegrations: false, passwordAuth: false },
+    acceptLegacyRunnerCallbacks: false,
+    integrationBroker: {
+      mode: "broker",
+      serviceName: "bugspray-integrations",
+      publicUrl: "https://integrations.bugspray.io",
+      publicJwk
+    },
+    humanAccess: {
+      mode: "cloudflare-access",
+      teamDomain: "https://syncly.cloudflareaccess.com",
+      audience: "tenant-cli-access-audience"
+    }
+  };
+  writeFileSync(externalManifest, `${JSON.stringify(manifest, null, 2)}\n`);
+  const rendered = spawnSync("pnpm", ["exec", "tsx", "scripts/tenant.ts", "config", "--", externalId], {
+    cwd: root,
+    encoding: "utf8"
+  });
+  assert.equal(rendered.status, 0, rendered.stderr);
+  const external = JSON.parse(readFileSync(externalConfig, "utf8")) as Record<string, unknown>;
+  assert.deepEqual(external.services, [{ binding: "INTEGRATION_BROKER", service: "bugspray-integrations" }]);
+  assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_HUMAN_AUTH_MODE, "cloudflare-access");
+  assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS, undefined);
+  assert.notEqual(external.name, config.name);
+  assert.notEqual(
+    (external.d1_databases as Array<Record<string, unknown>>)[0]?.database_id,
+    (config.d1_databases as Array<Record<string, unknown>>)[0]?.database_id
+  );
+  assert.notEqual(
+    (external.r2_buckets as Array<Record<string, unknown>>)[0]?.bucket_name,
+    (config.r2_buckets as Array<Record<string, unknown>>)[0]?.bucket_name
+  );
+  assert.notEqual(
+    ((external.queues as Record<string, Array<Record<string, unknown>>>).producers)[0]?.queue,
+    ((config.queues as Record<string, Array<Record<string, unknown>>>).producers)[0]?.queue
+  );
+
+  writeFileSync(externalManifest, `${JSON.stringify({
+    ...manifest,
+    integrationBroker: { mode: "direct" },
+    humanAccess: { mode: "password" }
+  }, null, 2)}\n`);
+  const unsafe = spawnSync("pnpm", ["exec", "tsx", "scripts/tenant.ts", "config", "--", externalId], {
+    cwd: root,
+    encoding: "utf8"
+  });
+  assert.notEqual(unsafe.status, 0);
+  assert.match(unsafe.stderr, /migration exception/);
+} finally {
+  rmSync(externalManifest, { force: true });
+  rmSync(externalConfig, { force: true });
+}
+
+console.log("tenant CLI self-check passed");

@@ -1,0 +1,27 @@
+{
+  "id": "syncly",
+  "name": "Syncly",
+  "accountId": "db61949d6479ca4de95394f23ef6fd09",
+  "publicUrl": "https://www.bugspray.io",
+  "workerName": "bugspray",
+  "databaseName": "bugspray",
+  "databaseId": "6d32b6e7-5c5e-4af7-8d5b-059f87561a37",
+  "artifactsBucket": "bugspray-artifacts",
+  "reproQueue": "bugspray-repro",
+  "deploymentTier": "production",
+  "resourceClaims": {
+    "artifactsBucket": true,
+    "reproQueue": true
+  },
+  "migrationExceptions": {
+    "directIntegrations": true,
+    "passwordAuth": true
+  },
+  "acceptLegacyRunnerCallbacks": true,
+  "integrationBroker": {
+    "mode": "direct"
+  },
+  "humanAccess": {
+    "mode": "password"
+  }
+}

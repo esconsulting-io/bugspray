@@ -666,6 +666,7 @@ async function responseError(response: Response) {
 async function main() {
   const runId = requiredString(process.env.RUN_ID, "RUN_ID", 255);
   const baseUrl = httpUrl(process.env.RUNNER_BASE_URL, "RUNNER_BASE_URL");
+  const tenantId = requiredString(process.env.RUNNER_TENANT_ID, "RUNNER_TENANT_ID", 40);
   const token = requiredString(process.env.RUNNER_TOKEN, "RUNNER_TOKEN", 4096);
   const accessClientId = process.env.CF_ACCESS_CLIENT_ID || "";
   const accessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET || "";
@@ -674,11 +675,13 @@ async function main() {
   }
   delete process.env.RUN_ID;
   delete process.env.RUNNER_BASE_URL;
+  delete process.env.RUNNER_TENANT_ID;
   delete process.env.RUNNER_TOKEN;
   delete process.env.CF_ACCESS_CLIENT_ID;
   delete process.env.CF_ACCESS_CLIENT_SECRET;
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
+    "X-Bugspray-Tenant": tenantId,
     ...(accessClientId
       ? {
           "CF-Access-Client-Id": accessClientId,

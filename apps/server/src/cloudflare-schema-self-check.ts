@@ -10,6 +10,8 @@ const slackMigration = await readFile(path.join(rootDir, "migrations/0003_slack_
 const agentFeedbackMigration = await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8");
 const reproValidationMigration = await readFile(path.join(rootDir, "migrations/0005_repro_validation.sql"), "utf8");
 const discoveryMigration = await readFile(path.join(rootDir, "migrations/0006_authenticated_discovery.sql"), "utf8");
+const tenantMembershipMigration = await readFile(path.join(rootDir, "migrations/0007_tenant_memberships.sql"), "utf8");
+const serviceTokenMigration = await readFile(path.join(rootDir, "migrations/0008_service_tokens.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -19,12 +21,15 @@ database.exec(slackMigration);
 database.exec(agentFeedbackMigration);
 database.exec(reproValidationMigration);
 database.exec(discoveryMigration);
+database.exec(tenantMembershipMigration);
+database.exec(serviceTokenMigration);
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));
 for (const table of [
   "agent_feedback",
   "artifacts",
+  "audit_events",
   "auth_profiles",
   "discovery_sessions",
   "findings",
@@ -32,9 +37,11 @@ for (const table of [
   "login_failures",
   "repro_runs",
   "runner_jobs",
+  "service_tokens",
   "settings",
   "staged_upload_parts",
-  "staged_uploads"
+  "staged_uploads",
+  "tenant_memberships"
 ]) assert.ok(tables.includes(table), `${table} table is missing`);
 
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM settings WHERE id = 1").get()?.count, 1);
@@ -72,6 +79,16 @@ assert.throws(() => database.prepare(
     (id, kind, status, token_hash, token_expires_at, created_at)
    VALUES (?, 'repro', 'queued', ?, ?, ?)`
 ).run("job_invalid", "hash", new Date().toISOString(), new Date().toISOString()), /CHECK constraint failed/);
+const timestamp = new Date().toISOString();
+database.prepare("INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, 'owner', ?, ?)")
+  .run("owner@example.com", timestamp, timestamp);
+assert.throws(() => database.prepare("DELETE FROM tenant_memberships WHERE email = ?").run("owner@example.com"), /retain at least one owner/);
+assert.throws(() => database.prepare("UPDATE tenant_memberships SET role = 'admin' WHERE email = ?").run("owner@example.com"), /retain at least one owner/);
+database.prepare(
+  `INSERT INTO service_tokens (id, name, token_hash, scopes, expires_at, created_by, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?)`
+).run("token_1", "CI agent", "hashed-value", '["read"]', new Date(Date.now() + 60_000).toISOString(), "owner@example.com", timestamp);
+assert.equal(database.prepare("SELECT token_hash FROM service_tokens WHERE id = ?").get("token_1")?.token_hash, "hashed-value");
 
 database.close();
 console.log("Cloudflare schema self-check passed");

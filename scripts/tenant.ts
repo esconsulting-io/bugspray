@@ -1,0 +1,609 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { decryptBackupBytes, encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
+const resourcePattern = /^[a-z][a-z0-9-]{1,62}$/;
+const accountPattern = /^[a-f0-9]{32}$/;
+const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+
+const manifestSchema = z.object({
+  id: z.string().regex(slugPattern),
+  name: z.string().trim().min(1).max(100),
+  accountId: z.string().regex(accountPattern),
+  publicUrl: z.string().url().refine((value) => {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.origin === value && !url.username && !url.password && !url.port;
+  }, "publicUrl must be an HTTPS origin without a path or custom port"),
+  workerName: z.string().regex(resourcePattern),
+  databaseName: z.string().regex(resourcePattern),
+  databaseId: z.string().regex(uuidPattern).nullable(),
+  artifactsBucket: z.string().regex(resourcePattern),
+  reproQueue: z.string().regex(resourcePattern),
+  deploymentTier: z.enum(["canary", "production"]),
+  resourceClaims: z.object({
+    artifactsBucket: z.boolean(),
+    reproQueue: z.boolean()
+  }).strict(),
+  migrationExceptions: z.object({
+    directIntegrations: z.boolean(),
+    passwordAuth: z.boolean()
+  }).strict(),
+  acceptLegacyRunnerCallbacks: z.boolean().default(false),
+  integrationBroker: z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("direct") }).strict(),
+    z.object({
+      mode: z.literal("broker"),
+      serviceName: z.string().regex(resourcePattern),
+      publicUrl: z.string(),
+      publicJwk: z.string()
+    }).strict()
+  ]),
+  humanAccess: z.discriminatedUnion("mode", [
+    z.object({ mode: z.literal("password") }).strict(),
+    z.object({
+      mode: z.literal("cloudflare-access"),
+      teamDomain: z.string(),
+      audience: z.string()
+    }).strict()
+  ])
+}).strict();
+
+type TenantManifest = z.infer<typeof manifestSchema>;
+
+const [command, ...rawArgs] = process.argv.slice(2);
+const args = rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;
+
+try {
+  switch (command) {
+    case "create":
+      createTenant(args);
+      break;
+    case "provision":
+      provisionTenant(requiredArg(args, 0, "tenant id"));
+      break;
+    case "access":
+      configureAccess(
+        requiredArg(args, 0, "tenant id"),
+        requiredArg(args, 1, "Cloudflare Access team domain"),
+        requiredArg(args, 2, "Cloudflare Access audience")
+      );
+      break;
+    case "broker":
+      configureBroker(
+        requiredArg(args, 0, "tenant id"),
+        requiredArg(args, 1, "broker manifest")
+      );
+      break;
+    case "config":
+      console.log(renderConfig(readManifest(requiredArg(args, 0, "tenant id"), true)));
+      break;
+    case "secrets":
+      configureSecrets(requiredArg(args, 0, "tenant id"));
+      break;
+    case "migrate":
+      migrateTenant(requiredArg(args, 0, "tenant id"));
+      break;
+    case "check":
+      checkTenant(requiredArg(args, 0, "tenant id"));
+      break;
+    case "verify":
+      await verifyTenant(requiredArg(args, 0, "tenant id"));
+      break;
+    case "backup":
+      backupTenant(requiredArg(args, 0, "tenant id"), requiredArg(args, 1, "backup directory"));
+      break;
+    case "decrypt-backup":
+      decryptBackup(requiredArg(args, 0, "encrypted backup"), requiredArg(args, 1, "output SQL file"));
+      break;
+    case "suspend":
+      setTenantSuspension(requiredArg(args, 0, "tenant id"), true);
+      break;
+    case "resume":
+      setTenantSuspension(requiredArg(args, 0, "tenant id"), false);
+      break;
+    default:
+      usage();
+      process.exitCode = 1;
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+
+function usage() {
+  console.error(`Usage:
+  pnpm tenant:create -- <id> <name> <hostname> <cloudflare-account-id> [canary|production]
+  pnpm tenant:provision -- <id>
+  pnpm tenant:access -- <id> <https://team.cloudflareaccess.com> <audience>
+  pnpm tenant:broker -- <id> <broker-manifest>
+  pnpm tenant:config -- <id>
+  pnpm tenant:secrets -- <id>
+  pnpm tenant:migrate -- <id>
+  pnpm tenant:check -- <id>
+  pnpm tenant:verify -- <id>
+  pnpm tenant:backup -- <id> <backup-directory>
+  pnpm tenant:decrypt-backup -- <encrypted-backup> <output-sql>
+  pnpm tenant:suspend -- <id>
+  pnpm tenant:resume -- <id>`);
+}
+
+function createTenant(values: string[]) {
+  const id = requiredArg(values, 0, "tenant id");
+  const name = requiredArg(values, 1, "tenant name");
+  const hostname = requiredArg(values, 2, "tenant hostname").toLowerCase();
+  const accountId = requiredArg(values, 3, "Cloudflare account id");
+  const deploymentTier = values[4]?.trim() || "production";
+  if (!(deploymentTier === "canary" || deploymentTier === "production")) {
+    throw new Error("Tenant deployment tier must be canary or production.");
+  }
+  const file = manifestPath(id);
+  let manifest: TenantManifest;
+  try {
+    manifest = readManifest(id, false);
+    if (
+      manifest.name !== name || new URL(manifest.publicUrl).hostname !== hostname || manifest.accountId !== accountId ||
+      manifest.deploymentTier !== deploymentTier
+    ) {
+      throw new Error(`Tenant ${id} already exists with different identity values.`);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    manifest = parseManifest({
+      id,
+      name,
+      accountId,
+      publicUrl: `https://${hostname}`,
+      workerName: `bugspray-${id}`,
+      databaseName: `bugspray-${id}`,
+      databaseId: null,
+      artifactsBucket: `bugspray-${id}-artifacts`,
+      reproQueue: `bugspray-${id}-repro`,
+      deploymentTier,
+      resourceClaims: { artifactsBucket: false, reproQueue: false },
+      migrationExceptions: { directIntegrations: false, passwordAuth: false },
+      acceptLegacyRunnerCallbacks: false,
+      integrationBroker: {
+        mode: "broker",
+        serviceName: "bugspray-integrations",
+        publicUrl: "https://integrations.bugspray.io",
+        publicJwk: ""
+      },
+      humanAccess: { mode: "cloudflare-access", teamDomain: "", audience: "" }
+    }, false);
+    writeJson(file, manifest);
+    console.log(`Created ${path.relative(rootDir, file)}.`);
+  }
+  provisionTenant(manifest.id);
+  console.log(`Next: configure Cloudflare Access for ${manifest.publicUrl}, then run tenant:access and tenant:broker.`);
+}
+
+function configureBroker(id: string, brokerManifestFile: string) {
+  const manifest = readManifest(id, false);
+  let brokerManifest: { accountId?: unknown; publicJwk?: unknown; publicUrl?: unknown; workerName?: unknown };
+  try {
+    brokerManifest = JSON.parse(readFileSync(path.resolve(brokerManifestFile), "utf8")) as typeof brokerManifest;
+  } catch {
+    throw new Error("The broker manifest must contain valid JSON.");
+  }
+  if (
+    typeof brokerManifest.accountId !== "string" || typeof brokerManifest.workerName !== "string" || typeof brokerManifest.publicUrl !== "string" ||
+    typeof brokerManifest.publicJwk !== "string"
+  ) {
+    throw new Error("The broker manifest must contain accountId, workerName, publicUrl, and publicJwk values.");
+  }
+  if (brokerManifest.accountId !== manifest.accountId) {
+    throw new Error("Tenant and integration broker Workers must use the same Cloudflare account for the service binding.");
+  }
+  manifest.integrationBroker = {
+    mode: "broker",
+    serviceName: brokerManifest.workerName,
+    publicUrl: brokerManifest.publicUrl,
+    publicJwk: brokerManifest.publicJwk
+  };
+  const validated = parseManifest(manifest, false);
+  writeJson(manifestPath(id), validated);
+  console.log(`Integration broker metadata saved for ${id}.`);
+  if (validated.databaseId && accessReady(validated) && brokerReady(validated)) console.log(renderConfig(validated));
+}
+
+function configureAccess(id: string, teamDomain: string, audience: string) {
+  const manifest = readManifest(id, false);
+  manifest.humanAccess = { mode: "cloudflare-access", teamDomain, audience };
+  const validated = parseManifest(manifest, false);
+  writeJson(manifestPath(id), validated);
+  console.log(`Cloudflare Access metadata saved for ${id}.`);
+  if (validated.databaseId && accessReady(validated) && brokerReady(validated)) console.log(renderConfig(validated));
+}
+
+function provisionTenant(id: string) {
+  const manifest = readManifest(id, false);
+  const bootstrapConfig = writeBootstrapConfig(manifest);
+  const database = wranglerJson(
+    ["d1", "info", manifest.databaseName, "--json", "--config", bootstrapConfig],
+    true
+  );
+  if (database && !manifest.databaseId) {
+    throw new Error(`D1 database ${manifest.databaseName} already exists but is not claimed by this tenant manifest.`);
+  }
+  if (!database && manifest.databaseId) {
+    throw new Error(`Claimed D1 database ${manifest.databaseName} could not be found; refusing to create a replacement.`);
+  }
+  if (!database) {
+    wrangler(["d1", "create", manifest.databaseName, "--config", bootstrapConfig]);
+  }
+  const resolvedDatabase = database || wranglerJson([
+    "d1", "info", manifest.databaseName, "--json", "--config", bootstrapConfig
+  ]);
+  if (!resolvedDatabase) throw new Error(`D1 database ${manifest.databaseName} could not be resolved after creation.`);
+  const databaseId = String(resolvedDatabase.uuid || "");
+  if (!uuidPattern.test(databaseId)) throw new Error(`Wrangler returned an invalid D1 ID for ${manifest.databaseName}.`);
+  if (manifest.databaseId && manifest.databaseId !== databaseId) {
+    throw new Error(`Manifest D1 ID ${manifest.databaseId} does not match Cloudflare D1 ${databaseId}.`);
+  }
+  manifest.databaseId = databaseId;
+  writeJson(manifestPath(id), manifest);
+
+  const bucketExists = wranglerOk(["r2", "bucket", "info", manifest.artifactsBucket, "--json", "--config", bootstrapConfig]);
+  if (bucketExists && !manifest.resourceClaims.artifactsBucket) {
+    throw new Error(`R2 bucket ${manifest.artifactsBucket} already exists but is not claimed by this tenant manifest.`);
+  }
+  if (!bucketExists && manifest.resourceClaims.artifactsBucket) {
+    throw new Error(`Claimed R2 bucket ${manifest.artifactsBucket} could not be found; refusing to create a replacement.`);
+  }
+  if (!bucketExists) {
+    wrangler(["r2", "bucket", "create", manifest.artifactsBucket, "--config", bootstrapConfig]);
+    manifest.resourceClaims.artifactsBucket = true;
+    writeJson(manifestPath(id), manifest);
+  }
+  const queueExists = wranglerOk(["queues", "info", manifest.reproQueue, "--config", bootstrapConfig]);
+  if (queueExists && !manifest.resourceClaims.reproQueue) {
+    throw new Error(`Queue ${manifest.reproQueue} already exists but is not claimed by this tenant manifest.`);
+  }
+  if (!queueExists && manifest.resourceClaims.reproQueue) {
+    throw new Error(`Claimed Queue ${manifest.reproQueue} could not be found; refusing to create a replacement.`);
+  }
+  if (!queueExists) {
+    wrangler(["queues", "create", manifest.reproQueue, "--config", bootstrapConfig]);
+    manifest.resourceClaims.reproQueue = true;
+    writeJson(manifestPath(id), manifest);
+  }
+
+  writeJson(manifestPath(id), manifest);
+  console.log(`Verified or provisioned the isolated D1, R2, and Queue resources for ${id}. No existing resource was deleted.`);
+  if (accessReady(manifest) && brokerReady(manifest)) console.log(renderConfig(parseManifest(manifest, true)));
+}
+
+function configureSecrets(id: string) {
+  const manifest = readManifest(id, true);
+  const config = renderConfig(manifest);
+  const names = ["BUGSPRAY_DATA_KEY", "QA_SUITE_TOKEN"];
+  if (manifest.humanAccess.mode === "password") names.push("BUGSPRAY_ADMIN_PASSWORD");
+  else names.push("BUGSPRAY_BOOTSTRAP_OWNER_EMAIL", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET");
+  for (const name of names) {
+    console.log(`Enter the unique ${name} value for ${id} in Wrangler's secure prompt.`);
+    wrangler(["secret", "put", name, "--config", config]);
+  }
+}
+
+function migrateTenant(id: string) {
+  const config = renderConfig(readManifest(id, true));
+  wrangler(["d1", "migrations", "apply", "DB", "--remote", "--config", config]);
+}
+
+function checkTenant(id: string) {
+  const config = renderConfig(readManifest(id, true));
+  pnpm(["build"]);
+  wrangler(["deploy", "--dry-run", "--config", config]);
+}
+
+async function verifyTenant(id: string) {
+  const manifest = readManifest(id, true);
+  const expectedRelease = currentReleaseSha();
+  const accessClientId = process.env.CF_ACCESS_CLIENT_ID?.trim() || "";
+  const accessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET?.trim() || "";
+  if (Boolean(accessClientId) !== Boolean(accessClientSecret)) {
+    throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be provided together for verification.");
+  }
+  const response = await fetch(`${manifest.publicUrl}/api/health`, {
+    headers: accessClientId ? {
+      "CF-Access-Client-Id": accessClientId,
+      "CF-Access-Client-Secret": accessClientSecret
+    } : undefined,
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000)
+  });
+  const body = await response.json().catch(() => null) as { ok?: unknown; releaseSha?: unknown; tenantId?: unknown } | null;
+  if (
+    !response.ok || !body || body.ok !== true || body.tenantId !== id || body.releaseSha !== expectedRelease ||
+    response.headers.get("x-bugspray-tenant") !== id
+  ) {
+    throw new Error(`Tenant verification failed for ${id}: ${response.status} ${JSON.stringify(body)}`);
+  }
+  console.log(`${id} is healthy at ${manifest.publicUrl}, returned the expected tenant identity, and is running ${expectedRelease}.`);
+}
+
+function backupTenant(id: string, destination: string) {
+  const manifest = readManifest(id, true);
+  const backupKey = readBackupKey();
+  const timestamp = new Date().toISOString().replaceAll(":", "-");
+  const backupRoot = path.resolve(destination);
+  const relativeToRepository = path.relative(rootDir, backupRoot);
+  if (!relativeToRepository.startsWith("..") && !path.isAbsolute(relativeToRepository)) {
+    throw new Error("Backups must be written outside the repository to dedicated encrypted storage.");
+  }
+  const directory = path.join(backupRoot, id, timestamp);
+  if (existsSync(directory)) throw new Error(`Backup destination already exists: ${directory}`);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  chmodSync(directory, 0o700);
+  const databaseFile = path.join(directory, "d1.sql");
+  const encryptedFile = `${databaseFile}.enc`;
+  const config = renderConfig(manifest);
+  try {
+    wrangler(["d1", "export", "DB", "--remote", "--skip-confirmation", "--output", databaseFile, "--config", config]);
+    chmodSync(databaseFile, 0o600);
+    writeFileSync(encryptedFile, encryptBackupBytes(readFileSync(databaseFile), backupKey), { flag: "wx", mode: 0o600 });
+  } finally {
+    if (existsSync(databaseFile)) unlinkSync(databaseFile);
+  }
+  writeJson(path.join(directory, "backup.json"), {
+    algorithm: "AES-256-GCM",
+    artifactsBucket: manifest.artifactsBucket,
+    createdAt: new Date().toISOString(),
+    databaseId: manifest.databaseId,
+    databaseName: manifest.databaseName,
+    file: path.basename(encryptedFile),
+    releaseSha: currentReleaseSha(),
+    tenantId: manifest.id,
+    warning: "Preserve BUGSPRAY_BACKUP_KEY and the tenant data key in separate managed secret storage. Back up the private R2 bucket through the configured provider policy."
+  });
+  chmodSync(path.join(directory, "backup.json"), 0o600);
+  console.log(`Saved an authenticated encrypted D1 export for ${id} under ${directory}.`);
+}
+
+function decryptBackup(source: string, output: string) {
+  const destination = path.resolve(output);
+  if (existsSync(destination)) throw new Error(`Refusing to overwrite ${destination}.`);
+  const plaintext = decryptBackupBytes(readFileSync(path.resolve(source)), readBackupKey());
+  writeFileSync(destination, plaintext, { flag: "wx", mode: 0o600 });
+  console.log(`Decrypted the D1 export to ${destination}. Restore it only into a newly provisioned non-production database.`);
+}
+
+function setTenantSuspension(id: string, suspended: boolean) {
+  const manifest = readManifest(id, true);
+  const config = renderConfig(manifest);
+  if (!suspended && manifest.integrationBroker.mode === "broker") setBrokerTenantActive(id, true);
+  secretPut(config, "BUGSPRAY_SUSPENDED", suspended ? "1" : "0");
+  if (suspended && manifest.integrationBroker.mode === "broker") setBrokerTenantActive(id, false);
+  console.log(`${id} is ${suspended ? "suspended" : "active"}. No tenant data or encryption key was deleted.`);
+}
+
+function setBrokerTenantActive(id: string, active: boolean) {
+  run("pnpm", ["exec", "tsx", "scripts/broker.ts", active ? "resume-tenant" : "suspend-tenant", id]);
+}
+
+function renderConfig(manifest: TenantManifest) {
+  if (!manifest.databaseId) throw new Error(`Provision ${manifest.id} before rendering its Wrangler config.`);
+  const config = {
+    $schema: "../../node_modules/wrangler/config-schema.json",
+    name: manifest.workerName,
+    account_id: manifest.accountId,
+    main: "../../cloudflare/worker.ts",
+    compatibility_date: "2026-07-13",
+    compatibility_flags: ["nodejs_compat", "enable_nodejs_http_server_modules"],
+    workers_dev: false,
+    preview_urls: false,
+    routes: [{ pattern: new URL(manifest.publicUrl).hostname, custom_domain: true }],
+    assets: {
+      directory: "../../dist/web",
+      binding: "ASSETS",
+      not_found_handling: "single-page-application",
+      run_worker_first: true
+    },
+    containers: [{
+      class_name: "BugsprayContainer",
+      image: "../../Dockerfile.repro",
+      instance_type: "standard-1",
+      max_instances: 5
+    }],
+    durable_objects: { bindings: [{ name: "REPRO_CONTAINER", class_name: "BugsprayContainer" }] },
+    ...(manifest.integrationBroker.mode === "broker" ? {
+      services: [{ binding: "INTEGRATION_BROKER", service: manifest.integrationBroker.serviceName }]
+    } : {}),
+    d1_databases: [{
+      binding: "DB",
+      database_name: manifest.databaseName,
+      database_id: manifest.databaseId,
+      migrations_dir: "../../migrations"
+    }],
+    r2_buckets: [{ binding: "ARTIFACTS", bucket_name: manifest.artifactsBucket }],
+    queues: {
+      producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }],
+      consumers: [{ queue: manifest.reproQueue, max_batch_size: 5, max_batch_timeout: 5, max_retries: 2 }]
+    },
+    triggers: { crons: ["*/5 * * * *"] },
+    migrations: [{ tag: "v1", new_sqlite_classes: ["BugsprayContainer"] }],
+    vars: {
+      BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
+      BUGSPRAY_HUMAN_AUTH_MODE: manifest.humanAccess.mode,
+      BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
+      ...(manifest.acceptLegacyRunnerCallbacks ? { BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1" } : {}),
+      BUGSPRAY_TENANT_ID: manifest.id,
+      BUGSPRAY_TENANT_NAME: manifest.name,
+      QA_SUITE_PUBLIC_URL: manifest.publicUrl,
+      ...(manifest.integrationBroker.mode === "broker" ? {
+        BUGSPRAY_BROKER_PUBLIC_JWK: manifest.integrationBroker.publicJwk,
+        BUGSPRAY_BROKER_PUBLIC_URL: manifest.integrationBroker.publicUrl
+      } : {}),
+      ...(manifest.humanAccess.mode === "cloudflare-access" ? {
+        BUGSPRAY_ACCESS_TEAM_DOMAIN: manifest.humanAccess.teamDomain,
+        BUGSPRAY_ACCESS_AUD: manifest.humanAccess.audience
+      } : {})
+    }
+  };
+  const output = generatedConfigPath(manifest.id);
+  writeJson(output, config);
+  return output;
+}
+
+function writeBootstrapConfig(manifest: TenantManifest) {
+  const output = path.join(rootDir, ".wrangler", "tenants", `${manifest.id}.bootstrap.json`);
+  writeJson(output, {
+    name: manifest.workerName,
+    account_id: manifest.accountId,
+    main: "../../cloudflare/worker.ts",
+    compatibility_date: "2026-07-13"
+  });
+  return output;
+}
+
+function readManifest(id: string, deployable: boolean) {
+  if (!slugPattern.test(id)) throw new Error("Tenant id must be a lowercase slug between 3 and 40 characters.");
+  return parseManifest(JSON.parse(readFileSync(manifestPath(id), "utf8")), deployable);
+}
+
+function parseManifest(value: unknown, deployable: boolean) {
+  const parsed = manifestSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues.map((issue) => `${issue.path.join(".") || "manifest"}: ${issue.message}`).join("\n"));
+  }
+  if (deployable && !parsed.data.databaseId) throw new Error(`Provision ${parsed.data.id} before deploying it.`);
+  if (deployable && (!parsed.data.resourceClaims.artifactsBucket || !parsed.data.resourceClaims.reproQueue)) {
+    throw new Error(`Provision and claim every isolated resource for ${parsed.data.id} before deploying it.`);
+  }
+  if (deployable && !accessReady(parsed.data)) {
+    throw new Error(`Configure Cloudflare Access metadata for ${parsed.data.id} before deploying it.`);
+  }
+  if (deployable && !brokerReady(parsed.data)) {
+    throw new Error(`Configure integration broker metadata for ${parsed.data.id} before deploying it.`);
+  }
+  if (deployable && parsed.data.humanAccess.mode === "password" && !parsed.data.migrationExceptions.passwordAuth) {
+    throw new Error(`Password authentication is allowed only as an explicitly reviewed migration exception for ${parsed.data.id}.`);
+  }
+  if (deployable && parsed.data.integrationBroker.mode === "direct" && !parsed.data.migrationExceptions.directIntegrations) {
+    throw new Error(`Direct provider credentials are allowed only as an explicitly reviewed migration exception for ${parsed.data.id}.`);
+  }
+  return parsed.data;
+}
+
+function accessReady(manifest: TenantManifest) {
+  if (manifest.humanAccess.mode === "password") return true;
+  try {
+    const team = new URL(manifest.humanAccess.teamDomain);
+    return team.protocol === "https:" && team.origin === manifest.humanAccess.teamDomain && !team.port &&
+      team.hostname.endsWith(".cloudflareaccess.com") && Boolean(manifest.humanAccess.audience.trim());
+  } catch {
+    return false;
+  }
+}
+
+function brokerReady(manifest: TenantManifest) {
+  if (manifest.integrationBroker.mode === "direct") return true;
+  try {
+    const url = new URL(manifest.integrationBroker.publicUrl);
+    const jwk = JSON.parse(manifest.integrationBroker.publicJwk) as Record<string, unknown>;
+    return url.protocol === "https:" && url.origin === manifest.integrationBroker.publicUrl && !url.port &&
+      jwk.kty === "EC" && jwk.crv === "P-256" && typeof jwk.x === "string" && typeof jwk.y === "string" && !jwk.d;
+  } catch {
+    return false;
+  }
+}
+
+function manifestPath(id: string) {
+  if (!slugPattern.test(id)) throw new Error("Tenant id must be a lowercase slug between 3 and 40 characters.");
+  return path.join(rootDir, "tenants", `${id}.json`);
+}
+
+function generatedConfigPath(id: string) {
+  return path.join(rootDir, ".wrangler", "tenants", `${id}.json`);
+}
+
+function writeJson(file: string, value: unknown) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { flag: "w" });
+}
+
+function requiredArg(values: string[], index: number, name: string) {
+  const value = values[index]?.trim();
+  if (!value) throw new Error(`Missing ${name}.`);
+  return value;
+}
+
+function currentReleaseSha() {
+  const result = run("git", ["rev-parse", "HEAD"], false, true);
+  const sha = result.stdout.trim();
+  if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Could not determine the current Git release SHA.");
+  return sha;
+}
+
+function readBackupKey() {
+  return parseBackupKey(process.env.BUGSPRAY_BACKUP_KEY?.trim() || "");
+}
+
+function wrangler(args: string[]) {
+  run("pnpm", ["exec", "wrangler", ...args]);
+}
+
+function secretPut(config: string, name: string, value: string) {
+  const result = spawnSync("pnpm", ["exec", "wrangler", "secret", "put", name, "--config", config], {
+    cwd: rootDir,
+    encoding: "utf8",
+    env: childEnvironment(),
+    input: `${value}\n`
+  });
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.status !== 0) throw new Error(`Could not set ${name}.`);
+}
+
+function wranglerOk(args: string[]) {
+  return run("pnpm", ["exec", "wrangler", ...args], true).status === 0;
+}
+
+function wranglerJson(args: string[], optional = false): Record<string, unknown> | null {
+  const result = run("pnpm", ["exec", "wrangler", ...args], optional, true);
+  if (result.status !== 0) return null;
+  try {
+    return JSON.parse(result.stdout || "") as Record<string, unknown>;
+  } catch {
+    throw new Error(`Wrangler did not return valid JSON for ${args.slice(0, 3).join(" ")}.`);
+  }
+}
+
+function pnpm(args: string[]) {
+  run("pnpm", args);
+}
+
+function run(command: string, args: string[], allowFailure = false, capture = false) {
+  const executable = process.platform === "win32" ? `${command}.cmd` : command;
+  const result = spawnSync(executable, args, {
+    cwd: rootDir,
+    encoding: "utf8",
+    env: childEnvironment(),
+    stdio: capture ? "pipe" : allowFailure ? "ignore" : "inherit"
+  });
+  if (result.error) throw result.error;
+  if (!allowFailure && result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}.`);
+  return result;
+}
+
+function childEnvironment() {
+  const environment = { ...process.env };
+  for (const name of [
+    "BUGSPRAY_ADMIN_PASSWORD",
+    "BUGSPRAY_BACKUP_KEY",
+    "BUGSPRAY_BROKER_SIGNING_JWK",
+    "BUGSPRAY_BROKER_TOKEN",
+    "BUGSPRAY_DATA_KEY",
+    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
+    "BUGSPRAY_SLACK_CLIENT_SECRET",
+    "CF_ACCESS_CLIENT_ID",
+    "CF_ACCESS_CLIENT_SECRET",
+    "QA_SUITE_TOKEN"
+  ]) delete environment[name];
+  return environment;
+}

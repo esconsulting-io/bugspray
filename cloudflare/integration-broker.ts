@@ -1,0 +1,432 @@
+import { importJWK, jwtVerify, SignJWT, type JWK } from "jose";
+import {
+  createGitHubAppIssue,
+  getGitHubInstallation,
+  githubInstallationUrl,
+  listGitHubRepositories,
+  readGitHubAppConfig
+} from "../apps/server/src/github-app.js";
+import { first, hashToken, run } from "../apps/server/src/cloudflare-storage.js";
+import {
+  exchangeSlackCode,
+  readSlackAppConfig,
+  slackAuthorizationUrl
+} from "../apps/server/src/slack.js";
+
+type BrokerBindings = {
+  CONTROL_DB: D1Database;
+  BUGSPRAY_BROKER_PUBLIC_JWK: string;
+  BUGSPRAY_BROKER_PUBLIC_URL: string;
+  BUGSPRAY_BROKER_SIGNING_JWK: string;
+  BUGSPRAY_RELEASE_SHA?: string;
+  BUGSPRAY_GITHUB_APP_ID?: string;
+  BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
+  BUGSPRAY_GITHUB_APP_SLUG?: string;
+  BUGSPRAY_SLACK_CLIENT_ID?: string;
+  BUGSPRAY_SLACK_CLIENT_SECRET?: string;
+  CF_ACCESS_CLIENT_ID?: string;
+  CF_ACCESS_CLIENT_SECRET?: string;
+  GITHUB_API_URL?: string;
+  SLACK_API_URL?: string;
+};
+
+type BrokerTenant = {
+  id: string;
+  public_origin: string;
+};
+
+const TRANSACTION_TTL_SECONDS = 10 * 60;
+let signingKeys: Promise<{ privateKey: CryptoKey; publicKey: CryptoKey }> | null = null;
+
+export default {
+  async fetch(request, env) {
+    try {
+      await validateBindings(env);
+      const url = new URL(request.url);
+      if (url.origin !== env.BUGSPRAY_BROKER_PUBLIC_URL) {
+        return json({ error: "The request host does not match the integration broker." }, 421);
+      }
+      if (request.method === "GET" && url.pathname === "/health") {
+        return json({ ok: true, releaseSha: env.BUGSPRAY_RELEASE_SHA?.trim() || null });
+      }
+      if (request.method === "POST" && url.pathname.startsWith("/internal/")) {
+        const tenant = await authenticateTenant(request, env);
+        const body = await smallJson(request);
+        if (url.pathname === "/internal/slack/authorize") return await slackAuthorize(env, tenant, body);
+        if (url.pathname === "/internal/github/authorize") return await githubAuthorize(env, tenant, body);
+        if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
+        if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
+      }
+      if (request.method === "GET" && url.pathname === "/oauth/slack/callback") return await slackCallback(env, url);
+      if (request.method === "GET" && url.pathname === "/oauth/github/callback") return await githubCallback(env, url);
+      return json({ error: "Broker route not found." }, 404);
+    } catch (error) {
+      const status = Number((error as { status?: unknown }).status) || 500;
+      const message = error instanceof Error ? error.message : String(error);
+      if (status >= 500) console.error(message);
+      return json({ error: status >= 500 ? "The integration broker could not complete the request." : message }, status);
+    }
+  },
+
+  async scheduled(_event, env) {
+    await run(env.CONTROL_DB, "DELETE FROM oauth_transactions WHERE expires_at < ?", [Math.floor(Date.now() / 1000) - 24 * 60 * 60]);
+  }
+} satisfies ExportedHandler<BrokerBindings>;
+
+async function slackAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const state = requiredState(body.state);
+  const actor = requiredActor(body.actor);
+  const config = slackConfig(env);
+  const transaction = await createTransaction(env, tenant, "slack", state, actor);
+  return json({
+    url: slackAuthorizationUrl(config, `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback`, transaction)
+  });
+}
+
+async function githubAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const state = requiredState(body.state);
+  const actor = requiredActor(body.actor);
+  const transaction = await createTransaction(env, tenant, "github", state, actor);
+  return json({ url: githubInstallationUrl(githubConfig(env), transaction) });
+}
+
+async function slackCallback(env: BrokerBindings, url: URL) {
+  const transaction = await claimTransaction(env, requiredQuery(url, "state"), "slack");
+  if (url.searchParams.get("error")) throw badRequest(`Slack authorization failed: ${url.searchParams.get("error")}.`);
+  const connection = await exchangeSlackCode(
+    slackConfig(env),
+    `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback`,
+    requiredQuery(url, "code")
+  );
+  if (!connection.teamId) throw Object.assign(new Error("Slack did not identify the connected workspace."), { status: 502 });
+  await claimSlackWorkspace(env, transaction.tenantId, connection.teamId, connection.teamName);
+  await deliverResult(env, transaction, {
+    kind: "slack",
+    accessToken: connection.accessToken,
+    teamId: connection.teamId,
+    teamName: connection.teamName
+  });
+  await auditBestEffort(env, transaction.tenantId, "CONNECT_SLACK", connection.teamId, 200);
+  return Response.redirect(`${transaction.publicOrigin}/settings?slack=connected`, 302);
+}
+
+async function githubCallback(env: BrokerBindings, url: URL) {
+  const transaction = await claimTransaction(env, requiredQuery(url, "state"), "github");
+  const installationId = Number(requiredQuery(url, "installation_id"));
+  if (!Number.isSafeInteger(installationId) || installationId < 1) throw badRequest("GitHub returned an invalid installation ID.");
+  const installation = await getGitHubInstallation(githubConfig(env), installationId);
+  const timestamp = new Date().toISOString();
+  await run(
+    env.CONTROL_DB,
+    `INSERT INTO broker_github_installations (installation_id, tenant_id, account, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(installation_id) DO UPDATE SET account = excluded.account, updated_at = excluded.updated_at
+     WHERE broker_github_installations.tenant_id = excluded.tenant_id`,
+    [installation.id, transaction.tenantId, installation.account, timestamp, timestamp]
+  );
+  const owner = await first(
+    env.CONTROL_DB,
+    "SELECT tenant_id FROM broker_github_installations WHERE installation_id = ?",
+    [installationId]
+  );
+  if (owner?.tenant_id !== transaction.tenantId) {
+    throw Object.assign(new Error("That GitHub installation belongs to another bugspray tenant."), { status: 409 });
+  }
+  await deliverResult(env, transaction, {
+    kind: "github",
+    installationId: installation.id,
+    account: installation.account
+  });
+  await auditBestEffort(env, transaction.tenantId, "CONNECT_GITHUB", String(installation.id), 200);
+  return Response.redirect(`${transaction.publicOrigin}/settings?github=connected`, 302);
+}
+
+async function githubRepositories(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  return json({ repositories: await listGitHubRepositories(githubConfig(env), installationId) });
+}
+
+async function githubIssue(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repositoryId = Number(body.repositoryId);
+  const repository = typeof body.repository === "string" ? body.repository : "";
+  const title = typeof body.title === "string" ? body.title : "";
+  const issueBody = typeof body.body === "string" ? body.body : "";
+  if (!Number.isSafeInteger(repositoryId) || repositoryId < 1 || !repository || !title || !issueBody) {
+    throw badRequest("A valid repository, title, and issue body are required.");
+  }
+  const issue = await createGitHubAppIssue(
+    githubConfig(env),
+    installationId,
+    { id: repositoryId, fullName: repository, private: false },
+    title.slice(0, 256),
+    issueBody.slice(0, 65_536)
+  );
+  await auditBestEffort(env, tenant.id, "CREATE_GITHUB_ISSUE", `${repository}#${issue.number}`, 201);
+  return json(issue, 201);
+}
+
+async function createTransaction(
+  env: BrokerBindings,
+  tenant: BrokerTenant,
+  provider: "slack" | "github",
+  tenantState: string,
+  actor: string
+) {
+  const id = crypto.randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  await run(
+    env.CONTROL_DB,
+    "INSERT INTO oauth_transactions (id, tenant_id, actor, provider, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+    [id, tenant.id, actor, provider, now + TRANSACTION_TTL_SECONDS, new Date().toISOString()]
+  );
+  const { privateKey } = await brokerKeys(env);
+  return new SignJWT({ actor, provider, publicOrigin: tenant.public_origin, tenantId: tenant.id, tenantState })
+    .setProtectedHeader({ alg: "ES256", typ: "JWT" })
+    .setIssuer(env.BUGSPRAY_BROKER_PUBLIC_URL)
+    .setAudience(provider)
+    .setJti(id)
+    .setIssuedAt(now)
+    .setExpirationTime(now + TRANSACTION_TTL_SECONDS)
+    .sign(privateKey);
+}
+
+async function claimTransaction(env: BrokerBindings, state: string, provider: "slack" | "github") {
+  const { publicKey } = await brokerKeys(env);
+  const { payload } = await jwtVerify(state, publicKey, {
+    algorithms: ["ES256"],
+    audience: provider,
+    issuer: env.BUGSPRAY_BROKER_PUBLIC_URL
+  });
+  const id = payload.jti || "";
+  const tenantId = typeof payload.tenantId === "string" ? payload.tenantId : "";
+  const tenantState = typeof payload.tenantState === "string" ? payload.tenantState : "";
+  const publicOrigin = typeof payload.publicOrigin === "string" ? payload.publicOrigin : "";
+  const actor = typeof payload.actor === "string" ? payload.actor : "";
+  if (!id || !tenantId || !tenantState || !publicOrigin || !actor) throw badRequest("The OAuth transaction state is invalid.");
+  const claimed = await run(
+    env.CONTROL_DB,
+    `UPDATE oauth_transactions SET claimed_at = ?
+     WHERE id = ? AND tenant_id = ? AND actor = ? AND provider = ? AND claimed_at IS NULL AND expires_at >= ?`,
+    [Math.floor(Date.now() / 1000), id, tenantId, actor, provider, Math.floor(Date.now() / 1000)]
+  );
+  if (!Number(claimed.meta.changes || 0)) throw badRequest("The OAuth transaction expired or was already used.");
+  const tenant = await first(env.CONTROL_DB, "SELECT public_origin, active FROM broker_tenants WHERE id = ?", [tenantId]);
+  if (!tenant || Number(tenant.active) !== 1 || tenant.public_origin !== publicOrigin) {
+    throw badRequest("The OAuth transaction tenant is no longer active.");
+  }
+  return { actor, id, provider, publicOrigin, tenantId, tenantState };
+}
+
+async function deliverResult(
+  env: BrokerBindings,
+  transaction: { actor: string; publicOrigin: string; tenantId: string; tenantState: string },
+  result: Record<string, unknown>
+) {
+  const now = Math.floor(Date.now() / 1000);
+  const { privateKey } = await brokerKeys(env);
+  const signed = await new SignJWT({
+    ...result,
+    actor: transaction.actor,
+    tenantId: transaction.tenantId,
+    tenantState: transaction.tenantState
+  })
+    .setProtectedHeader({ alg: "ES256", typ: "JWT" })
+    .setIssuer(env.BUGSPRAY_BROKER_PUBLIC_URL)
+    .setAudience(transaction.publicOrigin)
+    .setJti(crypto.randomUUID())
+    .setIssuedAt(now)
+    .setExpirationTime(now + 120)
+    .sign(privateKey);
+  const kind = String(result.kind || "");
+  if (!(["slack", "github"] as string[]).includes(kind)) throw new Error("Broker result kind is invalid.");
+  const response = await fetch(`${transaction.publicOrigin}/api/integrations/broker/${kind}/callback`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET ? {
+        "CF-Access-Client-Id": env.CF_ACCESS_CLIENT_ID,
+        "CF-Access-Client-Secret": env.CF_ACCESS_CLIENT_SECRET
+      } : {})
+    },
+    body: JSON.stringify({ result: signed }),
+    signal: AbortSignal.timeout(15_000)
+  });
+  if (!response.ok) throw Object.assign(new Error(`Tenant callback returned HTTP ${response.status}.`), { status: 502 });
+}
+
+async function authenticateTenant(request: Request, env: BrokerBindings): Promise<BrokerTenant> {
+  const tenantId = request.headers.get("x-bugspray-tenant") || "";
+  const authorization = request.headers.get("authorization") || "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  if (!/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/.test(tenantId) || token.length < 32 || token.length > 512) {
+    throw Object.assign(new Error("Valid tenant broker credentials are required."), { status: 401 });
+  }
+  const row = await first(env.CONTROL_DB, "SELECT * FROM broker_tenants WHERE id = ? AND active = 1", [tenantId]);
+  if (!row || await hashToken(token) !== row.token_hash) {
+    throw Object.assign(new Error("Valid tenant broker credentials are required."), { status: 401 });
+  }
+  return { id: tenantId, public_origin: validatedOrigin(String(row.public_origin)) };
+}
+
+async function tenantInstallation(env: BrokerBindings, tenantId: string, value: unknown) {
+  const installationId = Number(value);
+  if (!Number.isSafeInteger(installationId) || installationId < 1) throw badRequest("installationId must be a positive integer.");
+  const row = await first(
+    env.CONTROL_DB,
+    "SELECT 1 AS found FROM broker_github_installations WHERE installation_id = ? AND tenant_id = ?",
+    [installationId, tenantId]
+  );
+  if (!row) throw Object.assign(new Error("The GitHub installation does not belong to this tenant."), { status: 403 });
+  return installationId;
+}
+
+async function claimSlackWorkspace(
+  env: BrokerBindings,
+  tenantId: string,
+  teamId: string,
+  teamName: string
+) {
+  const timestamp = new Date().toISOString();
+  await run(
+    env.CONTROL_DB,
+    `INSERT INTO broker_slack_workspaces (team_id, tenant_id, team_name, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(team_id) DO UPDATE SET team_name = excluded.team_name, updated_at = excluded.updated_at
+     WHERE broker_slack_workspaces.tenant_id = excluded.tenant_id`,
+    [teamId, tenantId, teamName, timestamp, timestamp]
+  );
+  const owner = await first(env.CONTROL_DB, "SELECT tenant_id FROM broker_slack_workspaces WHERE team_id = ?", [teamId]);
+  if (owner?.tenant_id !== tenantId) {
+    throw Object.assign(new Error("That Slack workspace belongs to another bugspray tenant."), { status: 409 });
+  }
+}
+
+async function brokerKeys(env: BrokerBindings) {
+  if (!signingKeys) signingKeys = importBrokerKeys(env);
+  return signingKeys;
+}
+
+async function importBrokerKeys(env: BrokerBindings) {
+  let privateJwk: JWK;
+  let publicJwk: JWK;
+  try {
+    privateJwk = JSON.parse(env.BUGSPRAY_BROKER_SIGNING_JWK) as JWK;
+    publicJwk = JSON.parse(env.BUGSPRAY_BROKER_PUBLIC_JWK) as JWK;
+  } catch {
+    throw new Error("Broker signing keys must be valid JSON Web Keys.");
+  }
+  if (
+    privateJwk.kty !== "EC" || privateJwk.crv !== "P-256" || typeof privateJwk.d !== "string" ||
+    publicJwk.kty !== "EC" || publicJwk.crv !== "P-256" || publicJwk.d ||
+    privateJwk.x !== publicJwk.x || privateJwk.y !== publicJwk.y
+  ) {
+    throw new Error("Broker public and private signing keys do not match.");
+  }
+  const privateKey = await importJWK(privateJwk, "ES256");
+  const publicKey = await importJWK(publicJwk, "ES256");
+  if (!(privateKey instanceof CryptoKey) || !(publicKey instanceof CryptoKey)) throw new Error("Broker signing keys must use ES256.");
+  return { privateKey, publicKey };
+}
+
+async function validateBindings(env: BrokerBindings) {
+  const url = new URL(env.BUGSPRAY_BROKER_PUBLIC_URL);
+  if (url.protocol !== "https:" || url.origin !== env.BUGSPRAY_BROKER_PUBLIC_URL || url.port) {
+    throw new Error("BUGSPRAY_BROKER_PUBLIC_URL must be an HTTPS origin.");
+  }
+  if (Boolean(env.CF_ACCESS_CLIENT_ID) !== Boolean(env.CF_ACCESS_CLIENT_SECRET)) {
+    throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be configured together.");
+  }
+  slackConfig(env);
+  githubConfig(env);
+  await brokerKeys(env);
+}
+
+function slackConfig(env: BrokerBindings) {
+  const config = readSlackAppConfig({
+    clientId: env.BUGSPRAY_SLACK_CLIENT_ID,
+    clientSecret: env.BUGSPRAY_SLACK_CLIENT_SECRET,
+    apiUrl: env.SLACK_API_URL
+  });
+  if (!config) throw new Error("The broker Slack app is not configured.");
+  return config;
+}
+
+function githubConfig(env: BrokerBindings) {
+  const config = readGitHubAppConfig({
+    appId: env.BUGSPRAY_GITHUB_APP_ID,
+    slug: env.BUGSPRAY_GITHUB_APP_SLUG,
+    privateKey: env.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
+    apiUrl: env.GITHUB_API_URL
+  });
+  if (!config) throw new Error("The broker GitHub App is not configured.");
+  return config;
+}
+
+async function smallJson(request: Request) {
+  if (Number(request.headers.get("content-length") || 0) > 64 * 1024) throw Object.assign(new Error("Request body is too large."), { status: 413 });
+  const bytes = await request.arrayBuffer();
+  if (bytes.byteLength > 64 * 1024) throw Object.assign(new Error("Request body is too large."), { status: 413 });
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    value = null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw badRequest("A JSON object is required.");
+  return value as Record<string, unknown>;
+}
+
+function requiredState(value: unknown) {
+  if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) throw badRequest("A valid tenant OAuth state is required.");
+  return value;
+}
+
+function requiredActor(value: unknown) {
+  if (typeof value !== "string" || !value.trim() || value.length > 320 || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw badRequest("A valid initiating actor is required.");
+  }
+  return value.trim();
+}
+
+function requiredQuery(url: URL, name: string) {
+  const value = url.searchParams.get(name);
+  if (!value) throw badRequest(`Missing OAuth ${name}.`);
+  return value;
+}
+
+async function auditBestEffort(env: BrokerBindings, tenantId: string, action: string, target: string, status: number) {
+  try {
+    await run(
+      env.CONTROL_DB,
+      "INSERT INTO broker_audit_events (id, tenant_id, action, target, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [crypto.randomUUID(), tenantId, action, target.slice(0, 1000), status, new Date().toISOString()]
+    );
+  } catch (error) {
+    console.error(`Could not record broker audit event ${action} for ${tenantId}:`, error);
+  }
+}
+
+function validatedOrigin(value: string) {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.origin !== value || url.username || url.password || url.port) {
+    throw new Error("A broker tenant has an invalid public origin.");
+  }
+  return url.origin;
+}
+
+function badRequest(message: string) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/json",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff"
+    }
+  });
+}

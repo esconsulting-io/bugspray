@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type express from "express";
+import type { AccessIdentity, AccessJwtVerifier } from "./cloudflare-access.js";
 
 const COOKIE_NAME = "bugspray_session";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -13,8 +14,18 @@ type AccessOptions = {
   apiToken: string;
   publicOrigin: string;
   secureCookie: boolean;
+  accessJwtVerifier?: AccessJwtVerifier;
+  authorizeIdentity?: (identity: AccessIdentity, req: express.Request) => boolean | Promise<boolean>;
+  serviceTokenVerifier?: ServiceTokenVerifier;
   loginFailureStore?: LoginFailureStore;
 };
+
+export type ServiceTokenIdentity = { id: string; name: string };
+export type ServiceTokenVerifier = (
+  token: string,
+  method: string,
+  pathname: string
+) => Promise<ServiceTokenIdentity | null>;
 
 export type LoginFailureStore = {
   recentFailures: (clientKey: string, since: number) => number[] | Promise<number[]>;
@@ -22,10 +33,19 @@ export type LoginFailureStore = {
   clearFailures: (clientKey: string) => void | Promise<void>;
 };
 
-export function requestHasReadAccess(request: Request, adminPassword: string, apiToken: string) {
+export async function requestHasReadAccess(
+  request: Request,
+  adminPassword: string,
+  apiToken: string,
+  accessJwtVerifier?: AccessJwtVerifier,
+  serviceTokenVerifier?: ServiceTokenVerifier
+) {
+  const token = bearerToken(request.headers.get("authorization") || "");
   return (
     hasApiTokenValue(request.headers.get("authorization") || "", apiToken) ||
-    hasSessionValue(request.headers.get("cookie") || "", adminPassword, apiToken)
+    Boolean(token && await serviceTokenVerifier?.(token, request.method, new URL(request.url).pathname)) ||
+    (!accessJwtVerifier && hasSessionValue(request.headers.get("cookie") || "", adminPassword, apiToken)) ||
+    Boolean(await accessIdentity(request.headers.get("cf-access-jwt-assertion"), accessJwtVerifier))
   );
 }
 
@@ -47,15 +67,23 @@ export function createAccessControl(options: AccessOptions) {
   };
   const failureStore = options.loginFailureStore || localFailureStore;
 
-  function sessionStatus(req: express.Request, res: express.Response) {
+  async function sessionStatus(req: express.Request, res: express.Response) {
+    const identity = await humanIdentity(req);
     res.json({
       accessControl: options.enabled,
-      authenticated: !options.enabled || isAuthorized(req)
+      authenticated: !options.enabled || Boolean(identity) || hasApiToken(req),
+      ...(options.accessJwtVerifier ? {
+        authMode: "cloudflare-access",
+        user: identity ? { email: identity.email, name: identity.name, role: identity.role } : null
+      } : {})
     });
   }
 
   async function login(req: express.Request, res: express.Response) {
     if (!options.enabled) return res.json({ accessControl: false, authenticated: true });
+    if (options.accessJwtVerifier) {
+      return res.status(409).json({ error: "Cloudflare Access handles sign-in for this bugspray deployment." });
+    }
 
     let key = req.ip || req.socket.remoteAddress || "unknown";
     if (!options.loginFailureStore && !loginFailures.has(key) && loginFailures.size >= MAX_TRACKED_CLIENTS) key = "overflow";
@@ -87,6 +115,9 @@ export function createAccessControl(options: AccessOptions) {
   }
 
   function logout(_req: express.Request, res: express.Response) {
+    if (options.accessJwtVerifier) {
+      return res.json({ authenticated: false, logoutUrl: "/cdn-cgi/access/logout" });
+    }
     res.clearCookie(COOKIE_NAME, {
       httpOnly: true,
       path: "/",
@@ -96,36 +127,62 @@ export function createAccessControl(options: AccessOptions) {
     res.json({ authenticated: false });
   }
 
-  function requireApiAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
+  async function requireApiAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
     if (!options.enabled) return next();
-    const session = hasSession(req);
-    if (session && mutationOriginAllowed(req)) return next();
+    const identity = await humanIdentity(req);
+    if (identity && mutationOriginAllowed(req)) {
+      if (options.authorizeIdentity && !await options.authorizeIdentity(identity, req)) {
+        return res.status(403).json({ error: "Your bugspray role does not allow this action." });
+      }
+      res.locals.bugsprayActor = identity.email || identity.id;
+      res.locals.bugsprayIdentity = identity;
+      return next();
+    }
     if (hasApiToken(req)) {
-      if (serviceTokenRoute(req)) return next();
+      if (serviceTokenRoute(req)) {
+        if (!res.locals.bugsprayActor) res.locals.bugsprayActor = "bootstrap-service-token";
+        return next();
+      }
       return res.status(403).json({ error: "The bugspray service token cannot perform this administrator action." });
     }
-    if (session) return res.status(403).json({ error: "The request origin does not match this bugspray deployment." });
+    const managedToken = await managedServiceIdentity(req);
+    if (managedToken) {
+      res.locals.bugsprayActor = `service-token:${managedToken.id}`;
+      return next();
+    }
+    if (identity) return res.status(403).json({ error: "The request origin does not match this bugspray deployment." });
     res.setHeader("Cache-Control", "no-store");
     return res.status(401).json({ error: "Sign in to bugspray or provide a valid service token." });
   }
 
-  function requireServiceToken(req: express.Request, res: express.Response, next: express.NextFunction) {
+  async function requireServiceToken(req: express.Request, res: express.Response, next: express.NextFunction) {
     if ((!options.enabled && !options.apiToken) || hasApiToken(req)) return next();
+    if (await managedServiceIdentity(req)) return next();
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("WWW-Authenticate", "Bearer");
     return res.status(401).json({ error: "Provide a valid bugspray service token." });
-  }
-
-  function isAuthorized(req: express.Request) {
-    return hasApiToken(req) || hasSession(req);
   }
 
   function hasApiToken(req: express.Request) {
     return hasApiTokenValue(req.header("authorization") || "", options.apiToken);
   }
 
+  async function managedServiceIdentity(req: express.Request) {
+    const token = bearerToken(req.header("authorization") || "");
+    if (!token || !options.serviceTokenVerifier) return null;
+    const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
+    return options.serviceTokenVerifier(token, req.method, pathname);
+  }
+
   function hasSession(req: express.Request) {
     return hasSessionValue(req.header("cookie") || "", options.adminPassword, options.apiToken);
+  }
+
+  async function humanIdentity(req: express.Request): Promise<AccessIdentity | null> {
+    if (options.accessJwtVerifier) {
+      return accessIdentity(req.header("cf-access-jwt-assertion"), options.accessJwtVerifier);
+    }
+    return hasSession(req) ? { id: "password-admin", email: "", name: null } : null;
   }
 
   function sign(expiresAt: number) {
@@ -139,6 +196,15 @@ export function createAccessControl(options: AccessOptions) {
   }
 
   return { login, logout, requireApiAccess, requireServiceToken, sessionStatus };
+}
+
+async function accessIdentity(assertion: string | null | undefined, verifier: AccessJwtVerifier | undefined) {
+  if (!assertion || !verifier) return null;
+  try {
+    return await verifier(assertion);
+  } catch {
+    return null;
+  }
 }
 
 function serviceTokenRoute(req: express.Request) {
@@ -159,7 +225,12 @@ function serviceTokenRoute(req: express.Request) {
 }
 
 function hasApiTokenValue(authorization: string, apiToken: string) {
-  return authorization.startsWith("Bearer ") && safeEqual(authorization.slice(7), apiToken);
+  const token = bearerToken(authorization);
+  return Boolean(token) && safeEqual(token!, apiToken);
+}
+
+function bearerToken(authorization: string) {
+  return authorization.startsWith("Bearer ") && authorization.length > 7 ? authorization.slice(7) : null;
 }
 
 function hasSessionValue(cookieHeader: string, adminPassword: string, apiToken: string) {

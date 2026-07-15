@@ -6,8 +6,22 @@ export type BugsprayBindings = {
   DB: D1Database;
   REPRO_QUEUE: Queue<RunnerQueueMessage>;
   REPRO_CONTAINER: DurableObjectNamespace;
-  BUGSPRAY_ADMIN_PASSWORD: string;
+  INTEGRATION_BROKER?: Fetcher;
+  BUGSPRAY_ADMIN_PASSWORD?: string;
+  BUGSPRAY_ACCESS_AUD?: string;
+  BUGSPRAY_ACCESS_TEAM_DOMAIN?: string;
+  BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS?: string;
+  BUGSPRAY_BOOTSTRAP_OWNER_EMAIL?: string;
+  BUGSPRAY_BROKER_PUBLIC_JWK?: string;
+  BUGSPRAY_BROKER_PUBLIC_URL?: string;
+  BUGSPRAY_BROKER_TOKEN?: string;
   BUGSPRAY_DATA_KEY: string;
+  BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
+  BUGSPRAY_HUMAN_AUTH_MODE?: string;
+  BUGSPRAY_RELEASE_SHA?: string;
+  BUGSPRAY_SUSPENDED?: string;
+  BUGSPRAY_TENANT_ID: string;
+  BUGSPRAY_TENANT_NAME: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
@@ -23,6 +37,7 @@ export type BugsprayBindings = {
 
 export type RunnerQueueMessage = {
   jobId: string;
+  tenantId?: string;
   token: string;
 };
 
