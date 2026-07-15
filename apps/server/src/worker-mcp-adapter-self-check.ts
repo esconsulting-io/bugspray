@@ -317,12 +317,13 @@ const validationFiles = [
     dataBase64: Buffer.from("// first deterministic attempt").toString("base64")
   }
 ];
+const queuedBeforeValidation = queuedJobs.length;
 const validationDraft = await api("/findings", {
   method: "POST",
   body: JSON.stringify({ metadata: validationMetadata, inlineFiles: validationFiles })
 }) as { id: string; reproValidationStatus: string; reproRunId: string };
 assert.equal(validationDraft.reproValidationStatus, "pending");
-assert.equal(queuedJobs.length, 1);
+assert.equal(queuedJobs.length, queuedBeforeValidation + 1);
 const hiddenDrafts = await api("/findings?q=validation-gated") as { findings: Array<{ id: string }> };
 assert.deepEqual(hiddenDrafts.findings, []);
 const searchableDrafts = await api("/findings?q=validation-gated&includeValidationDrafts=true") as {
@@ -348,7 +349,7 @@ const revised = await api(`/findings/${validationDraft.id}/repro-validation`, {
 }) as { reproRunId: string; validationAttempt: number; reproValidationStatus: string };
 assert.equal(revised.validationAttempt, 2);
 assert.equal(revised.reproValidationStatus, "pending");
-assert.equal(queuedJobs.length, 2);
+assert.equal(queuedJobs.length, queuedBeforeValidation + 2);
 const secondRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(revised.reproRunId) as Record<string, unknown>;
 assert.notEqual(secondRun.repro_script_artifact_id, firstRun.repro_script_artifact_id);
 database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(revised.reproRunId);
