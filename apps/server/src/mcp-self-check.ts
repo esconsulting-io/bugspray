@@ -1,10 +1,13 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { strict as assert } from "node:assert";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createBugsprayMcpServer } from "./mcp.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
@@ -391,7 +394,51 @@ try {
   await rm(tempDir, { recursive: true, force: true });
 }
 
+const [discoveryClientTransport, discoveryServerTransport] = linkedTransports();
+const discoveryServer = createBugsprayMcpServer({
+  apiRequest: async () => ({}),
+  artifactMode: "inline",
+  localAuthentication: false,
+  authenticatedDiscovery: true,
+  publicBaseUrl: "https://www.bugspray.io"
+});
+const discoveryClient = new Client({ name: "bugspray-discovery-self-check", version: "1.0.0" });
+await discoveryServer.connect(discoveryServerTransport);
+try {
+  await discoveryClient.connect(discoveryClientTransport);
+  const discoveryTools = await discoveryClient.listTools();
+  for (const tool of [
+    "start_authenticated_discovery",
+    "get_discovery_session",
+    "browser_snapshot",
+    "browser_click",
+    "browser_take_screenshot",
+    "browser_start_recording",
+    "browser_stop_recording",
+    "stop_discovery_session"
+  ]) assert.ok(discoveryTools.tools.some((candidate) => candidate.name === tool), `${tool} is missing`);
+  const hostedSubmit = discoveryTools.tools.find((tool) => tool.name === "submit_finding");
+  assert.match(JSON.stringify(hostedSubmit?.inputSchema), /uploadId/);
+} finally {
+  await discoveryClient.close();
+  await discoveryServer.close();
+}
+
 console.log("mcp self-check passed");
+
+function linkedTransports(): [Transport, Transport] {
+  const first: Transport = {
+    async start() {},
+    async send(message) { second.onmessage?.(structuredClone(message) as JSONRPCMessage); },
+    async close() { first.onclose?.(); }
+  };
+  const second: Transport = {
+    async start() {},
+    async send(message) { first.onmessage?.(structuredClone(message) as JSONRPCMessage); },
+    async close() { second.onclose?.(); }
+  };
+  return [first, second];
+}
 
 function validSubmission(overrides: Record<string, unknown> = {}) {
   return {

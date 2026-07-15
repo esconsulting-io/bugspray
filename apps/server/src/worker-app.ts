@@ -58,6 +58,9 @@ const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
 const UPLOAD_PART_BYTES = 20 * 1024 * 1024;
 const RUNNER_TOKEN_TTL_MS = 15 * 60 * 1000;
+const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
+const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_DISCOVERY_SESSIONS = 3;
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
@@ -116,6 +119,11 @@ type StoredUpload = {
   sizeBytes: number;
   objectKey: string;
   stagedId?: string;
+};
+
+export type DiscoveryContainerControl = {
+  request: (sessionId: string, pathname: string, init?: RequestInit) => Promise<Response>;
+  stop: (sessionId: string) => Promise<void>;
 };
 
 function nowIso() {
@@ -706,7 +714,192 @@ async function submitAgentFeedback(env: BugsprayBindings, raw: unknown) {
   return { id, received: true };
 }
 
-export function createWorkerMcpApiRequest(env: BugsprayBindings) {
+function asDiscoverySession(row: Record<string, unknown>) {
+  const now = nowIso();
+  return {
+    id: String(row.id),
+    profileId: String(row.auth_profile_id),
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    status: String(row.status),
+    ready: row.status === "running" && String(row.idle_expires_at) > now && String(row.hard_expires_at) > now,
+    createdAt: String(row.created_at),
+    startedAt: row.started_at ? String(row.started_at) : null,
+    lastActiveAt: String(row.last_active_at),
+    idleExpiresAt: String(row.idle_expires_at),
+    hardExpiresAt: String(row.hard_expires_at),
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+    error: row.error ? String(row.error) : null
+  };
+}
+
+async function getDiscoverySession(env: BugsprayBindings, sessionId: string) {
+  const row = await first(env.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [sessionId]);
+  if (!row) throw new HttpError(404, "Discovery session not found.");
+  return row;
+}
+
+async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, unknown>) {
+  const profileId = typeof raw.profileId === "string" ? raw.profileId.trim() : "";
+  if (!profileId) throw badRequest("profileId is required.");
+  let sourceRunId: string | null = null;
+  if (raw.sourceRunId !== undefined) {
+    if (typeof raw.sourceRunId !== "string" || !raw.sourceRunId.trim() || raw.sourceRunId.length > 200) {
+      throw badRequest("sourceRunId must be a non-empty string of 200 characters or fewer.");
+    }
+    sourceRunId = raw.sourceRunId.trim();
+  }
+  const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [profileId]);
+  if (!profile || profile.status !== "ready" || !profile.storage_state_object_key) {
+    throw badRequest("profileId must reference a ready authentication profile.");
+  }
+  const id = makeId("discovery");
+  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+  const tokenHash = await hashToken(token);
+  const now = Date.now();
+  const createdAt = new Date(now).toISOString();
+  const tokenExpiresAt = new Date(now + RUNNER_TOKEN_TTL_MS).toISOString();
+  const idleExpiresAt = new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString();
+  const hardExpiresAt = new Date(now + DISCOVERY_HARD_TTL_MS).toISOString();
+  const inserted = await run(
+    env.DB,
+    `INSERT INTO discovery_sessions
+      (id, auth_profile_id, source_run_id, status, token_hash, token_expires_at, created_at,
+       last_active_at, idle_expires_at, hard_expires_at)
+     SELECT ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?
+     WHERE (SELECT COUNT(*) FROM discovery_sessions
+       WHERE status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?) < ?`,
+    [
+      id,
+      profileId,
+      sourceRunId,
+      tokenHash,
+      tokenExpiresAt,
+      createdAt,
+      createdAt,
+      idleExpiresAt,
+      hardExpiresAt,
+      createdAt,
+      createdAt,
+      MAX_DISCOVERY_SESSIONS
+    ]
+  );
+  if (!Number(inserted.meta.changes || 0)) {
+    throw new HttpError(429, `At most ${MAX_DISCOVERY_SESSIONS} discovery sessions may run at once.`);
+  }
+  try {
+    await env.REPRO_QUEUE.send({ jobId: id, token });
+  } catch (error) {
+    await run(env.DB, "DELETE FROM discovery_sessions WHERE id = ?", [id]);
+    throw error;
+  }
+  return asDiscoverySession((await getDiscoverySession(env, id)));
+}
+
+async function requireActiveDiscoverySession(env: BugsprayBindings, sessionId: string) {
+  const row = await getDiscoverySession(env, sessionId);
+  const now = nowIso();
+  if (row.status !== "running") throw new HttpError(409, `Discovery session is ${String(row.status)}.`);
+  if (String(row.idle_expires_at) <= now || String(row.hard_expires_at) <= now) {
+    throw new HttpError(410, "Discovery session has expired.");
+  }
+  return row;
+}
+
+async function touchDiscoverySession(env: BugsprayBindings, row: Record<string, unknown>) {
+  const now = Date.now();
+  const nextIdle = new Date(Math.min(now + DISCOVERY_IDLE_TTL_MS, Date.parse(String(row.hard_expires_at)))).toISOString();
+  await run(
+    env.DB,
+    "UPDATE discovery_sessions SET last_active_at = ?, idle_expires_at = ? WHERE id = ? AND status = 'running'",
+    [new Date(now).toISOString(), nextIdle, String(row.id)]
+  );
+}
+
+async function discoveryResponse(response: Response) {
+  const text = await response.text();
+  let body: unknown = text;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    // Keep the response text in the error below.
+  }
+  if (!response.ok) {
+    const message = body && typeof body === "object" && !Array.isArray(body) && typeof (body as { error?: unknown }).error === "string"
+      ? String((body as { error: string }).error)
+      : text || `Discovery browser returned ${response.status}.`;
+    throw badRequest(message);
+  }
+  return body;
+}
+
+async function stageDiscoveryUpload(
+  env: BugsprayBindings,
+  sessionId: string,
+  field: "screenshot" | "video",
+  response: Response
+) {
+  if (!response.ok) await discoveryResponse(response);
+  const mimeType = response.headers.get("content-type")?.split(";")[0] || "application/octet-stream";
+  const extension = field === "screenshot" ? ".png" : ".webm";
+  const filename = `${field}-${Date.now()}${extension}`;
+  const declaredSize = Number(response.headers.get("content-length") || 0);
+  if (declaredSize) validateFile(field, filename, mimeType, declaredSize);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  validateFile(field, filename, mimeType, bytes.length);
+  const id = makeId("upload");
+  const objectKey = `staged/${id}/${filename}`;
+  await env.ARTIFACTS.put(objectKey, bytes, { httpMetadata: { contentType: mimeType } });
+  try {
+    await run(
+      env.DB,
+      `INSERT INTO staged_uploads
+        (id, object_key, upload_id, field, filename, mime_type, size_bytes, status, expires_at, created_at, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?)`,
+      [
+        id,
+        objectKey,
+        `discovery:${sessionId}`,
+        field,
+        filename,
+        mimeType,
+        bytes.length,
+        new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        nowIso(),
+        nowIso()
+      ]
+    );
+  } catch (error) {
+    await env.ARTIFACTS.delete(objectKey);
+    throw error;
+  }
+  return {
+    uploadId: id,
+    filename,
+    mimeType,
+    sizeBytes: bytes.length,
+    ...(field === "screenshot" ? { dataBase64: Buffer.from(bytes).toString("base64") } : {})
+  };
+}
+
+async function mcpFindingUploads(
+  env: BugsprayBindings,
+  inlineFiles: unknown,
+  uploadIds: unknown,
+  uploadedObjectKeys: string[]
+) {
+  const uploads: StoredUpload[] = [];
+  if (Array.isArray(inlineFiles) && inlineFiles.length) {
+    uploads.push(...await putInlineUploads(env, inlineFiles, uploadedObjectKeys));
+  }
+  if (Array.isArray(uploadIds) && uploadIds.length) {
+    uploads.push(...await consumeStagedUploadRows(env, uploadIds));
+  }
+  if (!uploads.length) throw badRequest("A finding requires inlineFiles or uploadIds.");
+  validateUploadCounts(uploads);
+  return uploads;
+}
+
+export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryControl?: DiscoveryContainerControl) {
   validateBindings(env);
   return async (pathname: string, init?: RequestInit): Promise<unknown> => {
     const url = new URL(`/api${pathname.startsWith("/") ? pathname : `/${pathname}`}`, env.QA_SUITE_PUBLIC_URL);
@@ -727,6 +920,58 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings) {
       if (!profile) throw new HttpError(404, "Authentication profile not found.");
       return profile;
     }
+    if (method === "POST" && url.pathname === "/api/discovery-sessions") {
+      if (!discoveryControl) throw new HttpError(501, "Authenticated discovery is unavailable in this deployment.");
+      return startDiscoverySession(env, parseMcpJsonBody(init?.body));
+    }
+    const discoveryMatch = url.pathname.match(/^\/api\/discovery-sessions\/([^/]+)(?:\/(action|screenshot|recording\/start|recording\/stop))?$/);
+    if (discoveryMatch) {
+      if (!discoveryControl) throw new HttpError(501, "Authenticated discovery is unavailable in this deployment.");
+      const sessionId = decodeRouteSegment(discoveryMatch[1]);
+      const operation = discoveryMatch[2] || "";
+      if (method === "GET" && !operation) return asDiscoverySession(await getDiscoverySession(env, sessionId));
+      if (method === "DELETE" && !operation) {
+        const row = await getDiscoverySession(env, sessionId);
+        if (row.status !== "finished") {
+          const timestamp = nowIso();
+          await run(
+            env.DB,
+            "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = NULL WHERE id = ?",
+            [timestamp, sessionId]
+          );
+          try {
+            await discoveryControl.stop(sessionId);
+          } catch (error) {
+            console.error(`Could not stop discovery session ${sessionId}:`, error);
+          }
+        }
+        return { stopped: true, sessionId };
+      }
+      if (method === "POST" && operation) {
+        const row = await requireActiveDiscoverySession(env, sessionId);
+        let result: unknown;
+        if (operation === "action") {
+          result = await discoveryResponse(await discoveryControl.request(sessionId, "/action", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(parseMcpJsonBody(init?.body))
+          }));
+        } else if (operation === "recording/start") {
+          result = await discoveryResponse(await discoveryControl.request(sessionId, "/recording/start", { method: "POST" }));
+        } else {
+          const endpoint = operation === "screenshot" ? "/screenshot" : "/recording/stop";
+          const field = operation === "screenshot" ? "screenshot" : "video";
+          result = await stageDiscoveryUpload(
+            env,
+            sessionId,
+            field,
+            await discoveryControl.request(sessionId, endpoint, { method: "POST" })
+          );
+        }
+        await touchDiscoverySession(env, row);
+        return result;
+      }
+    }
     if (method === "GET" && url.pathname === "/api/findings") {
       return listWorkerFindings(env, url.searchParams);
     }
@@ -737,8 +982,11 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings) {
     }
     if (method === "POST" && url.pathname === "/api/findings") {
       const body = parseMcpJsonBody(init?.body);
-      return submitFinding(env, body.metadata, Array.isArray(body.inlineFiles) ? body.inlineFiles.length : 0, {
-        loadUploads: (uploadedObjectKeys) => putInlineUploads(env, body.inlineFiles, uploadedObjectKeys),
+      const artifactCount = (Array.isArray(body.inlineFiles) ? body.inlineFiles.length : 0) +
+        (Array.isArray(body.uploadIds) ? body.uploadIds.length : 0);
+      return submitFinding(env, body.metadata, artifactCount, {
+        loadUploads: (uploadedObjectKeys) =>
+          mcpFindingUploads(env, body.inlineFiles, body.uploadIds, uploadedObjectKeys),
         validateAuthSelection: (requiresAuth, authProfileId) =>
           validateWorkerAuthSelection(env, requiresAuth, authProfileId)
       });
@@ -2110,7 +2358,7 @@ async function createRunnerJob(
 
 type RunnerJobRow = Record<string, unknown> & {
   id: string;
-  kind: "repro" | "validate_auth";
+  kind: "repro" | "validate_auth" | "discovery";
   status: "queued" | "starting" | "running" | "finished";
 };
 
@@ -2131,6 +2379,20 @@ function registerInternalRunnerRoutes(
 
   app.get("/api/internal/repro-runs/:id/bundle", runnerAuth, asyncRoute(async (req, res) => {
     const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+    if (job.kind === "discovery") {
+      const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
+      if (!profileRow?.storage_state_object_key) throw new HttpError(409, "Authentication profile is not ready.");
+      const stateObject = await env.ARTIFACTS.get(String(profileRow.storage_state_object_key));
+      if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
+      const storageState = await decryptJson<Record<string, unknown>>(env.BUGSPRAY_DATA_KEY, await stateObject.text());
+      const verifyUrl = String(profileRow.verify_url);
+      return res.json({
+        mode: "discovery",
+        storageState,
+        verifyUrl,
+        allowedOrigin: new URL(verifyUrl).origin
+      });
+    }
     await run(env.DB, "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status != 'finished'", [job.id]);
     if (job.kind === "validate_auth") {
       const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
@@ -2203,7 +2465,7 @@ function registerInternalRunnerRoutes(
     upload.single("file"),
     asyncRoute(async (req, res) => {
       const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
-      if (job.kind !== "repro") throw badRequest("Authentication validation jobs cannot upload artifacts.");
+      if (job.kind !== "repro") throw badRequest("Only repro jobs can upload runner artifacts.");
       if (!req.file) throw badRequest("file is required.");
       const kind = String(req.body.kind || "") as ArtifactKind;
       if (!["video", "trace", "screenshot", "stdout", "stderr", "other"].includes(kind)) {
@@ -2246,6 +2508,7 @@ function registerInternalRunnerRoutes(
     asyncRoute(async (req, res) => {
       const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
       if (job.status === "finished") return res.json({ completed: true });
+      if (job.kind === "discovery") throw badRequest("Discovery sessions do not use the runner completion callback.");
       const outcome = String(req.body.outcome || "") as ReproOutcome;
       if (!outcomes.has(outcome)) throw badRequest("Unsupported repro outcome.");
       const summary = typeof req.body.summary === "string" && req.body.summary.trim()
@@ -2372,7 +2635,12 @@ async function queueWorkerPlatformRetry(env: BugsprayBindings, previousRun: Reco
 }
 
 async function verifyRunnerRequest(env: BugsprayBindings, req: express.Request) {
-  const job = await first(env.DB, "SELECT * FROM runner_jobs WHERE id = ?", [routeParam(req.params.id)]) as RunnerJobRow | null;
+  const id = routeParam(req.params.id);
+  let job = await first(env.DB, "SELECT * FROM runner_jobs WHERE id = ?", [id]) as RunnerJobRow | null;
+  if (!job) {
+    const discovery = await first(env.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [id]);
+    if (discovery) job = { ...discovery, kind: "discovery" } as RunnerJobRow;
+  }
   if (!job) throw new HttpError(404, "Runner job not found.");
   const authorization = req.header("authorization") || "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";

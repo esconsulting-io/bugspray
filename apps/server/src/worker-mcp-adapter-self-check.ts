@@ -18,6 +18,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0002_github_app.sql"
 database.exec(await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0005_repro_validation.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0006_authenticated_discovery.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -93,7 +94,65 @@ const bindings = {
 database.prepare(
   "UPDATE settings SET slack_access_token = ?, slack_channel_id = ?, slack_channel_name = ? WHERE id = 1"
 ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");
-const api = createWorkerMcpApiRequest(bindings);
+let stoppedDiscoverySession = "";
+const api = createWorkerMcpApiRequest(bindings, {
+  async request(_sessionId, pathname) {
+    if (pathname === "/screenshot") {
+      return new Response(Uint8Array.from([137, 80, 78, 71]), {
+        headers: { "Content-Type": "image/png", "Content-Length": "4" }
+      });
+    }
+    return new Response(JSON.stringify({ url: "https://app.example.com/settings", title: "Settings", snapshot: "- heading Settings" }), {
+      headers: { "Content-Type": "application/json" }
+    });
+  },
+  async stop(sessionId) {
+    stoppedDiscoverySession = sessionId;
+  }
+});
+database.prepare(
+  `INSERT INTO auth_profiles
+    (id, name, login_url, verify_url, status, storage_state_object_key, created_at, updated_at)
+   VALUES (?, ?, ?, ?, 'ready', ?, ?, ?)`
+).run(
+  "profile_discovery",
+  "Discovery profile",
+  "https://app.example.com/login",
+  "https://app.example.com/settings",
+  "auth/profile_discovery.json.enc",
+  "2026-01-01T00:00:00.000Z",
+  "2026-01-01T00:00:00.000Z"
+);
+const discovery = await api("/discovery-sessions", {
+  method: "POST",
+  body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_discovery" })
+}) as { id: string; status: string; ready: boolean };
+assert.match(discovery.id, /^discovery_/);
+assert.equal(discovery.status, "queued");
+assert.equal(discovery.ready, false);
+assert.equal(queuedJobs[0]?.jobId, discovery.id);
+assert.ok(queuedJobs[0]?.token);
+database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
+  .run("2026-01-01T00:00:01.000Z", discovery.id);
+const browserSnapshot = await api(`/discovery-sessions/${discovery.id}/action`, {
+  method: "POST",
+  body: JSON.stringify({ action: "snapshot" })
+}) as { title: string };
+assert.equal(browserSnapshot.title, "Settings");
+const discoveryScreenshot = await api(`/discovery-sessions/${discovery.id}/screenshot`, {
+  method: "POST"
+}) as { uploadId: string; dataBase64: string };
+assert.match(discoveryScreenshot.uploadId, /^upload_/);
+assert.equal(discoveryScreenshot.dataBase64, Buffer.from([137, 80, 78, 71]).toString("base64"));
+assert.equal(
+  database.prepare("SELECT status FROM staged_uploads WHERE id = ?").get(discoveryScreenshot.uploadId)?.status,
+  "completed"
+);
+assert.deepEqual(await api(`/discovery-sessions/${discovery.id}`, { method: "DELETE" }), {
+  stopped: true,
+  sessionId: discovery.id
+});
+assert.equal(stoppedDiscoverySession, discovery.id);
 const feedback = await api("/agent-feedback", {
   method: "POST",
   body: JSON.stringify({
@@ -126,6 +185,19 @@ const metadata = {
   requiresAuth: false,
   authProfileId: null
 };
+database.prepare("UPDATE settings SET slack_channel_id = NULL WHERE id = 1").run();
+const stagedFinding = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({ metadata: { ...metadata, title: "Staged discovery evidence" }, uploadIds: [discoveryScreenshot.uploadId] })
+}) as { id: string; artifactCount: number };
+assert.equal(stagedFinding.artifactCount, 1);
+assert.equal(database.prepare("SELECT status FROM staged_uploads WHERE id = ?").get(discoveryScreenshot.uploadId)?.status, "consumed");
+const stagedDiscoveryObject = database.prepare("SELECT object_key FROM artifacts WHERE finding_id = ?")
+  .get(stagedFinding.id)?.object_key;
+database.prepare("DELETE FROM findings WHERE id = ?").run(stagedFinding.id);
+database.prepare("DELETE FROM ingestion_events WHERE finding_id = ?").run(stagedFinding.id);
+await artifacts.delete(String(stagedDiscoveryObject));
+database.prepare("UPDATE settings SET slack_channel_id = 'CWORKER' WHERE id = 1").run();
 const artifactBytes = Uint8Array.from({ length: 12 * 1024 }, (_, index) => index % 251);
 const inlineFiles = [{
   field: "screenshot",
@@ -245,12 +317,13 @@ const validationFiles = [
     dataBase64: Buffer.from("// first deterministic attempt").toString("base64")
   }
 ];
+const queuedBeforeValidation = queuedJobs.length;
 const validationDraft = await api("/findings", {
   method: "POST",
   body: JSON.stringify({ metadata: validationMetadata, inlineFiles: validationFiles })
 }) as { id: string; reproValidationStatus: string; reproRunId: string };
 assert.equal(validationDraft.reproValidationStatus, "pending");
-assert.equal(queuedJobs.length, 1);
+assert.equal(queuedJobs.length, queuedBeforeValidation + 1);
 const hiddenDrafts = await api("/findings?q=validation-gated") as { findings: Array<{ id: string }> };
 assert.deepEqual(hiddenDrafts.findings, []);
 const searchableDrafts = await api("/findings?q=validation-gated&includeValidationDrafts=true") as {
@@ -276,7 +349,7 @@ const revised = await api(`/findings/${validationDraft.id}/repro-validation`, {
 }) as { reproRunId: string; validationAttempt: number; reproValidationStatus: string };
 assert.equal(revised.validationAttempt, 2);
 assert.equal(revised.reproValidationStatus, "pending");
-assert.equal(queuedJobs.length, 2);
+assert.equal(queuedJobs.length, queuedBeforeValidation + 2);
 const secondRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(revised.reproRunId) as Record<string, unknown>;
 assert.notEqual(secondRun.repro_script_artifact_id, firstRun.repro_script_artifact_id);
 database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(revised.reproRunId);

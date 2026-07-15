@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { chromium } from "@playwright/test";
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
 
 const execFileAsync = promisify(execFile);
 const outcomes = new Set(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"] as const);
@@ -40,7 +41,14 @@ type ValidateAuthBundle = {
   verifyUrl: string;
 };
 
-export type RunnerBundle = ReproBundle | ValidateAuthBundle;
+type DiscoveryBundle = {
+  mode: "discovery";
+  storageState: Record<string, unknown>;
+  verifyUrl: string;
+  allowedOrigin: string;
+};
+
+export type RunnerBundle = ReproBundle | ValidateAuthBundle | DiscoveryBundle;
 
 type Completion = {
   outcome: ReproOutcome;
@@ -96,6 +104,14 @@ function storageState(value: unknown) {
   return value as Record<string, unknown>;
 }
 
+export function discoveryNavigationAllowed(value: string, allowedOrigin: string) {
+  try {
+    return new URL(value).origin === new URL(allowedOrigin).origin;
+  } catch {
+    return false;
+  }
+}
+
 export function parseBundle(value: unknown): RunnerBundle {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Runner bundle must be an object.");
   const input = value as Record<string, unknown>;
@@ -109,7 +125,20 @@ export function parseBundle(value: unknown): RunnerBundle {
       verifyUrl: httpUrl(input.verifyUrl, "verifyUrl")
     };
   }
-  if (mode !== "repro") throw new Error("mode must be repro or validate_auth.");
+  if (mode === "discovery") {
+    const verifyUrl = httpUrl(input.verifyUrl, "verifyUrl");
+    const allowedOrigin = httpUrl(input.allowedOrigin, "allowedOrigin");
+    if (!discoveryNavigationAllowed(verifyUrl, allowedOrigin)) {
+      throw new Error("verifyUrl must use allowedOrigin.");
+    }
+    return {
+      mode,
+      storageState: storageState(input.storageState),
+      verifyUrl,
+      allowedOrigin: new URL(allowedOrigin).origin
+    };
+  }
+  if (mode !== "repro") throw new Error("mode must be repro, validate_auth, or discovery.");
   if (!input.script || typeof input.script !== "object" || Array.isArray(input.script)) {
     throw new Error("script must be an object.");
   }
@@ -398,6 +427,233 @@ async function runAuthValidation(runId: string, bundle: ValidateAuthBundle): Pro
       };
 }
 
+type DiscoveryLocator = {
+  by: "role" | "label" | "testId" | "text" | "css";
+  value?: string;
+  role?: string;
+  name?: string;
+  exact?: boolean;
+};
+
+type DiscoveryAction = {
+  action: "snapshot" | "navigate" | "click" | "fill" | "press" | "select" | "check" | "console" | "network";
+  url?: string;
+  locator?: DiscoveryLocator;
+  value?: string;
+  values?: string[];
+  checked?: boolean;
+};
+
+function parseDiscoveryAction(value: unknown): DiscoveryAction {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Action body must be an object.");
+  const input = value as Record<string, unknown>;
+  const supported = new Set(["snapshot", "navigate", "click", "fill", "press", "select", "check", "console", "network"]);
+  if (typeof input.action !== "string" || !supported.has(input.action)) throw new Error("Unsupported browser action.");
+  return input as DiscoveryAction;
+}
+
+async function readJsonBody(request: IncomingMessage) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > 64 * 1024) throw new Error("Request body exceeds 64 KiB.");
+    chunks.push(bytes);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+}
+
+function discoveryLocator(page: Page, input: DiscoveryLocator | undefined): Locator {
+  if (!input || typeof input !== "object") throw new Error("locator is required.");
+  const exact = input.exact ?? true;
+  if (input.by === "role") {
+    if (!input.role) throw new Error("locator.role is required for a role locator.");
+    return page.getByRole(input.role as Parameters<Page["getByRole"]>[0], {
+      ...(input.name ? { name: input.name } : {}),
+      exact
+    });
+  }
+  if (!input.value) throw new Error(`locator.value is required for a ${input.by} locator.`);
+  if (input.by === "label") return page.getByLabel(input.value, { exact });
+  if (input.by === "testId") return page.getByTestId(input.value);
+  if (input.by === "text") return page.getByText(input.value, { exact });
+  if (input.by === "css") return page.locator(input.value);
+  throw new Error("Unsupported locator strategy.");
+}
+
+async function uniqueLocator(page: Page, input: DiscoveryLocator | undefined) {
+  const locator = discoveryLocator(page, input);
+  const count = await locator.count();
+  if (count !== 1) throw new Error(`Locator matched ${count} elements; refine it until exactly one element matches.`);
+  return locator;
+}
+
+async function runDiscoveryServer(bundle: DiscoveryBundle) {
+  const allowedOrigin = new URL(bundle.allowedOrigin).origin;
+  const outputDir = prepareRunDirectory(`discovery-${crypto.randomUUID()}`);
+  const consoleMessages: Array<Record<string, unknown>> = [];
+  const networkRequests: Array<Record<string, unknown>> = [];
+  let browser: Browser | null = await chromium.launch({ headless: true });
+  let context!: BrowserContext;
+  let page!: Page;
+  let recording = false;
+
+  const ensureAllowedPage = () => {
+    const current = new URL(page.url());
+    if (current.origin !== allowedOrigin) throw new Error(`Browser navigation left the allowed origin ${allowedOrigin}.`);
+  };
+
+  const observePage = (candidate: Page) => {
+    page = candidate;
+    candidate.on("console", (message) => {
+      consoleMessages.push({ type: message.type(), text: message.text(), url: candidate.url() });
+      if (consoleMessages.length > 200) consoleMessages.shift();
+    });
+    candidate.on("response", (response) => {
+      networkRequests.push({ method: response.request().method(), url: response.url(), status: response.status() });
+      if (networkRequests.length > 500) networkRequests.shift();
+    });
+  };
+
+  const openContext = async (recordVideo: boolean) => {
+    context = await browser!.newContext({
+      storageState: bundle.storageState as BrowserContextOptions["storageState"],
+      viewport: { width: 1280, height: 720 },
+      ...(recordVideo ? { recordVideo: { dir: outputDir, size: { width: 1280, height: 720 } } } : {})
+    });
+    await context.route("**/*", async (route) => {
+      const request = route.request();
+      if (request.isNavigationRequest() && !request.frame().parentFrame()) {
+        try {
+          if (!discoveryNavigationAllowed(request.url(), allowedOrigin)) {
+            await route.abort("blockedbyclient");
+            return;
+          }
+        } catch {
+          await route.abort("blockedbyclient");
+          return;
+        }
+      }
+      await route.continue();
+    });
+    observePage(await context.newPage());
+    context.on("page", (openedPage) => {
+      if (openedPage !== page) void openedPage.close();
+    });
+    await page.goto(bundle.verifyUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    ensureAllowedPage();
+  };
+
+  const snapshot = async () => {
+    ensureAllowedPage();
+    return {
+      url: page.url(),
+      title: await page.title(),
+      snapshot: (await page.locator("body").ariaSnapshot()).slice(0, 100_000)
+    };
+  };
+
+  const action = async (input: DiscoveryAction) => {
+    if (input.action === "snapshot") return snapshot();
+    if (input.action === "console") return { messages: consoleMessages.slice(-100) };
+    if (input.action === "network") return { requests: networkRequests.slice(-200) };
+    if (input.action === "navigate") {
+      if (!input.url) throw new Error("url is required.");
+      const target = new URL(input.url);
+      if (!discoveryNavigationAllowed(target.href, allowedOrigin)) throw new Error(`Navigation is limited to ${allowedOrigin}.`);
+      await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      return snapshot();
+    }
+    const locator = await uniqueLocator(page, input.locator);
+    if (input.action === "click") await locator.click();
+    if (input.action === "fill") {
+      if (typeof input.value !== "string") throw new Error("value is required.");
+      await locator.fill(input.value);
+    }
+    if (input.action === "press") {
+      if (!input.value) throw new Error("value is required.");
+      await locator.press(input.value);
+    }
+    if (input.action === "select") {
+      const values = input.values || (input.value ? [input.value] : []);
+      if (!values.length) throw new Error("value or values is required.");
+      await locator.selectOption(values);
+    }
+    if (input.action === "check") {
+      if (input.checked === false) await locator.uncheck();
+      else await locator.check();
+    }
+    await page.waitForLoadState("domcontentloaded", { timeout: 5_000 }).catch(() => {});
+    return snapshot();
+  };
+
+  try {
+    await openContext(false);
+  } catch (error) {
+    await context?.close().catch(() => {});
+    await browser.close().catch(() => {});
+    throw error;
+  }
+  const server = createServer(async (request, response) => {
+    try {
+      const pathname = new URL(request.url || "/", "http://container.local").pathname;
+      if (request.method === "GET" && pathname === "/health") {
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (request.method === "POST" && pathname === "/action") {
+        const result = await action(parseDiscoveryAction(await readJsonBody(request)));
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
+        return;
+      }
+      if (request.method === "POST" && pathname === "/screenshot") {
+        ensureAllowedPage();
+        const bytes = await page.screenshot({ type: "png", fullPage: true });
+        response.writeHead(200, { "Content-Type": "image/png", "Content-Length": String(bytes.length) }).end(bytes);
+        return;
+      }
+      if (request.method === "POST" && pathname === "/recording/start") {
+        if (recording) throw new Error("Recording is already active.");
+        await context.close();
+        consoleMessages.length = 0;
+        networkRequests.length = 0;
+        recording = true;
+        await openContext(true);
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(await snapshot()));
+        return;
+      }
+      if (request.method === "POST" && pathname === "/recording/stop") {
+        if (!recording) throw new Error("Recording is not active.");
+        const video = page.video();
+        if (!video) throw new Error("Recording video is unavailable.");
+        await context.close();
+        const videoPath = await video.path();
+        const bytes = fs.readFileSync(videoPath);
+        recording = false;
+        await openContext(false);
+        response.writeHead(200, { "Content-Type": "video/webm", "Content-Length": String(bytes.length) }).end(bytes);
+        return;
+      }
+      response.writeHead(404, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "Not found." }));
+    } catch (error) {
+      response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({
+        error: error instanceof Error ? error.message : String(error)
+      }));
+    }
+  });
+  server.listen(8080, "0.0.0.0");
+
+  await new Promise<void>((resolve) => {
+    const close = () => server.close(() => resolve());
+    process.once("SIGTERM", close);
+    process.once("SIGINT", close);
+  });
+  await context.close().catch(() => {});
+  await browser.close().catch(() => {});
+  browser = null;
+}
+
 function endpoint(baseUrl: string, runId: string, suffix: string) {
   return new URL(`/api/internal/repro-runs/${encodeURIComponent(runId)}/${suffix}`, baseUrl);
 }
@@ -442,6 +698,7 @@ async function main() {
   };
 
   let completion: Completion;
+  let runnerMode: RunnerBundle["mode"] | null = null;
   try {
     const bundleResponse = await fetch(endpoint(baseUrl, runId, "bundle"), {
       headers,
@@ -449,6 +706,11 @@ async function main() {
     });
     if (!bundleResponse.ok) throw new Error(`Bundle fetch failed: ${await responseError(bundleResponse)}`);
     const bundle = parseBundle(await bundleResponse.json());
+    runnerMode = bundle.mode;
+    if (bundle.mode === "discovery") {
+      await runDiscoveryServer(bundle);
+      return;
+    }
     if (bundle.mode === "validate_auth") {
       completion = await runAuthValidation(runId, bundle);
     } else {
@@ -480,6 +742,7 @@ async function main() {
       });
     }
   } catch (error) {
+    if (runnerMode === "discovery") throw error;
     completion = {
       outcome: "failed_to_run",
       summary: "The disposable runner failed.",
