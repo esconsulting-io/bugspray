@@ -79,7 +79,7 @@ type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | 
 const scrollPositions = new Map<string, number>();
 
 type Session = { accessControl: boolean; authenticated: boolean };
-type EvidenceItem = { artifact: Artifact; run: ReproRun | null; timestamp: string };
+type EvidenceGroup = { id: string; artifacts: Artifact[]; run: ReproRun | null; timestamp: string };
 
 function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -596,8 +596,8 @@ function FindingPage() {
   const [reproStarting, setReproStarting] = useState(false);
   const [reproStopping, setReproStopping] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
-  const [selectedVideoId, setSelectedVideoId] = useState("");
-  const [selectedScreenshotId, setSelectedScreenshotId] = useState("");
+  const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
+  const [selectedArtifactId, setSelectedArtifactId] = useState("");
 
   async function load() {
     if (!id) return;
@@ -657,8 +657,8 @@ function FindingPage() {
 
   useEffect(() => {
     setReproStarting(false);
-    setSelectedVideoId("");
-    setSelectedScreenshotId("");
+    setSelectedEvidenceId("");
+    setSelectedArtifactId("");
     void load();
   }, [id]);
 
@@ -697,16 +697,17 @@ function FindingPage() {
     );
   }
 
-  const videos = evidenceItems(detail, "video");
-  const selectedVideo = videos.find(({ artifact }) => artifact.id === selectedVideoId) || videos[videos.length - 1];
-  const downloadVideo = selectedVideo?.run
-    ? selectedVideo.artifact
-    : detail.artifacts.find((artifact) => artifact.kind === "download_video") || selectedVideo?.artifact;
+  const evidence = evidenceGroups(detail);
+  const selectedEvidence = evidence.find((group) => group.id === selectedEvidenceId) || evidence[evidence.length - 1];
+  const selectedArtifact = selectedEvidence?.artifacts.find((artifact) => artifact.id === selectedArtifactId) || primaryEvidenceArtifact(selectedEvidence);
+  const downloadVideo = selectedArtifact?.kind === "video"
+    ? selectedEvidence?.run
+      ? selectedArtifact
+      : detail.artifacts.find((artifact) => artifact.kind === "download_video") || selectedArtifact
+    : null;
   const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
   const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
-  const allScreenshots = evidenceItems(detail, "screenshot");
-  const selectedScreenshot = allScreenshots.find(({ artifact }) => artifact.id === selectedScreenshotId) || allScreenshots[allScreenshots.length - 1];
   const networkEntries = [...detail.networkEntries].sort(networkRank);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const reproRunning = reproStarting || Boolean(activeReproRun);
@@ -941,7 +942,7 @@ function FindingPage() {
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
         {detail.falsePositiveFeedback && (
-          <Card id="finding-video-panel">
+          <Card>
             <CardHeader className="flex items-center justify-between gap-3">
               <CardTitle>False positive feedback</CardTitle>
               <Button variant="secondary" onClick={() => setFalsePositiveMode("edit")}>Edit</Button>
@@ -958,25 +959,30 @@ function FindingPage() {
               : "lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]"
           )}
         >
-          <Card>
+          <Card id="finding-video-panel">
             <CardContent className="space-y-4">
-              {selectedVideo && (
+              {selectedEvidence && selectedArtifact && (
                 <div className="space-y-3">
-                  <EvidenceStrip items={videos} selectedId={selectedVideo.artifact.id} kind="video" onSelect={setSelectedVideoId} />
-                  <FindingVideo key={selectedVideo.artifact.id} artifact={selectedVideo.artifact} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
-                  <EvidenceDetails item={selectedVideo} now={durationNow} />
+                  <EvidenceStrip
+                    groups={evidence}
+                    selectedId={selectedEvidence.id}
+                    onSelect={(group) => {
+                      setSelectedEvidenceId(group.id);
+                      setSelectedArtifactId("");
+                    }}
+                  />
+                  {selectedArtifact.kind === "video" ? (
+                    <FindingVideo key={selectedArtifact.id} artifact={selectedArtifact} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
+                  ) : (
+                    <a href={selectedArtifact.url} target="_blank" rel="noreferrer" className="flex aspect-video items-center justify-center overflow-hidden rounded-md bg-black">
+                      <img className="h-full w-full object-contain" src={selectedArtifact.url} alt={selectedArtifact.filename} />
+                    </a>
+                  )}
+                  <EvidenceMediaNavigation group={selectedEvidence} selectedId={selectedArtifact.id} onSelect={setSelectedArtifactId} />
+                  <EvidenceDetails group={selectedEvidence} now={durationNow} />
                 </div>
               )}
-              {selectedScreenshot && (
-                <div className={cn("space-y-3", selectedVideo && "border-t border-slate-200 pt-4")}>
-                  <EvidenceStrip items={allScreenshots} selectedId={selectedScreenshot.artifact.id} kind="screenshot" onSelect={setSelectedScreenshotId} />
-                  <a href={selectedScreenshot.artifact.url} target="_blank" rel="noreferrer" className="flex aspect-video items-center justify-center overflow-hidden rounded-md bg-black">
-                    <img className="h-full w-full object-contain" src={selectedScreenshot.artifact.url} alt={selectedScreenshot.artifact.filename} />
-                  </a>
-                  <EvidenceDetails item={selectedScreenshot} now={durationNow} />
-                </div>
-              )}
-              {!selectedVideo && !selectedScreenshot && <EmptyState>No video or screenshots were uploaded for this finding.</EmptyState>}
+              {!selectedEvidence && <EmptyState>No video or screenshots were uploaded for this finding.</EmptyState>}
             </CardContent>
           </Card>
 
@@ -1744,36 +1750,38 @@ function ScreenshotsTab({ screenshots }: { screenshots: Artifact[] }) {
   );
 }
 
-function EvidenceStrip({ items, selectedId, kind, onSelect }: { items: EvidenceItem[]; selectedId: string; kind: "video" | "screenshot"; onSelect: (id: string) => void }) {
-  if (items.length < 2) return null;
+function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup[]; selectedId: string; onSelect: (group: EvidenceGroup) => void }) {
+  if (groups.length < 2) return null;
   return (
     <div className="flex gap-2 overflow-x-auto pb-1">
-      {items.map((item) => {
-        const selected = item.artifact.id === selectedId;
+      {groups.map((group) => {
+        const selected = group.id === selectedId;
+        const thumbnail = primaryEvidenceArtifact(group)!;
+        const label = group.run ? (group.run.outcome ? outcomeLabel(group.run.outcome) : "Running") : "Original";
         return (
           <button
-            key={item.artifact.id}
+            key={group.id}
             type="button"
             className={cn(
               "flex h-[72px] w-32 shrink-0 overflow-hidden rounded-md border bg-white text-left outline-none transition hover:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-300",
               selected ? "border-slate-900 ring-1 ring-slate-900" : "border-slate-200"
             )}
             aria-pressed={selected}
-            aria-label={`Show ${kind} from ${item.run ? formatDate(item.run.startedAt) : "the original submission"}`}
-            onClick={() => onSelect(item.artifact.id)}
+            aria-label={`Show ${label.toLowerCase()} evidence from ${formatDate(group.timestamp)}`}
+            onClick={() => onSelect(group)}
           >
-            {kind === "screenshot" ? (
-              <img className="h-full w-full object-cover" src={item.artifact.url} alt="" />
-            ) : (
-              <span className="relative h-full w-full bg-black">
-                <video className="pointer-events-none h-full w-full object-cover" src={`${item.artifact.url}#t=1`} preload="metadata" muted playsInline aria-hidden="true" />
-                <span className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/85 via-black/10 to-transparent px-2 pb-1.5 text-center text-white">
-                  <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />
-                  <span className="w-full truncate text-xs font-medium">{item.run?.outcome ? outcomeLabel(item.run.outcome) : "Original"}</span>
-                  <span className="w-full truncate text-[10px] text-white/75">{formatDate(item.timestamp)}</span>
-                </span>
+            <span className="relative h-full w-full bg-black">
+              {thumbnail.kind === "screenshot" ? (
+                <img className="h-full w-full object-cover" src={thumbnail.url} alt="" />
+              ) : (
+                <video className="pointer-events-none h-full w-full object-cover" src={`${thumbnail.url}#t=1`} preload="metadata" muted playsInline aria-hidden="true" />
+              )}
+              <span className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/85 via-black/10 to-transparent px-2 pb-1.5 text-center text-white">
+                {thumbnail.kind === "video" && <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />}
+                <span className="w-full truncate text-xs font-medium">{label}</span>
+                <span className="w-full truncate text-[10px] text-white/75">{group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}{formatDate(group.timestamp)}</span>
               </span>
-            )}
+            </span>
           </button>
         );
       })}
@@ -1781,11 +1789,28 @@ function EvidenceStrip({ items, selectedId, kind, onSelect }: { items: EvidenceI
   );
 }
 
-function EvidenceDetails({ item, now }: { item: EvidenceItem; now: number }) {
-  const run = item.run;
+function EvidenceMediaNavigation({ group, selectedId, onSelect }: { group: EvidenceGroup; selectedId: string; onSelect: (id: string) => void }) {
+  if (group.artifacts.length < 2) return null;
+  const index = Math.max(0, group.artifacts.findIndex((artifact) => artifact.id === selectedId));
+  const selected = group.artifacts[index];
+  return (
+    <div className="flex items-center justify-between gap-3 text-sm text-slate-600">
+      <Button variant="secondary" className="h-8 px-2" disabled={index === 0} onClick={() => onSelect(group.artifacts[index - 1].id)} aria-label="Previous evidence file">
+        <ChevronLeft className="h-4 w-4" />
+      </Button>
+      <span className="min-w-0 truncate">{selected.filename} · {index + 1} of {group.artifacts.length}</span>
+      <Button variant="secondary" className="h-8 px-2" disabled={index === group.artifacts.length - 1} onClick={() => onSelect(group.artifacts[index + 1].id)} aria-label="Next evidence file">
+        <ChevronRight className="h-4 w-4" />
+      </Button>
+    </div>
+  );
+}
+
+function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
+  const run = group.run;
   return (
     <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-5">
-      <EvidenceDetail label="Run time">{formatDate(run?.startedAt || item.timestamp)}</EvidenceDetail>
+      <EvidenceDetail label="Run time">{formatDate(run?.startedAt || group.timestamp)}</EvidenceDetail>
       <EvidenceDetail label="Outcome">{run?.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Original upload"}</EvidenceDetail>
       <EvidenceDetail label="Summary">{run?.summary || run?.error || (run ? "Running" : "Evidence submitted with the finding.")}</EvidenceDetail>
       <EvidenceDetail label="Duration">{run ? duration(run.startedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
@@ -1798,13 +1823,23 @@ function EvidenceDetail({ label, children }: { label: string; children: ReactNod
   return <div><dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt><dd className="mt-1 text-slate-800">{children}</dd></div>;
 }
 
-export function evidenceItems(detail: FindingDetail, kind: "video" | "screenshot"): EvidenceItem[] {
-  return [
-    ...detail.artifacts.filter((artifact) => artifact.kind === kind && !isInternalVideoFrame(artifact)).map((artifact) => ({ artifact, run: null, timestamp: artifact.createdAt })),
-    ...detail.reproRuns.flatMap((run) => (run.artifacts || [])
-      .filter((artifact) => artifact.kind === kind && !isInternalVideoFrame(artifact))
-      .map((artifact) => ({ artifact, run, timestamp: run.startedAt })))
-  ].sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
+  const visibleArtifacts = (artifacts: Artifact[]) => artifacts
+    .filter((artifact) => (artifact.kind === "video" || artifact.kind === "screenshot") && !isInternalVideoFrame(artifact))
+    .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
+  const original = visibleArtifacts(detail.artifacts);
+  const runs = detail.reproRuns.flatMap((run) => {
+    const artifacts = visibleArtifacts(run.artifacts || []);
+    return artifacts.length ? [{ id: `run:${run.id}`, artifacts, run, timestamp: run.startedAt }] : [];
+  }).sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+  return original.length
+    ? [{ id: `original:${detail.id}`, artifacts: original, run: null, timestamp: detail.createdAt }, ...runs]
+    : runs;
+}
+
+function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
+  if (!group) return undefined;
+  return [...group.artifacts].reverse().find((artifact) => artifact.kind === "video") || group.artifacts[group.artifacts.length - 1];
 }
 
 function isInternalVideoFrame(artifact: Artifact) {

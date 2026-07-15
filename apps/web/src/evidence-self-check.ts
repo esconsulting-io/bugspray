@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { evidenceItems } from "./App.js";
+import { evidenceGroups } from "./App.js";
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -26,18 +26,26 @@ const run = (id: string, startedAt: string, item: Artifact): ReproRun => ({
   createdArtifacts: [item.id],
   artifacts: [item]
 });
-const original = artifact("original", "video", "2026-07-14T10:00:00.000Z");
-const olderRun = run("older", "2026-07-14T11:00:00.000Z", artifact("older-video", "video", "2026-07-14T13:00:00.000Z"));
+const firstScreenshot = artifact("first-screenshot", "screenshot", "2026-07-14T10:00:00.000Z");
+const secondScreenshot = artifact("second-screenshot", "screenshot", "2026-07-14T10:01:00.000Z");
+const olderVideo = artifact("older-video", "video", "2026-07-14T13:00:00.000Z");
+const olderRun = run("older", "2026-07-14T11:00:00.000Z", olderVideo);
+olderRun.artifacts = [olderVideo, artifact("older-screenshot", "screenshot", "2026-07-14T13:01:00.000Z")];
 const newerRun = run("newer", "2026-07-14T12:00:00.000Z", artifact("newer-video", "video", "2026-07-14T09:00:00.000Z"));
-const detail = { artifacts: [original], reproRuns: [newerRun, olderRun] } as FindingDetail;
+const emptyRun = run("empty", "2026-07-14T13:00:00.000Z", artifact("unused", "video", "2026-07-14T13:00:00.000Z"));
+emptyRun.artifacts = [];
+const detail = { id: "finding_1", createdAt: "2026-07-14T10:00:00.000Z", artifacts: [secondScreenshot, firstScreenshot], reproRuns: [emptyRun, newerRun, olderRun] } as FindingDetail;
 
-const items = evidenceItems(detail, "video");
-assert.deepEqual(items.map((item) => item.artifact.id), ["original", "older-video", "newer-video"]);
-assert.equal(items.at(-1)?.run?.id, "newer");
+const groups = evidenceGroups(detail);
+assert.deepEqual(groups.map((group) => group.id), ["original:finding_1", "run:older", "run:newer"]);
+assert.deepEqual(groups[0].artifacts.map((item) => item.id), ["first-screenshot", "second-screenshot"]);
+assert.deepEqual(groups[1].artifacts.map((item) => item.id), ["older-video", "older-screenshot"]);
+assert.equal(groups.at(-1)?.run?.id, "newer");
 
 const frame = artifact("frame", "screenshot", "2026-07-14T13:00:00.000Z");
 frame.filename = "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg";
 const screenshot = artifact("final-state", "screenshot", "2026-07-14T13:00:01.000Z");
-assert.deepEqual(evidenceItems({ artifacts: [frame, screenshot], reproRuns: [] } as unknown as FindingDetail, "screenshot").map((item) => item.artifact.id), ["final-state"]);
+assert.deepEqual(evidenceGroups({ id: "finding_2", createdAt: frame.createdAt, artifacts: [frame, screenshot], reproRuns: [] } as unknown as FindingDetail)[0].artifacts.map((item) => item.id), ["final-state"]);
+assert.deepEqual(evidenceGroups({ id: "finding_3", createdAt: frame.createdAt, artifacts: [frame], reproRuns: [emptyRun] } as unknown as FindingDetail), []);
 
 console.log("evidence self-check passed");
