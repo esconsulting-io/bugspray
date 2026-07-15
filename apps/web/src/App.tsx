@@ -2561,11 +2561,26 @@ function SeveritySlider({
   onError: (error: unknown) => void;
   "aria-label": string;
 }) {
+  const popoverId = `severity-slider-${useId().replaceAll(":", "")}`;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const sliderRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(severity);
   const [saving, setSaving] = useState(false);
   const { level, classes } = severityPresentation(draft);
 
   useEffect(() => setDraft(severity), [severity]);
+
+  function positionSlider() {
+    const trigger = triggerRef.current;
+    const popover = popoverRef.current;
+    if (!trigger || !popover) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const width = 208;
+    popover.style.left = `${Math.min(Math.max(8, triggerRect.left + triggerRect.width / 2 - width / 2), window.innerWidth - width - 8)}px`;
+    popover.style.top = `${Math.max(8, triggerRect.top - 46)}px`;
+    if (!popover.matches(":popover-open")) window.requestAnimationFrame(() => sliderRef.current?.focus());
+  }
 
   async function save(next: number) {
     if (saving || next === severity) return;
@@ -2581,31 +2596,62 @@ function SeveritySlider({
   }
 
   return (
-    <label
-      className={cn("inline-flex h-8 items-center gap-2 rounded-full border px-2.5 text-xs font-medium transition hover:brightness-95 hover:shadow-sm focus-within:ring-2 focus-within:ring-slate-300", classes)}
-      title="Drag to change severity; release to save"
-      onClick={(event) => event.stopPropagation()}
-    >
-      <span className="min-w-[68px] whitespace-nowrap">{draft.toFixed(1)} {level}</span>
-      <input
-        className="h-4 w-20 cursor-pointer accent-current disabled:cursor-wait"
-        type="range"
-        min="1"
-        max="10"
-        step="0.5"
-        value={draft}
-        disabled={saving}
+    <div className="inline-flex" onClick={(event) => event.stopPropagation()}>
+      <button
+        ref={triggerRef}
+        type="button"
+        popoverTarget={popoverId}
+        className="rounded-full border-0 bg-transparent p-0 outline-none transition hover:brightness-95 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-slate-300 focus-visible:ring-offset-2"
         aria-label={ariaLabel}
-        aria-valuetext={`${draft.toFixed(1)} ${level}`}
-        onChange={(event) => setDraft(event.currentTarget.valueAsNumber)}
-        onPointerUp={(event) => void save(event.currentTarget.valueAsNumber)}
-        onBlur={(event) => void save(event.currentTarget.valueAsNumber)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") event.currentTarget.blur();
-          if (event.key === "Escape") setDraft(severity);
-        }}
-      />
-    </label>
+        aria-haspopup="dialog"
+        aria-controls={popoverId}
+        onClick={positionSlider}
+      >
+        <SeverityBadge severity={severity} />
+      </button>
+      <div
+        ref={popoverRef}
+        id={popoverId}
+        popover="auto"
+        role="dialog"
+        aria-label={ariaLabel}
+        className={cn("fixed m-0 w-52 rounded-full border p-0 text-xs font-medium shadow-xl", classes)}
+      >
+        <div className="flex h-10 items-center gap-2 px-2.5">
+          <span className="min-w-[68px] whitespace-nowrap">{draft.toFixed(1)} {level}</span>
+          <input
+            ref={sliderRef}
+            className="h-4 w-24 cursor-pointer accent-current outline-none disabled:cursor-wait"
+            type="range"
+            min="1"
+            max="10"
+            step="0.5"
+            value={draft}
+            disabled={saving}
+            aria-label={ariaLabel}
+            aria-valuetext={`${draft.toFixed(1)} ${level}`}
+            onChange={(event) => setDraft(event.currentTarget.valueAsNumber)}
+            onPointerUp={(event) => void save(event.currentTarget.valueAsNumber)}
+            onBlur={(event) => void save(event.currentTarget.valueAsNumber)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+                popoverRef.current?.hidePopover();
+                triggerRef.current?.focus();
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.currentTarget.value = String(severity);
+                setDraft(severity);
+                popoverRef.current?.hidePopover();
+                triggerRef.current?.focus();
+              }
+            }}
+          />
+        </div>
+      </div>
+    </div>
   );
 }
 
