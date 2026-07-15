@@ -1,0 +1,137 @@
+import type { Finding, SlackChannel } from "../../shared/types.js";
+
+export const DEFAULT_SLACK_API_URL = "https://slack.com/api";
+const SLACK_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize";
+const SLACK_SCOPES = "channels:read,groups:read,chat:write";
+
+export type SlackAppConfig = {
+  clientId: string;
+  clientSecret: string;
+  apiUrl: string;
+};
+
+export function readSlackAppConfig(values: {
+  clientId?: string;
+  clientSecret?: string;
+  apiUrl?: string;
+}): SlackAppConfig | null {
+  const clientId = values.clientId?.trim() || "";
+  const clientSecret = values.clientSecret?.trim() || "";
+  if (!clientId && !clientSecret) return null;
+  if (!clientId || !clientSecret) {
+    throw new Error("BUGSPRAY_SLACK_CLIENT_ID and BUGSPRAY_SLACK_CLIENT_SECRET must both be configured.");
+  }
+  return {
+    clientId,
+    clientSecret,
+    apiUrl: (values.apiUrl?.trim() || DEFAULT_SLACK_API_URL).replace(/\/$/, "")
+  };
+}
+
+export function slackAuthorizationUrl(config: SlackAppConfig, redirectUri: string, state: string) {
+  const url = new URL(SLACK_AUTHORIZE_URL);
+  url.search = new URLSearchParams({
+    client_id: config.clientId,
+    scope: SLACK_SCOPES,
+    redirect_uri: redirectUri,
+    state
+  }).toString();
+  return url.toString();
+}
+
+export async function exchangeSlackCode(config: SlackAppConfig, redirectUri: string, code: string) {
+  const body = await slackFetch<{
+    access_token?: string;
+    team?: { id?: string; name?: string };
+  }>(config.apiUrl, "/oauth.v2.access", {
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${btoa(`${config.clientId}:${config.clientSecret}`)}`,
+      "Content-Type": "application/x-www-form-urlencoded"
+    },
+    body: new URLSearchParams({
+      code,
+      redirect_uri: redirectUri
+    })
+  });
+  if (!body.access_token) throw new SlackApiError("Slack did not return an access token.");
+  return {
+    accessToken: body.access_token,
+    teamId: body.team?.id || "",
+    teamName: body.team?.name || body.team?.id || "Slack workspace"
+  };
+}
+
+export async function listSlackChannels(apiUrl: string, accessToken: string): Promise<SlackChannel[]> {
+  const channels: SlackChannel[] = [];
+  let cursor = "";
+  const seenCursors = new Set<string>();
+  do {
+    const query = new URLSearchParams({
+      types: "public_channel,private_channel",
+      exclude_archived: "true",
+      limit: "200",
+      ...(cursor ? { cursor } : {})
+    });
+    const body = await slackFetch<{
+      channels?: Array<{ id?: string; name?: string; is_member?: boolean; is_archived?: boolean }>;
+      response_metadata?: { next_cursor?: string };
+    }>(apiUrl, `/conversations.list?${query}`, {
+      headers: { Authorization: `Bearer ${accessToken}` }
+    });
+    for (const channel of body.channels || []) {
+      if (channel.id && channel.name && channel.is_member && !channel.is_archived) {
+        channels.push({ id: channel.id, name: channel.name });
+      }
+    }
+    cursor = body.response_metadata?.next_cursor?.trim() || "";
+    if (cursor && seenCursors.has(cursor)) throw new SlackApiError("Slack returned a repeated channel cursor.");
+    if (cursor) seenCursors.add(cursor);
+  } while (cursor);
+  return channels.sort((left, right) => left.name.localeCompare(right.name));
+}
+
+export async function postFindingToSlack(
+  apiUrl: string,
+  accessToken: string,
+  channelId: string,
+  finding: Pick<Finding, "title" | "severity" | "agentName" | "url">,
+  bugsprayUrl: string
+) {
+  const text = [
+    ":beetle: *New Bugspray finding*",
+    `*${escapeSlack(finding.title)}*`,
+    `Severity: *${finding.severity.toFixed(1)}/10*${finding.agentName ? `  •  Agent: ${escapeSlack(finding.agentName)}` : ""}`,
+    `<${bugsprayUrl}|Open finding>`,
+    finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null
+  ].filter(Boolean).join("\n");
+  await slackFetch(apiUrl, "/chat.postMessage", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ channel: channelId, text, unfurl_links: false, unfurl_media: false })
+  });
+}
+
+async function slackFetch<T = Record<string, unknown>>(apiUrl: string, pathname: string, init: RequestInit) {
+  const response = await fetch(`${apiUrl.replace(/\/$/, "")}${pathname}`, {
+    ...init,
+    signal: AbortSignal.timeout(10_000)
+  });
+  const body = await response.json().catch(() => null) as (T & { ok?: boolean; error?: string }) | null;
+  if (!response.ok || body?.ok === false) {
+    throw new SlackApiError(`Slack rejected the request${body?.error ? `: ${body.error}` : ` with HTTP ${response.status}`}.`);
+  }
+  if (!body) throw new SlackApiError("Slack returned an invalid response.");
+  return body;
+}
+
+function escapeSlack(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+class SlackApiError extends Error {
+  status = 502;
+}

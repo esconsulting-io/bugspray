@@ -44,6 +44,14 @@ import {
   listGitHubRepositories,
   readGitHubAppConfig
 } from "./github-app.js";
+import {
+  DEFAULT_SLACK_API_URL,
+  exchangeSlackCode,
+  listSlackChannels,
+  postFindingToSlack,
+  readSlackAppConfig,
+  slackAuthorizationUrl
+} from "./slack.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,7 +80,14 @@ const GITHUB_CONFIG = readGitHubAppConfig({
   privateKey: process.env.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
   apiUrl: process.env.GITHUB_API_URL
 });
+const SLACK_API_URL = (process.env.SLACK_API_URL?.trim() || DEFAULT_SLACK_API_URL).replace(/\/$/, "");
+const SLACK_CONFIG = readSlackAppConfig({
+  clientId: process.env.BUGSPRAY_SLACK_CLIENT_ID,
+  clientSecret: process.env.BUGSPRAY_SLACK_CLIENT_SECRET,
+  apiUrl: SLACK_API_URL
+});
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
+const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
@@ -363,6 +378,13 @@ ensureColumn("settings", "github_account", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "github_repository_id", "INTEGER");
 ensureColumn("settings", "github_setup_state_hash", "TEXT");
 ensureColumn("settings", "github_setup_state_expires_at", "INTEGER");
+ensureColumn("settings", "slack_access_token", "TEXT");
+ensureColumn("settings", "slack_team_id", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("settings", "slack_team_name", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("settings", "slack_channel_id", "TEXT");
+ensureColumn("settings", "slack_channel_name", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("settings", "slack_setup_state_hash", "TEXT");
+ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 db.prepare("UPDATE settings SET github_token = NULL WHERE github_token IS NOT NULL").run();
 db.prepare(
@@ -530,6 +552,33 @@ function findingPublicUrl(req: express.Request, findingId: string) {
   return `${base}/findings/${findingId}`;
 }
 
+function slackRedirectUri(req: express.Request) {
+  const base = PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
+  return `${base}/api/integrations/slack/callback`;
+}
+
+function hashSlackState(state: string) {
+  return crypto.createHash("sha256").update(state).digest("base64url");
+}
+
+async function tryNotifySlackFinding(
+  findingId: string,
+  finding: Pick<Finding, "title" | "severity" | "agentName" | "url">,
+  bugsprayUrl: string
+) {
+  try {
+    const row = db.prepare(
+      "SELECT slack_access_token, slack_channel_id FROM settings WHERE id = 1"
+    ).get() as Record<string, unknown>;
+    const accessToken = String(row.slack_access_token || "");
+    const channelId = String(row.slack_channel_id || "");
+    if (!accessToken || !channelId) return;
+    await postFindingToSlack(SLACK_API_URL, accessToken, channelId, finding, bugsprayUrl);
+  } catch (error) {
+    console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
+  }
+}
+
 async function createLinearIssue(finding: Finding, bugsprayUrl: string): Promise<LinearIssueLink> {
   const row = db.prepare("SELECT linear_api_key, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
   const apiKey = String(row.linear_api_key || "").trim();
@@ -622,7 +671,12 @@ function getSettings(): Settings {
     githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
       ? null
       : Number(row.github_repository_id),
-    githubRepository: String(row.github_repository || "")
+    githubRepository: String(row.github_repository || ""),
+    slackAppAvailable: Boolean(SLACK_CONFIG),
+    slackConnected: Boolean(row.slack_access_token),
+    slackTeamName: String(row.slack_team_name || ""),
+    slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : null,
+    slackChannelName: String(row.slack_channel_name || "")
   };
 }
 
@@ -1182,6 +1236,33 @@ app.get("/api/integrations/github/callback", async (req, res, next) => {
     next(error);
   }
 });
+app.get("/api/integrations/slack/callback", async (req, res, next) => {
+  try {
+    if (!SLACK_CONFIG) throw new HttpError(409, "The Slack app is not configured for this deployment.");
+    if (typeof req.query.error === "string" && req.query.error) {
+      throw badRequest(`Slack authorization failed: ${req.query.error}.`);
+    }
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    if (!state || !code) throw badRequest("Slack returned an invalid authorization callback.");
+    const claimed = db.prepare(
+      `UPDATE settings
+       SET slack_setup_state_hash = NULL, slack_setup_state_expires_at = NULL
+       WHERE id = 1 AND slack_setup_state_hash = ? AND slack_setup_state_expires_at >= ?`
+    ).run(hashSlackState(state), Date.now());
+    if (!claimed.changes) throw badRequest("The Slack connection link expired or was already used.");
+    const connection = await exchangeSlackCode(SLACK_CONFIG, slackRedirectUri(req), code);
+    db.prepare(
+      `UPDATE settings
+       SET slack_access_token = ?, slack_team_id = ?, slack_team_name = ?,
+           slack_channel_id = NULL, slack_channel_name = ''
+       WHERE id = 1`
+    ).run(connection.accessToken, connection.teamId, connection.teamName);
+    res.redirect(302, "/settings?slack=connected");
+  } catch (error) {
+    next(error);
+  }
+});
 app.use("/api", accessControl.requireApiAccess);
 
 app.get("/api/auth-profiles", (_req, res) => {
@@ -1327,6 +1408,45 @@ app.delete("/api/integrations/github", (_req, res, next) => {
   }
 });
 
+app.get("/api/integrations/slack/install", async (req, res, next) => {
+  try {
+    if (!SLACK_CONFIG) throw new HttpError(409, "Configure the Bugspray Slack app deployment secrets first.");
+    const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+    db.prepare(
+      "UPDATE settings SET slack_setup_state_hash = ?, slack_setup_state_expires_at = ? WHERE id = 1"
+    ).run(hashSlackState(state), Date.now() + SLACK_SETUP_STATE_TTL_MS);
+    res.redirect(302, slackAuthorizationUrl(SLACK_CONFIG, slackRedirectUri(req), state));
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/integrations/slack/channels", async (_req, res, next) => {
+  try {
+    const row = db.prepare("SELECT slack_access_token FROM settings WHERE id = 1").get() as Record<string, unknown>;
+    const accessToken = String(row.slack_access_token || "");
+    if (!accessToken) throw new HttpError(409, "Connect Slack first.");
+    res.json({ channels: await listSlackChannels(SLACK_API_URL, accessToken) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.delete("/api/integrations/slack", (_req, res, next) => {
+  try {
+    db.prepare(
+      `UPDATE settings
+       SET slack_access_token = NULL, slack_team_id = '', slack_team_name = '',
+           slack_channel_id = NULL, slack_channel_name = '',
+           slack_setup_state_hash = NULL, slack_setup_state_expires_at = NULL
+       WHERE id = 1`
+    ).run();
+    res.json(getSettings());
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.get("/api/settings", (_req, res) => {
   res.json(getSettings());
 });
@@ -1381,11 +1501,37 @@ app.patch("/api/settings", async (req, res, next) => {
         githubRepository = selected.fullName;
       }
     }
+    let slackChannelId = current.slackChannelId;
+    let slackChannelName = current.slackChannelName;
+    if (req.body.slackChannelId !== undefined) {
+      if (req.body.slackChannelId === null) {
+        slackChannelId = null;
+        slackChannelName = "";
+      } else {
+        const requestedId = req.body.slackChannelId;
+        if (typeof requestedId !== "string" || !requestedId.trim()) {
+          throw badRequest("slackChannelId must be a non-empty string or null.");
+        }
+        if (requestedId.trim() === current.slackChannelId) {
+          slackChannelId = current.slackChannelId;
+          slackChannelName = current.slackChannelName;
+        } else {
+          const row = db.prepare("SELECT slack_access_token FROM settings WHERE id = 1").get() as Record<string, unknown>;
+          const accessToken = String(row.slack_access_token || "");
+          if (!accessToken) throw new HttpError(409, "Connect Slack before selecting a channel.");
+          const selected = (await listSlackChannels(SLACK_API_URL, accessToken)).find(({ id }) => id === requestedId.trim());
+          if (!selected) throw badRequest("slackChannelId must identify a Slack channel available to Bugspray.");
+          slackChannelId = selected.id;
+          slackChannelName = selected.name;
+        }
+      }
+    }
     db.prepare(
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
            linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?,
-           github_repository_id = ?, github_repository = ?
+           github_repository_id = ?, github_repository = ?,
+           slack_channel_id = ?, slack_channel_name = ?
        WHERE id = 1`
     ).run(
       appBaseUrl,
@@ -1395,7 +1541,9 @@ app.patch("/api/settings", async (req, res, next) => {
       linearApiKey ?? null,
       linearTeamId,
       githubRepositoryId,
-      githubRepository
+      githubRepository,
+      slackChannelId,
+      slackChannelName
     );
     res.json(getSettings());
   } catch (error) {
@@ -1525,6 +1673,7 @@ app.post(
         metadataFields: hint.fields,
         artifactCount
       });
+      await tryNotifySlackFinding(findingId, metadata, findingPublicUrl(req, findingId));
       res.status(201).json({ id: findingId, status: "needs_review", artifactCount });
     } catch (error) {
       cleanupUploads(files);
