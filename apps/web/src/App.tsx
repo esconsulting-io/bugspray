@@ -513,8 +513,8 @@ function Dashboard() {
                   {sortHeader("url", "Page/URL")}
                   {sortHeader("createdAt", "Found at")}
                   {sortHeader("agent", "Agent")}
-                  {sortHeader("lastResult", "Last result")}
-                  {sortHeader("lastRepro", "Last run")}
+                  {sortHeader("lastResult", "Last repro result")}
+                  {sortHeader("lastRepro", "Last repro run")}
                   <Th aria-label="Finding actions" />
                 </tr>
               </thead>
