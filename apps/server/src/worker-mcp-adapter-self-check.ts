@@ -3,7 +3,12 @@ import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { encryptJson, type BugsprayBindings, type SqlValue } from "./cloudflare-storage.js";
-import { cancelWorkerRepro, createWorkerArtifactResponse, createWorkerMcpApiRequest } from "./worker-app.js";
+import {
+  cancelWorkerRepro,
+  completeWorkerReproValidation,
+  createWorkerArtifactResponse,
+  createWorkerMcpApiRequest
+} from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
@@ -12,6 +17,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0001_initial.sql"), 
 database.exec(await readFile(path.join(rootDir, "migrations/0002_github_app.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0005_repro_validation.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -73,10 +79,12 @@ const artifacts = {
     };
   }
 };
+const queuedJobs: Array<{ jobId: string; token: string }> = [];
 
 const bindings = {
   ARTIFACTS: artifacts,
   DB: db,
+  REPRO_QUEUE: { async send(message: { jobId: string; token: string }) { queuedJobs.push(message); } },
   BUGSPRAY_ADMIN_PASSWORD: "local-cloudflare-password",
   BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
@@ -222,6 +230,98 @@ await assert.rejects(() => api("/findings", {
 assert.equal(objects.size, 1, "a rejected submission should remove its uploaded R2 object");
 const statsAfterFailure = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: statsAfterFailure.successes, errors: statsAfterFailure.errors }, { successes: 1, errors: 2 });
+
+database.prepare("UPDATE settings SET trusted_repro_execution = 1 WHERE id = 1").run();
+const validationMetadata = {
+  ...metadata,
+  title: "Validation-gated worker finding",
+  reproValidationRequired: true
+};
+const validationFiles = [
+  ...inlineFiles,
+  {
+    field: "reproScript",
+    filename: "first-attempt.spec.ts",
+    dataBase64: Buffer.from("// first deterministic attempt").toString("base64")
+  }
+];
+const validationDraft = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({ metadata: validationMetadata, inlineFiles: validationFiles })
+}) as { id: string; reproValidationStatus: string; reproRunId: string };
+assert.equal(validationDraft.reproValidationStatus, "pending");
+assert.equal(queuedJobs.length, 1);
+const hiddenDrafts = await api("/findings?q=validation-gated") as { findings: Array<{ id: string }> };
+assert.deepEqual(hiddenDrafts.findings, []);
+const searchableDrafts = await api("/findings?q=validation-gated&includeValidationDrafts=true") as {
+  findings: Array<{ id: string }>;
+};
+assert.deepEqual(searchableDrafts.findings.map(({ id }) => id), [validationDraft.id]);
+const firstRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(validationDraft.reproRunId) as Record<string, unknown>;
+assert.equal(firstRun.validation_attempt, 1);
+assert.equal(firstRun.platform_retry, 0);
+assert.ok(firstRun.repro_script_artifact_id);
+database.prepare("UPDATE repro_runs SET outcome = 'inconclusive' WHERE id = ?").run(validationDraft.reproRunId);
+await completeWorkerReproValidation(bindings, firstRun, "inconclusive");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "action_required");
+
+const revised = await api(`/findings/${validationDraft.id}/repro-validation`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "second-attempt.spec.ts",
+      dataBase64: Buffer.from("// revised deterministic attempt").toString("base64")
+    }
+  })
+}) as { reproRunId: string; validationAttempt: number; reproValidationStatus: string };
+assert.equal(revised.validationAttempt, 2);
+assert.equal(revised.reproValidationStatus, "pending");
+assert.equal(queuedJobs.length, 2);
+const secondRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(revised.reproRunId) as Record<string, unknown>;
+assert.notEqual(secondRun.repro_script_artifact_id, firstRun.repro_script_artifact_id);
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(revised.reproRunId);
+globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, channel: "CWORKER", ts: "456.789" }), {
+  headers: { "Content-Type": "application/json" }
+});
+try {
+  await completeWorkerReproValidation(bindings, secondRun, "reproduced");
+} finally {
+  globalThis.fetch = originalFetch;
+}
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "passed");
+const published = await api("/findings?q=validation-gated") as { findings: Array<{ id: string }> };
+assert.deepEqual(published.findings.map(({ id }) => id), [validationDraft.id]);
+
+const platformDraft = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: { ...validationMetadata, title: "Platform retry worker finding" },
+    inlineFiles: validationFiles
+  })
+}) as { id: string; reproRunId: string };
+const failedFirstRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(platformDraft.reproRunId) as Record<string, unknown>;
+database.prepare("UPDATE repro_runs SET outcome = 'failed_to_run' WHERE id = ?").run(platformDraft.reproRunId);
+await completeWorkerReproValidation(bindings, failedFirstRun, "failed_to_run");
+const retriedRun = database.prepare(
+  "SELECT * FROM repro_runs WHERE finding_id = ? AND platform_retry = 1"
+).get(platformDraft.id) as Record<string, unknown>;
+assert.equal(retriedRun.validation_attempt, 1);
+assert.equal(retriedRun.repro_script_artifact_id, failedFirstRun.repro_script_artifact_id);
+database.prepare("UPDATE repro_runs SET outcome = 'failed_to_run' WHERE id = ?").run(String(retriedRun.id));
+await completeWorkerReproValidation(bindings, retriedRun, "failed_to_run");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(platformDraft.id)?.repro_validation_status, "platform_error");
+const validationStats = await api("/ingestion-stats") as {
+  reproValidation: { findings: number; agentRetries: number; secondAttemptReproduced: number; platformRetries: number; platformErrors: number };
+};
+assert.deepEqual(validationStats.reproValidation, {
+  findings: 2,
+  firstAttemptReproduced: 0,
+  firstAttemptActionRequired: 1,
+  agentRetries: 1,
+  secondAttemptReproduced: 1,
+  platformRetries: 1,
+  platformErrors: 1
+});
 
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, runner_status)

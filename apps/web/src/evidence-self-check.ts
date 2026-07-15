@@ -24,6 +24,9 @@ const run = (id: string, startedAt: string, item: Artifact): ReproRun => ({
   exitCode: 0,
   error: null,
   createdArtifacts: [item.id],
+  reproScriptArtifactId: null,
+  validationAttempt: null,
+  platformRetry: 0,
   artifacts: [item]
 });
 const firstScreenshot = artifact("first-screenshot", "screenshot", "2026-07-14T10:00:00.000Z");

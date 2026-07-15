@@ -20,6 +20,7 @@ await Promise.all([
 ]);
 
 const submittedBodies: string[] = [];
+const retriedBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -87,6 +88,21 @@ const apiServer = createServer((request, response) => {
     });
     return;
   }
+  if (request.method === "POST" && url.pathname === "/api/findings/finding_1/repro-validation") {
+    let submittedBody = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => {
+      retriedBodies.push(submittedBody);
+      response.writeHead(202).end(JSON.stringify({
+        id: "finding_1",
+        reproValidationStatus: "pending",
+        reproRunId: "repro_2",
+        validationAttempt: 2
+      }));
+    });
+    return;
+  }
   response.writeHead(404).end(JSON.stringify({ error: "not found" }));
 });
 
@@ -122,6 +138,7 @@ try {
     "get_ingestion_stats",
     "get_reporting_guide",
     "list_auth_profiles",
+    "retry_repro_validation",
     "search_findings",
     "submit_feedback",
     "submit_finding"
@@ -147,6 +164,8 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /use automation status blocked instead of attaching the script/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
+  const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
+  assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
@@ -338,6 +357,14 @@ try {
   });
   assert.match(JSON.stringify(combinedSubmission.content), /finding_2/);
 
+  const validationRetry = await client.callTool({
+    name: "retry_repro_validation",
+    arguments: { findingId: "finding_1", reproScriptPath }
+  });
+  assert.match(JSON.stringify(validationRetry.content), /repro_2/);
+  assert.match(retriedBodies[0] || "", /repro\.spec\.ts/);
+  assert.match(retriedBodies[0] || "", /Ly8gZGV0ZXJtaW5pc3RpYyByZXBybw==/);
+
   const apiRejection = await client.callTool({
     name: "submit_finding",
     arguments: validSubmission({ title: "MCP API rejection" })
@@ -351,6 +378,7 @@ try {
   assert.match(submittedBody, /repro\.spec\.ts/);
   assert.match(submittedBody, /MCP self-check finding/);
   assert.match(submittedBody, /requiresAuth/);
+  assert.match(submittedBody, /reproValidationRequired/);
   assert.match(submittedBody, /auth_member/);
   assert.match(submittedBody, /not_automatable: The symptom depends on OS-native focus/);
   assert.match(submittedBody, /blocked: The required third-party sandbox is unavailable/);

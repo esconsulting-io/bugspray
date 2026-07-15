@@ -145,6 +145,7 @@ function serviceTokenRoute(req: express.Request) {
   const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
   if (req.method === "POST" && pathname === "/api/agent-feedback") return true;
   if (req.method === "POST" && pathname === "/api/findings") return true;
+  if (req.method === "POST" && /^\/api\/findings\/[^/]+\/repro-validation$/.test(pathname)) return true;
   if (req.method === "POST" && pathname === "/api/uploads") return true;
   if (req.method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) return true;
   if (req.method === "PUT" && /^\/api\/uploads\/[^/]+\/parts\/\d+$/.test(pathname)) return true;

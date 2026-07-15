@@ -61,6 +61,8 @@ Use this sequence:
 7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching ready profile are out of scope and must not be submitted.
 8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only.
 
+An attached repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published. For action_required, improve the script and call retry_repro_validation; for platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry. blocked and not_automatable submissions publish without automated validation because their omission reason is retained as evidence.
+
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
 ${severityRubric}
@@ -328,6 +330,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }
   const artifactMode = options.artifactMode || "path";
   const submitSchema = artifactMode === "inline" ? inlineSubmitSchema : localSubmitSchema;
+  const retrySchema = artifactMode === "inline"
+    ? z.object({ findingId: z.string().trim().min(1), reproScript: inlineArtifactSchema }).strict()
+    : z.object({ findingId: z.string().trim().min(1), reproScriptPath: reproScriptPathSchema }).strict();
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
   const api = options.apiRequest || ((pathname: string, init?: RequestInit) => requestApi({
@@ -389,6 +394,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       if (input.status) query.set("status", input.status);
       if (input.minSeverity !== undefined) query.set("minSeverity", String(input.minSeverity));
       if (input.maxSeverity !== undefined) query.set("maxSeverity", String(input.maxSeverity));
+      query.set("includeValidationDrafts", "true");
       query.set("sort", input.sort);
       query.set("direction", input.direction);
       return toolResult(await api(`/findings?${query}`));
@@ -561,7 +567,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         sourceRunId: input.sourceRunId || null,
         appBaseUrl: input.appBaseUrl || null,
         requiresAuth: input.authentication.mode !== "none",
-        authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null
+        authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null,
+        reproValidationRequired: input.automation.status === "attached"
       };
       if (artifactMode === "path" && isRemoteBugsprayUrl(bugsprayUrl)) {
         const files = await prepareLocalSubmissionFiles(input as LocalSubmission);
@@ -584,6 +591,28 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       form.append("metadata", JSON.stringify(metadata));
       await appendSubmissionFiles(form, input, artifactMode);
       return toolResult(await api("/findings", { method: "POST", body: form }));
+    }
+  );
+
+  server.registerTool(
+    "retry_repro_validation",
+    {
+      title: "Retry a bugspray repro validation",
+      description:
+        "Replace the attached Playwright script after a validation returned action_required and queue the next agent attempt. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.",
+      inputSchema: retrySchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    },
+    async (input: Record<string, unknown>) => {
+      const findingId = String(input.findingId);
+      const reproScript = artifactMode === "inline"
+        ? (input as { reproScript: { filename: string; dataBase64: string } }).reproScript
+        : await readReproScript((input as { reproScriptPath: string }).reproScriptPath);
+      return toolResult(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reproScript })
+      }));
     }
   );
 
@@ -631,6 +660,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   );
 
   return server;
+}
+
+async function readReproScript(reproScriptPath: string) {
+  const file = await readFile(reproScriptPath);
+  if (file.byteLength > 2 * 1024 * 1024) throw new Error("reproScriptPath must be at most 2 MB.");
+  return { filename: path.basename(reproScriptPath), dataBase64: file.toString("base64") };
 }
 
 function parseMcpBaseUrl(value: string, name: string) {

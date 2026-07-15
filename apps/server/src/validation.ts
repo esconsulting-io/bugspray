@@ -16,6 +16,7 @@ type FindingMetadata = Pick<
   | "authProfileId"
 > & {
   url: string;
+  reproValidationRequired: boolean;
 };
 
 const findingMetadataKeys = [
@@ -29,7 +30,8 @@ const findingMetadataKeys = [
   "sourceRunId",
   "appBaseUrl",
   "requiresAuth",
-  "authProfileId"
+  "authProfileId",
+  "reproValidationRequired"
 ] as const;
 const allowedFindingMetadataKeys = new Set<string>(findingMetadataKeys);
 
@@ -80,7 +82,7 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw badRequest("metadata must be a JSON object.", [
-      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId."
+      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, reproValidationRequired."
     ]);
   }
 
@@ -124,7 +126,8 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
     sourceRunId: optionalString(metadata, "sourceRunId", details),
     appBaseUrl: optionalString(metadata, "appBaseUrl", details),
     requiresAuth,
-    authProfileId
+    authProfileId,
+    reproValidationRequired: optionalBoolean(metadata, "reproValidationRequired", details) ?? false
   };
 
   if (details.length > 0) {

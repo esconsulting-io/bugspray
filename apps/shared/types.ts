@@ -1,5 +1,7 @@
 export type FindingStatus = "open" | "addressed" | "dismissed" | "duplicate" | "needs_review";
 
+export type ReproValidationStatus = "not_required" | "pending" | "passed" | "action_required" | "platform_error";
+
 export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled";
 
 export type AuthProfileStatus = "not_authenticated" | "authenticating" | "ready" | "expired" | "invalid";
@@ -35,6 +37,7 @@ export type Finding = {
   url: string | null;
   severity: number;
   status: FindingStatus;
+  reproValidationStatus: ReproValidationStatus;
   falsePositiveFeedback: string | null;
   reproSteps: string[];
   tags: string[];
@@ -102,6 +105,9 @@ export type ReproRun = {
   exitCode: number | null;
   error: string | null;
   createdArtifacts: string[];
+  reproScriptArtifactId: string | null;
+  validationAttempt: number | null;
+  platformRetry: number;
   artifacts?: Artifact[];
 };
 
@@ -182,5 +188,14 @@ export type IngestionStats = {
   successRate: number;
   errorRate: number;
   byOutcome: Record<IngestionOutcome, number>;
+  reproValidation: {
+    findings: number;
+    firstAttemptReproduced: number;
+    firstAttemptActionRequired: number;
+    agentRetries: number;
+    secondAttemptReproduced: number;
+    platformRetries: number;
+    platformErrors: number;
+  };
   recentEvents: IngestionEvent[];
 };
