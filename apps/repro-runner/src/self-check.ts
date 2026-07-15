@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -9,7 +9,8 @@ import {
   decorateReproScript,
   discoveryNavigationAllowed,
   enforceOutputCaps,
-  parseBundle
+  parseBundle,
+  prepareReproScript
 } from "./index.js";
 
 const repro = parseBundle({
@@ -67,6 +68,11 @@ assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, valida
 
 const outputDir = mkdtempSync(path.join(tmpdir(), "bugspray-runner-check-"));
 try {
+  const preparedScript = prepareReproScript(Buffer.from("// repro"), "uploaded.ts", outputDir);
+  assert.equal(path.basename(preparedScript), "repro.spec.ts");
+  assert.equal(readFileSync(preparedScript, "utf8"), 'import "./bugspray-video-cursor.mjs";\n// repro');
+  assert.equal(existsSync(path.join(outputDir, "bugspray-video-cursor.mjs")), true);
+
   const frame = path.join(outputDir, "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg");
   const screenshot = path.join(outputDir, "final-state.jpeg");
   writeFileSync(frame, "frame");
