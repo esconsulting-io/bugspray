@@ -960,6 +960,7 @@ function FindingPage() {
           )}
         >
           <Card id="finding-video-panel">
+            <CardTitle className="sr-only">Evidence</CardTitle>
             <CardContent className="space-y-4">
               {selectedEvidence && selectedArtifact && (
                 <div className="space-y-3">
@@ -1779,7 +1780,7 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
               <span className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/85 via-black/10 to-transparent px-2 pb-1.5 text-center text-white">
                 {thumbnail.kind === "video" && <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />}
                 <span className="w-full truncate text-xs font-medium">{label}</span>
-                <span className="w-full truncate text-[10px] text-white/75">{group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}{formatDate(group.timestamp)}</span>
+                <span className="w-full truncate text-xs text-white/75">{group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}{formatDate(group.timestamp)}</span>
               </span>
             </span>
           </button>
@@ -1795,11 +1796,11 @@ function EvidenceMediaNavigation({ group, selectedId, onSelect }: { group: Evide
   const selected = group.artifacts[index];
   return (
     <div className="flex items-center justify-between gap-3 text-sm text-slate-600">
-      <Button variant="secondary" className="h-8 px-2" disabled={index === 0} onClick={() => onSelect(group.artifacts[index - 1].id)} aria-label="Previous evidence file">
+      <Button variant="secondary" className="!h-10 !w-10 !px-0" disabled={index === 0} onClick={() => onSelect(group.artifacts[index - 1].id)} aria-label="Previous evidence file">
         <ChevronLeft className="h-4 w-4" />
       </Button>
-      <span className="min-w-0 truncate">{selected.filename} · {index + 1} of {group.artifacts.length}</span>
-      <Button variant="secondary" className="h-8 px-2" disabled={index === group.artifacts.length - 1} onClick={() => onSelect(group.artifacts[index + 1].id)} aria-label="Next evidence file">
+      <span className="min-w-0 truncate" title={selected.filename}>{selected.filename} · {index + 1} of {group.artifacts.length}</span>
+      <Button variant="secondary" className="!h-10 !w-10 !px-0" disabled={index === group.artifacts.length - 1} onClick={() => onSelect(group.artifacts[index + 1].id)} aria-label="Next evidence file">
         <ChevronRight className="h-4 w-4" />
       </Button>
     </div>
