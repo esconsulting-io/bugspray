@@ -621,7 +621,9 @@ function Dashboard() {
                       </Link>
                       <FindingTags tags={finding.tags} limit={7} className="mt-2" />
                     </Td>
-                    <Td className="min-w-[136px] max-w-xs truncate">{finding.url || "No URL"}</Td>
+                    <Td className="min-w-[136px] max-w-xs">
+                      <span className="block w-[clamp(112px,16vw,296px)] truncate">{finding.url || "No URL"}</span>
+                    </Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>{finding.agentName || "Unknown"}</Td>
                     <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : finding.hasReproScript ? "Not run" : "No test attached"}</Td>
