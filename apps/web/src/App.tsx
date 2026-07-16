@@ -316,6 +316,7 @@ function Dashboard() {
   const [sortField, setSortField] = useState<FindingSortField>("createdAt");
   const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   const [status, setStatus] = useState("");
+  const [severityFilter, setSeverityFilter] = useState("");
   const [q, setQ] = useState("");
   const lastSearch = useRef(q);
   const [includedTags, setIncludedTags] = useState<string[]>([]);
@@ -498,11 +499,13 @@ function Dashboard() {
 
   const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
   const visibleFindings = findings.filter((finding) =>
+    (!severityFilter || severityPresentation(finding.severity).level === severityFilter) &&
     (includedTags.length === 0 || includedTags.some((tag) => finding.tags.includes(tag))) &&
     !excludedTags.some((tag) => finding.tags.includes(tag)) &&
     (!lastRepro || (finding.latestOutcome || (finding.hasReproScript ? "not_run" : "no_test")) === lastRepro)
   );
   const runAllUnavailableReason = reproExecutionUnavailableReason(integrationSettings);
+  const selectedSeverityFilter = severityOptions.find((option) => option.value === severityFilter);
 
   return (
     <div className="space-y-4">
@@ -514,6 +517,13 @@ function Dashboard() {
             options={statusFilterOptions}
             onValueChange={setStatus}
             aria-label="Filter by status"
+          />
+          <MenuSelect
+            className={cn("w-40", selectedSeverityFilter?.className, selectedSeverityFilter && "hover:brightness-95")}
+            value={severityFilter}
+            options={severityFilterOptions}
+            onValueChange={setSeverityFilter}
+            aria-label="Filter by severity"
           />
           <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={setIncludedTags} />
           <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={setExcludedTags} />
@@ -2727,6 +2737,7 @@ const severityOptions = [
   { value: "High", label: "High", score: 8, className: "!border-orange-200 !bg-orange-50 !text-orange-800" },
   { value: "Critical", label: "Critical", score: 9.5, className: "!border-red-200 !bg-red-50 !text-red-800" }
 ] as const;
+const severityFilterOptions = [{ value: "", label: "All severities" }, ...severityOptions];
 
 type SeverityLevel = typeof severityOptions[number]["value"];
 
