@@ -619,7 +619,7 @@ function Dashboard() {
                       >
                         {finding.title}
                       </Link>
-                      <FindingTags tags={finding.tags} limit={7} className="mt-2" />
+                      <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" />
                     </Td>
                     <Td className="min-w-[136px] max-w-xs">
                       <span className="block w-[clamp(112px,16vw,296px)] truncate">{finding.url || "No URL"}</span>
@@ -3060,16 +3060,59 @@ function TagFilter({
   );
 }
 
-function FindingTags({ tags, limit, className }: { tags: string[]; limit?: number; className?: string }) {
+function FindingTags({
+  tags,
+  limit,
+  singleLine = false,
+  className
+}: {
+  tags: string[];
+  limit?: number;
+  singleLine?: boolean;
+  className?: string;
+}) {
+  const maxVisible = limit ? Math.min(tags.length, limit) : tags.length;
+  const [visibleCount, setVisibleCount] = useState(maxVisible);
+  const [measurementVersion, setMeasurementVersion] = useState(0);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const widthRef = useRef(0);
+  const tagKey = tags.join("\0");
+
+  useLayoutEffect(() => {
+    setVisibleCount(maxVisible);
+    setMeasurementVersion((version) => version + 1);
+  }, [maxVisible, singleLine, tagKey]);
+
+  useLayoutEffect(() => {
+    if (!singleLine) return;
+    const badges = Array.from(containerRef.current?.children || []) as HTMLElement[];
+    if (badges.some((badge) => badge.offsetTop > badges[0].offsetTop)) {
+      setVisibleCount((count) => Math.max(0, count - 1));
+    }
+  }, [measurementVersion, singleLine, visibleCount, tagKey]);
+
+  useEffect(() => {
+    if (!singleLine || !containerRef.current) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = Math.round(entry.contentRect.width);
+      if (width === widthRef.current) return;
+      widthRef.current = width;
+      setVisibleCount(maxVisible);
+      setMeasurementVersion((version) => version + 1);
+    });
+    observer.observe(containerRef.current);
+    return () => observer.disconnect();
+  }, [maxVisible, singleLine, tagKey]);
+
   if (tags.length === 0) return null;
-  const visibleTags = limit ? tags.slice(0, limit) : tags;
+  const visibleTags = tags.slice(0, visibleCount);
   return (
-    <div className={cn("flex flex-wrap gap-1.5", className)} data-testid="finding-tags">
+    <div ref={containerRef} className={cn("flex flex-wrap gap-1.5", singleLine && "overflow-hidden", className)} data-testid="finding-tags">
       {visibleTags.map((tag) => (
         <Badge key={tag} className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
       ))}
-      {limit && tags.length > limit && (
-        <Badge className="border-slate-200 bg-slate-50 text-slate-600">+{tags.length - limit}</Badge>
+      {tags.length > visibleCount && (
+        <Badge className="border-slate-200 bg-slate-50 text-slate-600">+{tags.length - visibleCount}</Badge>
       )}
     </div>
   );
