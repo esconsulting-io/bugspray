@@ -1,8 +1,22 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import {
+  CloudflareAccessApi,
+  type AccessApplication,
+  type ServiceTokenCredentials
+} from "./cloudflare-access.js";
+import {
+  readTenantSecretBundle,
+  tenantSecretBundleFile,
+  tenantSecretBundleSchema,
+  type TenantSecretBundle,
+  writeTenantSecretBundle
+} from "./tenant-secret-store.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const brokerManifestFile = path.join(root, "broker", "manifest.json");
@@ -18,14 +32,15 @@ const sensitiveEnvironment = [
   "CF_ACCESS_CLIENT_SECRET",
   "QA_SUITE_TOKEN"
 ];
-const secretInstructions: Record<string, string> = {
-  BUGSPRAY_ADMIN_PASSWORD: "use the reviewed migration password",
-  BUGSPRAY_BOOTSTRAP_OWNER_EMAIL: "use the first owner's exact Cloudflare Access email",
-  BUGSPRAY_DATA_KEY: "use 32 random bytes encoded as unpadded base64url and preserve it in managed storage",
-  CF_ACCESS_CLIENT_ID: "use the service token restricted to this tenant",
-  CF_ACCESS_CLIENT_SECRET: "use the matching service-token secret",
-  QA_SUITE_TOKEN: "use a unique bootstrap agent token with at least 32 characters"
-};
+const workerSecretNames = [
+  "BUGSPRAY_DATA_KEY",
+  "QA_SUITE_TOKEN",
+  "BUGSPRAY_BOOTSTRAP_OWNER_EMAIL",
+  "CF_ACCESS_CLIENT_ID",
+  "CF_ACCESS_CLIENT_SECRET"
+] as const;
+const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
+const domainPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 type PrepareArgs = {
   mode: "prepare";
@@ -33,6 +48,9 @@ type PrepareArgs = {
   name: string;
   hostname: string;
   tier: "canary" | "production";
+  ownerEmail: string;
+  allowedEmails: string[];
+  allowedDomains: string[];
 };
 
 type DeployArgs = {
@@ -43,12 +61,23 @@ type DeployArgs = {
   releaseArgs: string[];
 };
 
+type AccessResources = {
+  applicationId?: string;
+  humanPolicyId?: string;
+  serviceTokenId?: string;
+  servicePolicyId?: string;
+};
+
 type TenantManifest = {
   deploymentTier: "canary" | "production";
   humanAccess: {
     mode: "cloudflare-access" | "password";
     teamDomain?: string;
     audience?: string;
+    applicationId?: string;
+    humanPolicyId?: string;
+    serviceTokenId?: string;
+    servicePolicyId?: string;
   };
 };
 
@@ -56,6 +85,7 @@ export function parseOnboardArgs(processArgs: string[]): PrepareArgs | DeployArg
   const args = processArgs[0] === "--" ? processArgs.slice(1) : processArgs;
   const id = args[0]?.trim();
   if (!id || id.startsWith("--")) throw new Error("A tenant id is required.");
+  if (!slugPattern.test(id)) throw new Error("Tenant id must be a lowercase slug between 3 and 40 characters.");
   if (args.includes("--deploy")) {
     let backupDir = "";
     let canaryId: string | undefined;
@@ -81,23 +111,83 @@ export function parseOnboardArgs(processArgs: string[]): PrepareArgs | DeployArg
     return { mode: "deploy", id, backupDir, canaryId, releaseArgs: args };
   }
 
-  const [tenantId, name, hostname, rawTier = "production", ...extra] = args;
-  if (!name?.trim() || !hostname?.trim() || extra.length) {
-    throw new Error("Use tenant:onboard with <id> <name> <hostname> [canary|production].");
+  const name = args[1]?.trim();
+  const hostname = args[2]?.trim().toLowerCase();
+  if (!name || !hostname) throw new Error(prepareUsage());
+  let tier: "canary" | "production" = "production";
+  let tierProvided = false;
+  let ownerEmail = "";
+  const allowedEmails: string[] = [];
+  const allowedDomains: string[] = [];
+  for (let index = 3; index < args.length; index += 1) {
+    const value = args[index];
+    if (value === "canary" || value === "production") {
+      if (tierProvided) throw new Error("Tenant deployment tier may be provided only once.");
+      tier = value;
+      tierProvided = true;
+      continue;
+    }
+    if (value === "--owner" || value === "--allow-email" || value === "--allow-domain") {
+      const option = args[index + 1]?.trim();
+      if (!option || option.startsWith("--")) throw new Error(`${value} requires a value.`);
+      if (value === "--owner") {
+        if (ownerEmail) throw new Error("--owner may be provided only once.");
+        ownerEmail = normalizeEmail(option, "owner email");
+      } else if (value === "--allow-email") {
+        allowedEmails.push(normalizeEmail(option, "allowed email"));
+      } else {
+        allowedDomains.push(normalizeDomain(option));
+      }
+      index += 1;
+      continue;
+    }
+    throw new Error(`Unknown tenant:onboard prepare option: ${value}. ${prepareUsage()}`);
   }
-  if (rawTier !== "canary" && rawTier !== "production") {
-    throw new Error("Tenant deployment tier must be canary or production.");
-  }
-  return { mode: "prepare", id: tenantId, name: name.trim(), hostname: hostname.trim(), tier: rawTier };
+  if (!ownerEmail) throw new Error(`Tenant onboarding requires --owner. ${prepareUsage()}`);
+  return {
+    mode: "prepare",
+    id,
+    name,
+    hostname,
+    tier,
+    ownerEmail,
+    allowedEmails: unique(allowedEmails.filter((email) => email !== ownerEmail)),
+    allowedDomains: unique(allowedDomains)
+  };
 }
 
-export function missingSecrets(required: string[], existing: Set<string>) {
+export function missingSecrets(required: readonly string[], existing: Set<string>) {
   return required.filter((name) => !existing.has(name));
 }
 
 export function nextDeployCommand(id: string, tier: "canary" | "production") {
   const canary = tier === "production" ? " --canary canary" : "";
   return `pnpm tenant:onboard -- ${id} --deploy --backup-dir /secure/bugspray-backups${canary}`;
+}
+
+export function buildHumanPolicy(args: Pick<PrepareArgs, "id" | "ownerEmail" | "allowedEmails" | "allowedDomains">) {
+  return {
+    name: `Bugspray ${args.id} people`,
+    decision: "allow",
+    precedence: 1,
+    include: [
+      { email: { email: args.ownerEmail } },
+      ...args.allowedEmails.map((email) => ({ email: { email } })),
+      ...args.allowedDomains.map((domain) => ({ email_domain: { domain } }))
+    ]
+  };
+}
+
+export function buildServicePolicy(id: string, serviceTokenId: string, brokerServiceTokenId: string) {
+  return {
+    name: `Bugspray ${id} services`,
+    decision: "non_identity",
+    precedence: 2,
+    include: [
+      { service_token: { token_id: serviceTokenId } },
+      { service_token: { token_id: brokerServiceTokenId } }
+    ]
+  };
 }
 
 async function main() {
@@ -107,20 +197,42 @@ async function main() {
     return;
   }
 
+  const apiToken = requiredEnvironment("CLOUDFLARE_API_TOKEN");
+  const secretBundleFile = tenantSecretBundleFile(args.id);
+  let secretBundle = readTenantSecretBundle(secretBundleFile, args.id, args.ownerEmail);
   const broker = JSON.parse(readFileSync(brokerManifestFile, "utf8")) as {
     accountId?: unknown;
+    accessServiceTokenId?: unknown;
   };
   if (typeof broker.accountId !== "string") throw new Error("broker/manifest.json has no Cloudflare account id.");
+  if (typeof broker.accessServiceTokenId !== "string" || !broker.accessServiceTokenId.trim()) {
+    throw new Error("broker/manifest.json has no Cloudflare Access service-token id.");
+  }
 
   run("pnpm", ["tenant:create", "--", args.id, args.name, args.hostname, broker.accountId, args.tier]);
 
   const manifestFile = path.join(root, "tenants", `${args.id}.json`);
-  let manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as TenantManifest;
-  if (!accessReady(manifest)) {
-    const access = await promptForAccess();
-    run("pnpm", ["tenant:access", "--", args.id, access.teamDomain, access.audience]);
-    manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as TenantManifest;
-  }
+  let manifest = readTenantManifest(manifestFile);
+  const accessApi = new CloudflareAccessApi(broker.accountId, apiToken);
+  const teamDomain = normalizeTeamDomain(await accessApi.organizationAuthDomain());
+  const application = await ensureAccessApplication(accessApi, args, manifest);
+  saveAccess(args.id, teamDomain, application.audience, {
+    ...accessResources(manifest),
+    applicationId: application.id
+  });
+
+  manifest = readTenantManifest(manifestFile);
+  const humanPolicyId = await upsertPolicy(
+    accessApi,
+    application.id,
+    manifest.humanAccess.humanPolicyId,
+    buildHumanPolicy(args)
+  );
+  saveAccess(args.id, teamDomain, application.audience, {
+    ...accessResources(manifest),
+    applicationId: application.id,
+    humanPolicyId
+  });
 
   run("pnpm", ["tenant:broker", "--", args.id, brokerManifestFile]);
   run("pnpm", ["tenant:migrate", "--", args.id]);
@@ -135,31 +247,93 @@ async function main() {
     existingSecrets = listSecrets(config);
     if (!existingSecrets) throw new Error(`Worker initialization did not create ${args.id}.`);
   }
-
-  const requiredSecrets = manifest.humanAccess.mode === "cloudflare-access"
-    ? [
-        "BUGSPRAY_DATA_KEY",
-        "QA_SUITE_TOKEN",
-        "BUGSPRAY_BOOTSTRAP_OWNER_EMAIL",
-        "CF_ACCESS_CLIENT_ID",
-        "CF_ACCESS_CLIENT_SECRET"
-      ]
-    : ["BUGSPRAY_DATA_KEY", "QA_SUITE_TOKEN", "BUGSPRAY_ADMIN_PASSWORD"];
-  for (const name of missingSecrets(requiredSecrets, existingSecrets)) {
-    console.log(`${name} for ${args.id}: ${secretInstructions[name]}.`);
-    run("pnpm", ["exec", "wrangler", "secret", "put", name, "--config", config]);
+  if (!secretBundle && existingSecrets.has("BUGSPRAY_DATA_KEY")) {
+    throw new Error(
+      `Worker ${args.id} already has BUGSPRAY_DATA_KEY but ${secretBundleFile} is missing. ` +
+      "Restore its recovery bundle instead of generating a replacement key."
+    );
   }
+
+  manifest = readTenantManifest(manifestFile);
+  const serviceToken = await ensureServiceToken(
+    accessApi,
+    args.id,
+    manifest.humanAccess.serviceTokenId,
+    secretBundle
+  );
+  if (serviceToken.claimChanged) {
+    saveAccess(args.id, teamDomain, application.audience, {
+      ...accessResources(manifest),
+      applicationId: application.id,
+      humanPolicyId,
+      serviceTokenId: serviceToken.credentials.id
+    });
+  }
+
+  if (!secretBundle) {
+    secretBundle = createTenantSecretBundle(args, serviceToken.credentials);
+    writeTenantSecretBundle(secretBundleFile, secretBundle);
+  } else if (
+    secretBundle.accessServiceTokenId !== serviceToken.credentials.id ||
+    serviceToken.credentialsChanged
+  ) {
+    secretBundle = {
+      ...secretBundle,
+      updatedAt: new Date().toISOString(),
+      accessServiceTokenId: serviceToken.credentials.id,
+      secrets: {
+        ...secretBundle.secrets,
+        CF_ACCESS_CLIENT_ID: serviceToken.credentials.clientId,
+        CF_ACCESS_CLIENT_SECRET: serviceToken.credentials.clientSecret
+      }
+    };
+    writeTenantSecretBundle(secretBundleFile, secretBundle);
+  }
+
+  const secretsToUpload: Record<string, string> = {};
+  for (const name of missingSecrets(workerSecretNames.slice(0, 3), existingSecrets)) {
+    secretsToUpload[name] = secretBundle.secrets[name as keyof typeof secretBundle.secrets];
+  }
+  if (
+    serviceToken.credentialsChanged ||
+    !existingSecrets.has("CF_ACCESS_CLIENT_ID") ||
+    !existingSecrets.has("CF_ACCESS_CLIENT_SECRET")
+  ) {
+    secretsToUpload.CF_ACCESS_CLIENT_ID = secretBundle.secrets.CF_ACCESS_CLIENT_ID;
+    secretsToUpload.CF_ACCESS_CLIENT_SECRET = secretBundle.secrets.CF_ACCESS_CLIENT_SECRET;
+  }
+  if (Object.keys(secretsToUpload).length) bulkSecrets(config, secretsToUpload);
+
+  const configuredSecrets = listSecrets(config);
+  if (!configuredSecrets || missingSecrets(workerSecretNames, configuredSecrets).length) {
+    throw new Error(`Worker secret configuration did not complete for ${args.id}.`);
+  }
+
+  manifest = readTenantManifest(manifestFile);
+  const servicePolicyId = await upsertPolicy(
+    accessApi,
+    application.id,
+    manifest.humanAccess.servicePolicyId,
+    buildServicePolicy(args.id, serviceToken.credentials.id, broker.accessServiceTokenId)
+  );
+  saveAccess(args.id, teamDomain, application.audience, {
+    applicationId: application.id,
+    humanPolicyId,
+    serviceTokenId: serviceToken.credentials.id,
+    servicePolicyId
+  });
 
   run("pnpm", ["broker:register-tenant", "--", args.id]);
 
   console.log(`Tenant ${args.id} is provisioned, migrated, configured, and ready for manifest review.`);
+  console.log(`The recovery bundle is stored at ${secretBundleFile}; its values were not printed.`);
   console.log(`After merging tenants/${args.id}.json, resume from clean main with:`);
   console.log(nextDeployCommand(args.id, manifest.deploymentTier));
 }
 
 async function deployTenant(args: DeployArgs) {
-  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${args.id}.json`), "utf8")) as TenantManifest;
-  const allowedSecrets = ["BUGSPRAY_BACKUP_KEY", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"];
+  const manifest = readTenantManifest(path.join(root, "tenants", `${args.id}.json`));
+  const allowedSecrets = ["BUGSPRAY_BACKUP_KEY"];
   if (manifest.deploymentTier === "production") {
     if (!args.canaryId) throw new Error("Production tenant deployment requires --canary.");
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -192,39 +366,144 @@ async function confirmCanary(canaryId: string) {
   }
 }
 
-function accessReady(manifest: TenantManifest) {
-  return manifest.humanAccess.mode === "cloudflare-access" &&
-    Boolean(manifest.humanAccess.teamDomain?.trim()) &&
-    Boolean(manifest.humanAccess.audience?.trim());
-}
-
-async function promptForAccess() {
-  let teamDomain = process.env.BUGSPRAY_ACCESS_TEAM_DOMAIN?.trim() || "";
-  let audience = process.env.BUGSPRAY_ACCESS_AUDIENCE?.trim() || "";
-  if ((!teamDomain || !audience) && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+async function ensureAccessApplication(
+  api: CloudflareAccessApi,
+  args: PrepareArgs,
+  manifest: TenantManifest
+): Promise<AccessApplication> {
+  const claimedId = manifest.humanAccess.applicationId;
+  if (claimedId) {
+    const application = await api.getApplication(claimedId);
+    if (!application) {
+      throw new Error(`Claimed Cloudflare Access application ${claimedId} could not be found; refusing to replace it.`);
+    }
+    assertAccessApplication(application, args.hostname);
+    return application;
+  }
+  const collision = (await api.listApplications(args.hostname)).find((application) => application.domain === args.hostname);
+  if (collision) {
     throw new Error(
-      "Set BUGSPRAY_ACCESS_TEAM_DOMAIN and BUGSPRAY_ACCESS_AUDIENCE when tenant:onboard is not running interactively."
+      `Cloudflare Access application ${collision.id} already protects ${args.hostname} but is not claimed by this tenant manifest.`
     );
   }
-  if (!teamDomain || !audience) {
-    const prompt = createInterface({ input: process.stdin, output: process.stdout });
-    try {
-      if (!teamDomain) teamDomain = (await prompt.question("Cloudflare Access team domain: ")).trim();
-      if (!audience) audience = (await prompt.question("Cloudflare Access application audience: ")).trim();
-    } finally {
-      prompt.close();
+  const application = await api.createApplication(`Bugspray ${args.name}`, args.hostname);
+  assertAccessApplication(application, args.hostname);
+  return application;
+}
+
+function assertAccessApplication(application: AccessApplication, hostname: string) {
+  if (application.type !== "self_hosted" || application.domain !== hostname) {
+    throw new Error(`Cloudflare Access application ${application.id} does not exclusively protect ${hostname}.`);
+  }
+}
+
+async function upsertPolicy(
+  api: CloudflareAccessApi,
+  applicationId: string,
+  policyId: string | undefined,
+  body: Record<string, unknown>
+) {
+  if (policyId) {
+    const existing = await api.getPolicy(applicationId, policyId);
+    if (existing) {
+      if (existing.name !== body.name) {
+        throw new Error(`Claimed Access policy ${policyId} has unexpected name ${existing.name}.`);
+      }
+      return (await api.updatePolicy(applicationId, policyId, body)).id;
     }
   }
-  const url = new URL(teamDomain);
-  if (
-    url.protocol !== "https:" ||
-    url.origin !== teamDomain ||
-    !url.hostname.endsWith(".cloudflareaccess.com") ||
-    !audience
-  ) {
-    throw new Error("Cloudflare Access requires an HTTPS *.cloudflareaccess.com team domain and a non-empty audience.");
+  return (await api.createPolicy(applicationId, body)).id;
+}
+
+async function ensureServiceToken(
+  api: CloudflareAccessApi,
+  id: string,
+  claimedId: string | undefined,
+  bundle: TenantSecretBundle | null
+): Promise<{ credentials: ServiceTokenCredentials; claimChanged: boolean; credentialsChanged: boolean }> {
+  const name = `Bugspray ${id} runner`;
+  if (claimedId) {
+    const remote = await api.getServiceToken(claimedId);
+    if (remote) {
+      if (remote.name !== name) throw new Error(`Claimed Access service token ${claimedId} has unexpected name ${remote.name}.`);
+      if (bundle) {
+        if (bundle.accessServiceTokenId !== claimedId) {
+          throw new Error(`Recovery bundle service-token claim does not match tenants/${id}.json.`);
+        }
+        return {
+          credentials: {
+            id: claimedId,
+            name,
+            clientId: bundle.secrets.CF_ACCESS_CLIENT_ID,
+            clientSecret: bundle.secrets.CF_ACCESS_CLIENT_SECRET
+          },
+          claimChanged: false,
+          credentialsChanged: false
+        };
+      }
+      return {
+        credentials: await api.rotateServiceToken(claimedId),
+        claimChanged: false,
+        credentialsChanged: true
+      };
+    }
   }
-  return { teamDomain, audience };
+  const collision = (await api.listServiceTokens(name)).find((token) => token.name === name);
+  if (collision) {
+    throw new Error(`Access service token ${collision.id} is named ${name} but is not claimed by this tenant manifest.`);
+  }
+  return {
+    credentials: await api.createServiceToken(name),
+    claimChanged: true,
+    credentialsChanged: true
+  };
+}
+
+function createTenantSecretBundle(args: PrepareArgs, serviceToken: ServiceTokenCredentials): TenantSecretBundle {
+  const now = new Date().toISOString();
+  return tenantSecretBundleSchema.parse({
+    version: 1,
+    tenantId: args.id,
+    createdAt: now,
+    updatedAt: now,
+    accessServiceTokenId: serviceToken.id,
+    secrets: {
+      BUGSPRAY_DATA_KEY: randomBytes(32).toString("base64url"),
+      QA_SUITE_TOKEN: `bugspray_${args.id}_${randomBytes(32).toString("base64url")}`,
+      BUGSPRAY_BOOTSTRAP_OWNER_EMAIL: args.ownerEmail,
+      CF_ACCESS_CLIENT_ID: serviceToken.clientId,
+      CF_ACCESS_CLIENT_SECRET: serviceToken.clientSecret
+    }
+  });
+}
+
+function saveAccess(id: string, teamDomain: string, audience: string, resources: AccessResources) {
+  run("pnpm", [
+    "tenant:access",
+    "--",
+    id,
+    teamDomain,
+    audience,
+    resources.applicationId || "",
+    resources.humanPolicyId || "",
+    resources.serviceTokenId || "",
+    resources.servicePolicyId || ""
+  ]);
+}
+
+function accessResources(manifest: TenantManifest): AccessResources {
+  return manifest.humanAccess.mode === "cloudflare-access"
+    ? {
+        applicationId: manifest.humanAccess.applicationId,
+        humanPolicyId: manifest.humanAccess.humanPolicyId,
+        serviceTokenId: manifest.humanAccess.serviceTokenId,
+        servicePolicyId: manifest.humanAccess.servicePolicyId
+      }
+    : {};
+}
+
+function readTenantManifest(file: string) {
+  return JSON.parse(readFileSync(file, "utf8")) as TenantManifest;
 }
 
 function listSecrets(config: string): Set<string> | null {
@@ -241,13 +520,33 @@ function listSecrets(config: string): Set<string> | null {
   return new Set(values.flatMap((value) => typeof value.name === "string" ? [value.name] : []));
 }
 
+function bulkSecrets(config: string, secrets: Record<string, string>) {
+  const result = spawnSync(
+    "pnpm",
+    ["exec", "wrangler", "secret", "bulk", "--config", config],
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: childEnvironment(),
+      input: JSON.stringify(secrets)
+    }
+  );
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.status !== 0) throw new Error("Could not configure the tenant Worker secrets.");
+}
+
 function capture(command: string, args: string[]) {
   const result = spawnSync(command, args, { cwd: root, encoding: "utf8", env: childEnvironment() });
   if (result.status !== 0) throw new Error(result.stderr || `${command} ${args.join(" ")} failed.`);
   return result.stdout.trim();
 }
 
-function run(command: string, args: string[], allowedSecrets: string[] = []) {
+function run(
+  command: string,
+  args: string[],
+  allowedSecrets: string[] = []
+) {
   const result = spawnSync(command, args, {
     cwd: root,
     env: childEnvironment(allowedSecrets),
@@ -263,6 +562,51 @@ function childEnvironment(allowedSecrets: string[] = []) {
     if (!allowedSecrets.includes(name)) delete environment[name];
   }
   return environment;
+}
+
+function normalizeEmail(value: string, name: string) {
+  const email = value.trim().toLowerCase();
+  if (!z.string().email().safeParse(email).success) throw new Error(`Invalid ${name}: ${value}`);
+  return email;
+}
+
+function normalizeDomain(value: string) {
+  const domain = value.trim().toLowerCase();
+  if (!domainPattern.test(domain)) throw new Error(`Invalid allowed email domain: ${value}`);
+  return domain;
+}
+
+function normalizeTeamDomain(value: string) {
+  const domain = value.trim().toLowerCase();
+  const url = new URL(domain.startsWith("https://") ? domain : `https://${domain}`);
+  if (
+    url.protocol !== "https:" ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !url.hostname.endsWith(".cloudflareaccess.com")
+  ) {
+    throw new Error("Cloudflare returned an invalid Zero Trust organization auth domain.");
+  }
+  return url.origin;
+}
+
+function requiredEnvironment(name: string) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} must be configured for tenant onboarding.`);
+  return value;
+}
+
+function unique(values: string[]) {
+  return [...new Set(values)];
+}
+
+function prepareUsage() {
+  return "Use tenant:onboard with <id> <name> <hostname> [canary|production] --owner <email> " +
+    "[--allow-email <email>] [--allow-domain <domain>].";
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

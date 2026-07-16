@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { readTenantSecretBundle, tenantSecretBundleFile } from "./tenant-secret-store.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const processArgs = process.argv.slice(2);
@@ -50,10 +51,12 @@ try {
   if (deploy) {
     if (canaryId) {
       console.log(`Verifying previously observed canary ${canaryId} at ${releaseSha}.`);
-      run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "verify", canaryId], [
-        "CF_ACCESS_CLIENT_ID",
-        "CF_ACCESS_CLIENT_SECRET"
-      ]);
+      run(
+        "pnpm",
+        ["exec", "tsx", "scripts/tenant.ts", "verify", canaryId],
+        [],
+        verificationEnvironment(canaryId)
+      );
     }
     for (const tenant of record.tenants) {
       activeTenant = tenant;
@@ -62,10 +65,12 @@ try {
       const config = configs.get(tenant.id)!;
       run("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "DB", "--remote", "--config", config]);
       run("pnpm", ["exec", "wrangler", "deploy", "--config", config]);
-      run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "verify", tenant.id], [
-        "CF_ACCESS_CLIENT_ID",
-        "CF_ACCESS_CLIENT_SECRET"
-      ]);
+      run(
+        "pnpm",
+        ["exec", "tsx", "scripts/tenant.ts", "verify", tenant.id],
+        [],
+        verificationEnvironment(tenant.id)
+      );
       tenant.status = "verified";
       activeTenant = null;
       writeRecord();
@@ -136,22 +141,48 @@ function tenantTier(id: string) {
   return manifest.deploymentTier;
 }
 
+function verificationEnvironment(id: string) {
+  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
+    humanAccess?: { mode?: unknown };
+  };
+  if (manifest.humanAccess?.mode !== "cloudflare-access") return {};
+  if (process.env.BUGSPRAY_TENANT_SECRETS_DIR?.trim()) {
+    const file = tenantSecretBundleFile(id);
+    const bundle = readTenantSecretBundle(file, id);
+    if (bundle) {
+      return {
+        CF_ACCESS_CLIENT_ID: bundle.secrets.CF_ACCESS_CLIENT_ID,
+        CF_ACCESS_CLIENT_SECRET: bundle.secrets.CF_ACCESS_CLIENT_SECRET
+      };
+    }
+  }
+  const clientId = process.env.CF_ACCESS_CLIENT_ID?.trim();
+  const clientSecret = process.env.CF_ACCESS_CLIENT_SECRET?.trim();
+  if (clientId && clientSecret) return { CF_ACCESS_CLIENT_ID: clientId, CF_ACCESS_CLIENT_SECRET: clientSecret };
+  throw new Error(`No Cloudflare Access verification credentials are available for ${id}.`);
+}
+
 function runCapture(command: string, args: string[]) {
   const result = spawnSync(command, args, { cwd: root, encoding: "utf8", env: childEnvironment() });
   if (result.status !== 0) throw new Error(result.stderr || `${command} ${args.join(" ")} failed.`);
   return result.stdout.trim();
 }
 
-function run(command: string, args: string[], allowedSecrets: string[] = []) {
+function run(
+  command: string,
+  args: string[],
+  allowedSecrets: string[] = [],
+  environmentOverrides: Record<string, string> = {}
+) {
   const result = spawnSync(command, args, {
     cwd: root,
-    env: childEnvironment(allowedSecrets),
+    env: childEnvironment(allowedSecrets, environmentOverrides),
     stdio: "inherit"
   });
   if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}.`);
 }
 
-function childEnvironment(allowedSecrets: string[] = []) {
+function childEnvironment(allowedSecrets: string[] = [], overrides: Record<string, string> = {}) {
   const environment = { ...process.env };
   for (const name of [
     "BUGSPRAY_ADMIN_PASSWORD",
@@ -167,5 +198,5 @@ function childEnvironment(allowedSecrets: string[] = []) {
   ]) {
     if (!allowedSecrets.includes(name)) delete environment[name];
   }
-  return environment;
+  return { ...environment, ...overrides };
 }

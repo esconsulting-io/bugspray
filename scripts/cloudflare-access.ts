@@ -1,0 +1,224 @@
+type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
+
+type CloudflareEnvelope<T> = {
+  success?: boolean;
+  result?: T;
+  errors?: Array<{ message?: unknown }>;
+};
+
+export type AccessApplication = {
+  id: string;
+  audience: string;
+  domain: string;
+  type: string;
+};
+
+export type AccessPolicy = {
+  id: string;
+  name: string;
+};
+
+export type ServiceToken = {
+  id: string;
+  name: string;
+};
+
+export type ServiceTokenCredentials = ServiceToken & {
+  clientId: string;
+  clientSecret: string;
+};
+
+export class CloudflareAccessApi {
+  readonly #baseUrl: string;
+  readonly #request: Fetcher;
+  readonly #token: string;
+
+  constructor(accountId: string, token: string, request: Fetcher = fetch) {
+    this.#baseUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}`;
+    this.#request = request;
+    this.#token = token;
+  }
+
+  async organizationAuthDomain() {
+    const organization = await this.#json<Record<string, unknown>>("GET", "/access/organizations");
+    return requiredString(organization, "auth_domain", "Zero Trust organization auth domain");
+  }
+
+  async listApplications(domain: string) {
+    const query = new URLSearchParams({ domain, exact: "true", per_page: "100" });
+    const applications = await this.#json<unknown[]>("GET", `/access/apps?${query}`);
+    return applications.flatMap((value) => {
+      const application = record(value, "Access application");
+      return application.type === "self_hosted" ? [parseApplication(application)] : [];
+    });
+  }
+
+  async getApplication(id: string) {
+    const application = await this.#json<Record<string, unknown>>(
+      "GET",
+      `/access/apps/${encodeURIComponent(id)}`,
+      undefined,
+      true
+    );
+    return application ? parseApplication(application) : null;
+  }
+
+  async createApplication(name: string, domain: string) {
+    const application = await this.#json<Record<string, unknown>>("POST", "/access/apps", {
+      app_launcher_visible: false,
+      domain,
+      name,
+      session_duration: "24h",
+      type: "self_hosted"
+    });
+    return parseApplication(application);
+  }
+
+  async getPolicy(applicationId: string, policyId: string) {
+    const policy = await this.#json<Record<string, unknown>>(
+      "GET",
+      `/access/apps/${encodeURIComponent(applicationId)}/policies/${encodeURIComponent(policyId)}`,
+      undefined,
+      true
+    );
+    return policy ? parsePolicy(policy) : null;
+  }
+
+  async createPolicy(applicationId: string, body: Record<string, unknown>) {
+    const policy = await this.#json<Record<string, unknown>>(
+      "POST",
+      `/access/apps/${encodeURIComponent(applicationId)}/policies`,
+      body
+    );
+    return parsePolicy(policy);
+  }
+
+  async updatePolicy(applicationId: string, policyId: string, body: Record<string, unknown>) {
+    const policy = await this.#json<Record<string, unknown>>(
+      "PUT",
+      `/access/apps/${encodeURIComponent(applicationId)}/policies/${encodeURIComponent(policyId)}`,
+      body
+    );
+    return parsePolicy(policy);
+  }
+
+  async listServiceTokens(name: string) {
+    const query = new URLSearchParams({ name, per_page: "100" });
+    const tokens = await this.#json<unknown[]>("GET", `/access/service_tokens?${query}`);
+    return tokens.map(parseServiceToken);
+  }
+
+  async getServiceToken(id: string) {
+    const token = await this.#json<Record<string, unknown>>(
+      "GET",
+      `/access/service_tokens/${encodeURIComponent(id)}`,
+      undefined,
+      true
+    );
+    return token ? parseServiceToken(token) : null;
+  }
+
+  async createServiceToken(name: string) {
+    const token = await this.#json<Record<string, unknown>>("POST", "/access/service_tokens", {
+      duration: "8760h",
+      name
+    });
+    return parseServiceTokenCredentials(token);
+  }
+
+  async rotateServiceToken(id: string) {
+    const token = await this.#json<Record<string, unknown>>(
+      "POST",
+      `/access/service_tokens/${encodeURIComponent(id)}/rotate`,
+      {}
+    );
+    return parseServiceTokenCredentials(token);
+  }
+
+  async #json<T>(
+    method: string,
+    path: string,
+    body?: Record<string, unknown>,
+    allowMissing?: false
+  ): Promise<T>;
+  async #json<T>(
+    method: string,
+    path: string,
+    body: Record<string, unknown> | undefined,
+    allowMissing: true
+  ): Promise<T | null>;
+  async #json<T>(
+    method: string,
+    path: string,
+    body?: Record<string, unknown>,
+    allowMissing = false
+  ): Promise<T | null> {
+    const response = await this.#request(`${this.#baseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.#token}`,
+        ...(body ? { "Content-Type": "application/json" } : {})
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(30_000)
+    });
+    const payload = await response.json().catch(() => null) as CloudflareEnvelope<T> | null;
+    if (allowMissing && response.status === 404) return null;
+    if (!response.ok || payload?.success !== true || payload.result === undefined) {
+      const detail = payload?.errors
+        ?.map((error) => typeof error.message === "string" ? error.message : "")
+        .filter(Boolean)
+        .join("; ");
+      throw new Error(`Cloudflare API ${method} ${path} failed (${response.status})${detail ? `: ${detail}` : "."}`);
+    }
+    return payload.result;
+  }
+}
+
+function parseApplication(value: unknown): AccessApplication {
+  const application = record(value, "Access application");
+  return {
+    id: requiredString(application, "id", "Access application id"),
+    audience: requiredString(application, "aud", "Access application audience"),
+    domain: requiredString(application, "domain", "Access application domain"),
+    type: requiredString(application, "type", "Access application type")
+  };
+}
+
+function parsePolicy(value: unknown): AccessPolicy {
+  const policy = record(value, "Access policy");
+  return {
+    id: requiredString(policy, "id", "Access policy id"),
+    name: requiredString(policy, "name", "Access policy name")
+  };
+}
+
+function parseServiceToken(value: unknown): ServiceToken {
+  const token = record(value, "Access service token");
+  return {
+    id: requiredString(token, "id", "Access service token id"),
+    name: requiredString(token, "name", "Access service token name")
+  };
+}
+
+function parseServiceTokenCredentials(value: unknown): ServiceTokenCredentials {
+  const token = record(value, "Access service token");
+  return {
+    ...parseServiceToken(token),
+    clientId: requiredString(token, "client_id", "Access service token client id"),
+    clientSecret: requiredString(token, "client_secret", "Access service token client secret")
+  };
+}
+
+function record(value: unknown, name: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Cloudflare returned an invalid ${name}.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function requiredString(value: Record<string, unknown>, key: string, name: string) {
+  const result = value[key];
+  if (typeof result !== "string" || !result.trim()) throw new Error(`Cloudflare returned no ${name}.`);
+  return result.trim();
+}

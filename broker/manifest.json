@@ -4,5 +4,6 @@
   "publicUrl": "https://integrations.bugspray.io",
   "databaseName": "bugspray-integrations",
   "databaseId": "6a19d229-76fc-44be-a5f4-3e7b46fc67b5",
-  "publicJwk": "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}"
+  "publicJwk": "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}",
+  "accessServiceTokenId": null
 }

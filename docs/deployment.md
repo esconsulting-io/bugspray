@@ -24,7 +24,8 @@ Customers do not receive Cloudflare, database, provider-app, or encryption-key a
 - A Bugspray DNS zone in that account.
 - Workers Paid when hosted Playwright repros or authentication validation are enabled.
 - An identity provider connected to Cloudflare Access.
-- Managed secret storage for platform, tenant, backup, and recovery keys.
+- An account-scoped `CLOUDFLARE_API_TOKEN` with the Wrangler resource permissions plus **Access: Apps and Policies Write**, **Access: Service Tokens Write**, and **Access: Organizations, Identity Providers, and Groups Read**.
+- Managed encrypted storage for platform, tenant, backup, and recovery keys.
 
 Confirm the account before creating anything:
 
@@ -33,6 +34,15 @@ pnpm exec wrangler whoami
 ```
 
 Provisioning commands create external resources and must run intentionally from an operations branch. Non-secret manifest changes are reviewed and merged normally. Production releases run only from a clean `main` at the fetched `origin/main` commit.
+
+Configure the tenant recovery location once on each trusted operator machine. It must be an absolute directory outside the repository, backed by encrypted managed storage, and accessible only to the operator:
+
+```bash
+install -d -m 700 /secure/bugspray-tenant-secrets
+export BUGSPRAY_TENANT_SECRETS_DIR=/secure/bugspray-tenant-secrets
+```
+
+Load `CLOUDFLARE_API_TOKEN` from the operator secret manager rather than placing it in shell history. Each tenant receives a mode-`0600` recovery bundle under this directory. The command never prints its data key, bootstrap agent token, or Access service-token secret.
 
 ## One-time integration broker setup
 
@@ -56,8 +66,15 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
 4. Review and merge the resulting non-secret `broker/manifest.json` changes.
 5. Create one distributed Slack app with redirect URL `https://integrations.bugspray.io/oauth/slack/callback`, bot scopes `chat:write`, `channels:read`, and `groups:read`, and no event subscriptions or incoming webhooks.
 6. Create one GitHub App with setup URL `https://integrations.bugspray.io/oauth/github/callback`, webhooks disabled, and repository permission **Issues: read and write**.
-7. Create a Cloudflare Access service token permitted to reach the signed broker callback routes on tenant applications.
-8. Store the broker signing key, provider credentials, and Access service-token pair through Wrangler's secure prompts, then run the dry check:
+7. Create one platform Cloudflare Access service token for signed broker callbacks and record its non-secret token ID in the broker manifest:
+
+   ```bash
+   pnpm broker:access -- <cloudflare-service-token-id>
+   ```
+
+   Review and merge this non-secret manifest update before onboarding a tenant. Every tenant Access service policy includes this broker token plus a tenant-specific runner token. Do not use the broker token for tenant agents or human access.
+
+8. Store the broker signing key, provider credentials, and Access credential pair through Wrangler's secure prompts, then run the dry check:
 
    ```bash
    pnpm broker:secrets
@@ -74,20 +91,25 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
 
 ## Provision a tenant
 
-Create the Cloudflare Access self-hosted application for the exact tenant hostname first. Its policy should allow the intended people and the required service token. Keep its team-domain issuer, application audience, service-token client ID, and service-token secret available.
-
-Then run the resumable onboarding command with an immutable lowercase tenant ID:
+Run the resumable onboarding command with an immutable lowercase tenant ID, the bootstrap owner's exact identity-provider email, and any explicitly approved email addresses or domains:
 
 ```bash
-pnpm tenant:onboard -- abccorp "ABC Corp" abccorp.bugspray.io
+pnpm tenant:onboard -- abccorp "ABC Corp" abccorp.bugspray.io \
+  --owner owner@abccorp.com \
+  --allow-domain abccorp.com
 ```
 
-The command prompts for the Access team domain and application audience, then composes the existing provisioning operations. It creates or verifies the tenant's isolated D1 database, private R2 bucket, Queue, and undeployed Worker service; configures Access and broker metadata; prompts only for missing secrets; registers the tenant with the integration broker; applies migrations; and runs the build and deployment dry check. Rerunning it resumes safely without replacing an existing data key.
+`--allow-email` and `--allow-domain` may be repeated. The owner email is always allowed exactly; omitting the broader flags does not automatically trust the owner's whole email domain.
+
+The command creates and claims the tenant's Cloudflare Access application, human allow policy, tenant-specific runner service token, and service policy. It discovers the account's Access team domain and application audience, creates or verifies the isolated D1 database, private R2 bucket, Queue, and undeployed Worker service, generates the tenant secrets, writes their recovery bundle to `BUGSPRAY_TENANT_SECRETS_DIR`, configures broker metadata, registers the tenant with the integration broker, applies migrations, and runs the build and deployment dry check.
+
+Rerunning the same command updates the human policy and resumes from the claimed resource IDs without replacing the data key. It refuses to adopt an existing same-hostname Access app, same-name service token, D1 database, R2 bucket, or Queue that is not already claimed by the manifests.
 
 Create the non-customer canary once with a final `canary` argument:
 
 ```bash
-pnpm tenant:onboard -- canary "Bugspray Canary" canary.bugspray.io canary
+pnpm tenant:onboard -- canary "Bugspray Canary" canary.bugspray.io canary \
+  --owner bugspray-ops@example.com
 ```
 
 Provisioning records resource ownership in `tenants/<id>.json` and refuses to adopt an unclaimed same-name resource or recreate a claimed resource that disappears. Review and merge that manifest before deployment. The lower-level `tenant:*` and `broker:register-tenant` commands remain available for recovery, but ordinary onboarding should use `tenant:onboard`.
@@ -108,7 +130,7 @@ pnpm tenant:onboard -- abccorp --deploy \
 
 For a production tenant, this one command deploys the canary on the exact release commit, pauses for smoke-check confirmation, then deploys the customer through the existing canary verification gate. The separate canary command above is needed only when initially onboarding or directly testing the canary.
 
-The deploy phase requires `BUGSPRAY_BACKUP_KEY`. If Cloudflare Access protects verification, it also requires the verification `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Slack access tokens, Linear credentials, and browser authentication state; preserve it separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, service token, or Access audience between tenants.
+The deploy phase requires `BUGSPRAY_BACKUP_KEY`. It loads each tenant's distinct Access verification credential from that tenant's recovery bundle, including separate credentials for the canary and production target. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Slack access tokens, Linear credentials, and browser authentication state; preserve the recovery directory separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, tenant runner service token, or Access audience between tenants.
 
 ## First owner and tenant-managed setup
 
@@ -132,7 +154,7 @@ Plan a release without changing remote state:
 pnpm release:tenants -- syncly abccorp
 ```
 
-For a production release, load `BUGSPRAY_BACKUP_KEY` from managed secret storage. It must be a separate base64url-encoded 32-byte key. If Cloudflare Access protects health checks, also load the verification `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`.
+For a production release, load `BUGSPRAY_BACKUP_KEY` from managed secret storage. It must be a separate base64url-encoded 32-byte key. Keep `BUGSPRAY_TENANT_SECRETS_DIR` configured so the release command can select the correct, isolated Access verification credential for the canary and each tenant. Legacy deployments without recovery bundles may still provide one verification `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` pair explicitly.
 
 First deploy only the non-customer canary from a clean, up-to-date `main`:
 

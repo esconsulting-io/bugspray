@@ -60,7 +60,11 @@ try {
     humanAccess: {
       mode: "cloudflare-access",
       teamDomain: "https://syncly.cloudflareaccess.com",
-      audience: "tenant-cli-access-audience"
+      audience: "tenant-cli-access-audience",
+      applicationId: "11111111-1111-4111-8111-111111111111",
+      humanPolicyId: "22222222-2222-4222-8222-222222222222",
+      serviceTokenId: "33333333-3333-4333-8333-333333333333",
+      servicePolicyId: "44444444-4444-4444-8444-444444444444"
     }
   };
   writeFileSync(externalManifest, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -86,6 +90,22 @@ try {
     ((external.queues as Record<string, Array<Record<string, unknown>>>).producers)[0]?.queue,
     ((config.queues as Record<string, Array<Record<string, unknown>>>).producers)[0]?.queue
   );
+  const accessUpdate = spawnSync("pnpm", [
+    "exec",
+    "tsx",
+    "scripts/tenant.ts",
+    "access",
+    "--",
+    externalId,
+    "https://new-team.cloudflareaccess.com",
+    "new-audience"
+  ], { cwd: root, encoding: "utf8" });
+  assert.equal(accessUpdate.status, 0, accessUpdate.stderr);
+  const updatedManifest = JSON.parse(readFileSync(externalManifest, "utf8")) as typeof manifest;
+  assert.equal(updatedManifest.humanAccess.applicationId, manifest.humanAccess.applicationId);
+  assert.equal(updatedManifest.humanAccess.humanPolicyId, manifest.humanAccess.humanPolicyId);
+  assert.equal(updatedManifest.humanAccess.serviceTokenId, manifest.humanAccess.serviceTokenId);
+  assert.equal(updatedManifest.humanAccess.servicePolicyId, manifest.humanAccess.servicePolicyId);
 
   writeFileSync(externalManifest, `${JSON.stringify({
     ...manifest,

@@ -17,7 +17,8 @@ const manifestSchema = z.object({
   publicUrl: z.string().url(),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),
-  publicJwk: z.string()
+  publicJwk: z.string(),
+  accessServiceTokenId: z.string().regex(/^[a-z0-9-]{1,64}$/i).nullable()
 }).strict();
 type BrokerManifest = z.infer<typeof manifestSchema>;
 
@@ -37,6 +38,10 @@ try {
       break;
     case "secrets":
       configureSecrets();
+      break;
+    case "access":
+      if (!argument) throw new Error("The broker Cloudflare Access service-token id is required.");
+      configureAccessServiceToken(argument);
       break;
     case "migrate":
       wrangler(["d1", "migrations", "apply", "CONTROL_DB", "--remote", "--config", renderConfig(readManifest(true))]);
@@ -73,7 +78,7 @@ try {
       setTenantActive(argument, command === "resume-tenant");
       break;
     default:
-      throw new Error("Use broker:keygen, broker:provision, broker:config, broker:secrets, broker:migrate, broker:check, broker:backup, broker:deploy, broker:register-tenant, broker:suspend-tenant, or broker:resume-tenant.");
+      throw new Error("Use broker:keygen, broker:provision, broker:config, broker:secrets, broker:access, broker:migrate, broker:check, broker:backup, broker:deploy, broker:register-tenant, broker:suspend-tenant, or broker:resume-tenant.");
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
@@ -136,6 +141,17 @@ function configureSecrets() {
     console.log(`Enter ${name} in Wrangler's secure prompt.`);
     wrangler(["secret", "put", name, "--config", config]);
   }
+}
+
+function configureAccessServiceToken(id: string) {
+  if (!/^[a-z0-9-]{1,64}$/i.test(id)) throw new Error("The broker Access service-token id is invalid.");
+  const manifest = readManifest(false);
+  if (manifest.accessServiceTokenId && manifest.accessServiceTokenId !== id) {
+    throw new Error("The broker Access service-token id is already claimed; use a reviewed rotation procedure.");
+  }
+  manifest.accessServiceTokenId = id;
+  writeJson(manifestFile, manifest);
+  console.log("Saved the broker Cloudflare Access service-token id in broker/manifest.json.");
 }
 
 function registerTenant(id: string) {
