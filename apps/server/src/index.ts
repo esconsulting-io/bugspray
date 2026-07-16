@@ -26,7 +26,6 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
 import path from "node:path";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
@@ -2646,8 +2645,6 @@ app.use((error: unknown, req: express.Request, res: express.Response, _next: exp
   res.status(status).json({ error: message, ...(details ? { details } : {}), ...ingestionHelp });
 });
 
-const httpServer = createHttpServer(app);
-
 if (process.env.QA_SUITE_API_ONLY === "1") {
   // API self-checks do not need Vite or static assets.
 } else if (IS_PRODUCTION) {
@@ -2662,7 +2659,6 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
     configFile: path.join(ROOT_DIR, "vite.config.ts"),
     server: {
       middlewareMode: true,
-      hmr: { server: httpServer },
       fs: {
         allow: [path.join(ROOT_DIR, "apps")],
         // Setting deny replaces Vite's defaults, so preserve them before adding SQLite.
@@ -2674,7 +2670,7 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
   app.use(vite.middlewares);
 }
 
-httpServer.listen(PORT, HOST, () => {
+const httpServer = app.listen(PORT, HOST, () => {
   console.log(`Agent QA listening at http://${HOST}:${PORT}`);
   console.log(`Ingestion API: http://${HOST}:${PORT}/api`);
 });
