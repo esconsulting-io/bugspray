@@ -1,0 +1,36 @@
+{
+  "id": "datarobot",
+  "name": "DataRobot",
+  "accountId": "db61949d6479ca4de95394f23ef6fd09",
+  "publicUrl": "https://datarobot.bugspray.io",
+  "workerName": "bugspray-datarobot",
+  "databaseName": "bugspray-datarobot",
+  "databaseId": "55864cd3-d5af-4f1a-8c96-03aa5a324113",
+  "artifactsBucket": "bugspray-datarobot-artifacts",
+  "reproQueue": "bugspray-datarobot-repro",
+  "deploymentTier": "production",
+  "resourceClaims": {
+    "artifactsBucket": true,
+    "reproQueue": true
+  },
+  "migrationExceptions": {
+    "directIntegrations": false,
+    "passwordAuth": false
+  },
+  "acceptLegacyRunnerCallbacks": false,
+  "integrationBroker": {
+    "mode": "broker",
+    "serviceName": "bugspray-integrations",
+    "publicUrl": "https://integrations.bugspray.io",
+    "publicJwk": "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}"
+  },
+  "humanAccess": {
+    "mode": "cloudflare-access",
+    "teamDomain": "https://synclyteam.cloudflareaccess.com",
+    "audience": "2c12b61403c929d263e618f0def1b106d942bb508a9a4f709d74ca48696ea268",
+    "applicationId": "f571119b-529b-41d9-8196-dc7b8a5bc3ed",
+    "humanPolicyId": "ecc83496-3ab4-4479-a790-1b4ab9774735",
+    "serviceTokenId": "d56a736c-6ee7-4927-ab69-f485adc31b39",
+    "servicePolicyId": "fccfaf42-432d-4051-8c00-36aefec0909b"
+  }
+}
