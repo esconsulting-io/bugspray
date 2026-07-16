@@ -1990,6 +1990,8 @@ function SettingsPage({ session }: { session: Session }) {
   const [authLoginUrl, setAuthLoginUrl] = useState("");
   const [authVerifyUrl, setAuthVerifyUrl] = useState("");
   const [authBusy, setAuthBusy] = useState("");
+  const [removingAuthProfileId, setRemovingAuthProfileId] = useState("");
+  const [replacementAuthProfileId, setReplacementAuthProfileId] = useState("");
   const [automaticReauthProfileId, setAutomaticReauthProfileId] = useState("");
   const [automaticReauthUsername, setAutomaticReauthUsername] = useState("");
   const [automaticReauthPassword, setAutomaticReauthPassword] = useState("");
@@ -1999,6 +2001,7 @@ function SettingsPage({ session }: { session: Session }) {
   const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [error, setError] = useState("");
+  const authNameInputRef = useRef<HTMLInputElement>(null);
   const [success, setSuccess] = useState(
     new URLSearchParams(window.location.search).get("github") === "connected"
       ? "GitHub connected. Select a repository and save settings."
@@ -2225,15 +2228,47 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
+  function startRemoveAuthProfile(profile: AuthProfile) {
+    setError("");
+    setSuccess("");
+    if (profile.activeFindingCount === 0) {
+      void removeAuthProfile(profile);
+      return;
+    }
+    setRemovingAuthProfileId(profile.id);
+    setReplacementAuthProfileId(
+      authProfiles.find((candidate) => candidate.id !== profile.id && candidate.status === "ready")?.id || ""
+    );
+  }
+
+  function cancelRemoveAuthProfile() {
+    setRemovingAuthProfileId("");
+    setReplacementAuthProfileId("");
+  }
+
   async function removeAuthProfile(profile: AuthProfile) {
-    if (!window.confirm(`Remove authentication profile "${profile.name}"?`)) return;
+    const replacement = profile.activeFindingCount > 0
+      ? authProfiles.find((candidate) => candidate.id === replacementAuthProfileId)
+      : undefined;
+    if (profile.activeFindingCount > 0 && (!replacement || replacement.status !== "ready")) return;
+    if (profile.activeFindingCount === 0 && !window.confirm(`Remove authentication profile "${profile.name}"?`)) return;
     setAuthBusy(profile.id);
     setSuccess("");
     try {
-      await api<{ deleted: boolean }>(`/api/auth-profiles/${profile.id}`, { method: "DELETE" });
-      setAuthProfiles((current) => current.filter((candidate) => candidate.id !== profile.id));
+      const result = await api<{ deleted: boolean; reassignedFindingCount: number }>(`/api/auth-profiles/${profile.id}`, {
+        method: "DELETE",
+        ...(replacement ? { body: JSON.stringify({ replacementProfileId: replacement.id }) } : {})
+      });
+      setAuthProfiles((current) => current
+        .filter((candidate) => candidate.id !== profile.id)
+        .map((candidate) => candidate.id === replacement?.id
+          ? { ...candidate, activeFindingCount: candidate.activeFindingCount + result.reassignedFindingCount }
+          : candidate));
+      cancelRemoveAuthProfile();
       setError("");
-      setSuccess("Authentication profile removed.");
+      setSuccess(replacement
+        ? `Reassigned ${result.reassignedFindingCount} finding${result.reassignedFindingCount === 1 ? "" : "s"} to ${replacement.name} and removed ${profile.name}.`
+        : "Authentication profile removed.");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2306,6 +2341,7 @@ function SettingsPage({ session }: { session: Session }) {
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Profile name</span>
                 <Input
+                  ref={authNameInputRef}
                   data-testid="auth-profile-name"
                   className="w-full"
                   required
@@ -2349,8 +2385,12 @@ function SettingsPage({ session }: { session: Session }) {
               <EmptyState>No authentication profiles configured.</EmptyState>
             ) : (
               <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
-                {authProfiles.map((profile) => (
-                  <div key={profile.id} className="space-y-3 p-3">
+                {authProfiles.map((profile) => {
+                  const replacementOptions = authProfiles
+                    .filter((candidate) => candidate.id !== profile.id && candidate.status === "ready")
+                    .map((candidate) => ({ value: candidate.id, label: candidate.name }));
+                  return (
+                    <div key={profile.id} className="space-y-3 p-3">
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -2373,6 +2413,11 @@ function SettingsPage({ session }: { session: Session }) {
                           </p>
                         )}
                         {profile.error && <p className="text-xs text-red-700">{profile.error}</p>}
+                        {profile.activeFindingCount > 0 && (
+                          <p className="text-xs text-slate-500">
+                            Used by {profile.activeFindingCount} active finding{profile.activeFindingCount === 1 ? "" : "s"}.
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {settings.localAuthBrowserAvailable ? (
@@ -2421,12 +2466,56 @@ function SettingsPage({ session }: { session: Session }) {
                           type="button"
                           variant="danger"
                           disabled={authBusy === profile.id || profile.status === "authenticating"}
-                          onClick={() => void removeAuthProfile(profile)}
+                          onClick={() => startRemoveAuthProfile(profile)}
                         >
                           <Trash2 className="h-4 w-4" /> Remove
                         </Button>
                       </div>
                     </div>
+                    {removingAuthProfileId === profile.id && (
+                      <div className="space-y-3 rounded-lg border border-red-200 bg-red-50/50 p-3">
+                        <p className="text-sm text-slate-700">
+                          Choose a ready replacement for the {profile.activeFindingCount} active finding{profile.activeFindingCount === 1 ? "" : "s"} using this profile.
+                        </p>
+                        {replacementOptions.length > 0 ? (
+                          <div className="flex flex-wrap gap-2">
+                            <MenuSelect
+                              className="w-64"
+                              menuClassName="w-64"
+                              value={replacementAuthProfileId}
+                              options={replacementOptions}
+                              onValueChange={setReplacementAuthProfileId}
+                              aria-label={`Replacement authentication profile for ${profile.name}`}
+                            />
+                            <Button
+                              type="button"
+                              variant="danger"
+                              disabled={authBusy === profile.id || !replacementOptions.some(({ value }) => value === replacementAuthProfileId)}
+                              onClick={() => void removeAuthProfile(profile)}
+                            >
+                              {authBusy === profile.id ? "Reassigning…" : `Reassign and remove ${profile.name}`}
+                            </Button>
+                            <Button type="button" variant="secondary" disabled={authBusy === profile.id} onClick={cancelRemoveAuthProfile}>
+                              Cancel
+                            </Button>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <p className="text-xs leading-5 text-slate-600">
+                              Create and authenticate another profile before removing this one.
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <Button type="button" variant="secondary" onClick={() => authNameInputRef.current?.focus()}>
+                                Create replacement profile
+                              </Button>
+                              <Button type="button" variant="secondary" onClick={cancelRemoveAuthProfile}>
+                                Cancel
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {automaticReauthProfileId === profile.id && (
                       <form
                         className="grid max-w-sm gap-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3 [&_input]:w-full"
@@ -2474,8 +2563,9 @@ function SettingsPage({ session }: { session: Session }) {
                         </div>
                       </form>
                     )}
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

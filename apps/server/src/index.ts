@@ -474,6 +474,7 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     automaticReauthConfigured: false,
     automaticReauthOrigins: [],
     automaticReauthBlockedUntil: null,
+    activeFindingCount: Number(row.active_finding_count || 0),
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
     error: row.error ? String(row.error) : null,
     createdAt: String(row.created_at),
@@ -711,7 +712,13 @@ function getSettings(): Settings {
 }
 
 function getAuthProfile(id: string) {
-  const row = db.prepare("SELECT * FROM auth_profiles WHERE id = ?").get(id) as
+  const row = db.prepare(
+    `SELECT auth_profiles.*,
+       (SELECT COUNT(*) FROM findings
+        WHERE auth_profile_id = auth_profiles.id AND archived_at IS NULL) AS active_finding_count
+     FROM auth_profiles
+     WHERE id = ?`
+  ).get(id) as
     | Record<string, unknown>
     | undefined;
   return row ? asAuthProfile(row) : null;
@@ -729,7 +736,13 @@ function validateAuthSelection(requiresAuth: boolean, authProfileId: string | nu
 }
 
 function listAuthProfiles() {
-  return (db.prepare("SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE").all() as Record<string, unknown>[])
+  return (db.prepare(
+    `SELECT auth_profiles.*,
+       (SELECT COUNT(*) FROM findings
+        WHERE auth_profile_id = auth_profiles.id AND archived_at IS NULL) AS active_finding_count
+     FROM auth_profiles
+     ORDER BY name COLLATE NOCASE`
+  ).all() as Record<string, unknown>[])
     .map(asAuthProfile);
 }
 
@@ -1342,12 +1355,34 @@ app.delete("/api/auth-profiles/:id", async (req, res, next) => {
     const references = db.prepare(
       "SELECT COUNT(*) AS count FROM findings WHERE auth_profile_id = ? AND archived_at IS NULL"
     ).get(profile.id) as { count: number };
-    if (Number(references.count) > 0) {
-      throw new HttpError(409, "Remove this profile from its findings before deleting it.");
+    const activeFindingCount = Number(references.count);
+    let replacementProfileId: string | null = null;
+    if (req.body?.replacementProfileId !== undefined) {
+      if (typeof req.body.replacementProfileId !== "string" || !req.body.replacementProfileId.trim()) {
+        throw badRequest("replacementProfileId must be a non-empty string.");
+      }
+      replacementProfileId = req.body.replacementProfileId.trim();
+    }
+    if (activeFindingCount > 0) {
+      if (!replacementProfileId) {
+        throw new HttpError(
+          409,
+          `Select a ready replacement profile for the ${activeFindingCount} active finding${activeFindingCount === 1 ? "" : "s"} using this profile.`
+        );
+      }
+      if (replacementProfileId === profile.id) {
+        throw badRequest("replacementProfileId must identify a different authentication profile.");
+      }
+      validateAuthSelection(true, replacementProfileId);
     }
     await fsp.rm(authStatePath(profile.id), { force: true });
     db.exec("BEGIN");
     try {
+      if (replacementProfileId) {
+        db.prepare(
+          "UPDATE findings SET auth_profile_id = ?, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NULL"
+        ).run(replacementProfileId, nowIso(), profile.id);
+      }
       db.prepare(
         "UPDATE findings SET auth_profile_id = NULL, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NOT NULL"
       ).run(nowIso(), profile.id);
@@ -1357,7 +1392,7 @@ app.delete("/api/auth-profiles/:id", async (req, res, next) => {
       db.exec("ROLLBACK");
       throw error;
     }
-    res.json({ deleted: true });
+    res.json({ deleted: true, reassignedFindingCount: activeFindingCount });
   } catch (error) {
     next(error);
   }
