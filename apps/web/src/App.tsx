@@ -2610,7 +2610,7 @@ function SeveritySelect({
 
   return (
     <MenuSelect
-      className={cn("!h-7 !min-w-0 w-28 gap-2 px-2 text-xs hover:brightness-95", classes)}
+      className={cn("!h-7 !min-w-0 w-28 !justify-center !gap-0 px-2 text-center text-xs hover:brightness-95 [&>svg]:hidden", classes)}
       value={level}
       options={severityOptions}
       onValueChange={(value) => {
