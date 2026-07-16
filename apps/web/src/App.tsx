@@ -3106,13 +3106,20 @@ function FindingTags({
 
   if (tags.length === 0) return null;
   const visibleTags = tags.slice(0, visibleCount);
+  const hiddenTags = tags.slice(visibleCount);
   return (
     <div ref={containerRef} className={cn("flex flex-wrap gap-1.5", singleLine && "overflow-hidden", className)} data-testid="finding-tags">
       {visibleTags.map((tag) => (
         <Badge key={tag} className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
       ))}
-      {tags.length > visibleCount && (
-        <Badge className="border-slate-200 bg-slate-50 text-slate-600">+{tags.length - visibleCount}</Badge>
+      {hiddenTags.length > 0 && (
+        <Badge
+          className="border-slate-200 bg-slate-50 text-slate-600"
+          title={hiddenTags.map((tag) => `#${tag}`).join(", ")}
+          aria-label={`${hiddenTags.length} more tags: ${hiddenTags.join(", ")}`}
+        >
+          +{hiddenTags.length}
+        </Badge>
       )}
     </div>
   );
