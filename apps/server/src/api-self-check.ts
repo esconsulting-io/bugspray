@@ -425,6 +425,15 @@ try {
   assert.equal((await fetch(`${baseUrl}/@fs/${unusedStatePath}`)).status, 403);
   await json(`${baseUrl}/api/auth-profiles/${unusedProfile.id}`, { method: "DELETE" });
   await assert.rejects(() => stat(unusedStatePath), { code: "ENOENT" });
+  const replacementProfile = await json<AuthProfile>(`${baseUrl}/api/auth-profiles`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name: "Replacement member",
+      loginUrl: `${baseUrl}/login`,
+      verifyUrl: `${baseUrl}/settings`
+    })
+  }, 201);
   const authDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   authDb.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = ?").run(authProfile.id);
   authDb.close();
@@ -566,6 +575,31 @@ test("wait for cancellation", async () => {
   assert.equal(detail.requiresAuth, true);
   assert.equal(detail.authProfileId, authProfile.id);
   await json(`${baseUrl}/api/auth-profiles/${authProfile.id}`, { method: "DELETE" }, 409);
+  const assignedProfile = await json<AuthProfile>(`${baseUrl}/api/auth-profiles/${authProfile.id}`);
+  assert.equal(assignedProfile.activeFindingCount, 1);
+  await json(
+    `${baseUrl}/api/auth-profiles/${authProfile.id}`,
+    jsonRequest("DELETE", { replacementProfileId: authProfile.id }),
+    400
+  );
+  const replacedProfile = await json<{ deleted: boolean; reassignedFindingCount: number }>(
+    `${baseUrl}/api/auth-profiles/${authProfile.id}`,
+    jsonRequest("DELETE", { replacementProfileId: replacementProfile.id })
+  );
+  assert.deepEqual(replacedProfile, { deleted: true, reassignedFindingCount: 1 });
+  assert.equal(
+    (await json<{ authProfileId: string }>(`${baseUrl}/api/findings/${created.id}`)).authProfileId,
+    replacementProfile.id
+  );
+  assert.equal(
+    (await json<AuthProfile>(`${baseUrl}/api/auth-profiles/${replacementProfile.id}`)).activeFindingCount,
+    1
+  );
+  await json(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { authProfileId: replacementProfile.id }),
+    400
+  );
   await json(
     `${baseUrl}/api/findings/${created.id}`,
     jsonRequest("PATCH", { requiresAuth: true, authProfileId: null }),
@@ -681,13 +715,16 @@ test("wait for cancellation", async () => {
   }, 400);
   assert.deepEqual(invalid.details, ["tags[0] must not contain control characters."]);
 
-  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: authProfile.id }));
+  const replacementDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  replacementDb.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = ?").run(replacementProfile.id);
+  replacementDb.close();
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: replacementProfile.id }));
 
   const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" });
   assert.equal(archived.archived, true);
   await json(`${baseUrl}/api/findings/${created.id}`, undefined, 404);
   await json(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" }, 404);
-  await json(`${baseUrl}/api/auth-profiles/${authProfile.id}`, { method: "DELETE" });
+  await json(`${baseUrl}/api/auth-profiles/${replacementProfile.id}`, { method: "DELETE" });
   const afterArchive = await json<{ findings: Array<{ id: string }> }>(`${baseUrl}/api/findings`);
   assert.equal(afterArchive.findings.some((finding) => finding.id === created.id), false);
   const archiveDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));

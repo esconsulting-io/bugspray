@@ -15,6 +15,7 @@ export type AuthProfile = {
   automaticReauthConfigured: boolean;
   automaticReauthOrigins: string[];
   automaticReauthBlockedUntil: string | null;
+  activeFindingCount: number;
   lastValidatedAt: string | null;
   error: string | null;
   createdAt: string;

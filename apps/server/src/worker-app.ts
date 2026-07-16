@@ -268,6 +268,7 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     automaticReauthConfigured: Boolean(row.automatic_reauth_credentials),
     automaticReauthOrigins: parseJson(row.automatic_reauth_origins, []),
     automaticReauthBlockedUntil: row.reauth_blocked_until ? String(row.reauth_blocked_until) : null,
+    activeFindingCount: Number(row.active_finding_count || 0),
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
     error: row.error ? String(row.error) : null,
     createdAt: String(row.created_at),
@@ -810,7 +811,15 @@ async function getWorkerFinding(env: BugsprayBindings, id: string) {
 }
 
 async function getWorkerAuthProfile(env: BugsprayBindings, id: string) {
-  const row = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [id]);
+  const row = await first(
+    env.DB,
+    `SELECT auth_profiles.*,
+       (SELECT COUNT(*) FROM findings
+        WHERE auth_profile_id = auth_profiles.id AND archived_at IS NULL) AS active_finding_count
+     FROM auth_profiles
+     WHERE id = ?`,
+    [id]
+  );
   return row ? asAuthProfile(row) : null;
 }
 
@@ -1188,7 +1197,14 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
     }
     if (method === "GET" && url.pathname === "/api/auth-profiles") {
       return {
-        authProfiles: (await all(env.DB, "SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE")).map(asAuthProfile)
+        authProfiles: (await all(
+          env.DB,
+          `SELECT auth_profiles.*,
+             (SELECT COUNT(*) FROM findings
+              WHERE auth_profile_id = auth_profiles.id AND archived_at IS NULL) AS active_finding_count
+           FROM auth_profiles
+           ORDER BY name COLLATE NOCASE`
+        )).map(asAuthProfile)
       };
     }
     if (method === "GET" && url.pathname.startsWith("/api/auth-profiles/")) {
@@ -1489,7 +1505,14 @@ function registerApplicationRoutes(
   }));
 
   app.get("/api/auth-profiles", asyncRoute(async (_req, res) => {
-    const profiles = (await all(env.DB, "SELECT * FROM auth_profiles ORDER BY name COLLATE NOCASE")).map(asAuthProfile);
+    const profiles = (await all(
+      env.DB,
+      `SELECT auth_profiles.*,
+         (SELECT COUNT(*) FROM findings
+          WHERE auth_profile_id = auth_profiles.id AND archived_at IS NULL) AS active_finding_count
+       FROM auth_profiles
+       ORDER BY name COLLATE NOCASE`
+    )).map(asAuthProfile);
     res.json({ authProfiles: profiles });
   }));
 
@@ -1593,10 +1616,34 @@ function registerApplicationRoutes(
       "SELECT COUNT(*) AS count FROM findings WHERE auth_profile_id = ? AND archived_at IS NULL",
       [profileId]
     );
-    if (Number(references?.count || 0) > 0) {
-      throw new HttpError(409, "Remove this profile from its findings before deleting it.");
+    const activeFindingCount = Number(references?.count || 0);
+    let replacementProfileId: string | null = null;
+    if (req.body?.replacementProfileId !== undefined) {
+      if (typeof req.body.replacementProfileId !== "string" || !req.body.replacementProfileId.trim()) {
+        throw badRequest("replacementProfileId must be a non-empty string.");
+      }
+      replacementProfileId = req.body.replacementProfileId.trim();
+    }
+    if (activeFindingCount > 0) {
+      if (!replacementProfileId) {
+        throw new HttpError(
+          409,
+          `Select a replacement profile for the ${activeFindingCount} active finding${activeFindingCount === 1 ? "" : "s"} using this profile.`
+        );
+      }
+      if (replacementProfileId === profileId) {
+        throw badRequest("replacementProfileId must identify a different authentication profile.");
+      }
+      if (!await getAuthProfile(replacementProfileId)) {
+        throw badRequest("replacementProfileId does not identify a configured authentication profile.");
+      }
     }
     await env.DB.batch([
+      ...(replacementProfileId ? [statement(
+        env.DB,
+        "UPDATE findings SET auth_profile_id = ?, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NULL",
+        [replacementProfileId, nowIso(), profileId]
+      )] : []),
       statement(
         env.DB,
         "UPDATE findings SET auth_profile_id = NULL, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NOT NULL",
@@ -1606,7 +1653,7 @@ function registerApplicationRoutes(
     ]);
     if (profileRow.storage_state_object_key) await env.ARTIFACTS.delete(String(profileRow.storage_state_object_key));
     await writeAuditEvent(env, responseActor(res), "DELETE_AUTH_PROFILE", `/api/auth-profiles/${profileId}`, 200);
-    res.json({ deleted: true });
+    res.json({ deleted: true, reassignedFindingCount: activeFindingCount });
   }));
 
   app.post("/api/auth-profiles/:id/authenticate", (_req, res) => {
