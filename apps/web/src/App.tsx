@@ -631,7 +631,12 @@ function Dashboard() {
                     </Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>{finding.agentName || "Unknown"}</Td>
-                    <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : finding.hasReproScript ? "Not run" : "No test attached"}</Td>
+                    <Td>
+                      <OutcomeBadge
+                        outcome={finding.latestOutcome || (finding.hasReproScript ? "not_run" : "no_test")}
+                        className="whitespace-nowrap !text-sm"
+                      />
+                    </Td>
                     <Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</Td>
                     <Td>
                       <FindingActionsMenu
@@ -3327,9 +3332,23 @@ function FindingTags({
   );
 }
 
-function OutcomeBadge({ outcome }: { outcome: ReproOutcome }) {
-  const color = outcome === "reproduced" ? "border-red-200 bg-red-50 text-red-800" : outcome === "not_reproduced" ? "border-emerald-200 bg-emerald-50 text-emerald-800" : outcome === "cancelled" ? "border-slate-200 bg-slate-50 text-slate-700" : "border-amber-200 bg-amber-50 text-amber-800";
-  return <Badge className={color}>{outcomeLabel(outcome)}</Badge>;
+function OutcomeBadge({
+  outcome,
+  className
+}: {
+  outcome: ReproOutcome | "not_run" | "no_test";
+  className?: string;
+}) {
+  const color = {
+    reproduced: "border-red-200 bg-red-50 text-red-800",
+    not_reproduced: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    inconclusive: "border-amber-200 bg-amber-50 text-amber-800",
+    failed_to_run: "border-orange-200 bg-orange-50 text-orange-800",
+    cancelled: "border-slate-200 bg-slate-50 text-slate-700",
+    not_run: "border-sky-200 bg-sky-50 text-sky-800",
+    no_test: "border-violet-200 bg-violet-50 text-violet-800"
+  }[outcome];
+  return <Badge className={cn(color, className)}>{outcomeLabel(outcome)}</Badge>;
 }
 
 function RunningIndicator() {
@@ -3385,13 +3404,15 @@ function statusLabel(status: FindingStatus) {
   return status === "needs_review" ? "untriaged" : status === "dismissed" ? "false positive" : status.replaceAll("_", " ");
 }
 
-function outcomeLabel(outcome: ReproOutcome) {
+function outcomeLabel(outcome: ReproOutcome | "not_run" | "no_test") {
   return {
     reproduced: "Still failing",
     not_reproduced: "Looks fixed",
     inconclusive: "Manual review",
     failed_to_run: "Runner failed",
-    cancelled: "Cancelled"
+    cancelled: "Cancelled",
+    not_run: "Not run",
+    no_test: "No test attached"
   }[outcome];
 }
 
