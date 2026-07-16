@@ -1,0 +1,36 @@
+{
+  "id": "canary",
+  "name": "Bugspray Canary",
+  "accountId": "db61949d6479ca4de95394f23ef6fd09",
+  "publicUrl": "https://canary.bugspray.io",
+  "workerName": "bugspray-canary",
+  "databaseName": "bugspray-canary",
+  "databaseId": "0963bbdc-62d1-4e2b-a2e5-739ae88baba4",
+  "artifactsBucket": "bugspray-canary-artifacts",
+  "reproQueue": "bugspray-canary-repro",
+  "deploymentTier": "canary",
+  "resourceClaims": {
+    "artifactsBucket": true,
+    "reproQueue": true
+  },
+  "migrationExceptions": {
+    "directIntegrations": false,
+    "passwordAuth": false
+  },
+  "acceptLegacyRunnerCallbacks": false,
+  "integrationBroker": {
+    "mode": "broker",
+    "serviceName": "bugspray-integrations",
+    "publicUrl": "https://integrations.bugspray.io",
+    "publicJwk": "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}"
+  },
+  "humanAccess": {
+    "mode": "cloudflare-access",
+    "teamDomain": "https://synclyteam.cloudflareaccess.com",
+    "audience": "96f103324591ab72bfeb1e0682196f9825788f113c3de0f71145077e95adb97a",
+    "applicationId": "9634cb0a-b684-47da-bddc-b1e4594c6ad4",
+    "humanPolicyId": "b07ea926-38e6-4e72-b01f-dd1505e4b33e",
+    "serviceTokenId": "4758108a-2877-4a58-a87c-89e62a7d2aad",
+    "servicePolicyId": "6d7d610c-d354-490f-870e-610c3229bd70"
+  }
+}
