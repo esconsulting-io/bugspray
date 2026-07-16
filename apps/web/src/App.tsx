@@ -2478,7 +2478,7 @@ function SettingsPage({ session }: { session: Session }) {
               <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
               <p className="mt-1 text-xs leading-5 text-slate-500">Used when opening a finding as a Linear issue.</p>
             </div>
-            <label className="block space-y-2">
+            <label className="block max-w-sm space-y-2">
               <span className="flex items-center justify-between gap-3 text-sm font-medium text-slate-700">
                 Linear API key
                 <Badge className={settings.linearApiKeyConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
@@ -2494,8 +2494,8 @@ function SettingsPage({ session }: { session: Session }) {
                 onChange={(event) => setLinearApiKey(event.target.value)}
               />
             </label>
-            <label className="block space-y-2">
-              <span className="text-sm font-medium text-slate-700">Linear team ID</span>
+            <label className="block max-w-sm space-y-2">
+              <span className="block text-sm font-medium text-slate-700">Linear team ID</span>
               <Input
                 className="w-full"
                 value={settings.linearTeamId}
@@ -2519,8 +2519,8 @@ function SettingsPage({ session }: { session: Session }) {
             {settings.slackConnected ? (
               <>
                 <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
-                <label className="block space-y-2">
-                  <span className="text-sm font-medium text-slate-700">Notification channel</span>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Notification channel</span>
                   <select
                     data-testid="slack-channel"
                     className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
@@ -2576,8 +2576,8 @@ function SettingsPage({ session }: { session: Session }) {
               <>
                 <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
                 {settings.githubAppAvailable ? (
-                  <label className="block space-y-2">
-                    <span className="text-sm font-medium text-slate-700">Repository</span>
+                  <label className="block max-w-sm space-y-2">
+                    <span className="block text-sm font-medium text-slate-700">Repository</span>
                     <select
                       className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                       value={settings.githubRepositoryId ?? ""}
@@ -2623,7 +2623,7 @@ function SettingsPage({ session }: { session: Session }) {
                 The app base URL is only a repro fallback when a finding does not provide its own. Leave it blank to use the finding URL's origin.
               </p>
             </div>
-            <label className="block space-y-2">
+            <label className="block max-w-sm space-y-2">
               <span className="block text-sm font-medium text-slate-700">App base URL</span>
               <Input className="w-full" value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
             </label>
