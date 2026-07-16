@@ -2422,7 +2422,7 @@ function SettingsPage({ session }: { session: Session }) {
                     </div>
                     {automaticReauthProfileId === profile.id && (
                       <form
-                        className="grid gap-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3 md:grid-cols-2"
+                        className="grid max-w-sm gap-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3 [&_input]:w-full"
                         onSubmit={(event) => void saveAutomaticReauth(event, profile)}
                       >
                         <label className="block space-y-2">
@@ -2446,7 +2446,7 @@ function SettingsPage({ session }: { session: Session }) {
                             onChange={(event) => setAutomaticReauthPassword(event.target.value)}
                           />
                         </label>
-                        <label className="block space-y-2 md:col-span-2">
+                        <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Additional sign-in origins</span>
                           <Input
                             value={automaticReauthOrigins}
@@ -2457,7 +2457,7 @@ function SettingsPage({ session }: { session: Session }) {
                             Optional comma-separated HTTPS origins used by the login provider. The application and login URL origins are allowed automatically.
                           </span>
                         </label>
-                        <div className="flex flex-wrap gap-2 md:col-span-2">
+                        <div className="flex flex-wrap gap-2">
                           <Button type="submit" disabled={authBusy === profile.id}>
                             {authBusy === profile.id ? "Saving…" : "Save automatic sign-in"}
                           </Button>
