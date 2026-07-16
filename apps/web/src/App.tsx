@@ -490,7 +490,7 @@ function Dashboard() {
         >
           {label}
           {active
-            ? <ChevronDown className={cn("h-3.5 w-3.5", sortDirection === "asc" && "rotate-180")} aria-hidden="true" />
+            ? <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none", sortDirection === "asc" && "rotate-180")} aria-hidden="true" />
             : <ArrowUpDown className="h-3.5 w-3.5 opacity-30 group-hover:opacity-60" aria-hidden="true" />}
         </button>
       </Th>
