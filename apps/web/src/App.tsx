@@ -2142,6 +2142,7 @@ function SettingsPage({ session }: { session: Session }) {
         body: JSON.stringify({ name: authName, loginUrl: authLoginUrl, verifyUrl: authVerifyUrl })
       });
       setAuthProfiles((current) => [...current, profile].sort((left, right) => left.name.localeCompare(right.name)));
+      if (removingAuthProfileId) setReplacementAuthProfileId(profile.id);
       setAuthName("");
       setAuthLoginUrl("");
       setAuthVerifyUrl("");
@@ -2237,7 +2238,7 @@ function SettingsPage({ session }: { session: Session }) {
     }
     setRemovingAuthProfileId(profile.id);
     setReplacementAuthProfileId(
-      authProfiles.find((candidate) => candidate.id !== profile.id && candidate.status === "ready")?.id || ""
+      authProfiles.find((candidate) => candidate.id !== profile.id)?.id || ""
     );
   }
 
@@ -2250,7 +2251,7 @@ function SettingsPage({ session }: { session: Session }) {
     const replacement = profile.activeFindingCount > 0
       ? authProfiles.find((candidate) => candidate.id === replacementAuthProfileId)
       : undefined;
-    if (profile.activeFindingCount > 0 && (!replacement || replacement.status !== "ready")) return;
+    if (profile.activeFindingCount > 0 && !replacement) return;
     if (profile.activeFindingCount === 0 && !window.confirm(`Remove authentication profile "${profile.name}"?`)) return;
     setAuthBusy(profile.id);
     setSuccess("");
@@ -2387,8 +2388,11 @@ function SettingsPage({ session }: { session: Session }) {
               <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
                 {authProfiles.map((profile) => {
                   const replacementOptions = authProfiles
-                    .filter((candidate) => candidate.id !== profile.id && candidate.status === "ready")
-                    .map((candidate) => ({ value: candidate.id, label: candidate.name }));
+                    .filter((candidate) => candidate.id !== profile.id)
+                    .map((candidate) => ({
+                      value: candidate.id,
+                      label: `${candidate.name} — ${authStatusLabel(candidate.status)}`
+                    }));
                   return (
                     <div key={profile.id} className="space-y-3 p-3">
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -2475,7 +2479,7 @@ function SettingsPage({ session }: { session: Session }) {
                     {removingAuthProfileId === profile.id && (
                       <div className="space-y-3 rounded-lg border border-red-200 bg-red-50/50 p-3">
                         <p className="text-sm text-slate-700">
-                          Choose a ready replacement for the {profile.activeFindingCount} active finding{profile.activeFindingCount === 1 ? "" : "s"} using this profile.
+                          Choose a replacement for the {profile.activeFindingCount} active finding{profile.activeFindingCount === 1 ? "" : "s"} using this profile. You can authenticate it later.
                         </p>
                         {replacementOptions.length > 0 ? (
                           <div className="flex flex-wrap gap-2">
@@ -2502,7 +2506,7 @@ function SettingsPage({ session }: { session: Session }) {
                         ) : (
                           <div className="space-y-2">
                             <p className="text-xs leading-5 text-slate-600">
-                              Create and authenticate another profile before removing this one.
+                              Create another profile before removing this one. You can authenticate it later.
                             </p>
                             <div className="flex flex-wrap gap-2">
                               <Button type="button" variant="secondary" onClick={() => authNameInputRef.current?.focus()}>

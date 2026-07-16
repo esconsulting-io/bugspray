@@ -1367,13 +1367,15 @@ app.delete("/api/auth-profiles/:id", async (req, res, next) => {
       if (!replacementProfileId) {
         throw new HttpError(
           409,
-          `Select a ready replacement profile for the ${activeFindingCount} active finding${activeFindingCount === 1 ? "" : "s"} using this profile.`
+          `Select a replacement profile for the ${activeFindingCount} active finding${activeFindingCount === 1 ? "" : "s"} using this profile.`
         );
       }
       if (replacementProfileId === profile.id) {
         throw badRequest("replacementProfileId must identify a different authentication profile.");
       }
-      validateAuthSelection(true, replacementProfileId);
+      if (!getAuthProfile(replacementProfileId)) {
+        throw badRequest("replacementProfileId does not identify a configured authentication profile.");
+      }
     }
     await fsp.rm(authStatePath(profile.id), { force: true });
     db.exec("BEGIN");

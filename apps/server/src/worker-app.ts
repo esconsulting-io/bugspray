@@ -1628,13 +1628,15 @@ function registerApplicationRoutes(
       if (!replacementProfileId) {
         throw new HttpError(
           409,
-          `Select a ready replacement profile for the ${activeFindingCount} active finding${activeFindingCount === 1 ? "" : "s"} using this profile.`
+          `Select a replacement profile for the ${activeFindingCount} active finding${activeFindingCount === 1 ? "" : "s"} using this profile.`
         );
       }
       if (replacementProfileId === profileId) {
         throw badRequest("replacementProfileId must identify a different authentication profile.");
       }
-      await validateAuthSelection(true, replacementProfileId);
+      if (!await getAuthProfile(replacementProfileId)) {
+        throw badRequest("replacementProfileId does not identify a configured authentication profile.");
+      }
     }
     await env.DB.batch([
       ...(replacementProfileId ? [statement(

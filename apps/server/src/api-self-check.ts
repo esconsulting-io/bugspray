@@ -582,14 +582,6 @@ test("wait for cancellation", async () => {
     jsonRequest("DELETE", { replacementProfileId: authProfile.id }),
     400
   );
-  await json(
-    `${baseUrl}/api/auth-profiles/${authProfile.id}`,
-    jsonRequest("DELETE", { replacementProfileId: replacementProfile.id }),
-    400
-  );
-  const replacementDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
-  replacementDb.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = ?").run(replacementProfile.id);
-  replacementDb.close();
   const replacedProfile = await json<{ deleted: boolean; reassignedFindingCount: number }>(
     `${baseUrl}/api/auth-profiles/${authProfile.id}`,
     jsonRequest("DELETE", { replacementProfileId: replacementProfile.id })
@@ -602,6 +594,11 @@ test("wait for cancellation", async () => {
   assert.equal(
     (await json<AuthProfile>(`${baseUrl}/api/auth-profiles/${replacementProfile.id}`)).activeFindingCount,
     1
+  );
+  await json(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { authProfileId: replacementProfile.id }),
+    400
   );
   await json(
     `${baseUrl}/api/findings/${created.id}`,
@@ -718,6 +715,9 @@ test("wait for cancellation", async () => {
   }, 400);
   assert.deepEqual(invalid.details, ["tags[0] must not contain control characters."]);
 
+  const replacementDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  replacementDb.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = ?").run(replacementProfile.id);
+  replacementDb.close();
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: replacementProfile.id }));
 
   const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" });
