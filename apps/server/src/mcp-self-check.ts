@@ -250,6 +250,14 @@ try {
     sourceRunId: "run_feedback"
   });
 
+  const missingDescriptionSections = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ description: "Save opened an empty modal." })
+  });
+  assert.equal(missingDescriptionSections.isError, true);
+  assert.match(JSON.stringify(missingDescriptionSections.content), /What happened/);
+  assert.equal(submittedBodies.length, 0);
+
   const invalidLoadingFinding = await client.callTool({
     name: "submit_finding",
     arguments: validSubmission({ failureToLoad: true })

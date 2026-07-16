@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
 import type { AuthProfile } from "../../shared/types.js";
 import { agentFeedbackSchema } from "./validation.js";
 import {
@@ -267,9 +268,12 @@ const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorl
 
 const submitBaseSchema = z.object({
   title: z.string().trim().min(1).describe("Short user-visible symptom, preferably [Area] Symptom."),
-  description: z.string().trim().min(1).describe(
-    "Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections."
-  ),
+  description: z.string().trim().min(1)
+    .refine(
+      (description) => missingDescriptionSections(description).length === 0,
+      `Must include these labeled sections: ${DESCRIPTION_SECTION_LABELS.join(", ")}.`
+    )
+    .describe("Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections."),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: z.array(z.string().trim().min(1)).min(1).describe(
