@@ -3075,8 +3075,22 @@ function FindingTags({
   const [visibleCount, setVisibleCount] = useState(maxVisible);
   const [measurementVersion, setMeasurementVersion] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
   const widthRef = useRef(0);
+  const tooltipId = `hidden-tags-${useId().replaceAll(":", "")}`;
   const tagKey = tags.join("\0");
+
+  function showHiddenTags(target: HTMLElement) {
+    const tooltip = tooltipRef.current;
+    if (!tooltip) return;
+    const targetRect = target.getBoundingClientRect();
+    const targetCenter = targetRect.left + targetRect.width / 2;
+    tooltip.style.left = `${targetCenter}px`;
+    tooltip.style.top = `${targetRect.top - 8}px`;
+    tooltip.showPopover();
+    const halfWidth = tooltip.offsetWidth / 2;
+    tooltip.style.left = `${Math.min(Math.max(targetCenter, halfWidth + 8), window.innerWidth - halfWidth - 8)}px`;
+  }
 
   useLayoutEffect(() => {
     setVisibleCount(maxVisible);
@@ -3113,13 +3127,40 @@ function FindingTags({
         <Badge key={tag} className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
       ))}
       {hiddenTags.length > 0 && (
-        <Badge
-          className="border-slate-200 bg-slate-50 text-slate-600"
-          title={hiddenTags.map((tag) => `#${tag}`).join(", ")}
-          aria-label={`${hiddenTags.length} more tags: ${hiddenTags.join(", ")}`}
-        >
-          +{hiddenTags.length}
-        </Badge>
+        <>
+          <Badge
+            className="cursor-help border-slate-200 bg-slate-50 text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+            tabIndex={0}
+            aria-describedby={tooltipId}
+            aria-label={`${hiddenTags.length} more tags: ${hiddenTags.join(", ")}`}
+            onMouseEnter={(event) => showHiddenTags(event.currentTarget)}
+            onMouseLeave={() => tooltipRef.current?.hidePopover()}
+            onFocus={(event) => showHiddenTags(event.currentTarget)}
+            onBlur={() => tooltipRef.current?.hidePopover()}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape") return;
+              event.preventDefault();
+              tooltipRef.current?.hidePopover();
+            }}
+          >
+            +{hiddenTags.length}
+          </Badge>
+          <div
+            ref={tooltipRef}
+            id={tooltipId}
+            popover="manual"
+            role="tooltip"
+            className="pointer-events-none fixed m-0 max-w-72 -translate-x-1/2 -translate-y-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-left shadow-xl"
+          >
+            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Hidden tags</div>
+            <div className="flex flex-wrap gap-1">
+              {hiddenTags.map((tag) => (
+                <span key={tag} className="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-medium text-slate-100">#{tag}</span>
+              ))}
+            </div>
+            <span className="absolute left-1/2 top-full h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 border-b border-r border-slate-700 bg-slate-950" />
+          </div>
+        </>
       )}
     </div>
   );
