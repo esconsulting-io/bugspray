@@ -59,7 +59,7 @@ Use this sequence:
 4. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
 5. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
 6. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-7. For protected pages, call list_auth_profiles and select a matching ready profile. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, capture staged evidence, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching ready profile are out of scope and must not be submitted.
+7. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, capture staged evidence, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only. Pass staged upload IDs returned by discovery evidence tools instead of copying authentication state or evidence bytes.
 
 An attached repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published. For action_required, improve the script and call retry_repro_validation; for platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry. blocked and not_automatable submissions publish without automated validation because their omission reason is retained as evidence.
@@ -460,6 +460,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           name: profile.name,
           origin: typeof profile.verifyUrl === "string" ? new URL(profile.verifyUrl).origin : null,
           status: profile.status,
+          automaticReauthConfigured: profile.automaticReauthConfigured === true,
+          automaticReauthBlockedUntil: profile.automaticReauthBlockedUntil || null,
           localAuthenticationInProgress: localAuthProcesses.has(String(profile.id))
         }))
       });
@@ -478,9 +480,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start authenticated browser discovery",
         description:
-          "Queue an isolated bugspray browser loaded with a ready authentication profile. Poll get_discovery_session until ready before using browser tools. Cookies remain inside bugspray.",
+          "Queue an isolated bugspray browser using a ready authentication profile or automatic reauthentication. Poll get_discovery_session until ready before using browser tools. Credentials and cookies remain inside bugspray.",
         inputSchema: z.object({
-          profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles."),
+          profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
           sourceRunId: z.string().trim().min(1).max(200).optional()
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
@@ -507,7 +509,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "stop_discovery_session",
       {
         title: "Stop authenticated browser discovery",
-        description: "Destroy the isolated authenticated browser. Browser changes are never written back to the saved profile.",
+        description: "Save the latest browser authentication state, then destroy the isolated browser. Credentials and cookies are never returned to the agent.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
       },

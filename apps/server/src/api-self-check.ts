@@ -171,6 +171,7 @@ try {
     trustedReproExecution: false,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: true,
+    automaticReauthAvailable: false,
     reproTimeoutSeconds: 90,
     linearApiKeyConfigured: false,
     linearTeamId: "",

@@ -1973,6 +1973,10 @@ function SettingsPage({ session }: { session: Session }) {
   const [authLoginUrl, setAuthLoginUrl] = useState("");
   const [authVerifyUrl, setAuthVerifyUrl] = useState("");
   const [authBusy, setAuthBusy] = useState("");
+  const [automaticReauthProfileId, setAutomaticReauthProfileId] = useState("");
+  const [automaticReauthUsername, setAutomaticReauthUsername] = useState("");
+  const [automaticReauthPassword, setAutomaticReauthPassword] = useState("");
+  const [automaticReauthOrigins, setAutomaticReauthOrigins] = useState("");
   const [linearApiKey, setLinearApiKey] = useState("");
   const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
   const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
@@ -2147,6 +2151,63 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
+  function editAutomaticReauth(profile: AuthProfile) {
+    setAutomaticReauthProfileId(profile.id);
+    setAutomaticReauthUsername("");
+    setAutomaticReauthPassword("");
+    setAutomaticReauthOrigins(profile.automaticReauthOrigins.join(", "));
+    setError("");
+    setSuccess("");
+  }
+
+  function closeAutomaticReauth() {
+    setAutomaticReauthProfileId("");
+    setAutomaticReauthUsername("");
+    setAutomaticReauthPassword("");
+    setAutomaticReauthOrigins("");
+  }
+
+  async function saveAutomaticReauth(event: FormEvent, profile: AuthProfile) {
+    event.preventDefault();
+    setAuthBusy(profile.id);
+    setSuccess("");
+    try {
+      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/automatic-reauth`, {
+        method: "PUT",
+        body: JSON.stringify({
+          username: automaticReauthUsername,
+          password: automaticReauthPassword,
+          allowedOrigins: automaticReauthOrigins.split(",").map((origin) => origin.trim()).filter(Boolean)
+        })
+      });
+      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
+      closeAutomaticReauth();
+      setError("");
+      setSuccess(`Automatic sign-in configured for ${profile.name}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthBusy("");
+    }
+  }
+
+  async function disableAutomaticReauth(profile: AuthProfile) {
+    if (!window.confirm(`Disable automatic sign-in for "${profile.name}" and delete its saved credentials?`)) return;
+    setAuthBusy(profile.id);
+    setSuccess("");
+    try {
+      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/automatic-reauth`, { method: "DELETE" });
+      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
+      if (automaticReauthProfileId === profile.id) closeAutomaticReauth();
+      setError("");
+      setSuccess(`Automatic sign-in disabled for ${profile.name}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthBusy("");
+    }
+  }
+
   async function removeAuthProfile(profile: AuthProfile) {
     if (!window.confirm(`Remove authentication profile "${profile.name}"?`)) return;
     setAuthBusy(profile.id);
@@ -2219,7 +2280,9 @@ function SettingsPage({ session }: { session: Session }) {
               <p className="mt-1 text-xs leading-5 text-slate-500">
                 {settings.localAuthBrowserAvailable
                   ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
-                  : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
+                  : settings.automaticReauthAvailable
+                    ? "Upload a session through the local bugspray MCP or configure encrypted credentials for a dedicated test account. Automatic sign-in runs only inside Bugspray's isolated browser and credentials are never exposed to agents."
+                    : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
               </p>
             </div>
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
@@ -2270,48 +2333,130 @@ function SettingsPage({ session }: { session: Session }) {
             ) : (
               <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
                 {authProfiles.map((profile) => (
-                  <div key={profile.id} className="flex flex-col gap-3 p-3 lg:flex-row lg:items-center lg:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-medium text-slate-900">{profile.name}</span>
-                        <Badge className={authStatusColor(profile.status)}>{authStatusLabel(profile.status)}</Badge>
+                  <div key={profile.id} className="space-y-3 p-3">
+                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-slate-900">{profile.name}</span>
+                          <Badge className={authStatusColor(profile.status)}>{authStatusLabel(profile.status)}</Badge>
+                          {profile.automaticReauthConfigured && (
+                            <Badge className="border-violet-200 bg-violet-50 text-violet-700">Automatic sign-in</Badge>
+                          )}
+                        </div>
+                        <p className="truncate text-xs text-slate-500">Login: {profile.loginUrl}</p>
+                        <p className="truncate text-xs text-slate-500">Verify: {profile.verifyUrl}</p>
+                        {profile.automaticReauthOrigins.length > 0 && (
+                          <p className="truncate text-xs text-slate-500">
+                            Additional sign-in origins: {profile.automaticReauthOrigins.join(", ")}
+                          </p>
+                        )}
+                        {profile.automaticReauthBlockedUntil && (
+                          <p className="text-xs text-amber-700">
+                            Automatic sign-in paused until {formatDate(profile.automaticReauthBlockedUntil)} after repeated failures.
+                          </p>
+                        )}
+                        {profile.error && <p className="text-xs text-red-700">{profile.error}</p>}
                       </div>
-                      <p className="truncate text-xs text-slate-500">Login: {profile.loginUrl}</p>
-                      <p className="truncate text-xs text-slate-500">Verify: {profile.verifyUrl}</p>
-                      {profile.error && <p className="text-xs text-red-700">{profile.error}</p>}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {settings.localAuthBrowserAvailable ? (
+                      <div className="flex flex-wrap gap-2">
+                        {settings.localAuthBrowserAvailable ? (
+                          <Button
+                            data-testid={`authenticate-${profile.id}`}
+                            type="button"
+                            disabled={authBusy === profile.id || profile.status === "authenticating"}
+                            onClick={() => void runAuthAction(profile, "authenticate")}
+                          >
+                            {profile.status === "authenticating" ? "Authenticating…" : profile.status === "not_authenticated" ? "Authenticate" : "Reauthenticate"}
+                          </Button>
+                        ) : !settings.automaticReauthAvailable ? (
+                          <span className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-xs text-slate-600">
+                            Authenticate through MCP
+                          </span>
+                        ) : null}
+                        {settings.automaticReauthAvailable && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            disabled={authBusy === profile.id}
+                            onClick={() => editAutomaticReauth(profile)}
+                          >
+                            {profile.automaticReauthConfigured ? "Replace sign-in" : "Set up automatic sign-in"}
+                          </Button>
+                        )}
                         <Button
-                          data-testid={`authenticate-${profile.id}`}
                           type="button"
-                          disabled={authBusy === profile.id || profile.status === "authenticating"}
-                          onClick={() => void runAuthAction(profile, "authenticate")}
+                          variant="secondary"
+                          disabled={authBusy === profile.id || profile.status === "authenticating" || profile.status === "not_authenticated"}
+                          onClick={() => void runAuthAction(profile, "validate")}
                         >
-                          {profile.status === "authenticating" ? "Authenticating…" : profile.status === "not_authenticated" ? "Authenticate" : "Reauthenticate"}
+                          Check session
                         </Button>
-                      ) : (
-                        <span className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-xs text-slate-600">
-                          Authenticate through MCP
-                        </span>
-                      )}
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        disabled={authBusy === profile.id || profile.status === "authenticating" || profile.status === "not_authenticated"}
-                        onClick={() => void runAuthAction(profile, "validate")}
-                      >
-                        Check session
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="danger"
-                        disabled={authBusy === profile.id || profile.status === "authenticating"}
-                        onClick={() => void removeAuthProfile(profile)}
-                      >
-                        <Trash2 className="h-4 w-4" /> Remove
-                      </Button>
+                        {profile.automaticReauthConfigured && settings.automaticReauthAvailable && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            disabled={authBusy === profile.id}
+                            onClick={() => void disableAutomaticReauth(profile)}
+                          >
+                            Disable automatic sign-in
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="danger"
+                          disabled={authBusy === profile.id || profile.status === "authenticating"}
+                          onClick={() => void removeAuthProfile(profile)}
+                        >
+                          <Trash2 className="h-4 w-4" /> Remove
+                        </Button>
+                      </div>
                     </div>
+                    {automaticReauthProfileId === profile.id && (
+                      <form
+                        className="grid gap-3 rounded-lg border border-violet-200 bg-violet-50/50 p-3 md:grid-cols-2"
+                        onSubmit={(event) => void saveAutomaticReauth(event, profile)}
+                      >
+                        <label className="block space-y-2">
+                          <span className="block text-sm font-medium text-slate-700">Test account email</span>
+                          <Input
+                            required
+                            type="email"
+                            autoComplete="username"
+                            value={automaticReauthUsername}
+                            placeholder="test+user@example.com"
+                            onChange={(event) => setAutomaticReauthUsername(event.target.value)}
+                          />
+                        </label>
+                        <label className="block space-y-2">
+                          <span className="block text-sm font-medium text-slate-700">Password</span>
+                          <Input
+                            required
+                            type="password"
+                            autoComplete="current-password"
+                            value={automaticReauthPassword}
+                            onChange={(event) => setAutomaticReauthPassword(event.target.value)}
+                          />
+                        </label>
+                        <label className="block space-y-2 md:col-span-2">
+                          <span className="block text-sm font-medium text-slate-700">Additional sign-in origins</span>
+                          <Input
+                            value={automaticReauthOrigins}
+                            placeholder="https://auth.example.com"
+                            onChange={(event) => setAutomaticReauthOrigins(event.target.value)}
+                          />
+                          <span className="block text-xs leading-5 text-slate-500">
+                            Optional comma-separated HTTPS origins used by the login provider. The application and login URL origins are allowed automatically.
+                          </span>
+                        </label>
+                        <div className="flex flex-wrap gap-2 md:col-span-2">
+                          <Button type="submit" disabled={authBusy === profile.id}>
+                            {authBusy === profile.id ? "Saving…" : "Save automatic sign-in"}
+                          </Button>
+                          <Button type="button" variant="secondary" disabled={authBusy === profile.id} onClick={closeAutomaticReauth}>
+                            Cancel
+                          </Button>
+                        </div>
+                      </form>
+                    )}
                   </div>
                 ))}
               </div>

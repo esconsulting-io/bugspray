@@ -12,6 +12,7 @@ const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const MAX_STORAGE_STATE_BYTES = 5 * 1024 * 1024;
 const AUTH_VALIDATION_TIMEOUT_SECONDS = 30;
 const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
+const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
 const RUN_ROOT = path.resolve("run");
@@ -44,8 +45,14 @@ type ValidateAuthBundle = {
 type DiscoveryBundle = {
   mode: "discovery";
   storageState: Record<string, unknown>;
+  loginUrl: string;
   verifyUrl: string;
   allowedOrigin: string;
+  automaticReauth?: {
+    username: string;
+    password: string;
+    allowedOrigins: string[];
+  };
 };
 
 export type RunnerBundle = ReproBundle | ValidateAuthBundle | DiscoveryBundle;
@@ -104,9 +111,11 @@ function storageState(value: unknown) {
   return value as Record<string, unknown>;
 }
 
-export function discoveryNavigationAllowed(value: string, allowedOrigin: string) {
+export function discoveryNavigationAllowed(value: string, allowedOrigin: string | string[]) {
   try {
-    return new URL(value).origin === new URL(allowedOrigin).origin;
+    const origin = new URL(value).origin;
+    return (Array.isArray(allowedOrigin) ? allowedOrigin : [allowedOrigin])
+      .some((candidate) => origin === new URL(candidate).origin);
   } catch {
     return false;
   }
@@ -127,16 +136,39 @@ export function parseBundle(value: unknown): RunnerBundle {
   }
   if (mode === "discovery") {
     const verifyUrl = httpUrl(input.verifyUrl, "verifyUrl");
+    const loginUrl = httpUrl(input.loginUrl, "loginUrl");
     const allowedOrigin = httpUrl(input.allowedOrigin, "allowedOrigin");
     if (!discoveryNavigationAllowed(verifyUrl, allowedOrigin)) {
       throw new Error("verifyUrl must use allowedOrigin.");
     }
-    return {
+    const parsed: DiscoveryBundle = {
       mode,
       storageState: storageState(input.storageState),
+      loginUrl,
       verifyUrl,
       allowedOrigin: new URL(allowedOrigin).origin
     };
+    if (input.automaticReauth !== undefined) {
+      if (!input.automaticReauth || typeof input.automaticReauth !== "object" || Array.isArray(input.automaticReauth)) {
+        throw new Error("automaticReauth must be an object.");
+      }
+      const automaticReauth = input.automaticReauth as Record<string, unknown>;
+      const username = requiredString(automaticReauth.username, "automaticReauth.username", 320);
+      const password = requiredString(automaticReauth.password, "automaticReauth.password", 2_048);
+      if (!Array.isArray(automaticReauth.allowedOrigins) || automaticReauth.allowedOrigins.length > 5) {
+        throw new Error("automaticReauth.allowedOrigins must be an array of at most 5 HTTPS origins.");
+      }
+      const allowedOrigins = automaticReauth.allowedOrigins.map((candidate, index) => {
+        const origin = httpUrl(candidate, `automaticReauth.allowedOrigins[${index}]`);
+        const url = new URL(origin);
+        if (url.protocol !== "https:" || url.origin !== origin.replace(/\/$/, "")) {
+          throw new Error("automaticReauth.allowedOrigins must contain HTTPS origins without paths.");
+        }
+        return url.origin;
+      });
+      parsed.automaticReauth = { username, password, allowedOrigins: [...new Set(allowedOrigins)] };
+    }
+    return parsed;
   }
   if (mode !== "repro") throw new Error("mode must be repro, validate_auth, or discovery.");
   if (!input.script || typeof input.script !== "object" || Array.isArray(input.script)) {
@@ -491,6 +523,11 @@ async function uniqueLocator(page: Page, input: DiscoveryLocator | undefined) {
 
 async function runDiscoveryServer(bundle: DiscoveryBundle) {
   const allowedOrigin = new URL(bundle.allowedOrigin).origin;
+  const signInOrigins = new Set([
+    allowedOrigin,
+    new URL(bundle.loginUrl).origin,
+    ...(bundle.automaticReauth?.allowedOrigins || [])
+  ]);
   const outputDir = prepareRunDirectory(`discovery-${crypto.randomUUID()}`);
   const consoleMessages: Array<Record<string, unknown>> = [];
   const networkRequests: Array<Record<string, unknown>> = [];
@@ -498,10 +535,83 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
   let context!: BrowserContext;
   let page!: Page;
   let recording = false;
+  let authenticationOriginsAllowed = false;
+  let currentStorageState = bundle.storageState as BrowserContextOptions["storageState"];
 
   const ensureAllowedPage = () => {
     const current = new URL(page.url());
     if (current.origin !== allowedOrigin) throw new Error(`Browser navigation left the allowed origin ${allowedOrigin}.`);
+  };
+
+  const sameLoginPage = (value: string) => {
+    const current = new URL(value);
+    const login = new URL(bundle.loginUrl);
+    const loginPath = login.pathname.replace(/\/+$/, "") || "/";
+    return current.origin === login.origin &&
+      (current.pathname === loginPath || (loginPath !== "/" && current.pathname.startsWith(`${loginPath}/`)));
+  };
+
+  const authenticated = () => {
+    try {
+      return new URL(page.url()).origin === allowedOrigin && !sameLoginPage(page.url());
+    } catch {
+      return false;
+    }
+  };
+
+  const settle = async () => {
+    await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+  };
+
+  const automaticReauthenticate = async () => {
+    const credentials = bundle.automaticReauth!;
+    authenticationOriginsAllowed = true;
+    await page.goto(bundle.loginUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await settle();
+
+    for (let attempt = 0; attempt < 4 && !authenticated(); attempt += 1) {
+      const currentOrigin = new URL(page.url()).origin;
+      if (!signInOrigins.has(currentOrigin)) {
+        throw new Error(`Sign-in navigated to unapproved origin ${currentOrigin}.`);
+      }
+
+      const continueWithEmail = page.getByRole("button", { name: /continue with email/i }).first();
+      if (await continueWithEmail.isVisible().catch(() => false)) {
+        await continueWithEmail.click();
+        await settle();
+      }
+
+      const username = page.locator([
+        'input[type="email"]:visible',
+        'input[name="email"]:visible',
+        'input[name="username"]:visible',
+        'input[autocomplete="username"]:visible'
+      ].join(", ")).first();
+      const password = page.locator([
+        'input[type="password"]:visible',
+        'input[name="password"]:visible',
+        'input[autocomplete="current-password"]:visible'
+      ].join(", ")).first();
+      const hasUsername = await username.isVisible().catch(() => false);
+      const hasPassword = await password.isVisible().catch(() => false);
+      if (!hasUsername && !hasPassword) {
+        throw new Error("The sign-in page requires unsupported interaction such as MFA or CAPTCHA.");
+      }
+      if (hasUsername) await username.fill(credentials.username);
+      if (hasPassword) await password.fill(credentials.password);
+
+      const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
+      if (await submit.isVisible().catch(() => false)) await submit.click();
+      else await (hasPassword ? password : username).press("Enter");
+      await page.waitForTimeout(1_000);
+      await settle();
+    }
+
+    await page.goto(bundle.verifyUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await settle();
+    if (!authenticated()) throw new Error("The application returned to the login page.");
+    authenticationOriginsAllowed = false;
   };
 
   const observePage = (candidate: Page) => {
@@ -517,8 +627,9 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
   };
 
   const openContext = async (recordVideo: boolean) => {
+    authenticationOriginsAllowed = Boolean(bundle.automaticReauth);
     context = await browser!.newContext({
-      storageState: bundle.storageState as BrowserContextOptions["storageState"],
+      storageState: currentStorageState,
       viewport: { width: 1280, height: 720 },
       ...(recordVideo ? { recordVideo: { dir: outputDir, size: { width: 1280, height: 720 } } } : {})
     });
@@ -526,7 +637,8 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
       const request = route.request();
       if (request.isNavigationRequest() && !request.frame().parentFrame()) {
         try {
-          if (!discoveryNavigationAllowed(request.url(), allowedOrigin)) {
+          const permittedOrigins = authenticationOriginsAllowed ? [...signInOrigins] : [allowedOrigin];
+          if (!discoveryNavigationAllowed(request.url(), permittedOrigins)) {
             await route.abort("blockedbyclient");
             return;
           }
@@ -542,7 +654,20 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
       if (openedPage !== page) void openedPage.close();
     });
     await page.goto(bundle.verifyUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    await settle();
+    if (!authenticated()) {
+      if (!bundle.automaticReauth) throw new Error("Authentication state redirected to the login page.");
+      try {
+        await automaticReauthenticate();
+      } catch (error) {
+        throw new Error(`${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     ensureAllowedPage();
+    authenticationOriginsAllowed = false;
+    currentStorageState = await context.storageState();
+    consoleMessages.length = 0;
+    networkRequests.length = 0;
   };
 
   const snapshot = async () => {
@@ -588,20 +713,32 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
     return snapshot();
   };
 
-  try {
-    await openContext(false);
-  } catch (error) {
-    await context?.close().catch(() => {});
-    await browser.close().catch(() => {});
-    throw error;
-  }
+  let initializationComplete = false;
+  let initializationError: Error | null = null;
+  const initialization = openContext(false).then(
+    () => {
+      initializationComplete = true;
+    },
+    async (error) => {
+      initializationComplete = true;
+      initializationError = error instanceof Error ? error : new Error(String(error));
+      await context?.close().catch(() => {});
+      await browser?.close().catch(() => {});
+      browser = null;
+    }
+  );
   const server = createServer(async (request, response) => {
     try {
       const pathname = new URL(request.url || "/", "http://container.local").pathname;
       if (request.method === "GET" && pathname === "/health") {
-        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true }));
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+          ok: initializationComplete && !initializationError,
+          ready: initializationComplete
+        }));
         return;
       }
+      await initialization;
+      if (initializationError) throw initializationError;
       if (request.method === "POST" && pathname === "/action") {
         const result = await action(parseDiscoveryAction(await readJsonBody(request)));
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
@@ -615,6 +752,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
       }
       if (request.method === "POST" && pathname === "/recording/start") {
         if (recording) throw new Error("Recording is already active.");
+        currentStorageState = await context.storageState();
         await context.close();
         consoleMessages.length = 0;
         networkRequests.length = 0;
@@ -627,12 +765,23 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
         if (!recording) throw new Error("Recording is not active.");
         const video = page.video();
         if (!video) throw new Error("Recording video is unavailable.");
+        currentStorageState = await context.storageState();
         await context.close();
         const videoPath = await video.path();
         const bytes = fs.readFileSync(videoPath);
         recording = false;
         await openContext(false);
         response.writeHead(200, { "Content-Type": "video/webm", "Content-Length": String(bytes.length) }).end(bytes);
+        return;
+      }
+      if (request.method === "GET" && pathname === "/storage-state") {
+        if (!authenticated()) throw new Error("Authentication state redirected to the login page.");
+        currentStorageState = await context.storageState();
+        const body = Buffer.from(JSON.stringify(currentStorageState));
+        response.writeHead(200, {
+          "Content-Type": "application/json",
+          "Content-Length": String(body.length)
+        }).end(body);
         return;
       }
       response.writeHead(404, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "Not found." }));
@@ -649,7 +798,8 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
     process.once("SIGTERM", close);
     process.once("SIGINT", close);
   });
-  await context.close().catch(() => {});
+  await initialization;
+  await context?.close().catch(() => {});
   await browser.close().catch(() => {});
   browser = null;
 }

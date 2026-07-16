@@ -12,6 +12,9 @@ export type AuthProfile = {
   loginUrl: string;
   verifyUrl: string;
   status: AuthProfileStatus;
+  automaticReauthConfigured: boolean;
+  automaticReauthOrigins: string[];
+  automaticReauthBlockedUntil: string | null;
   lastValidatedAt: string | null;
   error: string | null;
   createdAt: string;
@@ -172,6 +175,7 @@ export type Settings = {
   trustedReproExecution: boolean;
   reproExecutionAvailable: boolean;
   localAuthBrowserAvailable: boolean;
+  automaticReauthAvailable: boolean;
   reproTimeoutSeconds: number;
   linearApiKeyConfigured: boolean;
   linearTeamId: string;

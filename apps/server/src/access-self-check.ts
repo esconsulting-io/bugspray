@@ -72,6 +72,7 @@ try {
   const browserSettings = await responseJson<Settings>(`${baseUrl}/api/settings`, { headers: { Cookie: cookie } });
   assert.equal(browserSettings.reproExecutionAvailable, false);
   assert.equal(browserSettings.localAuthBrowserAvailable, false);
+  assert.equal(browserSettings.automaticReauthAvailable, false);
   assert.equal(browserSettings.trustedReproExecution, false);
   await responseJson(`${baseUrl}/api/settings`, {
     ...jsonRequest("PATCH", { appBaseUrl: "https://app.example.com" }),
