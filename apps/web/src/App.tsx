@@ -3196,8 +3196,8 @@ function FindingTags({
             id={tooltipId}
             popover="manual"
             role={onTagClick ? "dialog" : "tooltip"}
-            aria-label={onTagClick ? "Hidden tags" : undefined}
-            className={cn("fixed m-0 max-w-72 -translate-x-1/2 -translate-y-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-left shadow-xl", !onTagClick && "pointer-events-none")}
+            aria-label={onTagClick ? "More tags" : undefined}
+            className={cn("fixed m-0 w-max max-w-72 -translate-x-1/2 -translate-y-full overflow-visible rounded-lg border border-slate-200 bg-white p-1.5 text-left shadow-xl", !onTagClick && "pointer-events-none")}
             onMouseEnter={keepHiddenTagsOpen}
             onMouseLeave={hideHiddenTags}
             onFocus={keepHiddenTagsOpen}
@@ -3206,13 +3206,12 @@ function FindingTags({
               hideHiddenTags();
             }}
           >
-            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Hidden tags</div>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-col gap-1">
               {hiddenTags.map((tag) => onTagClick ? (
                 <button
                   key={tag}
                   type="button"
-                  className="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-medium text-slate-100 outline-none transition hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-sky-300"
+                  className="w-full rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-left text-xs font-medium text-sky-800 outline-none transition hover:bg-sky-100 focus-visible:ring-2 focus-visible:ring-sky-300"
                   aria-label={`Include tag ${tag}`}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -3223,10 +3222,10 @@ function FindingTags({
                   #{tag}
                 </button>
               ) : (
-                <span key={tag} className="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-medium text-slate-100">#{tag}</span>
+                <span key={tag} className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-medium text-sky-800">#{tag}</span>
               ))}
             </div>
-            <span className="absolute left-1/2 top-full h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 border-b border-r border-slate-700 bg-slate-950" />
+            <span className="absolute left-1/2 top-full h-2 w-2 -translate-x-1/2 -translate-y-1/2 rotate-45 border-b border-r border-slate-200 bg-white" />
           </div>
         </>
       )}
