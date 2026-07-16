@@ -74,50 +74,41 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
 
 ## Provision a tenant
 
-Use an immutable lowercase tenant ID. The create command writes a manifest and idempotently creates that tenant's D1 database, private R2 bucket, and Queue; it never deletes an existing resource.
+Create the Cloudflare Access self-hosted application for the exact tenant hostname first. Its policy should allow the intended people and the required service token. Keep its team-domain issuer, application audience, service-token client ID, and service-token secret available.
+
+Then run the resumable onboarding command with an immutable lowercase tenant ID:
 
 ```bash
-pnpm tenant:create -- abccorp "ABC Corp" abccorp.bugspray.io db61949d6479ca4de95394f23ef6fd09
+pnpm tenant:onboard -- abccorp "ABC Corp" abccorp.bugspray.io
 ```
 
-Create the non-customer canary the same way with a final `canary` argument. Every ordinary customer manifest defaults to the `production` tier.
+The command prompts for the Access team domain and application audience, then composes the existing provisioning operations. It creates or verifies the tenant's isolated D1 database, private R2 bucket, Queue, and undeployed Worker service; configures Access and broker metadata; prompts only for missing secrets; registers the tenant with the integration broker; applies migrations; and runs the build and deployment dry check. Rerunning it resumes safely without replacing an existing data key.
 
-Provisioning records the D1 ID and explicit R2/Queue ownership claims after each successful creation. It refuses to adopt a pre-existing same-name resource or recreate a claimed resource that disappears. Resolve any collision through reviewed operator investigation; never flip a claim merely to make the command pass.
-
-Configure a Cloudflare Access self-hosted application for the exact tenant hostname. Its policy should allow the intended people and the required service tokens. Record its team-domain issuer and application audience:
+Create the non-customer canary once with a final `canary` argument:
 
 ```bash
-pnpm tenant:access -- abccorp https://example.cloudflareaccess.com ACCESS_AUDIENCE
-pnpm tenant:broker -- abccorp broker/manifest.json
+pnpm tenant:onboard -- canary "Bugspray Canary" canary.bugspray.io canary
 ```
 
-Set unique tenant secrets. In Access mode the command prompts for:
+Provisioning records resource ownership in `tenants/<id>.json` and refuses to adopt an unclaimed same-name resource or recreate a claimed resource that disappears. Review and merge that manifest before deployment. The lower-level `tenant:*` and `broker:register-tenant` commands remain available for recovery, but ordinary onboarding should use `tenant:onboard`.
 
-- `BUGSPRAY_DATA_KEY`: exactly 32 random bytes encoded as unpadded base64url;
-- `QA_SUITE_TOKEN`: a unique bootstrap agent token with at least 32 characters;
-- `BUGSPRAY_BOOTSTRAP_OWNER_EMAIL`: the exact Access email of the first owner;
-- `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`: a service token limited to this tenant for runner callbacks.
+After the manifest is merged, resume from clean, fetched `main`. Deploy and observe the canary:
 
 ```bash
-pnpm tenant:secrets -- abccorp
+pnpm tenant:onboard -- canary --deploy --backup-dir /secure/bugspray-backups
 ```
 
-The data key encrypts Slack access tokens, Linear credentials, and browser authentication state. Losing or changing it makes those values unreadable. Store it separately from database and artifact backups.
-
-Register the tenant with the broker. This rotates a high-entropy broker credential, stores only its hash in the broker D1 database, and sends the plaintext directly into the tenant Worker secret prompt without printing it:
+Deploy the customer through the canary gate:
 
 ```bash
-pnpm broker:register-tenant -- abccorp
+pnpm tenant:onboard -- abccorp --deploy \
+  --backup-dir /secure/bugspray-backups \
+  --canary canary
 ```
 
-Apply migrations to the new empty database and validate its generated configuration:
+For a production tenant, this one command deploys the canary on the exact release commit, pauses for smoke-check confirmation, then deploys the customer through the existing canary verification gate. The separate canary command above is needed only when initially onboarding or directly testing the canary.
 
-```bash
-pnpm tenant:migrate -- abccorp
-pnpm tenant:check -- abccorp
-```
-
-Review and merge the tenant manifest. Deploy it through the release workflow below. Do not use a shared database, R2 bucket, Queue, data key, agent token, or Access audience for another tenant.
+The deploy phase requires `BUGSPRAY_BACKUP_KEY`. If Cloudflare Access protects verification, it also requires the verification `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Slack access tokens, Linear credentials, and browser authentication state; preserve it separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, service token, or Access audience between tenants.
 
 ## First owner and tenant-managed setup
 
