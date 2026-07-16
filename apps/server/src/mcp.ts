@@ -75,7 +75,7 @@ Every submission must also make an automation assessment:
 
 - Attach a deterministic Playwright repro whenever stable browser actions and assertions can verify the bug. Most reproducible browser UI workflows are automatable.
 - Use not_automatable only when Playwright cannot meaningfully verify the outcome, and give the specific reason. Do not use it merely to save time.
-- Use blocked only when the bug is automatable in principle but a concrete environment, authentication, third-party, tooling, or missing deterministic final-state signal prevents a reliable script. Name the blocker.
+- Treat blocked as a last resort after attempting the shortest viable script. An existing observed conversation, file, or record may be used as the fixture when a stable URL or locator reaches it and the script handles both bug and healthy terminal states. Shared-data brittleness or possible future deletion alone is not a blocker. Use blocked only when a concrete environment, authentication, third-party, tooling, or missing deterministic final-state signal actually prevents a reliable script, and name that constraint.
 
 ## Readable Playwright video capture
 
@@ -109,7 +109,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, attach the reviewed video and use automation status blocked with that reason instead of uploading a timing-based script.
-- Do not depend on list order, wall-clock timing, or shared mutable records. Use QA_REPRO_RUN_ID for unique data when creating records.
+- Do not depend on list order or wall-clock timing. When creating data, prefer isolated records named with QA_REPRO_RUN_ID. Existing observed shared data is acceptable when it is the only safe fixture, a stable URL or locator reaches it, and unavailable fixture state resolves to inconclusive rather than reproduced.
 - Run the repro before attaching it when the environment supports the runner. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
 - Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed outcomes are reproduced, not_reproduced, inconclusive, and failed_to_run.
@@ -170,7 +170,7 @@ const screenshotPathsSchema = z.array(z.string().min(1)).min(1).max(20);
 const videoPathSchema = z.string().min(1);
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  "Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create required state with QA_REPRO_RUN_ID instead of hard-coding shared conversations, files, or record IDs, and explicitly handle both the bug and healthy terminal states. If setup or preconditions cannot be made reliable, use automation status blocked instead of attaching the script. Use inconclusive only when neither state can be verified during an otherwise reliable run.";
+  "Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create isolated state with QA_REPRO_RUN_ID when safe, and explicitly handle both the bug and healthy terminal states. Existing observed shared data is acceptable when a stable URL or locator reaches it; handle missing fixture state as inconclusive. Potential future staleness alone does not justify blocked. Use blocked only after attempting the shortest viable script and identifying a concrete constraint that prevents reliable execution or verification.";
 const localVisualEvidenceSchema = z.discriminatedUnion("basis", [
   z.object({
     basis: z.literal("static"),
@@ -208,7 +208,7 @@ const localAutomationSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("blocked"),
     omissionReason: z.string().trim().min(1).max(500).describe(
-      "Concrete environment, authentication, third-party, tooling, or missing final-state signal preventing a reliable repro script."
+      "Last resort after attempting the shortest viable script: name the concrete environment, authentication, third-party, tooling, or missing final-state signal that prevents it. Shared-data brittleness or possible future staleness alone does not qualify."
     )
   }).strict()
 ]).describe("Required decision about deterministic Playwright automation.");
@@ -260,7 +260,7 @@ const inlineAutomationSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("blocked"),
     omissionReason: z.string().trim().min(1).max(500).describe(
-      "Concrete environment, authentication, third-party, tooling, or missing final-state signal preventing a reliable repro script."
+      "Last resort after attempting the shortest viable script: name the concrete environment, authentication, third-party, tooling, or missing final-state signal that prevents it. Shared-data brittleness or possible future staleness alone does not qualify."
     )
   }).strict()
 ]).describe("Required decision about deterministic Playwright automation.");

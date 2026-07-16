@@ -165,9 +165,10 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
-  assert.match(JSON.stringify(submitTool?.inputSchema), /hard-coding shared conversations, files, or record IDs/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Existing observed shared data is acceptable/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
-  assert.match(JSON.stringify(submitTool?.inputSchema), /use automation status blocked instead of attaching the script/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Potential future staleness alone does not justify blocked/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /attempting the shortest viable script/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
@@ -200,6 +201,7 @@ try {
     /browser-tool state as product behavior/,
     /about:blank/,
     /Do not use it merely to save time/,
+    /Shared-data brittleness or possible future deletion alone is not a blocker/,
     /Never sample isVisible immediately after an action/,
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
