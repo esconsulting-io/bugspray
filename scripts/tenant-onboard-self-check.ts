@@ -4,7 +4,8 @@ import {
   buildServicePolicy,
   missingSecrets,
   nextDeployCommand,
-  parseOnboardArgs
+  parseOnboardArgs,
+  upsertPolicy
 } from "./tenant-onboard.js";
 
 assert.deepEqual(
@@ -112,5 +113,38 @@ assert.equal(
   nextDeployCommand("canary", "canary"),
   "pnpm tenant:onboard -- canary --deploy --backup-dir /secure/bugspray-backups"
 );
+
+const adoptedPolicy = {
+  id: "orphaned-policy",
+  name: "Bugspray abccorp people"
+};
+assert.equal(await upsertPolicy({
+  async getPolicy() {
+    return null;
+  },
+  async listPolicies() {
+    return [adoptedPolicy];
+  },
+  async createPolicy() {
+    throw new Error("must not create a duplicate policy");
+  },
+  async updatePolicy(_applicationId, policyId) {
+    return { id: policyId, name: adoptedPolicy.name };
+  }
+}, "app-id", undefined, { name: adoptedPolicy.name }), adoptedPolicy.id);
+await assert.rejects(() => upsertPolicy({
+  async getPolicy() {
+    return null;
+  },
+  async listPolicies() {
+    return [adoptedPolicy, { ...adoptedPolicy, id: "duplicate-policy" }];
+  },
+  async createPolicy() {
+    throw new Error("must not create a third policy");
+  },
+  async updatePolicy() {
+    throw new Error("must not choose between duplicate policies");
+  }
+}, "app-id", undefined, { name: adoptedPolicy.name }), /Multiple unclaimed Access policies/);
 
 console.log("tenant onboard self-check passed");

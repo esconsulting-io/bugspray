@@ -39,6 +39,10 @@ assert.equal((await api.createPolicy("app-id", {
   decision: "allow",
   include: [{ email: { email: "owner@example.com" } }]
 })).id, "policy-id");
+assert.deepEqual(await api.listPolicies("app-id"), [{
+  id: "policy-id",
+  name: "Bugspray tenant people"
+}]);
 assert.equal((await api.updatePolicy("app-id", "policy-id", {
   name: "Bugspray tenant people",
   decision: "allow",
@@ -46,7 +50,8 @@ assert.equal((await api.updatePolicy("app-id", "policy-id", {
 })).id, "policy-id");
 assert.deepEqual(await api.listServiceTokens("Bugspray tenant runner"), [{
   id: "service-token-id",
-  name: "Bugspray tenant runner"
+  name: "Bugspray tenant runner",
+  expiresAt: "2999-07-16T12:00:00Z"
 }]);
 assert.deepEqual(await api.createServiceToken("Bugspray tenant runner"), {
   id: "service-token-id",
@@ -59,6 +64,11 @@ assert.deepEqual(await api.rotateServiceToken("service-token-id"), {
   name: "Bugspray tenant runner",
   clientId: "client-id",
   clientSecret: "rotated-secret"
+});
+assert.deepEqual(await api.refreshServiceToken("service-token-id"), {
+  id: "service-token-id",
+  name: "Bugspray tenant runner",
+  expiresAt: "2999-07-16T12:00:00Z"
 });
 
 assert.ok(calls.every((call) => call.authorization === "Bearer api-token"));
@@ -95,11 +105,14 @@ function responseFor(method: string, pathname: string): { status: number; body: 
   if (pathname.endsWith("/access/apps") || pathname.endsWith("/access/apps/app-id")) {
     return success({ id: "app-id", aud: "app-audience", domain: "tenant.bugspray.io", type: "self_hosted" });
   }
+  if (pathname.endsWith("/policies") && method === "GET") {
+    return success([{ id: "policy-id", name: "Bugspray tenant people" }]);
+  }
   if (pathname.includes("/policies")) {
     return success({ id: "policy-id", name: "Bugspray tenant people" });
   }
   if (pathname.endsWith("/access/service_tokens") && method === "GET") {
-    return success([{ id: "service-token-id", name: "Bugspray tenant runner" }]);
+    return success([serviceToken()]);
   }
   if (pathname.endsWith("/access/service_tokens") && method === "POST") {
     return success({
@@ -117,7 +130,16 @@ function responseFor(method: string, pathname: string): { status: number; body: 
       client_secret: "rotated-secret"
     });
   }
+  if (pathname.endsWith("/access/service_tokens/service-token-id/refresh")) return success(serviceToken());
   throw new Error(`Unexpected test request: ${method} ${pathname}`);
+}
+
+function serviceToken() {
+  return {
+    id: "service-token-id",
+    name: "Bugspray tenant runner",
+    expires_at: "2999-07-16T12:00:00Z"
+  };
 }
 
 function success(result: unknown) {

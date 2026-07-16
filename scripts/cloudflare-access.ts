@@ -21,6 +21,7 @@ export type AccessPolicy = {
 export type ServiceToken = {
   id: string;
   name: string;
+  expiresAt?: string;
 };
 
 export type ServiceTokenCredentials = ServiceToken & {
@@ -84,6 +85,14 @@ export class CloudflareAccessApi {
     return policy ? parsePolicy(policy) : null;
   }
 
+  async listPolicies(applicationId: string) {
+    const policies = await this.#json<unknown[]>(
+      "GET",
+      `/access/apps/${encodeURIComponent(applicationId)}/policies?per_page=100`
+    );
+    return policies.map(parsePolicy);
+  }
+
   async createPolicy(applicationId: string, body: Record<string, unknown>) {
     const policy = await this.#json<Record<string, unknown>>(
       "POST",
@@ -133,6 +142,19 @@ export class CloudflareAccessApi {
       {}
     );
     return parseServiceTokenCredentials(token);
+  }
+
+  async refreshServiceToken(id: string) {
+    const token = await this.#json<Record<string, unknown>>(
+      "POST",
+      `/access/service_tokens/${encodeURIComponent(id)}/refresh`
+    );
+    const parsed = parseServiceToken(token);
+    if (!parsed.expiresAt) throw new Error("Cloudflare returned no refreshed Access service token expiration.");
+    if (Date.parse(parsed.expiresAt) <= Date.now()) {
+      throw new Error("Cloudflare returned an expired Access service token after refresh.");
+    }
+    return { ...parsed, expiresAt: parsed.expiresAt };
   }
 
   async #json<T>(
@@ -195,9 +217,14 @@ function parsePolicy(value: unknown): AccessPolicy {
 
 function parseServiceToken(value: unknown): ServiceToken {
   const token = record(value, "Access service token");
+  const expiresAt = typeof token.expires_at === "string" ? token.expires_at.trim() : undefined;
+  if (expiresAt && Number.isNaN(Date.parse(expiresAt))) {
+    throw new Error("Cloudflare returned an invalid Access service token expiration.");
+  }
   return {
     id: requiredString(token, "id", "Access service token id"),
-    name: requiredString(token, "name", "Access service token name")
+    name: requiredString(token, "name", "Access service token name"),
+    ...(expiresAt ? { expiresAt } : {})
   };
 }
 

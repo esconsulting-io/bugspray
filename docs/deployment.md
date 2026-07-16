@@ -130,7 +130,7 @@ pnpm tenant:onboard -- abccorp --deploy \
 
 For a production tenant, this one command deploys the canary on the exact release commit, pauses for smoke-check confirmation, then deploys the customer through the existing canary verification gate. The separate canary command above is needed only when initially onboarding or directly testing the canary.
 
-The deploy phase requires `BUGSPRAY_BACKUP_KEY`. It loads each tenant's distinct Access verification credential from that tenant's recovery bundle, including separate credentials for the canary and production target. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Slack access tokens, Linear credentials, and browser authentication state; preserve the recovery directory separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, tenant runner service token, or Access audience between tenants.
+The deploy phase requires `BUGSPRAY_BACKUP_KEY` and `CLOUDFLARE_API_TOKEN`. It loads each tenant's distinct Access verification credential from that tenant's recovery bundle, including separate credentials for the canary and production target. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Slack access tokens, Linear credentials, and browser authentication state; preserve the recovery directory separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, tenant runner service token, or Access audience between tenants.
 
 ## First owner and tenant-managed setup
 
@@ -154,7 +154,7 @@ Plan a release without changing remote state:
 pnpm release:tenants -- syncly abccorp
 ```
 
-For a production release, load `BUGSPRAY_BACKUP_KEY` from managed secret storage. It must be a separate base64url-encoded 32-byte key. Keep `BUGSPRAY_TENANT_SECRETS_DIR` configured so the release command can select the correct, isolated Access verification credential for the canary and each tenant. Legacy deployments without recovery bundles may still provide one verification `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` pair explicitly.
+For a production release, load `BUGSPRAY_BACKUP_KEY` and `CLOUDFLARE_API_TOKEN` from managed secret storage. The backup key must be a separate base64url-encoded 32-byte key. Keep `BUGSPRAY_TENANT_SECRETS_DIR` configured so the release command can select the correct, isolated Access verification credential for the canary and each tenant. Before any deployment mutation, managed tenants must have a matching recovery bundle and their runner service-token expiration is renewed through Cloudflare. Legacy deployments without managed Access resource IDs may still provide one verification `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` pair explicitly.
 
 First deploy only the non-customer canary from a clean, up-to-date `main`:
 
