@@ -2523,7 +2523,7 @@ function SettingsPage({ session }: { session: Session }) {
                   <span className="text-sm font-medium text-slate-700">Notification channel</span>
                   <select
                     data-testid="slack-channel"
-                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    className="h-9 w-full max-w-sm rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                     value={settings.slackChannelId ?? ""}
                     onChange={(event) => {
                       const channel = slackChannels.find(({ id }) => id === event.target.value);
