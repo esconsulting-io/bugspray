@@ -4,10 +4,13 @@ import { env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import { createServer } from "node:http";
 import {
+  AUTOMATIC_REAUTH_ERROR_PREFIX,
   completeWorkerReproValidation,
   createWorkerApp,
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest,
+  persistWorkerDiscoveryState,
+  recordAutomaticReauthFailure,
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
@@ -125,6 +128,7 @@ export default {
         continue;
       }
 
+      const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
       try {
         const starting = await run(requestBindings.DB, discovery
           ? "UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')"
@@ -133,7 +137,6 @@ export default {
           message.ack();
           continue;
         }
-        const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
         const startOptions = {
           envVars: {
             RUN_ID: jobId,
@@ -152,6 +155,11 @@ export default {
         };
         if (discovery) {
           await container.startAndWaitForPorts({ startOptions, ports: 8080 });
+          await persistWorkerDiscoveryState(
+            requestBindings,
+            jobId,
+            await container.fetch(new Request("http://container.local/storage-state"))
+          );
         } else {
           await container.start(startOptions);
         }
@@ -180,7 +188,14 @@ export default {
         message.ack();
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        if (message.attempts < 3) {
+        try {
+          await container.stop("SIGTERM");
+        } catch {
+          await container.destroy().catch((destroyError) => {
+            console.error(`Could not destroy failed runner job ${jobId}:`, destroyError);
+          });
+        }
+        if (message.attempts < 3 && !(discovery && detail.includes(AUTOMATIC_REAUTH_ERROR_PREFIX))) {
           await run(requestBindings.DB, discovery
             ? "UPDATE discovery_sessions SET status = 'queued', error = ? WHERE id = ?"
             : "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
@@ -257,6 +272,15 @@ function discoveryContainerControl(requestBindings: WorkerBindings): DiscoveryCo
     },
     async stop(sessionId) {
       const container = getContainer(requestBindings.REPRO_CONTAINER, sessionId);
+      try {
+        await persistWorkerDiscoveryState(
+          requestBindings,
+          sessionId,
+          await container.fetch(new Request("http://container.local/storage-state"))
+        );
+      } catch (error) {
+        console.error(`Could not save discovery session ${sessionId}:`, error);
+      }
       try {
         await container.stop("SIGTERM");
       } catch {
@@ -337,6 +361,17 @@ async function finishFailedJob(
     }
   }
   await requestBindings.DB.batch(updates);
+  if (
+    job.kind === "discovery" &&
+    job.auth_profile_id &&
+    error.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)
+  ) {
+    await recordAutomaticReauthFailure(
+      requestBindings,
+      String(job.auth_profile_id),
+      error
+    );
+  }
   if (job.repro_run_id) {
     const reproRun = await first(requestBindings.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
     if (reproRun?.validation_attempt !== null && reproRun?.validation_attempt !== undefined) {

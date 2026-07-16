@@ -83,6 +83,9 @@ const RUNNER_TOKEN_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;
+const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
+const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
+export const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
@@ -188,6 +191,39 @@ function requiredHttpUrl(value: unknown, field: string) {
   return trimmed;
 }
 
+export function parseAutomaticReauthOrigins(value: unknown) {
+  if (!Array.isArray(value) || value.length > 5) {
+    throw badRequest("allowedOrigins must be an array of at most 5 HTTPS origins.");
+  }
+  const origins = value.map((candidate) => {
+    if (typeof candidate !== "string" || !URL.canParse(candidate)) {
+      throw badRequest("allowedOrigins must contain absolute HTTPS origins.");
+    }
+    const url = new URL(candidate);
+    if (url.protocol !== "https:" || url.username || url.password || url.origin !== candidate.replace(/\/$/, "")) {
+      throw badRequest("allowedOrigins must contain HTTPS origins without paths or credentials.");
+    }
+    return url.origin;
+  });
+  return [...new Set(origins)];
+}
+
+function parseAutomaticReauthCredentials(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw badRequest("Automatic reauthentication credentials are required.");
+  }
+  const input = value as Record<string, unknown>;
+  const username = typeof input.username === "string" ? input.username.trim() : "";
+  const password = typeof input.password === "string" ? input.password : "";
+  if (!username || username.length > 320 || /[\u0000-\u001f\u007f]/.test(username)) {
+    throw badRequest("username must be a non-empty string of 320 characters or fewer.");
+  }
+  if (!password || password.length > 2_048 || /[\u0000\u000a\u000d]/.test(password)) {
+    throw badRequest("password must be a non-empty string of 2048 characters or fewer without line breaks.");
+  }
+  return { username, password };
+}
+
 function asFinding(row: Record<string, unknown>): Finding {
   return {
     id: String(row.id),
@@ -229,6 +265,9 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     loginUrl: String(row.login_url),
     verifyUrl: String(row.verify_url),
     status: String(row.status) as AuthProfileStatus,
+    automaticReauthConfigured: Boolean(row.automatic_reauth_credentials),
+    automaticReauthOrigins: parseJson(row.automatic_reauth_origins, []),
+    automaticReauthBlockedUntil: row.reauth_blocked_until ? String(row.reauth_blocked_until) : null,
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
     error: row.error ? String(row.error) : null,
     createdAt: String(row.created_at),
@@ -791,6 +830,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
+    automaticReauthAvailable: true,
     reproTimeoutSeconds: Number(row.repro_timeout_seconds),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearTeamId: String(row.linear_team_id || ""),
@@ -916,8 +956,11 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
     sourceRunId = raw.sourceRunId.trim();
   }
   const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [profileId]);
-  if (!profile || profile.status !== "ready" || !profile.storage_state_object_key) {
-    throw badRequest("profileId must reference a ready authentication profile.");
+  if (!profile || (!profile.automatic_reauth_credentials && (profile.status !== "ready" || !profile.storage_state_object_key))) {
+    throw badRequest("profileId must reference a ready profile or one with automatic reauthentication configured.");
+  }
+  if (profile.reauth_blocked_until && String(profile.reauth_blocked_until) > nowIso()) {
+    throw new HttpError(429, `Automatic reauthentication is blocked until ${String(profile.reauth_blocked_until)}.`);
   }
   const id = makeId("discovery");
   const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
@@ -934,7 +977,9 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
        last_active_at, idle_expires_at, hard_expires_at)
      SELECT ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?
      WHERE (SELECT COUNT(*) FROM discovery_sessions
-       WHERE status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?) < ?`,
+       WHERE status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?) < ?
+       AND NOT EXISTS (SELECT 1 FROM discovery_sessions
+         WHERE auth_profile_id = ? AND status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?)`,
     [
       id,
       profileId,
@@ -947,10 +992,20 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
       hardExpiresAt,
       createdAt,
       createdAt,
-      MAX_DISCOVERY_SESSIONS
+      MAX_DISCOVERY_SESSIONS,
+      profileId,
+      createdAt,
+      createdAt
     ]
   );
   if (!Number(inserted.meta.changes || 0)) {
+    const activeProfileSession = await first(
+      env.DB,
+      `SELECT 1 AS found FROM discovery_sessions
+       WHERE auth_profile_id = ? AND status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?`,
+      [profileId, createdAt, createdAt]
+    );
+    if (activeProfileSession) throw new HttpError(409, "This authentication profile already has an active discovery session.");
     throw new HttpError(429, `At most ${MAX_DISCOVERY_SESSIONS} discovery sessions may run at once.`);
   }
   try {
@@ -960,6 +1015,60 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
     throw error;
   }
   return asDiscoverySession((await getDiscoverySession(env, id)));
+}
+
+export async function persistWorkerDiscoveryState(
+  env: BugsprayBindings,
+  sessionId: string,
+  response: Response
+) {
+  const row = await getDiscoverySession(env, sessionId);
+  const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(row.auth_profile_id)]);
+  if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
+  const state = await discoveryResponse(response);
+  validateStorageState(state);
+  const objectKey = `auth/${String(row.auth_profile_id)}/${crypto.randomUUID()}.json.enc`;
+  await env.ARTIFACTS.put(
+    objectKey,
+    await encryptJson(env.BUGSPRAY_DATA_KEY, state),
+    { httpMetadata: { contentType: "application/octet-stream" } }
+  );
+  const timestamp = nowIso();
+  try {
+    await run(
+      env.DB,
+      `UPDATE auth_profiles
+       SET status = 'ready', error = NULL, storage_state_object_key = ?, last_validated_at = ?,
+           reauth_failure_count = 0, reauth_blocked_until = NULL, updated_at = ?
+       WHERE id = ?`,
+      [objectKey, timestamp, timestamp, String(row.auth_profile_id)]
+    );
+  } catch (error) {
+    await env.ARTIFACTS.delete(objectKey);
+    throw error;
+  }
+  const previousKey = profile.storage_state_object_key ? String(profile.storage_state_object_key) : null;
+  if (previousKey && previousKey !== objectKey) await env.ARTIFACTS.delete(previousKey);
+}
+
+export async function recordAutomaticReauthFailure(
+  env: BugsprayBindings,
+  profileId: string,
+  error: string
+) {
+  const profile = await first(env.DB, "SELECT reauth_failure_count FROM auth_profiles WHERE id = ?", [profileId]);
+  if (!profile) return;
+  const failures = Number(profile.reauth_failure_count || 0) + 1;
+  const blockedUntil = failures >= AUTOMATIC_REAUTH_FAILURE_LIMIT
+    ? new Date(Date.now() + AUTOMATIC_REAUTH_BLOCK_MS).toISOString()
+    : null;
+  await run(
+    env.DB,
+    `UPDATE auth_profiles
+     SET status = 'expired', error = ?, reauth_failure_count = ?, reauth_blocked_until = ?, updated_at = ?
+     WHERE id = ?`,
+    [error.slice(0, 2_000), failures, blockedUntil, nowIso(), profileId]
+  );
 }
 
 async function requireActiveDiscoverySession(env: BugsprayBindings, sessionId: string) {
@@ -1416,6 +1525,63 @@ function registerApplicationRoutes(
     );
     await writeAuditEvent(env, responseActor(res), "CREATE_AUTH_PROFILE", `/api/auth-profiles/${id}`, 201);
     res.status(201).json(await getAuthProfile(id));
+  }));
+
+  app.put("/api/auth-profiles/:id/automatic-reauth", asyncRoute(async (req, res) => {
+    const profileId = routeParam(req.params.id);
+    if (!await first(env.DB, "SELECT 1 AS found FROM auth_profiles WHERE id = ?", [profileId])) {
+      return res.status(404).json({ error: "Authentication profile not found." });
+    }
+    const credentials = parseAutomaticReauthCredentials(req.body);
+    const allowedOrigins = parseAutomaticReauthOrigins(req.body.allowedOrigins);
+    await env.DB.batch([
+      statement(
+        env.DB,
+        `UPDATE auth_profiles
+         SET automatic_reauth_credentials = ?, automatic_reauth_origins = ?,
+             reauth_failure_count = 0, reauth_blocked_until = NULL, error = NULL, updated_at = ?
+         WHERE id = ?`,
+        [
+          await encryptJson(env.BUGSPRAY_DATA_KEY, credentials),
+          JSON.stringify(allowedOrigins),
+          nowIso(),
+          profileId
+        ]
+      ),
+      auditStatement(
+        env,
+        responseActor(res),
+        "CONFIGURE_AUTOMATIC_REAUTH",
+        `/api/auth-profiles/${profileId}`,
+        200
+      )
+    ]);
+    res.json(await getAuthProfile(profileId));
+  }));
+
+  app.delete("/api/auth-profiles/:id/automatic-reauth", asyncRoute(async (req, res) => {
+    const profileId = routeParam(req.params.id);
+    if (!await first(env.DB, "SELECT 1 AS found FROM auth_profiles WHERE id = ?", [profileId])) {
+      return res.status(404).json({ error: "Authentication profile not found." });
+    }
+    await env.DB.batch([
+      statement(
+        env.DB,
+        `UPDATE auth_profiles
+         SET automatic_reauth_credentials = NULL, automatic_reauth_origins = '[]',
+             reauth_failure_count = 0, reauth_blocked_until = NULL, updated_at = ?
+         WHERE id = ?`,
+        [nowIso(), profileId]
+      ),
+      auditStatement(
+        env,
+        responseActor(res),
+        "DISABLE_AUTOMATIC_REAUTH",
+        `/api/auth-profiles/${profileId}`,
+        200
+      )
+    ]);
+    res.json(await getAuthProfile(profileId));
   }));
 
   app.delete("/api/auth-profiles/:id", asyncRoute(async (req, res) => {
@@ -2800,16 +2966,33 @@ function registerInternalRunnerRoutes(
     const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
     if (job.kind === "discovery") {
       const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
-      if (!profileRow?.storage_state_object_key) throw new HttpError(409, "Authentication profile is not ready.");
-      const stateObject = await env.ARTIFACTS.get(String(profileRow.storage_state_object_key));
-      if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
-      const storageState = await decryptJson<Record<string, unknown>>(env.BUGSPRAY_DATA_KEY, await stateObject.text());
+      if (!profileRow) throw new HttpError(404, "Authentication profile no longer exists.");
+      let storageState: Record<string, unknown> = { cookies: [], origins: [] };
+      if (profileRow.storage_state_object_key) {
+        const stateObject = await env.ARTIFACTS.get(String(profileRow.storage_state_object_key));
+        if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
+        storageState = await decryptJson<Record<string, unknown>>(env.BUGSPRAY_DATA_KEY, await stateObject.text());
+      }
+      const automaticReauth = profileRow.automatic_reauth_credentials
+        ? {
+            ...await decryptJson<{ username: string; password: string }>(
+              env.BUGSPRAY_DATA_KEY,
+              String(profileRow.automatic_reauth_credentials)
+            ),
+            allowedOrigins: parseAutomaticReauthOrigins(parseJson(profileRow.automatic_reauth_origins, []))
+          }
+        : undefined;
+      if (!profileRow.storage_state_object_key && !automaticReauth) {
+        throw new HttpError(409, "Authentication profile is not ready.");
+      }
       const verifyUrl = String(profileRow.verify_url);
       return res.json({
         mode: "discovery",
         storageState,
+        loginUrl: String(profileRow.login_url),
         verifyUrl,
-        allowedOrigin: new URL(verifyUrl).origin
+        allowedOrigin: new URL(verifyUrl).origin,
+        automaticReauth
       });
     }
     await run(env.DB, "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status != 'finished'", [job.id]);
@@ -3094,7 +3277,8 @@ async function completeAuthValidation(
       statement(
         env.DB,
         `UPDATE auth_profiles
-         SET status = 'ready', error = NULL, storage_state_object_key = ?, last_validated_at = ?, updated_at = ?
+         SET status = 'ready', error = NULL, storage_state_object_key = ?, last_validated_at = ?,
+             reauth_failure_count = 0, reauth_blocked_until = NULL, updated_at = ?
          WHERE id = ?`,
         [nextKey, timestamp, timestamp, String(job.auth_profile_id)]
       ),

@@ -12,6 +12,10 @@ const reproValidationMigration = await readFile(path.join(rootDir, "migrations/0
 const discoveryMigration = await readFile(path.join(rootDir, "migrations/0006_authenticated_discovery.sql"), "utf8");
 const tenantMembershipMigration = await readFile(path.join(rootDir, "migrations/0007_tenant_memberships.sql"), "utf8");
 const serviceTokenMigration = await readFile(path.join(rootDir, "migrations/0008_service_tokens.sql"), "utf8");
+const automaticReauthMigration = await readFile(
+  path.join(rootDir, "migrations/0009_automatic_profile_reauthentication.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -23,6 +27,7 @@ database.exec(reproValidationMigration);
 database.exec(discoveryMigration);
 database.exec(tenantMembershipMigration);
 database.exec(serviceTokenMigration);
+database.exec(automaticReauthMigration);
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));
@@ -61,10 +66,17 @@ assert.equal(settings?.slack_channel_id, null);
 assert.equal(settings?.slack_channel_name, "");
 const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map((row) => String(row.name));
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));
+const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").all().map((row) => String(row.name));
 assert.ok(findingColumns.includes("repro_validation_status"));
 assert.ok(reproColumns.includes("repro_script_artifact_id"));
 assert.ok(reproColumns.includes("validation_attempt"));
 assert.ok(reproColumns.includes("platform_retry"));
+for (const column of [
+  "automatic_reauth_credentials",
+  "automatic_reauth_origins",
+  "reauth_failure_count",
+  "reauth_blocked_until"
+]) assert.ok(authProfileColumns.includes(column), `${column} column is missing`);
 database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
   VALUES ('finding_default', 'Default validation state', '', 5, 'needs_review', '[]', '2026-01-01', '2026-01-01')`).run();

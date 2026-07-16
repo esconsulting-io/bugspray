@@ -29,6 +29,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0005_repro_validatio
 database.exec(await readFile(path.join(rootDir, "migrations/0006_authenticated_discovery.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0007_tenant_memberships.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0008_service_tokens.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0009_automatic_profile_reauthentication.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -168,17 +169,28 @@ const api = createWorkerMcpApiRequest(bindings, {
 });
 database.prepare(
   `INSERT INTO auth_profiles
-    (id, name, login_url, verify_url, status, storage_state_object_key, created_at, updated_at)
-   VALUES (?, ?, ?, ?, 'ready', ?, ?, ?)`
+    (id, name, login_url, verify_url, status, automatic_reauth_credentials,
+     automatic_reauth_origins, created_at, updated_at)
+   VALUES (?, ?, ?, ?, 'not_authenticated', ?, ?, ?, ?)`
 ).run(
   "profile_discovery",
   "Discovery profile",
   "https://app.example.com/login",
   "https://app.example.com/settings",
-  "auth/profile_discovery.json.enc",
+  await encryptJson(bindings.BUGSPRAY_DATA_KEY, {
+    username: "test@example.com",
+    password: "test-password"
+  }),
+  '["https://auth.example.com"]',
   "2026-01-01T00:00:00.000Z",
   "2026-01-01T00:00:00.000Z"
 );
+const listedProfiles = await api("/auth-profiles") as {
+  authProfiles: Array<Record<string, unknown>>;
+};
+assert.equal(listedProfiles.authProfiles[0]?.automaticReauthConfigured, true);
+assert.deepEqual(listedProfiles.authProfiles[0]?.automaticReauthOrigins, ["https://auth.example.com"]);
+assert.doesNotMatch(JSON.stringify(listedProfiles), /test@example|test-password|automatic_reauth_credentials/);
 const discovery = await api("/discovery-sessions", {
   method: "POST",
   body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_discovery" })
@@ -189,6 +201,13 @@ assert.equal(discovery.ready, false);
 assert.equal(queuedJobs[0]?.jobId, discovery.id);
 assert.equal(queuedJobs[0]?.tenantId, "self-check");
 assert.ok(queuedJobs[0]?.token);
+await assert.rejects(
+  () => api("/discovery-sessions", {
+    method: "POST",
+    body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_duplicate" })
+  }),
+  /already has an active discovery session/
+);
 database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
   .run("2026-01-01T00:00:01.000Z", discovery.id);
 const browserSnapshot = await api(`/discovery-sessions/${discovery.id}/action`, {

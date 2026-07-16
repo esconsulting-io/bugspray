@@ -40,13 +40,39 @@ assert.equal(auth.mode, "validate_auth");
 const discovery = parseBundle({
   mode: "discovery",
   storageState: { cookies: [], origins: [] },
+  loginUrl: "https://example.com/login",
   verifyUrl: "https://example.com/settings",
-  allowedOrigin: "https://example.com"
+  allowedOrigin: "https://example.com",
+  automaticReauth: {
+    username: "test@example.com",
+    password: "test-password",
+    allowedOrigins: ["https://auth.example.com", "https://auth.example.com"]
+  }
 });
 assert.equal(discovery.mode, "discovery");
 assert.equal(discovery.allowedOrigin, "https://example.com");
+assert.deepEqual(discovery.automaticReauth?.allowedOrigins, ["https://auth.example.com"]);
 assert.equal(discoveryNavigationAllowed("https://example.com/account", discovery.allowedOrigin), true);
+assert.equal(
+  discoveryNavigationAllowed("https://auth.example.com/authorize", [
+    discovery.allowedOrigin,
+    ...(discovery.automaticReauth?.allowedOrigins || [])
+  ]),
+  true
+);
 assert.equal(discoveryNavigationAllowed("https://attacker.example/account", discovery.allowedOrigin), false);
+assert.throws(() => parseBundle({
+  mode: "discovery",
+  storageState: { cookies: [], origins: [] },
+  loginUrl: "https://example.com/login",
+  verifyUrl: "https://example.com/settings",
+  allowedOrigin: "https://example.com",
+  automaticReauth: {
+    username: "test@example.com",
+    password: "test-password",
+    allowedOrigins: ["http://auth.example.com"]
+  }
+}), /HTTPS origins/);
 
 assert.throws(
   () => enforceOutputCaps([{ filename: "large.webm", size: MAX_ARTIFACT_BYTES + 1 }]),

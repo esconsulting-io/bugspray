@@ -59,6 +59,8 @@ const apiServer = createServer((request, response) => {
         name: "Dev member",
         verifyUrl: "https://app.example.com/settings",
         status: "ready",
+        automaticReauthConfigured: true,
+        automaticReauthBlockedUntil: null,
         statePath: "/secret/auth.json"
       }]
     }));
@@ -206,7 +208,7 @@ try {
     /catastrophic system-wide loss or compromise/,
     /at most 2 MB/,
     /replace-with-loading-indicator/,
-    /Protected findings without a matching ready profile are out of scope/,
+    /Protected findings without a matching profile are out of scope/,
     /retry once/,
     /schema_error, upload_error, or server_error/
   ]) assert.match(guideText, expected);
@@ -228,7 +230,8 @@ try {
   assert.match(JSON.stringify(ingestionStats.content), /successes/);
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
   assert.match(JSON.stringify(authProfiles.content), /auth_member/);
-  assert.doesNotMatch(JSON.stringify(authProfiles.content), /statePath|secret\/auth/);
+  assert.match(JSON.stringify(authProfiles.content), /automaticReauthConfigured/);
+  assert.doesNotMatch(JSON.stringify(authProfiles.content), /statePath|secret\/auth|username|password/);
 
   const invalidFeedback = await client.callTool({ name: "submit_feedback", arguments: { feedback: "   " } });
   assert.equal(invalidFeedback.isError, true);
