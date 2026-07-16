@@ -586,7 +586,7 @@ function Dashboard() {
                       />
                     </Td>
                     <Td className="whitespace-nowrap">
-                      <SeveritySlider
+                      <SeveritySelect
                         severity={finding.severity}
                         onChange={(severity) => updateSeverity(finding, severity)}
                         onError={(err) => setError(err instanceof Error ? err.message : String(err))}
@@ -947,7 +947,7 @@ function FindingPage() {
               >
                 {detail.title}
               </h1>
-              <SeveritySlider
+              <SeveritySelect
                 severity={detail.severity}
                 onChange={(severity) => {
                   setActionError("");
@@ -2576,15 +2576,18 @@ function IngestionReason({ event }: { event: IngestionEvent }) {
   );
 }
 
+const severityOptions = [
+  { value: "Low", label: "Low", score: 2.5, className: "!border-emerald-200 !bg-emerald-50 !text-emerald-800" },
+  { value: "Medium", label: "Medium", score: 5.5, className: "!border-amber-200 !bg-amber-50 !text-amber-800" },
+  { value: "High", label: "High", score: 8, className: "!border-orange-200 !bg-orange-50 !text-orange-800" },
+  { value: "Critical", label: "Critical", score: 9.5, className: "!border-red-200 !bg-red-50 !text-red-800" }
+] as const;
+
+type SeverityLevel = typeof severityOptions[number]["value"];
+
 function severityPresentation(severity: number) {
-  const level = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
-  const classes = {
-    Low: "border-emerald-200 bg-emerald-50 text-emerald-800",
-    Medium: "border-amber-200 bg-amber-50 text-amber-800",
-    High: "border-orange-200 bg-orange-50 text-orange-800",
-    Critical: "border-red-200 bg-red-50 text-red-800"
-  }[level];
-  return { level, classes };
+  const level: SeverityLevel = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
+  return { level, classes: severityOptions.find((option) => option.value === level)!.className };
 }
 
 function SeverityBadge({ severity }: { severity: number }) {
@@ -2592,7 +2595,7 @@ function SeverityBadge({ severity }: { severity: number }) {
   return <span className={cn("inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium", classes)}>{level}</span>;
 }
 
-function SeveritySlider({
+function SeveritySelect({
   severity,
   onChange,
   onError,
@@ -2603,96 +2606,19 @@ function SeveritySlider({
   onError: (error: unknown) => void;
   "aria-label": string;
 }) {
-  const popoverId = `severity-slider-${useId().replaceAll(":", "")}`;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
-  const sliderRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState(severity);
-  const [saving, setSaving] = useState(false);
-  const { level, classes } = severityPresentation(draft);
-
-  useEffect(() => setDraft(severity), [severity]);
-
-  function positionSlider() {
-    const trigger = triggerRef.current;
-    const popover = popoverRef.current;
-    if (!trigger || !popover) return;
-    const triggerRect = trigger.getBoundingClientRect();
-    const width = 128;
-    popover.style.left = `${Math.min(Math.max(8, triggerRect.left + triggerRect.width / 2 - width / 2), window.innerWidth - width - 8)}px`;
-    popover.style.top = `${Math.max(8, triggerRect.top - 46)}px`;
-    if (!popover.matches(":popover-open")) window.requestAnimationFrame(() => sliderRef.current?.focus());
-  }
-
-  async function save(next: number) {
-    if (saving || next === severity) return;
-    setSaving(true);
-    try {
-      await onChange(next);
-    } catch (error) {
-      setDraft(severity);
-      onError(error);
-    } finally {
-      setSaving(false);
-    }
-  }
+  const { level, classes } = severityPresentation(severity);
 
   return (
-    <div className="inline-flex" onClick={(event) => event.stopPropagation()}>
-      <button
-        ref={triggerRef}
-        type="button"
-        popoverTarget={popoverId}
-        className="rounded-md border-0 bg-transparent p-0 outline-none transition hover:brightness-95 hover:shadow-sm focus-visible:ring-2 focus-visible:ring-slate-300 focus-visible:ring-offset-2"
-        aria-label={ariaLabel}
-        aria-haspopup="dialog"
-        aria-controls={popoverId}
-        onClick={positionSlider}
-      >
-        <SeverityBadge severity={draft} />
-      </button>
-      <div
-        ref={popoverRef}
-        id={popoverId}
-        popover="auto"
-        role="dialog"
-        aria-label={ariaLabel}
-        className={cn("fixed m-0 w-32 rounded-md border p-0 shadow-xl", classes)}
-      >
-        <div className="flex h-10 items-center justify-center px-2">
-          <input
-            ref={sliderRef}
-            className="h-4 w-24 cursor-pointer accent-current outline-none disabled:cursor-wait"
-            type="range"
-            min="1"
-            max="10"
-            step="0.5"
-            value={draft}
-            disabled={saving}
-            aria-label={ariaLabel}
-            aria-valuetext={level}
-            onChange={(event) => setDraft(event.currentTarget.valueAsNumber)}
-            onPointerUp={(event) => void save(event.currentTarget.valueAsNumber)}
-            onBlur={(event) => void save(event.currentTarget.valueAsNumber)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.currentTarget.blur();
-                popoverRef.current?.hidePopover();
-                triggerRef.current?.focus();
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                event.currentTarget.value = String(severity);
-                setDraft(severity);
-                popoverRef.current?.hidePopover();
-                triggerRef.current?.focus();
-              }
-            }}
-          />
-        </div>
-      </div>
-    </div>
+    <MenuSelect
+      className={cn("!h-7 !min-w-0 w-28 gap-2 px-2 text-xs hover:brightness-95", classes)}
+      value={level}
+      options={severityOptions}
+      onValueChange={(value) => {
+        const option = severityOptions.find((candidate) => candidate.value === value);
+        if (option) void onChange(option.score).catch(onError);
+      }}
+      aria-label={ariaLabel}
+    />
   );
 }
 
