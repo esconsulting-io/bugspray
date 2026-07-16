@@ -74,6 +74,25 @@ export function readTenantSecretBundle(file: string, id: string, ownerEmail?: st
   return parsed.data;
 }
 
+export function accessVerificationEnvironment(id: string, serviceTokenId?: string) {
+  if (serviceTokenId) {
+    const file = tenantSecretBundleFile(id);
+    const bundle = readTenantSecretBundle(file, id);
+    if (!bundle) throw new Error(`Tenant recovery bundle ${file} is missing; restore it before releasing ${id}.`);
+    if (bundle.accessServiceTokenId !== serviceTokenId) {
+      throw new Error(`Tenant recovery bundle ${file} does not match the service token claimed by ${id}.`);
+    }
+    return {
+      CF_ACCESS_CLIENT_ID: bundle.secrets.CF_ACCESS_CLIENT_ID,
+      CF_ACCESS_CLIENT_SECRET: bundle.secrets.CF_ACCESS_CLIENT_SECRET
+    };
+  }
+  const clientId = process.env.CF_ACCESS_CLIENT_ID?.trim();
+  const clientSecret = process.env.CF_ACCESS_CLIENT_SECRET?.trim();
+  if (clientId && clientSecret) return { CF_ACCESS_CLIENT_ID: clientId, CF_ACCESS_CLIENT_SECRET: clientSecret };
+  throw new Error(`No Cloudflare Access verification credentials are available for ${id}.`);
+}
+
 export function writeTenantSecretBundle(file: string, bundle: TenantSecretBundle) {
   const contents = `${JSON.stringify(tenantSecretBundleSchema.parse(bundle), null, 2)}\n`;
   if (!existsSync(file)) {

@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { readTenantSecretBundle, tenantSecretBundleFile } from "./tenant-secret-store.js";
+import { CloudflareAccessApi } from "./cloudflare-access.js";
+import { accessVerificationEnvironment } from "./tenant-secret-store.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const processArgs = process.argv.slice(2);
@@ -49,13 +50,17 @@ try {
   }
 
   if (deploy) {
+    const verificationEnvironments = new Map<string, Record<string, string>>();
+    for (const id of [...(canaryId ? [canaryId] : []), ...tenantIds]) {
+      verificationEnvironments.set(id, await verificationEnvironment(id));
+    }
     if (canaryId) {
       console.log(`Verifying previously observed canary ${canaryId} at ${releaseSha}.`);
       run(
         "pnpm",
         ["exec", "tsx", "scripts/tenant.ts", "verify", canaryId],
         [],
-        verificationEnvironment(canaryId)
+        verificationEnvironments.get(canaryId)
       );
     }
     for (const tenant of record.tenants) {
@@ -69,7 +74,7 @@ try {
         "pnpm",
         ["exec", "tsx", "scripts/tenant.ts", "verify", tenant.id],
         [],
-        verificationEnvironment(tenant.id)
+        verificationEnvironments.get(tenant.id)
       );
       tenant.status = "verified";
       activeTenant = null;
@@ -141,25 +146,39 @@ function tenantTier(id: string) {
   return manifest.deploymentTier;
 }
 
-function verificationEnvironment(id: string) {
+async function verificationEnvironment(id: string) {
   const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
-    humanAccess?: { mode?: unknown };
+    accountId?: unknown;
+    humanAccess?: {
+      mode?: unknown;
+      applicationId?: unknown;
+      humanPolicyId?: unknown;
+      serviceTokenId?: unknown;
+      servicePolicyId?: unknown;
+    };
   };
   if (manifest.humanAccess?.mode !== "cloudflare-access") return {};
-  if (process.env.BUGSPRAY_TENANT_SECRETS_DIR?.trim()) {
-    const file = tenantSecretBundleFile(id);
-    const bundle = readTenantSecretBundle(file, id);
-    if (bundle) {
-      return {
-        CF_ACCESS_CLIENT_ID: bundle.secrets.CF_ACCESS_CLIENT_ID,
-        CF_ACCESS_CLIENT_SECRET: bundle.secrets.CF_ACCESS_CLIENT_SECRET
-      };
-    }
+  const managed = [
+    manifest.humanAccess.applicationId,
+    manifest.humanAccess.humanPolicyId,
+    manifest.humanAccess.serviceTokenId,
+    manifest.humanAccess.servicePolicyId
+  ].some((value) => typeof value === "string" && value);
+  if (!managed) return accessVerificationEnvironment(id);
+  if (typeof manifest.humanAccess.serviceTokenId !== "string" || !manifest.humanAccess.serviceTokenId) {
+    throw new Error(`Managed Cloudflare Access metadata is incomplete for ${id}.`);
   }
-  const clientId = process.env.CF_ACCESS_CLIENT_ID?.trim();
-  const clientSecret = process.env.CF_ACCESS_CLIENT_SECRET?.trim();
-  if (clientId && clientSecret) return { CF_ACCESS_CLIENT_ID: clientId, CF_ACCESS_CLIENT_SECRET: clientSecret };
-  throw new Error(`No Cloudflare Access verification credentials are available for ${id}.`);
+  const environment = accessVerificationEnvironment(id, manifest.humanAccess.serviceTokenId);
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+  if (!apiToken || typeof manifest.accountId !== "string") {
+    throw new Error(`CLOUDFLARE_API_TOKEN and the tenant account id are required to renew Access for ${id}.`);
+  }
+  const refreshed = await new CloudflareAccessApi(manifest.accountId, apiToken)
+    .refreshServiceToken(manifest.humanAccess.serviceTokenId);
+  if (refreshed.id !== manifest.humanAccess.serviceTokenId || refreshed.name !== `Bugspray ${id} runner`) {
+    throw new Error(`Cloudflare refreshed an unexpected Access service token for ${id}.`);
+  }
+  return environment;
 }
 
 function runCapture(command: string, args: string[]) {

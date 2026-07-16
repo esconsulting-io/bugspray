@@ -397,21 +397,28 @@ function assertAccessApplication(application: AccessApplication, hostname: strin
   }
 }
 
-async function upsertPolicy(
-  api: CloudflareAccessApi,
+export async function upsertPolicy(
+  api: Pick<CloudflareAccessApi, "createPolicy" | "getPolicy" | "listPolicies" | "updatePolicy">,
   applicationId: string,
   policyId: string | undefined,
   body: Record<string, unknown>
 ) {
+  const name = body.name;
+  if (typeof name !== "string" || !name) throw new Error("Access policies require a deterministic name.");
   if (policyId) {
     const existing = await api.getPolicy(applicationId, policyId);
     if (existing) {
-      if (existing.name !== body.name) {
+      if (existing.name !== name) {
         throw new Error(`Claimed Access policy ${policyId} has unexpected name ${existing.name}.`);
       }
       return (await api.updatePolicy(applicationId, policyId, body)).id;
     }
   }
+  const matches = (await api.listPolicies(applicationId)).filter((policy) => policy.name === name);
+  if (matches.length > 1) {
+    throw new Error(`Multiple unclaimed Access policies are named ${name}; remove the duplicates before retrying.`);
+  }
+  if (matches[0]) return (await api.updatePolicy(applicationId, matches[0].id, body)).id;
   return (await api.createPolicy(applicationId, body)).id;
 }
 
