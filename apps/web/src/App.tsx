@@ -479,6 +479,11 @@ function Dashboard() {
     setSortDirection(field === "createdAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc");
   }
 
+  function includeTag(tag: string) {
+    setIncludedTags((current) => current.includes(tag) ? current : [...current, tag]);
+    setExcludedTags((current) => current.filter((item) => item !== tag));
+  }
+
   function sortHeader(field: FindingSortField, label: string) {
     const active = field === sortField;
     return (
@@ -619,7 +624,7 @@ function Dashboard() {
                       >
                         {finding.title}
                       </Link>
-                      <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" />
+                      <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={includeTag} />
                     </Td>
                     <Td className="min-w-[136px] max-w-xs">
                       <span className="block w-[clamp(112px,16vw,296px)] truncate">{finding.url || "No URL"}</span>
@@ -3064,11 +3069,13 @@ function FindingTags({
   tags,
   limit,
   singleLine = false,
+  onTagClick,
   className
 }: {
   tags: string[];
   limit?: number;
   singleLine?: boolean;
+  onTagClick?: (tag: string) => void;
   className?: string;
 }) {
   const maxVisible = limit ? Math.min(tags.length, limit) : tags.length;
@@ -3076,11 +3083,18 @@ function FindingTags({
   const [measurementVersion, setMeasurementVersion] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
   const widthRef = useRef(0);
   const tooltipId = `hidden-tags-${useId().replaceAll(":", "")}`;
   const tagKey = tags.join("\0");
 
+  function keepHiddenTagsOpen() {
+    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = null;
+  }
+
   function showHiddenTags(target: HTMLElement) {
+    keepHiddenTagsOpen();
     const tooltip = tooltipRef.current;
     if (!tooltip) return;
     const targetRect = target.getBoundingClientRect();
@@ -3090,6 +3104,19 @@ function FindingTags({
     tooltip.showPopover();
     const halfWidth = tooltip.offsetWidth / 2;
     tooltip.style.left = `${Math.min(Math.max(targetCenter, halfWidth + 8), window.innerWidth - halfWidth - 8)}px`;
+  }
+
+  function hideHiddenTags() {
+    keepHiddenTagsOpen();
+    hideTimerRef.current = window.setTimeout(() => {
+      tooltipRef.current?.hidePopover();
+      hideTimerRef.current = null;
+    }, 100);
+  }
+
+  function hideHiddenTagsNow() {
+    keepHiddenTagsOpen();
+    tooltipRef.current?.hidePopover();
   }
 
   useLayoutEffect(() => {
@@ -3123,38 +3150,79 @@ function FindingTags({
   const hiddenTags = tags.slice(visibleCount);
   return (
     <div ref={containerRef} className={cn("flex flex-wrap gap-1.5", singleLine && "overflow-hidden", className)} data-testid="finding-tags">
-      {visibleTags.map((tag) => (
+      {visibleTags.map((tag) => onTagClick ? (
+        <button
+          key={tag}
+          type="button"
+          className="rounded-full outline-none transition hover:brightness-95 focus-visible:ring-2 focus-visible:ring-sky-300"
+          aria-label={`Include tag ${tag}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onTagClick(tag);
+          }}
+        >
+          <Badge className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
+        </button>
+      ) : (
         <Badge key={tag} className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
       ))}
       {hiddenTags.length > 0 && (
         <>
-          <Badge
-            className="cursor-help border-slate-200 bg-slate-50 text-slate-600 transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
-            tabIndex={0}
-            aria-describedby={tooltipId}
+          <button
+            type="button"
+            className="inline-flex cursor-help items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600 outline-none transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-800 focus-visible:ring-2 focus-visible:ring-sky-300"
+            aria-describedby={onTagClick ? undefined : tooltipId}
+            aria-controls={onTagClick ? tooltipId : undefined}
+            aria-haspopup={onTagClick ? "dialog" : undefined}
             aria-label={`${hiddenTags.length} more tags: ${hiddenTags.join(", ")}`}
             onMouseEnter={(event) => showHiddenTags(event.currentTarget)}
-            onMouseLeave={() => tooltipRef.current?.hidePopover()}
+            onMouseLeave={hideHiddenTags}
             onFocus={(event) => showHiddenTags(event.currentTarget)}
-            onBlur={() => tooltipRef.current?.hidePopover()}
+            onBlur={hideHiddenTags}
+            onClick={(event) => {
+              event.stopPropagation();
+              showHiddenTags(event.currentTarget);
+            }}
             onKeyDown={(event) => {
               if (event.key !== "Escape") return;
               event.preventDefault();
-              tooltipRef.current?.hidePopover();
+              hideHiddenTagsNow();
             }}
           >
             +{hiddenTags.length}
-          </Badge>
+          </button>
           <div
             ref={tooltipRef}
             id={tooltipId}
             popover="manual"
-            role="tooltip"
-            className="pointer-events-none fixed m-0 max-w-72 -translate-x-1/2 -translate-y-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-left shadow-xl"
+            role={onTagClick ? "dialog" : "tooltip"}
+            aria-label={onTagClick ? "Hidden tags" : undefined}
+            className={cn("fixed m-0 max-w-72 -translate-x-1/2 -translate-y-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-left shadow-xl", !onTagClick && "pointer-events-none")}
+            onMouseEnter={keepHiddenTagsOpen}
+            onMouseLeave={hideHiddenTags}
+            onFocus={keepHiddenTagsOpen}
+            onBlur={(event) => {
+              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+              hideHiddenTags();
+            }}
           >
             <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Hidden tags</div>
             <div className="flex flex-wrap gap-1">
-              {hiddenTags.map((tag) => (
+              {hiddenTags.map((tag) => onTagClick ? (
+                <button
+                  key={tag}
+                  type="button"
+                  className="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-medium text-slate-100 outline-none transition hover:bg-slate-700 focus-visible:ring-2 focus-visible:ring-sky-300"
+                  aria-label={`Include tag ${tag}`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    hideHiddenTagsNow();
+                    onTagClick(tag);
+                  }}
+                >
+                  #{tag}
+                </button>
+              ) : (
                 <span key={tag} className="rounded bg-slate-800 px-1.5 py-0.5 text-xs font-medium text-slate-100">#{tag}</span>
               ))}
             </div>
