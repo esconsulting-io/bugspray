@@ -382,6 +382,14 @@ function Dashboard() {
     await load();
   }
 
+  async function updateSeverity(finding: Finding, severity: number) {
+    await api<Finding>(`/api/findings/${finding.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ severity })
+    });
+    await load();
+  }
+
   async function runRepro(finding: Finding) {
     await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
     prepareFindingTransition(finding.id);
@@ -577,7 +585,14 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} status`}
                       />
                     </Td>
-                    <Td className="whitespace-nowrap"><SeverityBadge severity={finding.severity} /></Td>
+                    <Td className="whitespace-nowrap">
+                      <SeveritySelect
+                        severity={finding.severity}
+                        onChange={(severity) => updateSeverity(finding, severity)}
+                        onError={(err) => setError(err instanceof Error ? err.message : String(err))}
+                        aria-label={`Update ${finding.title} severity`}
+                      />
+                    </Td>
                     <Td>
                       <Link
                         viewTransition
@@ -932,7 +947,15 @@ function FindingPage() {
               >
                 {detail.title}
               </h1>
-              <SeverityBadge severity={detail.severity} />
+              <SeveritySelect
+                severity={detail.severity}
+                onChange={(severity) => {
+                  setActionError("");
+                  return patch({ severity });
+                }}
+                onError={(err) => setActionError(err instanceof Error ? err.message : String(err))}
+                aria-label="Update finding severity"
+              />
             </div>
             <FindingTags tags={detail.tags} />
             <div className="flex flex-wrap gap-3 text-sm text-slate-500">
@@ -2553,15 +2576,50 @@ function IngestionReason({ event }: { event: IngestionEvent }) {
   );
 }
 
+const severityOptions = [
+  { value: "Low", label: "Low", score: 2.5, className: "!border-emerald-200 !bg-emerald-50 !text-emerald-800" },
+  { value: "Medium", label: "Medium", score: 5.5, className: "!border-amber-200 !bg-amber-50 !text-amber-800" },
+  { value: "High", label: "High", score: 8, className: "!border-orange-200 !bg-orange-50 !text-orange-800" },
+  { value: "Critical", label: "Critical", score: 9.5, className: "!border-red-200 !bg-red-50 !text-red-800" }
+] as const;
+
+type SeverityLevel = typeof severityOptions[number]["value"];
+
+function severityPresentation(severity: number) {
+  const level: SeverityLevel = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
+  return { level, classes: severityOptions.find((option) => option.value === level)!.className };
+}
+
 function SeverityBadge({ severity }: { severity: number }) {
-  const level = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
-  const classes = {
-    Low: "border-emerald-200 bg-emerald-50 text-emerald-800",
-    Medium: "border-amber-200 bg-amber-50 text-amber-800",
-    High: "border-orange-200 bg-orange-50 text-orange-800",
-    Critical: "border-red-200 bg-red-50 text-red-800"
-  }[level];
-  return <Badge className={classes}>{severity.toFixed(1)} {level}</Badge>;
+  const { level, classes } = severityPresentation(severity);
+  return <span className={cn("inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium", classes)}>{level}</span>;
+}
+
+function SeveritySelect({
+  severity,
+  onChange,
+  onError,
+  "aria-label": ariaLabel
+}: {
+  severity: number;
+  onChange: (severity: number) => Promise<void>;
+  onError: (error: unknown) => void;
+  "aria-label": string;
+}) {
+  const { level, classes } = severityPresentation(severity);
+
+  return (
+    <MenuSelect
+      className={cn("!h-7 !min-w-0 w-28 !justify-center !gap-0 px-2 text-center text-xs hover:brightness-95 [&>svg]:hidden", classes)}
+      value={level}
+      options={severityOptions}
+      onValueChange={(value) => {
+        const option = severityOptions.find((candidate) => candidate.value === value);
+        if (option) void onChange(option.score).catch(onError);
+      }}
+      aria-label={ariaLabel}
+    />
+  );
 }
 
 function StatusBadge({ status }: { status: FindingStatus }) {
