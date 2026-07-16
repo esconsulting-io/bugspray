@@ -603,7 +603,7 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} severity`}
                       />
                     </Td>
-                    <Td>
+                    <Td className="min-w-[320px]">
                       <Link
                         viewTransition
                         id={`finding-title-${finding.id}`}
@@ -621,7 +621,7 @@ function Dashboard() {
                       </Link>
                       <FindingTags tags={finding.tags} limit={7} className="mt-2" />
                     </Td>
-                    <Td className="max-w-xs truncate">{finding.url || "No URL"}</Td>
+                    <Td className="max-w-[136px] truncate">{finding.url || "No URL"}</Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>{finding.agentName || "Unknown"}</Td>
                     <Td>{finding.latestOutcome ? <OutcomeBadge outcome={finding.latestOutcome} /> : finding.hasReproScript ? "Not run" : "No test attached"}</Td>
