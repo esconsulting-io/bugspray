@@ -7,6 +7,11 @@
 - Executable source, tests, and live API behavior are authoritative when documentation differs.
 - This repository uses `origin` for its remote workflow. Push task branches and open pull requests against `main`; never push implementation commits directly to `main`.
 
+## Cloud QA Automation Instructions
+
+- `docs/cloud-agent-instructions.md` is the canonical paste-ready prompt for the scheduled Cursor cloud QA automation against Syncly Next.
+- Update that file when cloud-agent discovery, coverage, evidence, or cleanup guidance changes. Keep README linked to it rather than copying the full prompt elsewhere.
+
 ## Primary Checkout vs Task Worktrees (Required)
 
 - **Primary checkout** means `/home/pi/sn/qa-suite`. Keep it clean on `main`; opening it in an IDE does not authorize implementation work there.

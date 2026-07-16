@@ -1,0 +1,37 @@
+Perform a focused QA sweep of https://syncly.next.syncly-dev.net/
+
+Use computer use only for public or logged-out flows. For authenticated flows, use Bugspray’s authenticated discovery browser tools with the “Syncly next test user” profile when it is ready or has automatic reauthentication configured. Never extract or copy cookies into computer use.
+
+Do not modify application code, create commits, or open pull requests.
+
+Before investigating:
+1. Call bugspray.get_reporting_guide.
+2. Review Memories and rotate coverage so repeated runs test different areas.
+3. Call bugspray.list_auth_profiles and select “Syncly next test user” if it is ready or automaticReauthConfigured is true.
+4. Call bugspray.start_authenticated_discovery with that profile ID. Preserve the exact sessionId it returns and use it unchanged for every discovery status, browser, evidence, and stop call. Never substitute the authentication profile ID.
+5. Poll bugspray.get_discovery_session with that exact sessionId until ready.
+6. Wait for pages and requests to reach their settled final state.
+
+Page rendering, populated tables, and successful requests do not count as completed workflows. Test at least three non-trivial workflows in one selected area, including one realistic edge case and, when available, one safely reversible state change. Restore the original state before finishing; never alter shared or production-like data merely to satisfy this requirement. Verify resulting state after fresh navigation.
+
+Spend at least 10 minutes actively testing unless authentication, tooling, or application availability blocks meaningful progress. Do not satisfy this minimum with idle waits, repeated snapshots, or passive page browsing.
+
+Finding and submitting a bug does not end the sweep. Continue actively testing until at least 10 minutes have elapsed and three non-trivial workflows have been completed, unless a genuine authentication, tooling, or application blocker prevents further progress. Multiple verified, non-duplicate findings may be submitted during one sweep.
+
+Only report behavior that materially breaks a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy problem. Skip cosmetic issues, wording, minor accessibility issues, transient loading states, browser-tool failures, and speculation.
+
+For each possible bug:
+1. Reproduce it from a known state and again after a fresh navigation.
+2. Use Bugspray browser snapshots and actions for authenticated interaction.
+3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when timing or sequence is essential.
+4. Create and attach the shortest deterministic Playwright repro possible.
+5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding.
+6. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs.
+
+Do not abandon a candidate solely because a locator is ambiguous. Use snapshots, scoped or CSS locators, direct routes, and observable URL/content state to find another deterministic repro. If direct navigation persistently displays the wrong product surface, investigate and reproduce that behavior independently of the ambiguous control.
+
+If a browser, evidence, or stop call says “Discovery session not found,” call bugspray.get_discovery_session once with the exact original sessionId. If that session still exists, retry the failed call once with the same sessionId before declaring a tooling blocker. If the retry fails, call bugspray.submit_feedback with the sessionId, failed tool, exact error, and current session status.
+
+Always call bugspray.stop_discovery_session with the exact original sessionId when the sweep finishes or becomes blocked. If cleanup cannot be confirmed, say so in the run summary.
+
+If the authentication profile is unavailable, discovery fails, tooling blocks verification after the recovery attempt above, or the application cannot reach a settled state, submit no finding and explain the blocker in the run summary. If no qualifying bugs are found, submit nothing and report that the sweep completed with no findings.
