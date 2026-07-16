@@ -10,6 +10,7 @@ const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
 const resourcePattern = /^[a-z][a-z0-9-]{1,62}$/;
 const accountPattern = /^[a-f0-9]{32}$/;
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const cloudflareResourceIdPattern = /^[a-z0-9-]{1,64}$/i;
 
 const manifestSchema = z.object({
   id: z.string().regex(slugPattern),
@@ -48,7 +49,11 @@ const manifestSchema = z.object({
     z.object({
       mode: z.literal("cloudflare-access"),
       teamDomain: z.string(),
-      audience: z.string()
+      audience: z.string(),
+      applicationId: z.string().regex(cloudflareResourceIdPattern).optional(),
+      humanPolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
+      serviceTokenId: z.string().regex(cloudflareResourceIdPattern).optional(),
+      servicePolicyId: z.string().regex(cloudflareResourceIdPattern).optional()
     }).strict()
   ])
 }).strict();
@@ -70,7 +75,13 @@ try {
       configureAccess(
         requiredArg(args, 0, "tenant id"),
         requiredArg(args, 1, "Cloudflare Access team domain"),
-        requiredArg(args, 2, "Cloudflare Access audience")
+        requiredArg(args, 2, "Cloudflare Access audience"),
+        {
+          applicationId: optionalArg(args, 3),
+          humanPolicyId: optionalArg(args, 4),
+          serviceTokenId: optionalArg(args, 5),
+          servicePolicyId: optionalArg(args, 6)
+        }
       );
       break;
     case "broker":
@@ -119,7 +130,7 @@ function usage() {
   console.error(`Usage:
   pnpm tenant:create -- <id> <name> <hostname> <cloudflare-account-id> [canary|production]
   pnpm tenant:provision -- <id>
-  pnpm tenant:access -- <id> <https://team.cloudflareaccess.com> <audience>
+  pnpm tenant:access -- <id> <https://team.cloudflareaccess.com> <audience> [application-id] [human-policy-id] [service-token-id] [service-policy-id]
   pnpm tenant:broker -- <id> <broker-manifest>
   pnpm tenant:config -- <id>
   pnpm tenant:secrets -- <id>
@@ -211,9 +222,28 @@ function configureBroker(id: string, brokerManifestFile: string) {
   if (validated.databaseId && accessReady(validated) && brokerReady(validated)) console.log(renderConfig(validated));
 }
 
-function configureAccess(id: string, teamDomain: string, audience: string) {
+function configureAccess(
+  id: string,
+  teamDomain: string,
+  audience: string,
+  resources: {
+    applicationId?: string;
+    humanPolicyId?: string;
+    serviceTokenId?: string;
+    servicePolicyId?: string;
+  }
+) {
   const manifest = readManifest(id, false);
-  manifest.humanAccess = { mode: "cloudflare-access", teamDomain, audience };
+  const existing = manifest.humanAccess.mode === "cloudflare-access" ? manifest.humanAccess : undefined;
+  manifest.humanAccess = {
+    mode: "cloudflare-access",
+    teamDomain,
+    audience,
+    applicationId: resources.applicationId || existing?.applicationId,
+    humanPolicyId: resources.humanPolicyId || existing?.humanPolicyId,
+    serviceTokenId: resources.serviceTokenId || existing?.serviceTokenId,
+    servicePolicyId: resources.servicePolicyId || existing?.servicePolicyId
+  };
   const validated = parseManifest(manifest, false);
   writeJson(manifestPath(id), validated);
   console.log(`Cloudflare Access metadata saved for ${id}.`);
@@ -531,6 +561,10 @@ function requiredArg(values: string[], index: number, name: string) {
   const value = values[index]?.trim();
   if (!value) throw new Error(`Missing ${name}.`);
   return value;
+}
+
+function optionalArg(values: string[], index: number) {
+  return values[index]?.trim() || undefined;
 }
 
 function currentReleaseSha() {

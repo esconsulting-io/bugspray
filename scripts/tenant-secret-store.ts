@@ -1,0 +1,96 @@
+import { randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+
+const root = path.resolve(import.meta.dirname, "..");
+const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
+
+export const tenantSecretBundleSchema = z.object({
+  version: z.literal(1),
+  tenantId: z.string().regex(slugPattern),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+  accessServiceTokenId: z.string().min(1),
+  secrets: z.object({
+    BUGSPRAY_DATA_KEY: z.string().min(40),
+    QA_SUITE_TOKEN: z.string().min(32),
+    BUGSPRAY_BOOTSTRAP_OWNER_EMAIL: z.string().email(),
+    CF_ACCESS_CLIENT_ID: z.string().min(1),
+    CF_ACCESS_CLIENT_SECRET: z.string().min(1)
+  }).strict()
+}).strict();
+
+export type TenantSecretBundle = z.infer<typeof tenantSecretBundleSchema>;
+
+export function tenantSecretBundleFile(id: string) {
+  if (!slugPattern.test(id)) throw new Error("Tenant id must be a lowercase slug between 3 and 40 characters.");
+  const configured = process.env.BUGSPRAY_TENANT_SECRETS_DIR?.trim();
+  if (!configured) throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be configured for tenant operations.");
+  if (!path.isAbsolute(configured)) throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be an absolute path.");
+  mkdirSync(configured, { recursive: true, mode: 0o700 });
+  const directory = realpathSync(configured);
+  const relativeToRepository = path.relative(root, directory);
+  if (!relativeToRepository.startsWith("..") && !path.isAbsolute(relativeToRepository)) {
+    throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be outside the repository.");
+  }
+  const stats = lstatSync(directory);
+  if (!stats.isDirectory() || (stats.mode & 0o077) !== 0) {
+    throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be a directory accessible only to its owner (mode 0700).");
+  }
+  return path.join(directory, `${id}.json`);
+}
+
+export function readTenantSecretBundle(file: string, id: string, ownerEmail?: string) {
+  if (!existsSync(file)) return null;
+  const stats = lstatSync(file);
+  if (!stats.isFile() || (stats.mode & 0o077) !== 0) {
+    throw new Error(`${file} must be a regular file accessible only to its owner (mode 0600).`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Error(`${file} must contain valid JSON.`);
+  }
+  const parsed = tenantSecretBundleSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(`Invalid tenant recovery bundle: ${parsed.error.issues.map((issue) => issue.path.join(".")).join(", ")}.`);
+  }
+  if (parsed.data.tenantId !== id) throw new Error(`${file} belongs to tenant ${parsed.data.tenantId}, not ${id}.`);
+  if (ownerEmail && parsed.data.secrets.BUGSPRAY_BOOTSTRAP_OWNER_EMAIL !== ownerEmail) {
+    throw new Error(`--owner does not match the bootstrap owner stored in ${file}.`);
+  }
+  return parsed.data;
+}
+
+export function writeTenantSecretBundle(file: string, bundle: TenantSecretBundle) {
+  const contents = `${JSON.stringify(tenantSecretBundleSchema.parse(bundle), null, 2)}\n`;
+  if (!existsSync(file)) {
+    writeFileSync(file, contents, { flag: "wx", mode: 0o600 });
+    chmodSync(file, 0o600);
+    return;
+  }
+  const stats = lstatSync(file);
+  if (!stats.isFile() || (stats.mode & 0o077) !== 0) {
+    throw new Error(`${file} must be a regular file accessible only to its owner (mode 0600).`);
+  }
+  const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, contents, { flag: "wx", mode: 0o600 });
+    renameSync(temporary, file);
+    chmodSync(file, 0o600);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
