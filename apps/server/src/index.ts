@@ -35,6 +35,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
+import { prepareReproScript } from "../../repro-runner/src/index.js";
 import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
 import {
   createGitHubAppIssue,
@@ -2411,6 +2412,11 @@ async function runRepro(reproRunId: string) {
     const stdoutPath = path.join(runDir, "stdout.log");
     const stderrPath = path.join(runDir, "stderr.log");
     fs.mkdirSync(runDir, { recursive: true });
+    const scriptPath = prepareReproScript(
+      fs.readFileSync(resolveStoragePath(scriptArtifact.storagePath)),
+      scriptArtifact.filename,
+      runDir
+    );
 
     let stdout = "";
     let stderr = "";
@@ -2420,7 +2426,7 @@ async function runRepro(reproRunId: string) {
         "exec",
         "playwright",
         "test",
-        resolveStoragePath(scriptArtifact.storagePath),
+        scriptPath,
         "--config",
         path.join(ROOT_DIR, "playwright.repro.config.ts")
       ], {
@@ -2429,7 +2435,7 @@ async function runRepro(reproRunId: string) {
         QA_REPRO_RUN_ID: reproRunId,
         QA_REPRO_RESULT_PATH: resultPath,
         QA_REPRO_OUTPUT_DIR: outputDir,
-        QA_REPRO_TEST_DIR: path.dirname(resolveStoragePath(scriptArtifact.storagePath)),
+        QA_REPRO_TEST_DIR: runDir,
         QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
         APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
         PLAYWRIGHT_STORAGE_STATE: storageState

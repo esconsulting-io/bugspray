@@ -284,6 +284,15 @@ export function decorateReproScript(content: Buffer) {
   return Buffer.concat([Buffer.from(`import "./${VIDEO_CURSOR_FILENAME}";\n`), content]);
 }
 
+export function prepareReproScript(content: Buffer, filename: string, runDir: string) {
+  const scriptPath = path.join(runDir, `repro.spec${path.extname(filename).toLowerCase()}`);
+  const videoCursorPath = path.join(runDir, VIDEO_CURSOR_FILENAME);
+  fs.copyFileSync(VIDEO_CURSOR_SOURCE, videoCursorPath);
+  fs.chmodSync(videoCursorPath, 0o444);
+  fs.writeFileSync(scriptPath, decorateReproScript(content), { mode: 0o444 });
+  return scriptPath;
+}
+
 function readReproResult(resultPath: string): Pick<Completion, "outcome" | "summary" | "error"> {
   if (!fs.existsSync(resultPath)) {
     return {
@@ -320,14 +329,9 @@ function readReproResult(resultPath: string): Pick<Completion, "outcome" | "summ
 
 async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: OutputArtifact) => Promise<string>) {
   const runDir = prepareRunDirectory(runId);
-  const extension = path.extname(bundle.script.filename).toLowerCase();
-  const scriptPath = path.join(runDir, `repro.spec${extension}`);
-  const videoCursorPath = path.join(runDir, VIDEO_CURSOR_FILENAME);
+  const scriptPath = prepareReproScript(bundle.script.content, bundle.script.filename, runDir);
   const resultPath = path.join(runDir, "result.json");
   const outputDir = path.join(runDir, "playwright-output");
-  fs.copyFileSync(VIDEO_CURSOR_SOURCE, videoCursorPath);
-  fs.chmodSync(videoCursorPath, 0o444);
-  fs.writeFileSync(scriptPath, decorateReproScript(bundle.script.content), { mode: 0o444 });
   fs.mkdirSync(outputDir);
   if (process.getuid?.() === 0) fs.chownSync(outputDir, 1000, 1000);
   const statePath = bundle.storageState ? writeStorageState(runDir, bundle.storageState) : "";
