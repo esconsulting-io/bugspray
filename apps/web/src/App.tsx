@@ -482,7 +482,7 @@ function Dashboard() {
   function sortHeader(field: FindingSortField, label: string) {
     const active = field === sortField;
     return (
-      <Th aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
+      <Th className={field === "lastResult" ? "whitespace-nowrap" : undefined} aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
         <button
           type="button"
           className="group -mx-2 inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
