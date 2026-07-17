@@ -92,7 +92,7 @@ const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const accessVerifiers = new Map<string, AccessJwtVerifier>();
 const tenantRoles = new Set<TenantRole>(["owner", "admin", "reviewer", "read_only"]);
 
-const statuses = new Set<FindingStatus>(["open", "in_progress", "addressed", "dismissed", "duplicate", "needs_review"]);
+const statuses = new Set<FindingStatus>(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]);
 const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
 
 const uploadRules: Record<
@@ -1275,8 +1275,8 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
     const findingUpdateMatch = url.pathname.match(/^\/api\/findings\/([^/]+)$/);
     if (method === "PATCH" && findingUpdateMatch) {
       const body = parseMcpJsonBody(init?.body);
-      if (Object.keys(body).length !== 1 || !["open", "in_progress", "addressed"].includes(String(body.status))) {
-        throw badRequest("MCP agents may only set status to open, in_progress, or addressed.");
+      if (Object.keys(body).length !== 1 || !["open", "in_progress", "fixed"].includes(String(body.status))) {
+        throw badRequest("MCP agents may only set status to open, in_progress, or fixed.");
       }
       const findingId = decodeRouteSegment(findingUpdateMatch[1]);
       const result = await run(
@@ -3213,7 +3213,7 @@ function registerInternalRunnerRoutes(
       if (runRow.validation_attempt === null && (outcome === "reproduced" || outcome === "not_reproduced")) {
         updates.push(statement(env.DB, `UPDATE findings SET status = ?, updated_at = ?
           WHERE id = ? AND EXISTS (SELECT 1 FROM repro_runs WHERE id = ? AND outcome = ?)`, [
-          outcome === "reproduced" ? "open" : "addressed",
+          outcome === "reproduced" ? "open" : "fixed",
           nowIso(),
           String(runRow.finding_id),
           String(job.repro_run_id),

@@ -16,6 +16,7 @@ const automaticReauthMigration = await readFile(
   path.join(rootDir, "migrations/0009_automatic_profile_reauthentication.sql"),
   "utf8"
 );
+const fixedStatusMigration = await readFile(path.join(rootDir, "migrations/0010_rename_addressed_status.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -28,6 +29,11 @@ database.exec(discoveryMigration);
 database.exec(tenantMembershipMigration);
 database.exec(serviceTokenMigration);
 database.exec(automaticReauthMigration);
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_addressed', 'Legacy addressed finding', '', 5, 'addressed', '[]', '2026-01-01', '2026-01-01')`).run();
+database.exec(fixedStatusMigration);
+assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));

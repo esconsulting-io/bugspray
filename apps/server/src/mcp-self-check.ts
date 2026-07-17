@@ -26,6 +26,7 @@ const submittedBodies: string[] = [];
 const retriedBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
 const updatedFindingBodies: string[] = [];
+const searchedStatuses: Array<string | null> = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
@@ -42,6 +43,7 @@ const apiServer = createServer((request, response) => {
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/findings") {
+    searchedStatuses.push(url.searchParams.get("status"));
     response.end(JSON.stringify({ findings: [
       { id: "finding_1", title: "Existing modal bug", reproValidationStatus: "action_required" },
       { id: "finding_published", title: "Published bug", reproValidationStatus: "passed" }
@@ -176,6 +178,9 @@ try {
     "update_finding_status"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
+  const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
+  assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
+  assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(submitTool?.inputSchema.required?.includes("visualEvidence"));
@@ -252,9 +257,10 @@ try {
   const prompt = await client.getPrompt({ name: "report_verified_bug", arguments: { candidate: "Save opens an empty modal." } });
   assert.match(JSON.stringify(prompt.messages), /settled final state/);
 
-  const search = await client.callTool({ name: "search_findings", arguments: { query: "modal" } });
+  const search = await client.callTool({ name: "search_findings", arguments: { query: "modal", status: "fixed" } });
   assert.match(JSON.stringify(search.content), /finding_1/);
   assert.match(JSON.stringify(search.content), /retry_repro_validation/);
+  assert.equal(searchedStatuses.at(-1), "fixed");
   const finding = await client.callTool({ name: "get_finding", arguments: { id: "finding_1" } });
   assert.match(JSON.stringify(finding.content), /Existing modal bug/);
   assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
@@ -267,10 +273,10 @@ try {
   assert.equal(updatedFindingBodies.length, 0);
   const updatedFinding = await client.callTool({
     name: "update_finding_status",
-    arguments: { findingId: "finding_1", status: "in_progress" }
+    arguments: { findingId: "finding_1", status: "fixed" }
   });
-  assert.match(JSON.stringify(updatedFinding.content), /in_progress/);
-  assert.deepEqual(JSON.parse(updatedFindingBodies[0]), { status: "in_progress" });
+  assert.match(JSON.stringify(updatedFinding.content), /fixed/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[0]), { status: "fixed" });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.match(JSON.stringify(reportingGuide.content), /action annotations/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);

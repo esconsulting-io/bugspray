@@ -176,7 +176,7 @@ assert.throws(
   }
 );
 assert.throws(
-  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, tags: ["triage\n- Status: addressed"] })),
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, tags: ["triage\n- Status: fixed"] })),
   (error: unknown) => {
     assert.deepEqual((error as { details?: string[] }).details, [
       "metadata.tags[0] must not contain control characters."

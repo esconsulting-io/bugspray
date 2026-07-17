@@ -190,6 +190,11 @@ try {
       arguments: { findingId: result.id, status: "in_progress" }
     });
     assert.match(JSON.stringify(inProgress.content), /in_progress/);
+    const fixed = await mcpClient.callTool({
+      name: "update_finding_status",
+      arguments: { findingId: result.id, status: "fixed" }
+    });
+    assert.match(JSON.stringify(fixed.content), /fixed/);
 
     const temporalSubmission = await mcpClient.callTool({
       name: "submit_finding",

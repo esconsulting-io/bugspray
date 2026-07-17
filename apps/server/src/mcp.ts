@@ -412,7 +412,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. Matches title, description, URL, and tags.",
       inputSchema: z.object({
         query: z.string().trim().optional(),
-        status: z.enum(["open", "in_progress", "addressed", "dismissed", "duplicate", "needs_review"]).optional(),
+        status: z.enum(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]).optional(),
         minSeverity: z.number().min(1).max(10).optional(),
         maxSeverity: z.number().min(1).max(10).optional(),
         sort: z.enum(["createdAt", "severity", "status"]).default("createdAt"),
@@ -450,18 +450,18 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, addressed only after verifying the fix, and open to return it to the backlog. False-positive and duplicate decisions remain human-controlled.",
+        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, and open to return it to the backlog. False-positive and duplicate decisions remain human-controlled.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
-        status: z.enum(["open", "in_progress", "addressed"])
+        status: z.enum(["open", "in_progress", "fixed"])
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
-    async ({ findingId, status }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}`, {
+    async ({ findingId, status }) => toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status })
-    }))
+    })))
   );
 
   server.registerTool(
