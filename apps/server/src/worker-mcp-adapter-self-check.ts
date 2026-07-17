@@ -355,6 +355,29 @@ try {
 }
 const search = await api("/findings?q=worker") as { findings: Array<{ id: string }> };
 assert.deepEqual(search.findings.map((finding) => finding.id), [created.id]);
+const workerInitialList = await api("/findings") as { findings: Array<{ id: string }> };
+const insertPageFinding = database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES (?, ?, '', 5, 'open', '[]', ?, ?)`);
+for (let index = 0; index < 51; index += 1) {
+  const timestamp = `2025-01-01T00:00:${String(index).padStart(2, "0")}Z`;
+  insertPageFinding.run(`finding_page_${index}`, `Pagination finding ${index}`, timestamp, timestamp);
+}
+const workerFirstPage = await api("/findings?page=1") as {
+  findings: Array<{ id: string }>;
+  pagination: { page: number; pageSize: number; total: number; totalPages: number };
+};
+const workerSecondPage = await api("/findings?page=2") as typeof workerFirstPage;
+assert.deepEqual(workerFirstPage.pagination, {
+  page: 1,
+  pageSize: 50,
+  total: workerInitialList.findings.length + 51,
+  totalPages: Math.ceil((workerInitialList.findings.length + 51) / 50)
+});
+assert.equal(workerFirstPage.findings.length, 50);
+assert.equal(workerSecondPage.findings.length, workerFirstPage.pagination.total - 50);
+await assert.rejects(() => api("/findings?page=0"), /page must be a positive integer/);
+database.prepare("DELETE FROM findings WHERE id LIKE 'finding_page_%'").run();
 database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
   VALUES ('finding_sort_older', 'Older repro', '', 5, 'open', '[]', '2026-01-02', '2026-01-02')`).run();
@@ -373,6 +396,12 @@ assert.deepEqual(newestRepros.findings.slice(0, 2).map(({ id }) => id), [created
 assert.deepEqual(oldestRepros.findings.slice(0, 2).map(({ id }) => id), ["finding_sort_older", created.id]);
 assert.equal(newestRepros.findings[0].latestReproAt, "2026-03-01");
 assert.ok(oldestRepros.findings.findIndex(({ id }) => id === "finding_sort_never") > 1, "findings without repros stay last");
+const filteredPage = await api("/findings?page=1&severityLevel=Medium&includeTag=worker&lastRepro=no_test") as {
+  findings: Array<{ id: string }>;
+  pagination: { total: number };
+};
+assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
+assert.equal(filteredPage.pagination.total, 1);
 const stats = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: stats.successes, errors: stats.errors }, { successes: 1, errors: 1 });
 

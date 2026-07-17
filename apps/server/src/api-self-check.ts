@@ -472,6 +472,33 @@ try {
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.requiresAuth, false);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.authProfileId, null);
 
+  const paginationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const insertPageFinding = paginationDb.prepare(`INSERT INTO findings
+    (id, title, description, severity, status, repro_steps, created_at, updated_at)
+    VALUES (?, ?, '', 5, 'open', '[]', ?, ?)`);
+  for (let index = 0; index < 51; index += 1) {
+    const timestamp = `2025-01-01T00:00:${String(index).padStart(2, "0")}Z`;
+    insertPageFinding.run(`finding_page_${index}`, `Pagination finding ${index}`, timestamp, timestamp);
+  }
+  paginationDb.close();
+  const firstPage = await json<{
+    findings: Array<{ id: string }>;
+    pagination: { page: number; pageSize: number; total: number; totalPages: number };
+  }>(`${baseUrl}/api/findings?page=1`);
+  const secondPage = await json<typeof firstPage>(`${baseUrl}/api/findings?page=2`);
+  assert.deepEqual(firstPage.pagination, {
+    page: 1,
+    pageSize: 50,
+    total: initialList.findings.length + 51,
+    totalPages: Math.ceil((initialList.findings.length + 51) / 50)
+  });
+  assert.equal(firstPage.findings.length, 50);
+  assert.equal(secondPage.findings.length, firstPage.pagination.total - 50);
+  await json(`${baseUrl}/api/findings?page=0`, undefined, 400);
+  const paginationCleanupDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  paginationCleanupDb.prepare("DELETE FROM findings WHERE id LIKE 'finding_page_%'").run();
+  paginationCleanupDb.close();
+
   const form = new FormData();
   form.append("metadata", JSON.stringify({
     title: "Tagged API smoke",
@@ -520,6 +547,16 @@ test("wait for cancellation", async () => {
   assert.deepEqual(oldestRepros.findings.slice(0, 2).map(({ id }) => id), ["finding_sort_older", created.id]);
   assert.equal(newestRepros.findings[0].latestReproAt, "2026-03-01");
   assert.ok(oldestRepros.findings.findIndex(({ id }) => id === "finding_legacy") > 1, "findings without repros stay last");
+  const filteredPage = await json<{ findings: Array<{ id: string }>; pagination: { total: number } }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({
+      page: "1",
+      severityLevel: "Medium",
+      includeTag: "settings",
+      lastRepro: "not_run"
+    })}`
+  );
+  assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
+  assert.equal(filteredPage.pagination.total, 1);
 
   const missingUrlForm = new FormData();
   missingUrlForm.append("metadata", JSON.stringify({

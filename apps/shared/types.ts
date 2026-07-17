@@ -64,6 +64,17 @@ export type Finding = {
   hasReproScript?: boolean;
 };
 
+export type FindingListResponse = {
+  findings: Finding[];
+  pagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+  };
+  tags?: string[];
+};
+
 export type LinearIssueLink = {
   id: string;
   identifier: string;
