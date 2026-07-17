@@ -74,7 +74,7 @@ const lastReproFilterOptions = [
   { value: "", label: "All last repro" },
   { value: "reproduced", label: "Still failing" },
   { value: "not_reproduced", label: "Looks fixed" },
-  { value: "inconclusive", label: "Manual review" },
+  { value: "inconclusive", label: "Inconclusive" },
   { value: "failed_to_run", label: "Runner failed" },
   { value: "cancelled", label: "Cancelled" },
   { value: "not_run", label: "Not run" },
@@ -3413,7 +3413,7 @@ function outcomeLabel(outcome: ReproOutcome | "not_run" | "no_test") {
   return {
     reproduced: "Still failing",
     not_reproduced: "Looks fixed",
-    inconclusive: "Manual review",
+    inconclusive: "Inconclusive",
     failed_to_run: "Runner failed",
     cancelled: "Cancelled",
     not_run: "Not run",
