@@ -92,7 +92,7 @@ const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const accessVerifiers = new Map<string, AccessJwtVerifier>();
 const tenantRoles = new Set<TenantRole>(["owner", "admin", "reviewer", "read_only"]);
 
-const statuses = new Set<FindingStatus>(["open", "addressed", "dismissed", "duplicate", "needs_review"]);
+const statuses = new Set<FindingStatus>(["open", "in_progress", "addressed", "dismissed", "duplicate", "needs_review"]);
 const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
 
 const uploadRules: Record<

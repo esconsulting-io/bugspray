@@ -100,6 +100,7 @@ validateRuntimeConfiguration();
 
 const statuses = new Set<FindingStatus>([
   "open",
+  "in_progress",
   "addressed",
   "dismissed",
   "duplicate",

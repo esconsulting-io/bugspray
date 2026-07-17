@@ -412,7 +412,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. Matches title, description, URL, and tags.",
       inputSchema: z.object({
         query: z.string().trim().optional(),
-        status: z.enum(["open", "addressed", "dismissed", "duplicate", "needs_review"]).optional(),
+        status: z.enum(["open", "in_progress", "addressed", "dismissed", "duplicate", "needs_review"]).optional(),
         minSeverity: z.number().min(1).max(10).optional(),
         maxSeverity: z.number().min(1).max(10).optional(),
         sort: z.enum(["createdAt", "severity", "status"]).default("createdAt"),

@@ -54,7 +54,7 @@ import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, videoShortcut } from "@shared/video";
 
-const statuses: FindingStatus[] = ["needs_review", "open", "addressed", "dismissed", "duplicate"];
+const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "addressed", "dismissed", "duplicate"];
 const sideSortOptions = [
   { value: "newest", label: "Newest" },
   { value: "oldest", label: "Oldest" },
@@ -3009,6 +3009,7 @@ function statusColor(status: FindingStatus) {
   return {
     needs_review: "!border-amber-200 !bg-amber-50 !text-amber-800",
     open: "!border-red-200 !bg-red-50 !text-red-800",
+    in_progress: "!border-blue-200 !bg-blue-50 !text-blue-800",
     addressed: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
     dismissed: "!border-violet-200 !bg-violet-50 !text-violet-800",
     duplicate: "!border-sky-200 !bg-sky-50 !text-sky-800"
@@ -3401,7 +3402,13 @@ function rankNetwork(entry: NetworkLogEntry) {
 }
 
 function statusLabel(status: FindingStatus) {
-  return status === "needs_review" ? "untriaged" : status === "dismissed" ? "false positive" : status.replaceAll("_", " ");
+  return status === "needs_review"
+    ? "untriaged"
+    : status === "addressed"
+      ? "fixed"
+      : status === "dismissed"
+        ? "false positive"
+        : status.replaceAll("_", " ");
 }
 
 function outcomeLabel(outcome: ReproOutcome | "not_run" | "no_test") {

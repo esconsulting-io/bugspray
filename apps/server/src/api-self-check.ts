@@ -695,6 +695,13 @@ test("wait for cancellation", async () => {
   });
   assert.deepEqual(updated.tags, ["updated"]);
 
+  const inProgress = await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "in_progress" })
+  });
+  assert.equal(inProgress.status, "in_progress");
+
   await json(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
