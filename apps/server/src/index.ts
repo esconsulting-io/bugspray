@@ -2647,6 +2647,18 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome)
   if (!run || run.validation_attempt === null || run.validation_attempt === undefined) return;
   const findingId = String(run.finding_id);
   if (outcome === "reproduced") {
+    const video = db.prepare(`SELECT id FROM artifacts
+      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`).get(reproRunId);
+    if (!video) {
+      db.prepare(`UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`).run(
+        "Validation did not produce a video.",
+        "A reproduced validation must include a non-empty video artifact.",
+        reproRunId
+      );
+      db.prepare(`UPDATE findings SET repro_validation_status = 'action_required', updated_at = ?
+        WHERE id = ? AND repro_validation_status = 'pending'`).run(nowIso(), findingId);
+      return;
+    }
     const published = db.prepare(`UPDATE findings
       SET repro_validation_status = 'passed', status = 'open', updated_at = ?
       WHERE id = ? AND repro_validation_status = 'pending'`).run(nowIso(), findingId);
