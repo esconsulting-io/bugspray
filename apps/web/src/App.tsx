@@ -45,7 +45,7 @@ import {
   VolumeX,
   X
 } from "lucide-react";
-import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { flushSync } from "react-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -65,6 +65,49 @@ const sideSortOptions = [
 ];
 type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "agent" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
+const findingSortFields: FindingSortField[] = ["status", "severity", "title", "url", "createdAt", "agent", "lastResult", "lastRepro"];
+
+function readUrlTags(params: URLSearchParams, name: string) {
+  const seen = new Set<string>();
+  return params.getAll(name).flatMap((value) => {
+    const tag = value.trim();
+    const key = tag.toLowerCase();
+    if (!tag || tag.length > 32 || /[\u0000-\u001f\u007f]/.test(tag) || seen.has(key) || seen.size === 50) return [];
+    seen.add(key);
+    return tag;
+  });
+}
+
+function writeUrlTags(params: URLSearchParams, name: string, tags: string[]) {
+  params.delete(name);
+  tags.forEach((tag) => params.append(name, tag));
+}
+
+export function readFindingsQuery(searchParams: URLSearchParams) {
+  const requestedSort = searchParams.get("sort");
+  const sortField = findingSortFields.includes(requestedSort as FindingSortField) ? requestedSort as FindingSortField : "createdAt";
+  const sortDirection: SortDirection = searchParams.get("direction") === "asc" ? "asc" : "desc";
+  const requestedStatus = searchParams.get("status");
+  const status = statuses.includes(requestedStatus as FindingStatus) ? requestedStatus! : "";
+  const requestedSeverity = searchParams.get("severity");
+  const severityFilter = ["Low", "Medium", "High", "Critical"].includes(requestedSeverity || "") ? requestedSeverity! : "";
+  const q = searchParams.get("q") || "";
+  const includedTags = readUrlTags(searchParams, "includeTag");
+  const excludedTags = readUrlTags(searchParams, "excludeTag");
+  const requestedLastRepro = searchParams.get("lastRepro");
+  const lastRepro = lastReproFilterOptions.some(({ value }) => value === requestedLastRepro) ? requestedLastRepro! : "";
+  const requestedPage = Number(searchParams.get("page"));
+  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+  const canonicalParams = new URLSearchParams({ sort: sortField, direction: sortDirection });
+  if (status) canonicalParams.set("status", status);
+  if (severityFilter) canonicalParams.set("severity", severityFilter);
+  includedTags.forEach((tag) => canonicalParams.append("includeTag", tag));
+  excludedTags.forEach((tag) => canonicalParams.append("excludeTag", tag));
+  if (lastRepro) canonicalParams.set("lastRepro", lastRepro);
+  if (q) canonicalParams.set("q", q);
+  canonicalParams.set("page", String(page));
+  return { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams };
+}
 const statusMenuOptions = statuses.map((status) => ({
   value: status,
   label: statusLabel(status),
@@ -311,20 +354,18 @@ function AppNavigation() {
 const navClass = "relative z-10 flex justify-center rounded-md px-3 py-2 text-slate-600 hover:text-slate-950 aria-[current=page]:text-slate-950";
 
 function Dashboard() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams } =
+    readFindingsQuery(searchParams);
+  const queryString = searchParams.toString();
+  const canonicalQuery = canonicalParams.toString();
   const [findings, setFindings] = useState<Finding[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>([]);
-  const [pagination, setPagination] = useState({ page: 1, pageSize: 0, total: 0, totalPages: 1 });
+  const [pagination, setPagination] = useState({ page, pageSize: 0, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [sortField, setSortField] = useState<FindingSortField>("createdAt");
-  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
-  const [status, setStatus] = useState("");
-  const [severityFilter, setSeverityFilter] = useState("");
-  const [q, setQ] = useState("");
   const lastSearch = useRef(q);
-  const [includedTags, setIncludedTags] = useState<string[]>([]);
-  const [excludedTags, setExcludedTags] = useState<string[]>([]);
-  const [lastRepro, setLastRepro] = useState("");
+  const loadRequest = useRef(0);
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
@@ -332,7 +373,25 @@ function Dashboard() {
   const [runAllStatus, setRunAllStatus] = useState("");
   const navigate = useNavigate();
 
-  async function load(requestedPage = pagination.page) {
+  function updateUrl(update: (params: URLSearchParams) => void, resetPage = true) {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      update(next);
+      if (resetPage) next.set("page", "1");
+      return next;
+    }, { replace: true });
+  }
+
+  function updateParam(name: string, value: string) {
+    updateUrl((params) => value ? params.set(name, value) : params.delete(name));
+  }
+
+  function updateTags(name: "includeTag" | "excludeTag", tags: string[]) {
+    updateUrl((params) => writeUrlTags(params, name, tags));
+  }
+
+  async function load(requestedPage = page) {
+    const requestId = ++loadRequest.current;
     setLoading(true);
     setError("");
     try {
@@ -347,22 +406,32 @@ function Dashboard() {
       if (q.trim()) params.set("q", q.trim());
       params.set("page", String(requestedPage));
       const data = await api<FindingListResponse>(`/api/findings?${params.toString()}`);
+      if (requestId !== loadRequest.current) return;
       setFindings(data.findings);
       if (data.tags) setAvailableTags(data.tags);
-      if (data.pagination) setPagination(data.pagination);
+      if (data.pagination) {
+        setPagination(data.pagination);
+        if (data.pagination.page !== requestedPage) {
+          updateUrl((params) => params.set("page", String(data.pagination!.page)), false);
+        }
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (requestId === loadRequest.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (requestId === loadRequest.current) setLoading(false);
     }
   }
 
   useEffect(() => {
+    if (queryString !== canonicalQuery) {
+      setSearchParams(canonicalParams, { replace: true });
+      return;
+    }
     const delay = q === lastSearch.current ? 0 : 500;
     lastSearch.current = q;
-    const timer = window.setTimeout(() => void load(1), delay);
+    const timer = window.setTimeout(() => void load(page), delay);
     return () => window.clearTimeout(timer);
-  }, [sortField, sortDirection, status, severityFilter, includedTags, excludedTags, lastRepro, q]);
+  }, [canonicalQuery, queryString]);
 
   useEffect(() => {
     const loadSettings = () => void Promise.all([
@@ -441,8 +510,8 @@ function Dashboard() {
     }
   }
 
-  async function changePage(nextPage: number) {
-    await load(nextPage);
+  function changePage(nextPage: number) {
+    updateUrl((params) => params.set("page", String(nextPage)), false);
     document.getElementById("findings-table")?.scrollIntoView();
   }
 
@@ -482,17 +551,20 @@ function Dashboard() {
   }
 
   function changeSort(field: FindingSortField) {
-    if (field === sortField) {
-      setSortDirection((current) => current === "asc" ? "desc" : "asc");
-      return;
-    }
-    setSortField(field);
-    setSortDirection(field === "createdAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc");
+    const direction = field === sortField
+      ? sortDirection === "asc" ? "desc" : "asc"
+      : field === "createdAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc";
+    updateUrl((params) => {
+      params.set("sort", field);
+      params.set("direction", direction);
+    });
   }
 
   function includeTag(tag: string) {
-    setIncludedTags((current) => current.includes(tag) ? current : [...current, tag]);
-    setExcludedTags((current) => current.filter((item) => item !== tag));
+    updateUrl((params) => {
+      writeUrlTags(params, "includeTag", includedTags.includes(tag) ? includedTags : [...includedTags, tag]);
+      writeUrlTags(params, "excludeTag", excludedTags.filter((item) => item !== tag));
+    });
   }
 
   function sortHeader(field: FindingSortField, label: string) {
@@ -525,23 +597,23 @@ function Dashboard() {
             className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
             value={status}
             options={statusFilterOptions}
-            onValueChange={setStatus}
+            onValueChange={(value) => updateParam("status", value)}
             aria-label="Filter by status"
           />
           <MenuSelect
             className={cn("w-40", selectedSeverityFilter?.className, selectedSeverityFilter && "hover:brightness-95")}
             value={severityFilter}
             options={severityFilterOptions}
-            onValueChange={setSeverityFilter}
+            onValueChange={(value) => updateParam("severity", value)}
             aria-label="Filter by severity"
           />
-          <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={setIncludedTags} />
-          <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={setExcludedTags} />
+          <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={(tags) => updateTags("includeTag", tags)} />
+          <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={(tags) => updateTags("excludeTag", tags)} />
           <MenuSelect
             className="w-48"
             value={lastRepro}
             options={lastReproFilterOptions}
-            onValueChange={setLastRepro}
+            onValueChange={(value) => updateParam("lastRepro", value)}
             aria-label="Filter by last repro"
           />
           <Button
@@ -559,7 +631,7 @@ function Dashboard() {
             <Input
               className="w-72 pl-9"
               value={q}
-              onChange={(event) => setQ(event.target.value)}
+              onChange={(event) => updateParam("q", event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   void load(1);
@@ -676,7 +748,7 @@ function Dashboard() {
                 <Button
                   variant="secondary"
                   disabled={loading || pagination.page === 1}
-                  onClick={() => void changePage(pagination.page - 1)}
+                  onClick={() => changePage(pagination.page - 1)}
                 >
                   Previous
                 </Button>
@@ -684,7 +756,7 @@ function Dashboard() {
                 <Button
                   variant="secondary"
                   disabled={loading || pagination.page === pagination.totalPages}
-                  onClick={() => void changePage(pagination.page + 1)}
+                  onClick={() => changePage(pagination.page + 1)}
                 >
                   Next
                 </Button>
