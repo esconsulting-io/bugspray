@@ -92,7 +92,7 @@ const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const accessVerifiers = new Map<string, AccessJwtVerifier>();
 const tenantRoles = new Set<TenantRole>(["owner", "admin", "reviewer", "read_only"]);
 
-const statuses = new Set<FindingStatus>(["open", "addressed", "dismissed", "duplicate", "needs_review"]);
+const statuses = new Set<FindingStatus>(["open", "in_progress", "addressed", "dismissed", "duplicate", "needs_review"]);
 const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
 
 const uploadRules: Record<
@@ -1271,6 +1271,21 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
       const detail = await getWorkerFindingDetail(env, decodeRouteSegment(url.pathname.slice("/api/findings/".length)));
       if (!detail) throw new HttpError(404, "Finding not found.");
       return detail;
+    }
+    const findingUpdateMatch = url.pathname.match(/^\/api\/findings\/([^/]+)$/);
+    if (method === "PATCH" && findingUpdateMatch) {
+      const body = parseMcpJsonBody(init?.body);
+      if (Object.keys(body).length !== 1 || !["open", "in_progress", "addressed"].includes(String(body.status))) {
+        throw badRequest("MCP agents may only set status to open, in_progress, or addressed.");
+      }
+      const findingId = decodeRouteSegment(findingUpdateMatch[1]);
+      const result = await run(
+        env.DB,
+        "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+        [String(body.status), nowIso(), findingId]
+      );
+      if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
+      return getWorkerFinding(env, findingId);
     }
     if (method === "POST" && url.pathname === "/api/findings") {
       const body = parseMcpJsonBody(init?.body);

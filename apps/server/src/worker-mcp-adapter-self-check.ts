@@ -321,6 +321,11 @@ assert.match(String(slackRequest?.body.text), /Worker MCP adapter self-check/);
 const detail = await api(`/findings/${created.id}`) as { title: string; artifacts: Array<{ id: string; filename: string }> };
 assert.equal(detail.title, metadata.title);
 assert.deepEqual(detail.artifacts.map((artifact) => artifact.filename), ["final-state.png"]);
+const inProgress = await api(`/findings/${created.id}`, {
+  method: "PATCH",
+  body: JSON.stringify({ status: "in_progress" })
+}) as { status: string };
+assert.equal(inProgress.status, "in_progress");
 const artifactUrl = `https://www.bugspray.io/api/artifacts/${detail.artifacts[0].id}`;
 const authorization = { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` };
 const unauthorizedResponse = await createWorkerArtifactResponse(new Request(artifactUrl), bindings);

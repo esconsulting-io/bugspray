@@ -126,7 +126,8 @@ try {
       "retry_repro_validation",
       "search_findings",
       "submit_feedback",
-      "submit_finding"
+      "submit_finding",
+      "update_finding_status"
     ]);
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
     const submitSchema = JSON.stringify(submitTool?.inputSchema);
@@ -184,6 +185,11 @@ try {
     const result = JSON.parse(String((submission.content as Array<{ text?: string }>)[0]?.text)) as { id: string };
     const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: result.id } });
     assert.match(JSON.stringify(stored.content), /remote-final-state\.png/);
+    const inProgress = await mcpClient.callTool({
+      name: "update_finding_status",
+      arguments: { findingId: result.id, status: "in_progress" }
+    });
+    assert.match(JSON.stringify(inProgress.content), /in_progress/);
 
     const temporalSubmission = await mcpClient.callTool({
       name: "submit_finding",
@@ -284,6 +290,7 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
 
 async function verifyServiceTokenMiddleware(apiToken: string) {
   const app = express();
+  app.use(express.json());
   const protectedAccess = createAccessControl({
     enabled: false,
     adminPassword: "",
@@ -327,6 +334,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.put("/api/uploads/upload_1/parts/1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/uploads/upload_1/complete", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/findings/finding_1/repro-validation", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.patch("/api/findings/finding_1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.patch("/api/settings", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.get("/access/session", cloudflareAccess.sessionStatus);
   app.post("/access/session", cloudflareAccess.login);
@@ -361,6 +369,16 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/settings`, {
       method: "PATCH",
       headers: { Authorization: `Bearer ${apiToken}` }
+    })).status, 403);
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/findings/finding_1`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` },
+      body: JSON.stringify({ status: "in_progress" })
+    })).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/findings/finding_1`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` },
+      body: JSON.stringify({ title: "Agent edit" })
     })).status, 403);
     assert.deepEqual(await responseJson(`http://127.0.0.1:${address.port}/access/session`, {
       headers: { "Cf-Access-Jwt-Assertion": "valid-access-jwt" }

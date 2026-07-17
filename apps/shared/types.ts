@@ -1,4 +1,4 @@
-export type FindingStatus = "open" | "addressed" | "dismissed" | "duplicate" | "needs_review";
+export type FindingStatus = "open" | "in_progress" | "addressed" | "dismissed" | "duplicate" | "needs_review";
 
 export type ReproValidationStatus = "not_required" | "pending" | "passed" | "action_required" | "platform_error";
 
