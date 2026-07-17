@@ -221,13 +221,13 @@ function requiredSteps(metadata: Record<string, unknown>, details: string[]) {
   });
 }
 
-export function validateTags(value: unknown, details: string[], field = "metadata.tags") {
+export function validateTags(value: unknown, details: string[], field = "metadata.tags", maxTags = 10) {
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
     details.push(`${field} must be an array of strings when provided.`);
     return [];
   }
-  if (value.length > 10) details.push(`${field} must include at most 10 tags.`);
+  if (value.length > maxTags) details.push(`${field} must include at most ${maxTags} tags.`);
 
   const tags = value.map((tag, index) => {
     if (typeof tag !== "string") {

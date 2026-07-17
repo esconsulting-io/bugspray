@@ -90,6 +90,7 @@ const SLACK_CONFIG = readSlackAppConfig({
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
+const FINDINGS_PAGE_SIZE = 50;
 const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
 const AUTH_VERIFY_TIMEOUT_MS = 15_000;
@@ -1839,6 +1840,7 @@ app.get("/api/findings", (req, res, next) => {
     if (req.query.includeValidationDrafts !== "true") {
       where.push("f.repro_validation_status IN ('not_required', 'passed')");
     }
+    const tagWhere = [...where];
     const params: SQLInputValue[] = [];
 
     if (typeof req.query.status === "string" && req.query.status) {
@@ -1858,6 +1860,42 @@ app.get("/api/findings", (req, res, next) => {
       where.push("f.severity <= ?");
       params.push(value);
     }
+    if (req.query.severityLevel !== undefined) {
+      if (typeof req.query.severityLevel !== "string") throw badRequest("Unsupported severity level.");
+      const range = {
+        Low: "f.severity < 4",
+        Medium: "f.severity >= 4 AND f.severity < 7",
+        High: "f.severity >= 7 AND f.severity < 9",
+        Critical: "f.severity >= 9"
+      }[req.query.severityLevel];
+      if (!range) throw badRequest("Unsupported severity level.");
+      where.push(`(${range})`);
+    }
+    const tagFilterDetails: string[] = [];
+    const includedTags = validateTags(queryValues(req.query.includeTag), tagFilterDetails, "includeTag", 50);
+    const excludedTags = validateTags(queryValues(req.query.excludeTag), tagFilterDetails, "excludeTag", 50);
+    if (tagFilterDetails.length) throw badRequest("Invalid tag filter.", tagFilterDetails);
+    if (includedTags.length) {
+      where.push(`EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${includedTags.map(() => "?").join(", ")}))`);
+      params.push(...includedTags);
+    }
+    if (excludedTags.length) {
+      where.push(`NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${excludedTags.map(() => "?").join(", ")}))`);
+      params.push(...excludedTags);
+    }
+    if (req.query.lastRepro !== undefined) {
+      if (typeof req.query.lastRepro !== "string") throw badRequest("Unsupported last repro result.");
+      if (["reproduced", "not_reproduced", "inconclusive", "failed_to_run", "cancelled"].includes(req.query.lastRepro)) {
+        where.push("latest.outcome = ?");
+        params.push(req.query.lastRepro);
+      } else if (req.query.lastRepro === "not_run") {
+        where.push("latest.outcome IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+      } else if (req.query.lastRepro === "no_test") {
+        where.push("latest.outcome IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+      } else {
+        throw badRequest("Unsupported last repro result.");
+      }
+    }
     if (typeof req.query.q === "string" && req.query.q.trim()) {
       const query = req.query.q.trim().replace(/^#/, "");
       if (query) {
@@ -1867,6 +1905,22 @@ app.get("/api/findings", (req, res, next) => {
       }
     }
 
+    const pageParam = req.query.page;
+    const paginated = pageParam !== undefined;
+    const requestedPage = typeof pageParam === "string" ? Number(pageParam) : NaN;
+    if (paginated && (!Number.isSafeInteger(requestedPage) || requestedPage < 1)) {
+      throw badRequest("page must be a positive integer.");
+    }
+    const from = `FROM findings f
+      LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
+      WHERE ${where.join(" AND ")}`;
+    const total = paginated
+      ? Number((db.prepare(`SELECT COUNT(*) AS total ${from}`).get(...params) as { total: number }).total)
+      : 0;
+    const totalPages = Math.max(1, Math.ceil(total / FINDINGS_PAGE_SIZE));
+    const page = paginated ? Math.min(requestedPage, totalPages) : 1;
+    const rowParams = [...params];
+    if (paginated) rowParams.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
     const rows = db
       .prepare(
         `SELECT f.*,
@@ -1874,19 +1928,32 @@ app.get("/api/findings", (req, res, next) => {
           latest.started_at AS latest_repro_at,
           (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
           EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script
-         FROM findings f
-         LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
-         ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+         ${from}
          ORDER BY ${nullsLast ? `${sortMap[sortKey]} IS NULL, ` : ""}${sortMap[sortKey]} ${direction}, f.created_at DESC
-         LIMIT 500`
+         ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`
       )
-      .all(...params) as Record<string, unknown>[];
+      .all(...rowParams) as Record<string, unknown>[];
 
-    res.json({ findings: rows.map(asFinding) });
+    if (!paginated) return res.json({ findings: rows.map(asFinding) });
+    const tags = db.prepare(
+      `SELECT DISTINCT tag.value
+       FROM findings f, json_each(f.tags) AS tag
+       WHERE ${tagWhere.join(" AND ")}
+       ORDER BY tag.value COLLATE NOCASE`
+    ).all().map((row) => String((row as Record<string, unknown>).value));
+    res.json({
+      findings: rows.map(asFinding),
+      tags,
+      pagination: { page, pageSize: FINDINGS_PAGE_SIZE, total, totalPages }
+    });
   } catch (error) {
     next(error);
   }
 });
+
+function queryValues(value: unknown): unknown[] {
+  return value === undefined ? [] : Array.isArray(value) ? value : [value];
+}
 
 app.get("/api/findings/:id", (req, res, next) => {
   try {

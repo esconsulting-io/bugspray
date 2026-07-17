@@ -4,6 +4,7 @@ import type {
   ConsoleLogEntry,
   Finding,
   FindingDetail,
+  FindingListResponse,
   FindingStatus,
   GitHubIssueLink,
   GitHubRepository,
@@ -311,6 +312,8 @@ const navClass = "relative z-10 flex justify-center rounded-md px-3 py-2 text-sl
 
 function Dashboard() {
   const [findings, setFindings] = useState<Finding[]>([]);
+  const [availableTags, setAvailableTags] = useState<string[]>([]);
+  const [pagination, setPagination] = useState({ page: 1, pageSize: 0, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [sortField, setSortField] = useState<FindingSortField>("createdAt");
@@ -329,7 +332,7 @@ function Dashboard() {
   const [runAllStatus, setRunAllStatus] = useState("");
   const navigate = useNavigate();
 
-  async function load() {
+  async function load(requestedPage = pagination.page) {
     setLoading(true);
     setError("");
     try {
@@ -337,9 +340,16 @@ function Dashboard() {
       params.set("sort", sortField);
       params.set("direction", sortDirection);
       if (status) params.set("status", status);
+      if (severityFilter) params.set("severityLevel", severityFilter);
+      includedTags.forEach((tag) => params.append("includeTag", tag));
+      excludedTags.forEach((tag) => params.append("excludeTag", tag));
+      if (lastRepro) params.set("lastRepro", lastRepro);
       if (q.trim()) params.set("q", q.trim());
-      const data = await api<{ findings: Finding[] }>(`/api/findings?${params.toString()}`);
+      params.set("page", String(requestedPage));
+      const data = await api<FindingListResponse>(`/api/findings?${params.toString()}`);
       setFindings(data.findings);
+      if (data.tags) setAvailableTags(data.tags);
+      if (data.pagination) setPagination(data.pagination);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -348,15 +358,11 @@ function Dashboard() {
   }
 
   useEffect(() => {
-    void load();
-  }, [sortField, sortDirection, status]);
-
-  useEffect(() => {
-    if (q === lastSearch.current) return;
+    const delay = q === lastSearch.current ? 0 : 500;
     lastSearch.current = q;
-    const timer = window.setTimeout(() => void load(), 500);
+    const timer = window.setTimeout(() => void load(1), delay);
     return () => window.clearTimeout(timer);
-  }, [q]);
+  }, [sortField, sortDirection, status, severityFilter, includedTags, excludedTags, lastRepro, q]);
 
   useEffect(() => {
     const loadSettings = () => void Promise.all([
@@ -429,10 +435,15 @@ function Dashboard() {
     if (!window.confirm(`Archive "${finding.title}"? It will be hidden from the inbox.`)) return;
     try {
       await api<{ archived: boolean }>(`/api/findings/${finding.id}`, { method: "DELETE" });
-      setFindings((current) => current.filter((item) => item.id !== finding.id));
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  async function changePage(nextPage: number) {
+    await load(nextPage);
+    document.getElementById("findings-table")?.scrollIntoView();
   }
 
   async function openIssue(finding: Finding, provider: "github" | "linear") {
@@ -502,13 +513,7 @@ function Dashboard() {
     );
   }
 
-  const tags = [...new Set([...findings.flatMap((finding) => finding.tags), ...includedTags, ...excludedTags])].sort();
-  const visibleFindings = findings.filter((finding) =>
-    (!severityFilter || severityPresentation(finding.severity).level === severityFilter) &&
-    (includedTags.length === 0 || includedTags.some((tag) => finding.tags.includes(tag))) &&
-    !excludedTags.some((tag) => finding.tags.includes(tag)) &&
-    (!lastRepro || (finding.latestOutcome || (finding.hasReproScript ? "not_run" : "no_test")) === lastRepro)
-  );
+  const tags = [...new Set([...availableTags, ...includedTags, ...excludedTags])].sort();
   const runAllUnavailableReason = reproExecutionUnavailableReason(integrationSettings);
   const selectedSeverityFilter = severityOptions.find((option) => option.value === severityFilter);
 
@@ -556,7 +561,9 @@ function Dashboard() {
               value={q}
               onChange={(event) => setQ(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") void load();
+                if (event.key === "Enter") {
+                  void load(1);
+                }
               }}
               placeholder="Search findings or tags"
             />
@@ -566,7 +573,7 @@ function Dashboard() {
 
       {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
       {runAllStatus && <div role="status" className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{runAllStatus}</div>}
-      <Card>
+      <Card id="findings-table">
           <div className="overflow-x-auto">
             <Table>
               <thead>
@@ -583,7 +590,7 @@ function Dashboard() {
                 </tr>
               </thead>
               <tbody aria-busy={loading}>
-                {visibleFindings.map((finding) => (
+                {findings.map((finding) => (
                   <tr
                     key={finding.id}
                     className="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300"
@@ -659,7 +666,31 @@ function Dashboard() {
               </tbody>
             </Table>
           </div>
-          {!loading && visibleFindings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
+          {!loading && findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
+          {pagination.total > 0 && (
+            <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
+              <span>
+                {(pagination.page - 1) * pagination.pageSize + 1}–{Math.min(pagination.page * pagination.pageSize, pagination.total)} of {pagination.total}
+              </span>
+              <div className="flex items-center gap-3">
+                <Button
+                  variant="secondary"
+                  disabled={loading || pagination.page === 1}
+                  onClick={() => void changePage(pagination.page - 1)}
+                >
+                  Previous
+                </Button>
+                <span aria-live="polite">Page {pagination.page} of {pagination.totalPages}</span>
+                <Button
+                  variant="secondary"
+                  disabled={loading || pagination.page === pagination.totalPages}
+                  onClick={() => void changePage(pagination.page + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            </CardContent>
+          )}
       </Card>
       <FalsePositiveDialog
         finding={falsePositiveFinding}

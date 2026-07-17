@@ -77,6 +77,7 @@ import {
 } from "./integration-broker.js";
 
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
+const FINDINGS_PAGE_SIZE = 50;
 const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
 const UPLOAD_PART_BYTES = 20 * 1024 * 1024;
 const RUNNER_TOKEN_TTL_MS = 15 * 60 * 1000;
@@ -2479,6 +2480,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   if (searchParams.get("includeValidationDrafts") !== "true") {
     where.push("f.repro_validation_status IN ('not_required', 'passed')");
   }
+  const tagWhere = [...where];
   const values: SqlValue[] = [];
   const status = searchParams.get("status");
   if (status) {
@@ -2500,12 +2502,64 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
     where.push("f.severity <= ?");
     values.push(severity);
   }
+  const severityLevel = searchParams.get("severityLevel");
+  if (severityLevel !== null) {
+    const range = {
+      Low: "f.severity < 4",
+      Medium: "f.severity >= 4 AND f.severity < 7",
+      High: "f.severity >= 7 AND f.severity < 9",
+      Critical: "f.severity >= 9"
+    }[severityLevel];
+    if (!range) throw badRequest("Unsupported severity level.");
+    where.push(`(${range})`);
+  }
+  const tagFilterDetails: string[] = [];
+  const includedTags = validateTags(searchParams.getAll("includeTag"), tagFilterDetails, "includeTag", 50);
+  const excludedTags = validateTags(searchParams.getAll("excludeTag"), tagFilterDetails, "excludeTag", 50);
+  if (tagFilterDetails.length) throw badRequest("Invalid tag filter.", tagFilterDetails);
+  if (includedTags.length) {
+    where.push(`EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${includedTags.map(() => "?").join(", ")}))`);
+    values.push(...includedTags);
+  }
+  if (excludedTags.length) {
+    where.push(`NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${excludedTags.map(() => "?").join(", ")}))`);
+    values.push(...excludedTags);
+  }
+  const lastRepro = searchParams.get("lastRepro");
+  if (lastRepro !== null) {
+    if (["reproduced", "not_reproduced", "inconclusive", "failed_to_run", "cancelled"].includes(lastRepro)) {
+      where.push("latest.outcome = ?");
+      values.push(lastRepro);
+    } else if (lastRepro === "not_run") {
+      where.push("latest.outcome IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+    } else if (lastRepro === "no_test") {
+      where.push("latest.outcome IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+    } else {
+      throw badRequest("Unsupported last repro result.");
+    }
+  }
   const search = searchParams.get("q")?.trim().replace(/^#/, "");
   if (search) {
     const pattern = `%${escapeLikePattern(search)}%`;
     where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
     values.push(pattern, pattern, pattern, pattern);
   }
+  const pageParam = searchParams.get("page");
+  const paginated = pageParam !== null;
+  const requestedPage = Number(pageParam);
+  if (paginated && (!Number.isSafeInteger(requestedPage) || requestedPage < 1)) {
+    throw badRequest("page must be a positive integer.");
+  }
+  const from = `FROM findings f
+    LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
+    WHERE ${where.join(" AND ")}`;
+  const total = paginated
+    ? Number((await first(env.DB, `SELECT COUNT(*) AS total ${from}`, values))?.total || 0)
+    : 0;
+  const totalPages = Math.max(1, Math.ceil(total / FINDINGS_PAGE_SIZE));
+  const page = paginated ? Math.min(requestedPage, totalPages) : 1;
+  const rowValues = [...values];
+  if (paginated) rowValues.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
   const rows = await all(
     env.DB,
     `SELECT f.*,
@@ -2513,14 +2567,24 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
       latest.started_at AS latest_repro_at,
       (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
       EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script
-     FROM findings f
-     LEFT JOIN repro_runs latest ON latest.id = f.last_repro_run_id
-     WHERE ${where.join(" AND ")}
+     ${from}
      ORDER BY ${nullsLast ? `${sortMap[sort]} IS NULL, ` : ""}${sortMap[sort]} ${direction}, f.created_at DESC
-     LIMIT 500`,
-    values
+     ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`,
+    rowValues
   );
-  return { findings: rows.map(asFinding) };
+  if (!paginated) return { findings: rows.map(asFinding) };
+  const tagRows = await all(
+    env.DB,
+    `SELECT DISTINCT tag.value
+     FROM findings f, json_each(f.tags) AS tag
+     WHERE ${tagWhere.join(" AND ")}
+     ORDER BY tag.value COLLATE NOCASE`
+  );
+  return {
+    findings: rows.map(asFinding),
+    tags: tagRows.map((row) => String(row.value)),
+    pagination: { page, pageSize: FINDINGS_PAGE_SIZE, total, totalPages }
+  };
 }
 
 async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promise<FindingDetail | null> {
