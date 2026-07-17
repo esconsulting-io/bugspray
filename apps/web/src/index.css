@@ -93,12 +93,12 @@ main {
 }
 
 ::view-transition-old(theater-video-panel) {
-  animation: theater-panel-out 90ms ease-out both;
+  animation: theater-panel-out 70ms ease-in both;
   mix-blend-mode: normal;
 }
 
 ::view-transition-new(theater-video-panel) {
-  animation: theater-panel-in 180ms ease-out both;
+  animation: theater-panel-in 110ms 70ms ease-out both;
   mix-blend-mode: normal;
 }
 
@@ -154,13 +154,13 @@ html.finding-switch .finding-detail-panel {
 
 @keyframes theater-panel-out {
   to {
-    opacity: 0.85;
+    opacity: 0;
   }
 }
 
 @keyframes theater-panel-in {
   from {
-    opacity: 0.85;
+    opacity: 0;
   }
 }
 
