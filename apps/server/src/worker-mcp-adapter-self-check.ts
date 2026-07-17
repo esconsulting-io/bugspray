@@ -433,6 +433,10 @@ assert.equal(revised.reproValidationStatus, "pending");
 assert.equal(queuedJobs.length, queuedBeforeValidation + 2);
 const secondRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(revised.reproRunId) as Record<string, unknown>;
 assert.notEqual(secondRun.repro_script_artifact_id, firstRun.repro_script_artifact_id);
+database.prepare(`INSERT INTO artifacts
+  (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_validation_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/validation/video.webm', ?)`
+).run(revised.reproRunId, new Date().toISOString());
 database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(revised.reproRunId);
 globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, channel: "CWORKER", ts: "456.789" }), {
   headers: { "Content-Type": "application/json" }
@@ -475,6 +479,23 @@ assert.deepEqual(validationStats.reproValidation, {
   secondAttemptReproduced: 1,
   platformRetries: 1,
   platformErrors: 1
+});
+
+const missingVideoDraft = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: { ...validationMetadata, title: "Missing validation video finding" },
+    inlineFiles: validationFiles
+  })
+}) as { id: string; reproRunId: string };
+const missingVideoRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(missingVideoDraft.reproRunId) as Record<string, unknown>;
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(missingVideoDraft.reproRunId);
+await completeWorkerReproValidation(bindings, missingVideoRun, "reproduced");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(missingVideoDraft.id)?.repro_validation_status, "action_required");
+assert.deepEqual({ ...database.prepare("SELECT outcome, summary, error FROM repro_runs WHERE id = ?").get(missingVideoDraft.reproRunId) }, {
+  outcome: "inconclusive",
+  summary: "Validation did not produce a video.",
+  error: "A reproduced validation must include a non-empty video artifact."
 });
 
 database.prepare(`INSERT INTO repro_runs

@@ -3236,6 +3236,20 @@ export async function completeWorkerReproValidation(
 ) {
   const findingId = String(runRow.finding_id);
   if (outcome === "reproduced") {
+    const video = await first(env.DB, `SELECT id FROM artifacts
+      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]);
+    if (!video) {
+      await env.DB.batch([
+        statement(env.DB, `UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`, [
+          "Validation did not produce a video.",
+          "A reproduced validation must include a non-empty video artifact.",
+          String(runRow.id)
+        ]),
+        statement(env.DB, `UPDATE findings SET repro_validation_status = 'action_required', updated_at = ?
+          WHERE id = ? AND repro_validation_status = 'pending'`, [nowIso(), findingId])
+      ]);
+      return;
+    }
     const published = await run(
       env.DB,
       `UPDATE findings SET repro_validation_status = 'passed', status = 'open', updated_at = ?
