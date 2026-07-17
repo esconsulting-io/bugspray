@@ -146,15 +146,20 @@ try {
       "get_reporting_guide",
       "list_auth_profiles",
       "retry_repro_validation",
+      "run_finding_repro",
       "search_findings",
       "submit_feedback",
       "submit_finding",
+      "submit_fix_verification",
       "update_finding_status"
     ]);
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
     const submitSchema = JSON.stringify(submitTool?.inputSchema);
     assert.match(submitSchema, /dataBase64/);
     assert.doesNotMatch(submitSchema, /screenshots|visualEvidence|screenshotPaths|reproScriptPath|not_automatable/);
+    const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
+    assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /reproScript/);
+    assert.doesNotMatch(JSON.stringify(fixVerificationTool?.inputSchema), /reproScriptPath/);
     const reportingGuide = await mcpClient.callTool({ name: "get_reporting_guide", arguments: {} });
     assert.match(JSON.stringify(reportingGuide.content), /https:\/\/www\.bugspray\.io/);
     const feedback = await mcpClient.callTool({

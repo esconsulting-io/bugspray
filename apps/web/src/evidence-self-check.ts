@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { evidenceGroups } from "./App.js";
+import { evidenceGroupLabel, evidenceGroups } from "./App.js";
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -27,6 +27,9 @@ const run = (id: string, startedAt: string, item: Artifact): ReproRun => ({
   reproScriptArtifactId: null,
   validationAttempt: null,
   platformRetry: 0,
+  verificationPullRequestUrl: null,
+  verificationCommitSha: null,
+  verificationTargetUrl: null,
   artifacts: [item]
 });
 const firstScreenshot = artifact("first-screenshot", "screenshot", "2026-07-14T10:00:00.000Z");
@@ -44,6 +47,10 @@ assert.deepEqual(groups.map((group) => group.id), ["original:finding_1", "run:ol
 assert.deepEqual(groups[0].artifacts.map((item) => item.id), ["first-screenshot", "second-screenshot"]);
 assert.deepEqual(groups[1].artifacts.map((item) => item.id), ["older-video", "older-screenshot"]);
 assert.equal(groups.at(-1)?.run?.id, "newer");
+newerRun.verificationPullRequestUrl = "https://github.com/SynclyUS/bugspray/pull/123";
+newerRun.verificationCommitSha = "0123456789abcdef0123456789abcdef01234567";
+newerRun.verificationTargetUrl = "https://pr-123.example.com";
+assert.equal(evidenceGroupLabel(groups.at(-1)!), "Fix verification for PR #123");
 
 const frame = artifact("frame", "screenshot", "2026-07-14T13:00:00.000Z");
 frame.filename = "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg";

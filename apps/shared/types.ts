@@ -145,6 +145,9 @@ export type ReproRun = {
   reproScriptArtifactId: string | null;
   validationAttempt: number | null;
   platformRetry: number;
+  verificationPullRequestUrl: string | null;
+  verificationCommitSha: string | null;
+  verificationTargetUrl: string | null;
   artifacts?: Artifact[];
 };
 
