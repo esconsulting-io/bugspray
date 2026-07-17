@@ -1272,6 +1272,21 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
       if (!detail) throw new HttpError(404, "Finding not found.");
       return detail;
     }
+    const findingUpdateMatch = url.pathname.match(/^\/api\/findings\/([^/]+)$/);
+    if (method === "PATCH" && findingUpdateMatch) {
+      const body = parseMcpJsonBody(init?.body);
+      if (Object.keys(body).length !== 1 || !["open", "in_progress", "addressed"].includes(String(body.status))) {
+        throw badRequest("MCP agents may only set status to open, in_progress, or addressed.");
+      }
+      const findingId = decodeRouteSegment(findingUpdateMatch[1]);
+      const result = await run(
+        env.DB,
+        "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+        [String(body.status), nowIso(), findingId]
+      );
+      if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
+      return getWorkerFinding(env, findingId);
+    }
     if (method === "POST" && url.pathname === "/api/findings") {
       const body = parseMcpJsonBody(init?.body);
       const artifactCount = (Array.isArray(body.inlineFiles) ? body.inlineFiles.length : 0) +

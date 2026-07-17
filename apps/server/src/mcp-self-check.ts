@@ -25,6 +25,7 @@ await Promise.all([
 const submittedBodies: string[] = [];
 const retriedBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
+const updatedFindingBodies: string[] = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
@@ -106,6 +107,16 @@ const apiServer = createServer((request, response) => {
     });
     return;
   }
+  if (request.method === "PATCH" && url.pathname === "/api/findings/finding_1") {
+    let submittedBody = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => {
+      updatedFindingBodies.push(submittedBody);
+      response.end(JSON.stringify({ id: "finding_1", status: JSON.parse(submittedBody).status }));
+    });
+    return;
+  }
   if (request.method === "POST" && url.pathname === "/api/findings/finding_1/repro-validation") {
     let submittedBody = "";
     request.setEncoding("utf8");
@@ -161,7 +172,8 @@ try {
     "retry_repro_validation",
     "search_findings",
     "submit_feedback",
-    "submit_finding"
+    "submit_finding",
+    "update_finding_status"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
@@ -247,6 +259,18 @@ try {
   assert.match(JSON.stringify(finding.content), /Existing modal bug/);
   assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
   assert.match(JSON.stringify(finding.content), /not a submitted finding/);
+  const invalidStatusUpdate = await client.callTool({
+    name: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "dismissed" }
+  });
+  assert.equal(invalidStatusUpdate.isError, true);
+  assert.equal(updatedFindingBodies.length, 0);
+  const updatedFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "in_progress" }
+  });
+  assert.match(JSON.stringify(updatedFinding.content), /in_progress/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[0]), { status: "in_progress" });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.match(JSON.stringify(reportingGuide.content), /action annotations/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);

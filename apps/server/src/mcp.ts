@@ -446,6 +446,25 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   );
 
   server.registerTool(
+    "update_finding_status",
+    {
+      title: "Update bugspray finding status",
+      description:
+        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, addressed only after verifying the fix, and open to return it to the backlog. False-positive and duplicate decisions remain human-controlled.",
+      inputSchema: z.object({
+        findingId: z.string().trim().min(1),
+        status: z.enum(["open", "in_progress", "addressed"])
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+    },
+    async ({ findingId, status }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status })
+    }))
+  );
+
+  server.registerTool(
     "get_ingestion_stats",
     {
       title: "Get bugspray ingestion stats",
