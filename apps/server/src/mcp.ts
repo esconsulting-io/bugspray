@@ -54,16 +54,17 @@ ${findingBar}
 
 Use this sequence:
 
-1. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
-2. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
-3. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
-4. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
-5. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
-6. Call search_findings before submitting. Inspect plausible matches with get_finding and do not create duplicates.
-7. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, capture staged evidence, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
-8. Call submit_finding with one reproducible, user-impacting bug and real artifacts only. Pass staged upload IDs returned by discovery evidence tools instead of copying authentication state or evidence bytes.
+1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, replace its script with retry_repro_validation, and poll it to a terminal state before pursuing new findings. Poll pending drafts; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. Report platform_error as infrastructure failure without changing the script. A validation draft is not a submitted finding.
+2. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
+3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
+4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
+5. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
+6. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
+7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
+8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, capture staged evidence, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
+9. Call submit_finding with one reproducible, user-impacting bug and real artifacts only. Pass staged upload IDs returned by discovery evidence tools instead of copying authentication state or evidence bytes.
 
-An attached repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published. For action_required, improve the script and call retry_repro_validation; for platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry. blocked and not_automatable submissions publish without automated validation because their omission reason is retained as evidence.
+An attached repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script, call retry_repro_validation, and poll again; do not start new discovery instead. For platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry. blocked and not_automatable submissions publish without automated validation because their omission reason is retained as evidence.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -369,7 +370,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first. Search for duplicates before submitting and inspect candidates with get_finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. A pending or action_required validation draft is not a submitted finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
 
@@ -378,14 +379,22 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Get bugspray reporting guide",
       description:
-        "Return the complete bugspray workflow, deterministic Playwright guidance, and live ingestion schema. Call this before reporting a finding.",
+        "Return the complete bugspray workflow, unresolved validation drafts, deterministic Playwright guidance, and live ingestion schema. Call this before new discovery and resolve action_required drafts first.",
       inputSchema: z.object({}),
       annotations: readOnlyAnnotations
     },
     async () => {
       try {
-        const schema = await api("/findings/schema");
-        return toolResult({ guide: reportingGuide, schema, bugsprayUrl: publicBugsprayUrl.href });
+        const [schema, findings] = await Promise.all([
+          api("/findings/schema"),
+          api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc")
+        ]);
+        return toolResult({
+          guide: reportingGuide,
+          schema,
+          validationDrafts: unresolvedValidationDrafts(findings),
+          bugsprayUrl: publicBugsprayUrl.href
+        });
       } catch (error) {
         return toolResult({
           guide: reportingGuide,
@@ -400,7 +409,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "search_findings",
     {
       title: "Search bugspray findings",
-      description: "Search existing findings before submission to prevent duplicates. Matches title, description, URL, and tags.",
+      description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. Matches title, description, URL, and tags.",
       inputSchema: z.object({
         query: z.string().trim().optional(),
         status: z.enum(["open", "addressed", "dismissed", "duplicate", "needs_review"]).optional(),
@@ -420,7 +429,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       query.set("includeValidationDrafts", "true");
       query.set("sort", input.sort);
       query.set("direction", input.direction);
-      return toolResult(await api(`/findings?${query}`));
+      return toolResult(decorateFindingList(await api(`/findings?${query}`)));
     }
   );
 
@@ -429,11 +438,11 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Get bugspray finding",
       description:
-        "Get one finding with its artifacts, logs, and repro history. Use this to inspect possible duplicates returned by search_findings.",
+        "Get one finding with its artifacts, logs, repro history, and required validation action. Use this to inspect possible duplicates or repair validation drafts.",
       inputSchema: z.object({ id: z.string().trim().min(1) }),
       annotations: readOnlyAnnotations
     },
-    async ({ id }) => toolResult(await api(`/findings/${encodeURIComponent(id)}`))
+    async ({ id }) => toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(id)}`)))
   );
 
   server.registerTool(
@@ -772,7 +781,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Requires inspected visual evidence classified as static (screenshots required) or temporal (video required), plus an automation assessment that attaches a deterministic Playwright repro or explains its omission. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. An attached repro creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Requires inspected visual evidence classified as static (screenshots required) or temporal (video required), plus an automation assessment that attaches a deterministic Playwright repro or explains its omission. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -803,14 +812,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       if (artifactMode === "path" && isRemoteBugsprayUrl(bugsprayUrl)) {
         const files = await prepareLocalSubmissionFiles(input as LocalSubmission);
         const uploadIds = await uploadStagedFiles(api, files);
-        return toolResult(await api("/findings", {
+        return toolResult(decorateValidationState(await api("/findings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ metadata, uploadIds })
-        }));
+        })));
       }
       if (artifactMode === "inline" && options.apiRequest) {
-        return toolResult(await api("/findings", {
+        return toolResult(decorateValidationState(await api("/findings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -818,13 +827,13 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
             inlineFiles: inlineSubmissionFiles(input as InlineSubmission),
             uploadIds: stagedSubmissionUploadIds(input as InlineSubmission)
           })
-        }));
+        })));
       }
 
       const form = new FormData();
       form.append("metadata", JSON.stringify(metadata));
       await appendSubmissionFiles(form, input, artifactMode);
-      return toolResult(await api("/findings", { method: "POST", body: form }));
+      return toolResult(decorateValidationState(await api("/findings", { method: "POST", body: form })));
     }
   );
 
@@ -833,7 +842,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        "Replace the attached Playwright script after a validation returned action_required and queue the next agent attempt. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.",
+        "Replace the attached Playwright script after validation returned action_required, then poll get_finding until passed or another terminal result. Keep repairing action_required drafts before new discovery. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.",
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -842,11 +851,11 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const reproScript = artifactMode === "inline"
         ? (input as { reproScript: { filename: string; dataBase64: string } }).reproScript
         : await readReproScript((input as { reproScriptPath: string }).reproScriptPath);
-      return toolResult(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
+      return toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reproScript })
-      }));
+      })));
     }
   );
 
@@ -962,6 +971,41 @@ function toolResult(data: unknown) {
     content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
     structuredContent
   };
+}
+
+function decorateValidationState(data: unknown) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const finding = data as Record<string, unknown>;
+  const requiredAction = finding.reproValidationStatus === "pending"
+    ? "Validation draft only, not a submitted finding. Poll get_finding until validation reaches a terminal state."
+    : finding.reproValidationStatus === "action_required"
+      ? "Unresolved validation draft, not a submitted finding. Inspect the repro history, replace the script with retry_repro_validation, and poll again before new discovery."
+      : finding.reproValidationStatus === "platform_error"
+        ? "Unpublished validation draft. Report the infrastructure failure without changing the script or claiming a submitted finding."
+        : null;
+  return requiredAction
+    ? { ...finding, publicationStatus: "validation_draft", requiredAction }
+    : finding.reproValidationStatus === "passed" || finding.reproValidationStatus === "not_required"
+      ? { ...finding, publicationStatus: "published" }
+      : data;
+}
+
+function decorateFindingList(data: unknown) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const result = data as Record<string, unknown>;
+  return Array.isArray(result.findings)
+    ? { ...result, findings: result.findings.map(decorateValidationState) }
+    : data;
+}
+
+function unresolvedValidationDrafts(data: unknown) {
+  const result = decorateFindingList(data);
+  if (!result || typeof result !== "object" || Array.isArray(result)) return [];
+  const findings = (result as Record<string, unknown>).findings;
+  return Array.isArray(findings)
+    ? findings.filter((finding) => finding && typeof finding === "object" &&
+      ["pending", "action_required"].includes(String((finding as Record<string, unknown>).reproValidationStatus)))
+    : [];
 }
 
 function imageToolResult(data: unknown) {

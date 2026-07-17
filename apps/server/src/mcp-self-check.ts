@@ -41,11 +41,20 @@ const apiServer = createServer((request, response) => {
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/findings") {
-    response.end(JSON.stringify({ findings: [{ id: "finding_1", title: "Existing modal bug" }] }));
+    response.end(JSON.stringify({ findings: [
+      { id: "finding_1", title: "Existing modal bug", reproValidationStatus: "action_required" },
+      { id: "finding_published", title: "Published bug", reproValidationStatus: "passed" }
+    ] }));
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/findings/finding_1") {
-    response.end(JSON.stringify({ id: "finding_1", title: "Existing modal bug", artifacts: [] }));
+    response.end(JSON.stringify({
+      id: "finding_1",
+      title: "Existing modal bug",
+      reproValidationStatus: "action_required",
+      artifacts: [],
+      reproRuns: [{ outcome: "inconclusive", summary: "The expected locator was missing." }]
+    }));
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/ingestion-stats") {
@@ -89,7 +98,11 @@ const apiServer = createServer((request, response) => {
         }));
         return;
       }
-      response.writeHead(201).end(JSON.stringify({ id: "finding_2", status: "needs_review" }));
+      response.writeHead(201).end(JSON.stringify({
+        id: "finding_2",
+        status: "needs_review",
+        reproValidationStatus: submittedBody.includes('"reproValidationRequired":true') ? "pending" : "not_required"
+      }));
     });
     return;
   }
@@ -135,6 +148,8 @@ try {
   assert.match(client.getInstructions() || "", /never report a transient loading state/i);
   assert.match(client.getInstructions() || "", /minor accessibility or keyboard-navigation gaps/i);
   assert.match(client.getInstructions() || "", /before investigating or collecting evidence/i);
+  assert.match(client.getInstructions() || "", /handle its validationDrafts before new discovery/i);
+  assert.match(client.getInstructions() || "", /not a submitted finding/i);
 
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
@@ -172,6 +187,7 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
+  assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
@@ -202,6 +218,8 @@ try {
     /about:blank/,
     /Do not use it merely to save time/,
     /Shared-data brittleness or possible future deletion alone is not a blocker/,
+    /handle validation drafts returned by get_reporting_guide/,
+    /Only passed findings are published and may be described as submitted/,
     /Never sample isVisible immediately after an action/,
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
@@ -224,10 +242,16 @@ try {
 
   const search = await client.callTool({ name: "search_findings", arguments: { query: "modal" } });
   assert.match(JSON.stringify(search.content), /finding_1/);
+  assert.match(JSON.stringify(search.content), /retry_repro_validation/);
   const finding = await client.callTool({ name: "get_finding", arguments: { id: "finding_1" } });
   assert.match(JSON.stringify(finding.content), /Existing modal bug/);
+  assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
+  assert.match(JSON.stringify(finding.content), /not a submitted finding/);
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.match(JSON.stringify(reportingGuide.content), /action annotations/i);
+  assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
+  assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
+  assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
   const ingestionStats = await client.callTool({ name: "get_ingestion_stats", arguments: {} });
   assert.match(JSON.stringify(ingestionStats.content), /successes/);
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
@@ -335,6 +359,8 @@ try {
     arguments: validSubmission()
   });
   assert.match(JSON.stringify(screenshotSubmission.content), /finding_2/);
+  assert.match(JSON.stringify(screenshotSubmission.content), /Validation draft only/);
+  assert.match(JSON.stringify(screenshotSubmission.content), /not a submitted finding/);
 
   const videoSubmission = await client.callTool({
     name: "submit_finding",
@@ -378,6 +404,7 @@ try {
     arguments: { findingId: "finding_1", reproScriptPath }
   });
   assert.match(JSON.stringify(validationRetry.content), /repro_2/);
+  assert.match(JSON.stringify(validationRetry.content), /Poll get_finding/);
   assert.match(retriedBodies[0] || "", /repro\.spec\.ts/);
   assert.match(retriedBodies[0] || "", /Ly8gZGV0ZXJtaW5pc3RpYyByZXBybw==/);
 
