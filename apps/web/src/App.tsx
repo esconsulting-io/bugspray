@@ -1,7 +1,6 @@
 import type {
   Artifact,
   AuthProfile,
-  ConsoleLogEntry,
   Finding,
   FindingDetail,
   FindingListResponse,
@@ -12,7 +11,6 @@ import type {
   IngestionOutcome,
   IngestionStats,
   LinearIssueLink,
-  NetworkLogEntry,
   ReproRun,
   ReproOutcome,
   SlackChannel,
@@ -716,7 +714,6 @@ function FindingPage() {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [error, setError] = useState("");
   const [findingsError, setFindingsError] = useState("");
-  const [debugTab, setDebugTab] = useState("console");
   const [theaterMode, setTheaterMode] = useState(true);
   const theaterTransitionVersion = useRef(0);
   const detailRequestVersion = useRef(0);
@@ -839,10 +836,7 @@ function FindingPage() {
       ? selectedArtifact
       : detail.artifacts.find((artifact) => artifact.kind === "download_video") || selectedArtifact
     : null;
-  const trace = detail.artifacts.find((artifact) => artifact.kind === "trace");
   const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
-  const screenshots = detail.artifacts.filter((artifact) => artifact.kind === "screenshot");
-  const networkEntries = [...detail.networkEntries].sort(networkRank);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const reproRunning = reproStarting || Boolean(activeReproRun);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
@@ -1156,26 +1150,6 @@ function FindingPage() {
             </Card>
           </div>
         </div>
-
-        <Card>
-          <details>
-            <summary className="cursor-pointer border-b border-slate-200 px-4 py-3 text-base font-semibold text-slate-950">Debug</summary>
-            <CardContent>
-              <div className="mb-4 flex flex-wrap gap-2">
-                {["console", "network", "trace", "screenshots", "raw"].map((tab) => (
-                  <Button key={tab} variant={debugTab === tab ? "primary" : "secondary"} onClick={() => setDebugTab(tab)}>
-                    {tabLabel(tab)}
-                  </Button>
-                ))}
-              </div>
-              {debugTab === "console" && <ConsoleTab entries={detail.consoleEntries} />}
-              {debugTab === "network" && <NetworkTab entries={networkEntries} />}
-              {debugTab === "trace" && <TraceTab trace={trace} />}
-              {debugTab === "screenshots" && <ScreenshotsTab screenshots={screenshots} />}
-              {debugTab === "raw" && <ArtifactsTable artifacts={detail.artifacts} />}
-            </CardContent>
-          </details>
-        </Card>
 
         <Card>
           <CardHeader>
@@ -1825,74 +1799,6 @@ function sortSideFinding(a: Finding, b: Finding, sortMode: string) {
   return Date.parse(b.createdAt) - Date.parse(a.createdAt);
 }
 
-function ConsoleTab({ entries }: { entries: ConsoleLogEntry[] }) {
-  if (entries.length === 0) return <EmptyState>No console log artifact was uploaded.</EmptyState>;
-  return (
-    <div className="max-h-[460px] space-y-2 overflow-auto rounded-md border border-slate-200 p-3">
-      {entries.map((entry, index) => (
-        <div key={index} className={cn("rounded-md border p-3 text-sm", entry.level === "error" ? "border-red-200 bg-red-50" : "border-slate-200 bg-white")}>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge className={entry.level === "error" ? "border-red-200 bg-red-100 text-red-800" : "border-slate-200 bg-slate-50 text-slate-700"}>{entry.level}</Badge>
-            {entry.timestamp && <span className="text-xs text-slate-500">{entry.timestamp}</span>}
-          </div>
-          <pre className="mt-2 whitespace-pre-wrap text-slate-800">{entry.text}</pre>
-          {entry.location?.url && (
-            <div className="mt-2 text-xs text-slate-500">
-              {entry.location.url}:{entry.location.lineNumber || 0}:{entry.location.columnNumber || 0}
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function NetworkTab({ entries }: { entries: NetworkLogEntry[] }) {
-  if (entries.length === 0) return <EmptyState>No network log artifact was uploaded.</EmptyState>;
-  return (
-    <div className="space-y-2">
-      {entries.map((entry, index) => (
-        <details key={index} className="rounded-md border border-slate-200 bg-white p-3 text-sm">
-          <summary className="cursor-pointer">
-            <span className="mr-2 font-medium">{entry.method}</span>
-            <span className="mr-2 text-slate-700">{entry.url}</span>
-            <NetworkStatus entry={entry} />
-            {entry.durationMs !== undefined && <span className="ml-2 text-xs text-slate-500">{entry.durationMs}ms</span>}
-          </summary>
-          <div className="mt-3 grid gap-3 md:grid-cols-2">
-            <CodeBlock title="Request">{JSON.stringify({ headers: entry.requestHeaders, body: entry.requestBody }, null, 2)}</CodeBlock>
-            <CodeBlock title="Response">{JSON.stringify({ statusText: entry.statusText, headers: entry.responseHeaders, body: entry.responseBodyPreview, failure: entry.failureText }, null, 2)}</CodeBlock>
-          </div>
-        </details>
-      ))}
-    </div>
-  );
-}
-
-function TraceTab({ trace }: { trace?: Artifact }) {
-  if (!trace) return <EmptyState>No Playwright trace artifact was uploaded.</EmptyState>;
-  return (
-    <div className="space-y-3 text-sm text-slate-700">
-      <p>Open the downloaded trace with Playwright Trace Viewer.</p>
-      <ArtifactButton artifact={trace} label="Download trace" />
-    </div>
-  );
-}
-
-function ScreenshotsTab({ screenshots }: { screenshots: Artifact[] }) {
-  if (screenshots.length === 0) return <EmptyState>No screenshots were uploaded.</EmptyState>;
-  return (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {screenshots.map((screenshot) => (
-        <a key={screenshot.id} href={screenshot.url} target="_blank" rel="noreferrer" className="rounded-md border border-slate-200 bg-white p-2">
-          <img className="aspect-video w-full rounded object-contain" src={screenshot.url} alt={screenshot.filename} />
-          <div className="mt-2 truncate text-xs text-slate-600">{screenshot.filename}</div>
-        </a>
-      ))}
-    </div>
-  );
-}
-
 function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup[]; selectedId: string; onSelect: (group: EvidenceGroup) => void }) {
   if (groups.length < 2) return null;
   return (
@@ -1987,36 +1893,6 @@ function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
 
 function isInternalVideoFrame(artifact: Artifact) {
   return artifact.kind === "screenshot" && /^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(artifact.filename);
-}
-
-function ArtifactsTable({ artifacts }: { artifacts: Artifact[] }) {
-  if (artifacts.length === 0) return <EmptyState>No artifacts were uploaded.</EmptyState>;
-  return (
-    <div className="overflow-x-auto">
-      <Table>
-        <thead>
-          <tr>
-            <Th>Kind</Th>
-            <Th>Filename</Th>
-            <Th>Size</Th>
-            <Th>Created</Th>
-            <Th>Open</Th>
-          </tr>
-        </thead>
-        <tbody>
-          {artifacts.map((artifact) => (
-            <tr key={artifact.id}>
-              <Td>{artifact.kind}</Td>
-              <Td>{artifact.filename}</Td>
-              <Td>{fileSize(artifact.sizeBytes)}</Td>
-              <Td>{formatDate(artifact.createdAt)}</Td>
-              <Td><ArtifactButton artifact={artifact} label="Open" iconOnly /></Td>
-            </tr>
-          ))}
-        </tbody>
-      </Table>
-    </div>
-  );
 }
 
 function SettingsPage({ session }: { session: Session }) {
@@ -3392,11 +3268,6 @@ function RunningIndicator() {
   );
 }
 
-function NetworkStatus({ entry }: { entry: NetworkLogEntry }) {
-  const bad = entry.failed || (entry.status || 0) >= 400;
-  return <Badge className={bad ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}>{entry.failed ? "failed" : entry.status || "pending"}</Badge>;
-}
-
 function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact: Artifact; label: string; icon?: ReactNode; iconOnly?: boolean }) {
   return (
     <a
@@ -3409,27 +3280,6 @@ function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact:
       {!iconOnly && label}
     </a>
   );
-}
-
-function CodeBlock({ title, children }: { title: string; children: string }) {
-  return (
-    <div>
-      <div className="mb-1 text-xs font-medium uppercase text-slate-500">{title}</div>
-      <pre className="max-h-72 overflow-auto rounded-md bg-slate-950 p-3 text-xs text-slate-100">{children}</pre>
-    </div>
-  );
-}
-
-function networkRank(a: NetworkLogEntry, b: NetworkLogEntry) {
-  return rankNetwork(a) - rankNetwork(b);
-}
-
-function rankNetwork(entry: NetworkLogEntry) {
-  if (entry.failed) return 0;
-  if ((entry.status || 0) >= 500) return 1;
-  if ((entry.status || 0) >= 400) return 2;
-  if ((entry.durationMs || 0) > 1000) return 3;
-  return 4;
 }
 
 function statusLabel(status: FindingStatus) {
@@ -3461,10 +3311,6 @@ function ingestionOutcomeLabel(outcome: IngestionOutcome) {
   }[outcome];
 }
 
-function tabLabel(tab: string) {
-  return tab === "raw" ? "Raw Artifacts" : tab[0].toUpperCase() + tab.slice(1);
-}
-
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
@@ -3473,12 +3319,6 @@ function duration(start: string, finished: string | null, now: number) {
   const end = finished ? new Date(finished).getTime() : now;
   const seconds = Math.max(0, Math.round((end - new Date(start).getTime()) / 1000));
   return `${seconds}s`;
-}
-
-function fileSize(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 export default App;
