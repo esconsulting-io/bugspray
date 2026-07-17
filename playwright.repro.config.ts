@@ -7,11 +7,7 @@ const executablePath =
   ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome", "/snap/bin/chromium"].find((candidate) =>
     fs.existsSync(candidate)
   );
-const actionAnnotations = {
-  cursor: "none" as const,
-  duration: 1200,
-  fontSize: 28
-};
+const actionAnnotations = { cursor: "none" as const, duration: 1800 };
 
 export default defineConfig({
   testDir: process.env.QA_REPRO_TEST_DIR || ".",
@@ -19,15 +15,13 @@ export default defineConfig({
   reporter: "line",
   outputDir: process.env.QA_REPRO_OUTPUT_DIR || "data/artifacts/runs/playwright-output",
   use: {
-    launchOptions: { slowMo: 500, ...(executablePath ? { executablePath } : {}) },
+    launchOptions: { slowMo: 1500, ...(executablePath ? { executablePath } : {}) },
     storageState: process.env.PLAYWRIGHT_STORAGE_STATE || undefined,
-    trace: "on",
+    trace: { mode: "on", screenshots: false },
     video: {
       mode: "on",
       size: { width: 1280, height: 720 },
-      show: {
-        actions: actionAnnotations
-      }
+      show: { actions: actionAnnotations }
     }
   }
 });
