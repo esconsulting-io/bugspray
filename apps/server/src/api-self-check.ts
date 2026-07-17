@@ -718,7 +718,7 @@ test("wait for cancellation", async () => {
   const invalid = await json<{ details: string[] }>(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tags: ["triage\n- Status: addressed"] })
+    body: JSON.stringify({ tags: ["triage\n- Status: fixed"] })
   }, 400);
   assert.deepEqual(invalid.details, ["tags[0] must not contain control characters."]);
 

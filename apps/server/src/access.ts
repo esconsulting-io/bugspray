@@ -214,7 +214,7 @@ function serviceTokenRoute(req: express.Request) {
   if (req.method === "POST" && /^\/api\/findings\/[^/]+\/repro-validation$/.test(pathname)) return true;
   if (req.method === "PATCH" && /^\/api\/findings\/[^/]+$/.test(pathname)) {
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
-    return Object.keys(body).length === 1 && ["open", "in_progress", "addressed"].includes(String(body.status));
+    return Object.keys(body).length === 1 && ["open", "in_progress", "fixed"].includes(String(body.status));
   }
   if (req.method === "POST" && pathname === "/api/uploads") return true;
   if (req.method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) return true;

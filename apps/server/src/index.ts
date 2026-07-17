@@ -101,7 +101,7 @@ validateRuntimeConfiguration();
 const statuses = new Set<FindingStatus>([
   "open",
   "in_progress",
-  "addressed",
+  "fixed",
   "dismissed",
   "duplicate",
   "needs_review"
@@ -386,6 +386,7 @@ ensureColumn("findings", "archived_at", "TEXT");
 ensureColumn("findings", "requires_auth", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("findings", "auth_profile_id", "TEXT REFERENCES auth_profiles(id)");
 ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_required'");
+db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
 ensureColumn("repro_runs", "validation_attempt", "INTEGER");
 ensureColumn("repro_runs", "platform_retry", "INTEGER NOT NULL DEFAULT 0");
@@ -2513,7 +2514,7 @@ async function runRepro(reproRunId: string) {
     }
     if (finished && run.validationAttempt === null && (result.outcome === "reproduced" || result.outcome === "not_reproduced")) {
       db.prepare("UPDATE findings SET status = ?, updated_at = ? WHERE id = ?").run(
-        result.outcome === "reproduced" ? "open" : "addressed",
+        result.outcome === "reproduced" ? "open" : "fixed",
         nowIso(),
         finding.id
       );
