@@ -420,13 +420,16 @@ const validationMetadata = {
   reproValidationRequired: true
 };
 const validationFiles = [
-  ...inlineFiles,
   {
     field: "reproScript",
     filename: "first-attempt.spec.ts",
     dataBase64: Buffer.from("// first deterministic attempt").toString("base64")
   }
 ];
+await assert.rejects(() => api("/findings", {
+  method: "POST",
+  body: JSON.stringify({ metadata: validationMetadata, inlineFiles: [...inlineFiles, ...validationFiles] })
+}), /cannot include video or screenshot uploads/);
 const queuedBeforeValidation = queuedJobs.length;
 const validationDraft = await api("/findings", {
   method: "POST",

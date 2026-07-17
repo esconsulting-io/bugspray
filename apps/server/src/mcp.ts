@@ -58,48 +58,31 @@ Use this sequence:
 2. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
-5. Classify the evidence basis before capture. Use static only when a persistent settled symptom can be understood from screenshots alone. Use temporal, which requires video, when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. A screenshot of a missing dialog, menu, or toast cannot show whether it never appeared or disappeared too quickly. Review the recorded video before submission and state the exact observed sequence. A video-only report must visibly reach and hold the settled final state.
+5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
 6. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
-8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, capture staged evidence, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
-9. Call submit_finding with one reproducible, user-impacting bug and real artifacts only. Pass staged upload IDs returned by discovery evidence tools instead of copying authentication state or evidence bytes.
+8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
+9. Call submit_finding with one reproducible, user-impacting bug and one deterministic Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
-An attached repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script, call retry_repro_validation, and poll again; do not start new discovery instead. For platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry. blocked and not_automatable submissions publish without automated validation because their omission reason is retained as evidence.
+The repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script, call retry_repro_validation, and poll again; do not start new discovery instead. For platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
 ${severityRubric}
 
-Supported artifacts are WebM or MP4 video, Playwright trace zip, PNG/JPEG/WebP screenshots, JSON console and network logs, and one .ts, .js, or .mjs Playwright repro. Every submission must include screenshots, a video, or both. Use both only when the video establishes the sequence and screenshots make the final symptom easier to inspect. Omit other artifact fields when no real artifact exists; never fabricate one.
-
-Every submission must also make an automation assessment:
-
-- Attach a deterministic Playwright repro whenever stable browser actions and assertions can verify the bug. Most reproducible browser UI workflows are automatable.
-- Use not_automatable only when Playwright cannot meaningfully verify the outcome, and give the specific reason. Do not use it merely to save time.
-- Treat blocked as a last resort after attempting the shortest viable script. An existing observed conversation, file, or record may be used as the fixture when a stable URL or locator reaches it and the script handles both bug and healthy terminal states. Shared-data brittleness or possible future deletion alone is not a blocker. Use blocked only when a concrete environment, authentication, third-party, tooling, or missing deterministic final-state signal actually prevents a reliable script, and name that constraint.
+Every submission must attach one .ts, .js, or .mjs Playwright repro. Optional Playwright trace and JSON console or network logs may accompany it. Agents cannot attach screenshots or video and cannot submit blocked or not_automatable findings. If a deterministic repro cannot be written, do not submit the finding.
 
 ## Readable Playwright video capture
 
 Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
 
-When Bugspray runs an attached repro, it automatically records at 1280x720 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing. For videos recorded outside the hosted runner, use Playwright's native slowMo and action annotations with Playwright 1.61 or newer:
-
-\`\`\`ts
-use: {
-  launchOptions: { slowMo: 500 },
-  video: {
-    mode: "on",
-    size: { width: 1280, height: 720 },
-    show: { actions: { duration: 1200, fontSize: 28 } }
-  }
-}
-\`\`\`
+When Bugspray runs an attached repro, it automatically records at 1280x720 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - Keep the viewport stable and avoid unrelated tab changes, diagnostics, or cleanup during capture.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
-- Replay the finished video before submission. The animated cursor, action labels, target highlights, complete action sequence, and settled final symptom must all be visible and easy to follow.
+- Bugspray retains the runner-recorded video only after validation succeeds, making it the authoritative visual evidence for the finding.
 
 ## Deterministic Playwright repros
 
@@ -109,7 +92,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. Wait for the real ready state and the specific final-state signal for each action.
 - Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
-- If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, attach the reviewed video and use automation status blocked with that reason instead of uploading a timing-based script.
+- If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, do not submit it as an agent finding.
 - Do not depend on list order or wall-clock timing. When creating data, prefer isolated records named with QA_REPRO_RUN_ID. Existing observed shared data is acceptable when it is the only safe fixture, a stable URL or locator reaches it, and unavailable fixture state resolves to inconclusive rather than reproduced.
 - Run the repro before attaching it when the environment supports the runner. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
@@ -167,104 +150,27 @@ const authenticationSchema = z.discriminatedUnion("mode", [
     profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles.")
   }).describe("Run with a specific server-managed authentication profile.")
 ]);
-const screenshotPathsSchema = z.array(z.string().min(1)).min(1).max(20);
-const videoPathSchema = z.string().min(1);
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  "Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create isolated state with QA_REPRO_RUN_ID when safe, and explicitly handle both the bug and healthy terminal states. Existing observed shared data is acceptable when a stable URL or locator reaches it; handle missing fixture state as inconclusive. Potential future staleness alone does not justify blocked. Use blocked only after attempting the shortest viable script and identifying a concrete constraint that prevents reliable execution or verification.";
-const localVisualEvidenceSchema = z.discriminatedUnion("basis", [
-  z.object({
-    basis: z.literal("static"),
-    screenshotPaths: screenshotPathsSchema.describe(
-      "Absolute PNG, JPEG, or WebP paths. Use static only when a persistent settled symptom can be understood from screenshots alone; inspect every screenshot before submission."
-    )
-  }).strict(),
-  z.object({
-    basis: z.literal("temporal"),
-    videoPath: videoPathSchema.describe(
-      "Required WebM or MP4 path when sequence, timing, motion, flicker, focus, drag-and-drop, appearance, disappearance, or failure to remain is essential. Review it before submission; it must visibly reach and hold the settled final state."
-    ),
-    videoReviewed: z.literal(true).describe("Set true only after replaying or otherwise inspecting the recorded video."),
-    observedSequence: z.string().trim().min(1).max(500).describe(
-      "Exact sequence visible in the reviewed video, distinguishing never appearing from appearing and disappearing."
-    ),
-    screenshotPaths: screenshotPathsSchema.optional().describe("Optional complementary final-state screenshot paths.")
-  }).strict()
-]).describe(
-  "Required visual proof classified by basis: static requires screenshots; temporal requires video. A screenshot of a missing dialog, menu, or toast cannot distinguish never appearing from disappearing too quickly."
-);
-const localAutomationSchema = z.discriminatedUnion("status", [
-  z.object({
-    status: z.literal("attached"),
-    reproScriptPath: reproScriptPathSchema.describe(
-      `Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file of at most 2 MB. ${rerunnableReproContract}`
-    )
-  }).strict().describe("Use only when stable browser actions and a concrete final-state signal can verify the bug."),
-  z.object({
-    status: z.literal("not_automatable"),
-    omissionReason: z.string().trim().min(1).max(500).describe(
-      "Specific reason Playwright cannot meaningfully verify the outcome. Do not use this merely to save time."
-    )
-  }).strict(),
-  z.object({
-    status: z.literal("blocked"),
-    omissionReason: z.string().trim().min(1).max(500).describe(
-      "Last resort after attempting the shortest viable script: name the concrete environment, authentication, third-party, tooling, or missing final-state signal that prevents it. Shared-data brittleness or possible future staleness alone does not qualify."
-    )
-  }).strict()
-]).describe("Required decision about deterministic Playwright automation.");
+  "Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create isolated state with QA_REPRO_RUN_ID when safe, and explicitly handle both the bug and healthy terminal states. Existing observed shared data is acceptable when a stable URL or locator reaches it; handle missing fixture state as inconclusive.";
+const localAutomationSchema = z.object({
+  status: z.literal("attached"),
+  reproScriptPath: reproScriptPathSchema.describe(
+    `Absolute path to a deterministic, self-contained Playwright .ts, .js, or .mjs file of at most 2 MB. ${rerunnableReproContract}`
+  )
+}).strict().describe("Required deterministic Playwright repro. Bugspray records its validation run as visual evidence.");
 const inlineArtifactSchema = z.object({
   filename: z.string().trim().min(1).max(255).describe("Filename with a supported extension; directory paths are not allowed."),
   dataBase64: z.string().min(1).max(MAX_INLINE_ARTIFACT_BASE64_LENGTH).describe(
     "Base64-encoded file contents. Each inline artifact may be at most 25 MB before encoding."
   )
 }).strict();
-const storedArtifactSchema = z.object({
-  uploadId: z.string().trim().min(1).describe("A staged evidence upload ID returned by a bugspray browser evidence tool.")
-}).strict();
-const remoteArtifactSchema = z.union([inlineArtifactSchema, storedArtifactSchema]);
-const inlineScreenshotsSchema = z.array(remoteArtifactSchema).min(1).max(20);
-const inlineVisualEvidenceSchema = z.discriminatedUnion("basis", [
-  z.object({
-    basis: z.literal("static"),
-    screenshots: inlineScreenshotsSchema.describe(
-      "Inspected PNG, JPEG, or WebP files encoded inline. Use static only when the settled symptom is understandable from screenshots alone."
-    )
-  }).strict(),
-  z.object({
-    basis: z.literal("temporal"),
-    video: remoteArtifactSchema.describe(
-      "Reviewed WebM or MP4 encoded inline, or a staged upload returned by browser_stop_recording. Use temporal when sequence, timing, motion, appearance, disappearance, or failure to remain is essential."
-    ),
-    videoReviewed: z.literal(true).describe("Set true only after replaying or otherwise inspecting the recorded video."),
-    observedSequence: z.string().trim().min(1).max(500).describe(
-      "Exact sequence visible in the reviewed video, distinguishing never appearing from appearing and disappearing."
-    ),
-    screenshots: inlineScreenshotsSchema.optional().describe("Optional complementary final-state screenshots encoded inline.")
-  }).strict()
-]).describe(
-  "Required visual proof encoded for the remote MCP: static requires screenshots; temporal requires video. Each artifact may be at most 25 MB before encoding, and the complete base64-encoded request may be at most 40 MB."
-);
-const inlineAutomationSchema = z.discriminatedUnion("status", [
-  z.object({
-    status: z.literal("attached"),
-    reproScript: inlineArtifactSchema.describe(
-      `A deterministic, self-contained Playwright .ts, .js, or .mjs file encoded inline and no larger than 2 MB. ${rerunnableReproContract}`
-    )
-  }).strict().describe("Use only when stable browser actions and a concrete final-state signal can verify the bug."),
-  z.object({
-    status: z.literal("not_automatable"),
-    omissionReason: z.string().trim().min(1).max(500).describe(
-      "Specific reason Playwright cannot meaningfully verify the outcome. Do not use this merely to save time."
-    )
-  }).strict(),
-  z.object({
-    status: z.literal("blocked"),
-    omissionReason: z.string().trim().min(1).max(500).describe(
-      "Last resort after attempting the shortest viable script: name the concrete environment, authentication, third-party, tooling, or missing final-state signal that prevents it. Shared-data brittleness or possible future staleness alone does not qualify."
-    )
-  }).strict()
-]).describe("Required decision about deterministic Playwright automation.");
+const inlineAutomationSchema = z.object({
+  status: z.literal("attached"),
+  reproScript: inlineArtifactSchema.describe(
+    `A deterministic, self-contained Playwright .ts, .js, or .mjs file encoded inline and no larger than 2 MB. ${rerunnableReproContract}`
+  )
+}).strict().describe("Required deterministic Playwright repro. Bugspray records its validation run as visual evidence.");
 const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
 const submitBaseSchema = z.object({
@@ -301,7 +207,6 @@ const submitBaseSchema = z.object({
 });
 
 const localSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
-  visualEvidence: localVisualEvidenceSchema,
   automation: localAutomationSchema,
   tracePath: z.string().min(1).optional().describe("Absolute path to a Playwright trace zip."),
   consoleLogPath: z.string().min(1).optional().describe("Absolute path to JSON console entries."),
@@ -309,7 +214,6 @@ const localSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
 }));
 
 const inlineSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
-  visualEvidence: inlineVisualEvidenceSchema,
   automation: inlineAutomationSchema,
   trace: inlineArtifactSchema.optional().describe("An optional Playwright trace zip encoded inline."),
   consoleLog: inlineArtifactSchema.optional().describe("Optional JSON console entries encoded inline."),
@@ -370,7 +274,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. A pending or action_required validation draft is not a submitted finding. submit_finding requires a verified settled state, visual evidence, and an explicit automation assessment; never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. A pending or action_required validation draft is not a submitted finding. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
 
@@ -665,7 +569,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_take_screenshot",
       {
         title: "Capture authenticated discovery screenshot",
-        description: "Capture and inspect a full-page PNG, returning a staged upload ID accepted by submit_finding.",
+        description: "Capture and inspect a full-page PNG for discovery. Discovery screenshots cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
       },
@@ -694,7 +598,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_stop_recording",
       {
         title: "Finish authenticated evidence recording",
-        description: "Finalize the current WebM and return a staged upload ID accepted by submit_finding.",
+        description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
       },
@@ -800,23 +704,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. An attached repro creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Requires inspected visual evidence classified as static (screenshots required) or temporal (video required), plus an automation assessment that attaches a deterministic Playwright repro or explains its omission. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input: LocalSubmission | InlineSubmission) => {
-      const description = [
-        input.description,
-        ...(input.visualEvidence.basis === "temporal"
-          ? [`Temporal evidence review:\n${input.visualEvidence.observedSequence}`]
-          : []),
-        ...(input.automation.status === "attached"
-          ? []
-          : [`Automation assessment:\n${input.automation.status}: ${input.automation.omissionReason}`])
-      ].join("\n\n");
       const metadata = {
         title: input.title,
-        description,
+        description: input.description,
         url: input.url,
         severity: input.severity,
         reproSteps: input.reproSteps,
@@ -826,7 +721,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         appBaseUrl: input.appBaseUrl || null,
         requiresAuth: input.authentication.mode !== "none",
         authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null,
-        reproValidationRequired: input.automation.status === "attached"
+        reproValidationRequired: true
       };
       if (artifactMode === "path" && isRemoteBugsprayUrl(bugsprayUrl)) {
         const files = await prepareLocalSubmissionFiles(input as LocalSubmission);
@@ -843,8 +738,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             metadata,
-            inlineFiles: inlineSubmissionFiles(input as InlineSubmission),
-            uploadIds: stagedSubmissionUploadIds(input as InlineSubmission)
+            inlineFiles: inlineSubmissionFiles(input as InlineSubmission)
           })
         })));
       }
@@ -1053,35 +947,22 @@ async function appendFiles(form: FormData, field: string, paths: string[]) {
 type LocalSubmission = z.infer<typeof localSubmitSchema>;
 type InlineSubmission = z.infer<typeof inlineSubmitSchema>;
 type InlineArtifact = z.infer<typeof inlineArtifactSchema>;
-type RemoteArtifact = z.infer<typeof remoteArtifactSchema>;
 
-function isInlineArtifact(artifact: RemoteArtifact): artifact is InlineArtifact {
-  return "dataBase64" in artifact;
-}
-
-function remoteSubmissionArtifacts(submission: InlineSubmission): Array<readonly [UploadField, RemoteArtifact]> {
+function remoteSubmissionArtifacts(submission: InlineSubmission): Array<readonly [UploadField, InlineArtifact]> {
   return [
-    ...(submission.visualEvidence.screenshots || []).map((artifact) => ["screenshot", artifact] as const),
-    ...(submission.visualEvidence.basis === "temporal" ? [["video", submission.visualEvidence.video] as const] : []),
     ...(submission.trace ? [["trace", submission.trace] as const] : []),
     ...(submission.consoleLog ? [["consoleLog", submission.consoleLog] as const] : []),
     ...(submission.networkLog ? [["networkLog", submission.networkLog] as const] : []),
-    ...(submission.automation.status === "attached"
-      ? [["reproScript", submission.automation.reproScript] as const]
-      : [])
+    ["reproScript", submission.automation.reproScript] as const
   ];
 }
 
 function localSubmissionPaths(submission: LocalSubmission): ReadonlyArray<readonly [UploadField, string]> {
   return [
-    ...(submission.visualEvidence.screenshotPaths || []).map((filePath) => ["screenshot", filePath] as const),
-    ...(submission.visualEvidence.basis === "temporal" ? [["video", submission.visualEvidence.videoPath] as const] : []),
     ...(submission.tracePath ? [["trace", submission.tracePath] as const] : []),
     ...(submission.consoleLogPath ? [["consoleLog", submission.consoleLogPath] as const] : []),
     ...(submission.networkLogPath ? [["networkLog", submission.networkLogPath] as const] : []),
-    ...(submission.automation.status === "attached"
-      ? [["reproScript", submission.automation.reproScriptPath] as const]
-      : [])
+    ["reproScript", submission.automation.reproScriptPath] as const
   ];
 }
 
@@ -1096,42 +977,18 @@ async function appendSubmissionFiles(
 ) {
   if (artifactMode === "inline") {
     const submission = input as InlineSubmission;
-    const stored = remoteSubmissionArtifacts(submission).filter(([, artifact]) => !isInlineArtifact(artifact));
-    if (stored.length) throw new Error("Staged discovery uploads require the hosted bugspray MCP.");
-    await appendInlineFiles(form, "screenshot", (submission.visualEvidence.screenshots || []).filter(isInlineArtifact));
-    await appendInlineFiles(
-      form,
-      "video",
-      submission.visualEvidence.basis === "temporal" && isInlineArtifact(submission.visualEvidence.video)
-        ? [submission.visualEvidence.video]
-        : []
-    );
-    await appendInlineFiles(form, "trace", submission.trace && isInlineArtifact(submission.trace) ? [submission.trace] : []);
-    await appendInlineFiles(form, "consoleLog", submission.consoleLog && isInlineArtifact(submission.consoleLog) ? [submission.consoleLog] : []);
-    await appendInlineFiles(form, "networkLog", submission.networkLog && isInlineArtifact(submission.networkLog) ? [submission.networkLog] : []);
-    await appendInlineFiles(
-      form,
-      "reproScript",
-      submission.automation.status === "attached" ? [submission.automation.reproScript] : []
-    );
+    await appendInlineFiles(form, "trace", submission.trace ? [submission.trace] : []);
+    await appendInlineFiles(form, "consoleLog", submission.consoleLog ? [submission.consoleLog] : []);
+    await appendInlineFiles(form, "networkLog", submission.networkLog ? [submission.networkLog] : []);
+    await appendInlineFiles(form, "reproScript", [submission.automation.reproScript]);
     return;
   }
 
   const submission = input as LocalSubmission;
-  await appendFiles(form, "screenshot", submission.visualEvidence.screenshotPaths || []);
-  await appendFiles(
-    form,
-    "video",
-    submission.visualEvidence.basis === "temporal" ? [submission.visualEvidence.videoPath] : []
-  );
   await appendFiles(form, "trace", submission.tracePath ? [submission.tracePath] : []);
   await appendFiles(form, "consoleLog", submission.consoleLogPath ? [submission.consoleLogPath] : []);
   await appendFiles(form, "networkLog", submission.networkLogPath ? [submission.networkLogPath] : []);
-  await appendFiles(
-    form,
-    "reproScript",
-    submission.automation.status === "attached" ? [submission.automation.reproScriptPath] : []
-  );
+  await appendFiles(form, "reproScript", [submission.automation.reproScriptPath]);
 }
 
 async function appendInlineFiles(form: FormData, field: string, artifacts: InlineArtifact[]) {
@@ -1158,13 +1015,7 @@ async function appendInlineFiles(form: FormData, field: string, artifacts: Inlin
 
 function inlineSubmissionFiles(submission: InlineSubmission) {
   return remoteSubmissionArtifacts(submission)
-    .filter((entry): entry is readonly [UploadField, InlineArtifact] => isInlineArtifact(entry[1]))
     .map(([field, artifact]) => ({ field, ...artifact }));
-}
-
-function stagedSubmissionUploadIds(submission: InlineSubmission) {
-  return remoteSubmissionArtifacts(submission)
-    .flatMap(([, artifact]) => isInlineArtifact(artifact) ? [] : [artifact.uploadId]);
 }
 
 function mimeType(field: string, filePath: string) {
