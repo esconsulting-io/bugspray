@@ -35,7 +35,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
-import { prepareReproScript } from "../../repro-runner/src/index.js";
+import { prepareReproScript, trimRecordedVideoStarts } from "../../repro-runner/src/index.js";
 import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
 import {
   createGitHubAppIssue,
@@ -2618,6 +2618,7 @@ async function runRepro(reproRunId: string) {
     const runDir = path.join(RUN_ARTIFACT_DIR, reproRunId);
     const outputDir = path.join(runDir, "playwright-output");
     const resultPath = path.join(runDir, "result.json");
+    const videoStartPath = path.join(runDir, "video-start.txt");
     const stdoutPath = path.join(runDir, "stdout.log");
     const stderrPath = path.join(runDir, "stderr.log");
     fs.mkdirSync(runDir, { recursive: true });
@@ -2643,6 +2644,7 @@ async function runRepro(reproRunId: string) {
         QA_FINDING_ID: finding.id,
         QA_REPRO_RUN_ID: reproRunId,
         QA_REPRO_RESULT_PATH: resultPath,
+        QA_REPRO_VIDEO_START_PATH: videoStartPath,
         QA_REPRO_OUTPUT_DIR: outputDir,
         QA_REPRO_TEST_DIR: runDir,
         QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
@@ -2659,6 +2661,8 @@ async function runRepro(reproRunId: string) {
       exitCode = typeof execError.code === "number" ? execError.code : null;
       if (execError.signal && !stderr.includes(execError.signal)) stderr += `\nSignal: ${execError.signal}`;
     }
+
+    await trimRecordedVideoStarts(outputDir, videoStartPath);
 
     const artifactIds: string[] = [];
     if (stdout.trim()) {
