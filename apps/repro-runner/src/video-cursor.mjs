@@ -1,4 +1,5 @@
 import { test } from "@playwright/test";
+import { writeFileSync } from "node:fs";
 
 const installVideoCursor = () => {
   const mount = () => {
@@ -6,7 +7,19 @@ const installVideoCursor = () => {
 
     const host = document.createElement("div");
     host.dataset.bugsprayVideoCursor = "";
-    host.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+    host.popover = "manual";
+    host.style.cssText = "position:fixed;inset:0;margin:0;border:0;padding:0;background:transparent;overflow:visible;pointer-events:none;z-index:2147483647";
+    const focusStyle = document.createElement("style");
+    focusStyle.textContent = `
+      [data-bugspray-video-hidden-focus] {
+        border-color: color-mix(in srgb, currentColor 25%, transparent) !important;
+        box-shadow: none !important;
+        caret-color: transparent !important;
+        outline: none !important;
+      }
+      [data-bugspray-video-hidden-focus]::selection { background: transparent !important; color: inherit !important; }
+    `;
+    document.documentElement.appendChild(focusStyle);
     const shadow = host.attachShadow({ mode: "closed" });
     shadow.innerHTML = `<style>
       .cursor {
@@ -50,6 +63,19 @@ const installVideoCursor = () => {
     </div>
     <div class="click-ripple" aria-hidden="true"></div>`;
     document.documentElement.appendChild(host);
+    const promoteCursor = () => {
+      if (host.matches(":popover-open")) host.hidePopover();
+      host.showPopover();
+    };
+    promoteCursor();
+    new MutationObserver(promoteCursor).observe(document, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open"]
+    });
+    document.addEventListener("toggle", (event) => {
+      if (event.target !== host && event.newState === "open") promoteCursor();
+    }, { capture: true });
 
     const cursor = shadow.querySelector(".cursor");
     const ripple = shadow.querySelector(".click-ripple");
@@ -60,6 +86,9 @@ const installVideoCursor = () => {
     let stopTyping = () => {};
     let visualActions = Promise.resolve();
     let guardedFocusTarget;
+    let hiddenFocusTarget;
+    let cursorX = innerWidth / 2;
+    let cursorY = innerHeight / 2;
     let idleTimer;
     let scrollTimer;
     let finishScroll;
@@ -78,12 +107,29 @@ const installVideoCursor = () => {
       idleTimer = setTimeout(() => cursor.classList.remove("active"), 2500);
     };
     const sharesFocus = (target, focused) => target === focused || target.contains(focused) || focused.contains(target);
+    const cursorIsOver = (target) => {
+      const rect = target.getBoundingClientRect();
+      return cursorX >= rect.left && cursorX <= rect.right && cursorY >= rect.top && cursorY <= rect.bottom;
+    };
+    const hideFocusVisual = (target) => {
+      if (hiddenFocusTarget && hiddenFocusTarget !== target) delete hiddenFocusTarget.dataset.bugsprayVideoHiddenFocus;
+      hiddenFocusTarget = target;
+      target.dataset.bugsprayVideoHiddenFocus = "";
+    };
+    const revealFocusVisual = (target) => {
+      if (!hiddenFocusTarget || target && !sharesFocus(target, hiddenFocusTarget)) return;
+      delete hiddenFocusTarget.dataset.bugsprayVideoHiddenFocus;
+      hiddenFocusTarget = undefined;
+    };
     const guardFocusAt = (x, y) => {
       const target = document.elementsFromPoint(x, y).find((element) => !element.tagName.startsWith("X-PW-"));
       if (!(target instanceof HTMLElement)) return;
       guardedFocusTarget = target;
       const focused = document.activeElement;
-      if (focused instanceof HTMLElement && sharesFocus(target, focused)) focused.blur();
+      if (focused instanceof HTMLElement && sharesFocus(target, focused)) {
+        hideFocusVisual(focused);
+        focused.blur();
+      }
       return target;
     };
     const showRipple = (x, y) => {
@@ -183,6 +229,9 @@ const installVideoCursor = () => {
         cursor.style.top = event.detail.y + "px";
       }, event.detail.openingHold || 0, 720);
       queueVisualAction(() => {
+        cursorX = event.detail.x;
+        cursorY = event.detail.y;
+        revealFocusVisual(guardedTarget);
         if (guardedFocusTarget === guardedTarget) guardedFocusTarget = undefined;
       });
     });
@@ -192,6 +241,8 @@ const installVideoCursor = () => {
     document.addEventListener("mousemove", (event) => {
       queueVisualAction(() => {
         activateCursor();
+        cursorX = event.clientX;
+        cursorY = event.clientY;
         cursor.style.left = event.clientX + "px";
         cursor.style.top = event.clientY + "px";
       });
@@ -201,7 +252,15 @@ const installVideoCursor = () => {
     }, { capture: true, passive: true });
     document.addEventListener("focusin", (event) => {
       const focused = event.target;
-      if (guardedFocusTarget && focused instanceof HTMLElement && sharesFocus(guardedFocusTarget, focused)) focused.blur();
+      if (!(focused instanceof HTMLElement)) return;
+      if (guardedFocusTarget && sharesFocus(guardedFocusTarget, focused)) {
+        hideFocusVisual(focused);
+        focused.blur();
+      } else if (cursorIsOver(focused)) {
+        revealFocusVisual(focused);
+      } else {
+        hideFocusVisual(focused);
+      }
     }, { capture: true });
     document.addEventListener("scroll", () => {
       window.dispatchEvent(new CustomEvent("bugspray-video-action-idle"));
@@ -245,15 +304,25 @@ test.beforeEach(async ({ context, page }) => {
   const annotationNodeIds = new Set();
   let actionTargetSent = false;
   let fakeClickTimer;
+  let videoStartMarked = false;
+  let videoFirstActionAt;
+
+  page.once("close", () => {
+    if (!videoFirstActionAt || !process.env.QA_REPRO_VIDEO_START_PATH) return;
+    writeFileSync(process.env.QA_REPRO_VIDEO_START_PATH, JSON.stringify({
+      firstActionAt: videoFirstActionAt,
+      videoEndedAt: Date.now()
+    }));
+  });
 
   const attributes = (node) => Object.fromEntries(
     Array.from({ length: (node.attributes || []).length / 2 }, (_, index) =>
       [node.attributes[index * 2], node.attributes[index * 2 + 1]])
   );
   const useNormalActionDuration = () => {
-    if (!firstAction) return;
+    if (!firstAction || !openingHoldUsed) return;
     firstAction = false;
-    void page.screencast.showActions({ cursor: "none", duration: 1000 }).catch(() => {});
+    void page.screencast.showActions({ cursor: "none", duration: 1500 }).catch(() => {});
   };
   const sendActionTarget = async (style = "", center = false) => {
     const pixel = (name) => Number(style.match(new RegExp(`${name}:\\s*(-?[\\d.]+)px`))?.[1]);
@@ -265,11 +334,28 @@ test.beforeEach(async ({ context, page }) => {
     if (actionTargetSent) return;
     actionTargetSent = true;
     const openingHold = firstAction && !openingHoldUsed ? 900 : 0;
-    openingHoldUsed = openingHoldUsed || Boolean(openingHold);
-    await cdp.send("Runtime.evaluate", {
-      expression: `window.dispatchEvent(new CustomEvent("bugspray-video-action-target", { detail: { x: ${x}, y: ${y}, openingHold: ${openingHold} } }))`
+    const { result } = await cdp.send("Runtime.evaluate", {
+      expression: `(() => {
+        if (document.readyState === "loading" || !document.querySelector("[data-bugspray-video-cursor]")) return 0;
+        const target = document.elementsFromPoint(${x}, ${y}).find((element) =>
+          !element.closest("[data-bugspray-video-cursor]") && !element.tagName.startsWith("X-PW-")
+        );
+        const interactive = Boolean(target?.closest('button,a[href],input,textarea,select,[role="button"],[role="link"],[role="menuitem"],[role="textbox"],[contenteditable]:not([contenteditable="false"])'));
+        window.dispatchEvent(new CustomEvent("bugspray-video-action-target", { detail: { x: ${x}, y: ${y}, openingHold: interactive ? ${openingHold} : 0 } }));
+        return interactive ? 2 : 1;
+      })()`
     });
-    return { x, y };
+    if (!result.value) {
+      actionTargetSent = false;
+      return;
+    }
+    const interactive = result.value === 2;
+    openingHoldUsed = openingHoldUsed || interactive && Boolean(openingHold);
+    if (interactive && !videoStartMarked && process.env.QA_REPRO_VIDEO_START_PATH) {
+      videoStartMarked = true;
+      videoFirstActionAt = Date.now();
+    }
+    return { x, y, interactive };
   };
   const scheduleFakeClick = async ({ x, y }) => {
     if (!actionPointNodeId) return;

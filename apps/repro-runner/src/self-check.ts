@@ -10,7 +10,8 @@ import {
   discoveryNavigationAllowed,
   enforceOutputCaps,
   parseBundle,
-  prepareReproScript
+  prepareReproScript,
+  videoStartOffset
 } from "./index.js";
 
 const repro = parseBundle({
@@ -91,6 +92,8 @@ assert.throws(
   new RegExp(`${MAX_TOTAL_ARTIFACT_BYTES / 1024 / 1024} MiB`)
 );
 assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, or discovery/);
+assert.equal(videoStartOffset(23_000, { firstActionAt: 15_000, videoEndedAt: 30_000 }), 8_000);
+assert.equal(videoStartOffset(10_000, { firstActionAt: 15_000, videoEndedAt: 30_000 }), 0);
 
 const outputDir = mkdtempSync(path.join(tmpdir(), "bugspray-runner-check-"));
 try {
@@ -101,6 +104,8 @@ try {
   assert.equal(existsSync(preparedCursor), true);
   const preparedCursorSource = readFileSync(preparedCursor, "utf8");
   assert.match(preparedCursorSource, /bugsprayVideoRipple/);
+  assert.match(preparedCursorSource, /host\.popover = "manual"/);
+  assert.match(preparedCursorSource, /host\.showPopover\(\)/);
   assert.match(preparedCursorSource, /bugsprayVideoTyping/);
   assert.match(preparedCursorSource, /waitForTyping = typingFinished/);
   assert.match(preparedCursorSource, /waitForRipple = rippleFinished/);
@@ -110,6 +115,9 @@ try {
   assert.match(preparedCursorSource, /document\.elementsFromPoint\(x, y\)/);
   assert.match(preparedCursorSource, /guardFocusAt\(event\.detail\.x, event\.detail\.y\)/);
   assert.match(preparedCursorSource, /document\.addEventListener\("focusin"/);
+  assert.match(preparedCursorSource, /bugsprayVideoHiddenFocus/);
+  assert.match(preparedCursorSource, /border-color: color-mix/);
+  assert.match(preparedCursorSource, /cursorIsOver\(focused\)/);
   assert.match(preparedCursorSource, /Promise\.all\(\[waitForTyping, scrollFinished\]\)/);
   assert.match(preparedCursorSource, /document\.addEventListener\("scroll"/);
   assert.match(preparedCursorSource, /if \(actionTargetSent\) return/);
@@ -117,11 +125,18 @@ try {
   assert.match(preparedCursorSource, /name === "style".*display:none!important/);
   assert.match(preparedCursorSource, /animation:none!important/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
-  assert.match(preparedCursorSource, /openingHold: \$\{openingHold\}/);
-  assert.match(preparedCursorSource, /showActions\(\{ cursor: "none", duration: 1000 \}\)/);
+  assert.match(preparedCursorSource, /openingHold: interactive \? \$\{openingHold\} : 0/);
+  assert.match(preparedCursorSource, /showActions\(\{ cursor: "none", duration: 1500 \}\)/);
+  assert.match(preparedCursorSource, /!firstAction \|\| !openingHoldUsed/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, 1800\)/);
   assert.match(preparedCursorSource, /sendActionTarget\(style, true\)/);
   assert.match(preparedCursorSource, /bugspray-video-action-click/);
+  assert.match(preparedCursorSource, /QA_REPRO_VIDEO_START_PATH/);
+  assert.match(preparedCursorSource, /page\.once\("close"/);
+  assert.match(preparedCursorSource, /videoEndedAt: Date\.now\(\)/);
+  assert.match(preparedCursorSource, /document\.readyState === "loading"/);
+  assert.match(preparedCursorSource, /\[role="menuitem"\]/);
+  assert.match(preparedCursorSource, /interactive && !videoStartMarked/);
 
   const frame = path.join(outputDir, "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg");
   const screenshot = path.join(outputDir, "final-state.jpeg");

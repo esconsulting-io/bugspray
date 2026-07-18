@@ -22,6 +22,7 @@ const VIDEO_CURSOR_SOURCE = fileURLToPath(new URL("./video-cursor.mjs", import.m
 
 type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
 type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot";
+export type VideoTiming = { firstActionAt: number; videoEndedAt: number };
 
 type ReproBundle = {
   mode: "repro";
@@ -293,6 +294,51 @@ export function prepareReproScript(content: Buffer, filename: string, runDir: st
   return scriptPath;
 }
 
+export async function trimVideoStart(videoPath: string, startMs: number) {
+  if (!Number.isFinite(startMs) || startMs <= 0) return;
+  const trimmedPath = path.join(path.dirname(videoPath), `.trimmed-${path.basename(videoPath)}`);
+  try {
+    await execFileAsync("ffmpeg", [
+      "-loglevel", "error", "-y", "-ss", (startMs / 1000).toFixed(3), "-i", videoPath,
+      "-map", "0:v:0", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8",
+      "-crf", "24", "-b:v", "0", "-pix_fmt", "yuv420p", trimmedPath
+    ]);
+    fs.renameSync(trimmedPath, videoPath);
+  } catch {
+    fs.rmSync(trimmedPath, { force: true });
+  }
+}
+
+export function videoStartOffset(durationMs: number, timing: VideoTiming) {
+  const startMs = durationMs - (timing.videoEndedAt - timing.firstActionAt);
+  return Number.isFinite(startMs) && startMs > 0 ? startMs : 0;
+}
+
+async function videoDurationMs(videoPath: string) {
+  try {
+    const { stdout } = await execFileAsync("ffprobe", [
+      "-v", "error", "-show_entries", "format=duration",
+      "-of", "default=noprint_wrappers=1:nokey=1", videoPath
+    ]);
+    return Number(String(stdout).trim()) * 1000;
+  } catch {
+    return 0;
+  }
+}
+
+export async function trimRecordedVideoStarts(outputDir: string, timingPath: string) {
+  if (!fs.existsSync(timingPath)) return;
+  let timing: VideoTiming;
+  try {
+    timing = JSON.parse(fs.readFileSync(timingPath, "utf8")) as VideoTiming;
+  } catch {
+    return;
+  }
+  for (const videoPath of walkFiles(outputDir).filter((candidate) => path.extname(candidate).toLowerCase() === ".webm")) {
+    await trimVideoStart(videoPath, videoStartOffset(await videoDurationMs(videoPath), timing));
+  }
+}
+
 function readReproResult(resultPath: string): Pick<Completion, "outcome" | "summary" | "error"> {
   if (!fs.existsSync(resultPath)) {
     return {
@@ -331,6 +377,7 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   const runDir = prepareRunDirectory(runId);
   const scriptPath = prepareReproScript(bundle.script.content, bundle.script.filename, runDir);
   const resultPath = path.join(runDir, "result.json");
+  const videoStartPath = path.join(runDir, "video-start.txt");
   const outputDir = path.join(runDir, "playwright-output");
   fs.mkdirSync(outputDir);
   if (process.getuid?.() === 0) fs.chownSync(outputDir, 1000, 1000);
@@ -349,6 +396,7 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
           QA_FINDING_ID: bundle.findingId,
           QA_REPRO_RUN_ID: runId,
           QA_REPRO_RESULT_PATH: resultPath,
+          QA_REPRO_VIDEO_START_PATH: videoStartPath,
           QA_REPRO_OUTPUT_DIR: outputDir,
           QA_REPRO_TEST_DIR: runDir,
           QA_REPRO_TIMEOUT_SECONDS: String(bundle.timeoutSeconds),
@@ -370,6 +418,8 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
     exitCode = typeof execError.code === "number" ? execError.code : null;
     if (execError.signal && !stderr.includes(execError.signal)) stderr += `\nSignal: ${execError.signal}`;
   }
+
+  await trimRecordedVideoStarts(outputDir, videoStartPath);
 
   const artifacts: OutputArtifact[] = [];
   if (stdout.trim()) {
