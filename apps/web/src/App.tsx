@@ -1401,8 +1401,10 @@ function FindingVideo({
 }) {
   const playerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const speedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
+  const resumeAfterSeekRef = useRef(false);
   const speedSliderOpenRef = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [ended, setEnded] = useState(false);
@@ -1417,6 +1419,7 @@ function FindingVideo({
   const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
   const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: VideoFeedbackValue } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
+  const progressHoverTime = progressHoverPercent === null ? null : videoDuration * progressHoverPercent / 100;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1461,6 +1464,21 @@ function FindingVideo({
       removeDurationListener?.();
     };
   }, [artifact.url]);
+
+  useEffect(() => {
+    const preview = previewVideoRef.current;
+    if (!preview || progressHoverTime === null) return;
+    const seek = () => {
+      try {
+        preview.currentTime = progressHoverTime;
+      } catch {
+        // The next hover update retries after metadata becomes available.
+      }
+    };
+    if (preview.readyState >= 1) seek();
+    else preview.addEventListener("loadedmetadata", seek, { once: true });
+    return () => preview.removeEventListener("loadedmetadata", seek);
+  }, [artifact.url, progressHoverTime]);
 
   useEffect(() => {
     if (!playing) return;
@@ -1551,6 +1569,20 @@ function FindingVideo({
     setCurrentTime(time);
     showVideoFeedback(seconds);
     showControls();
+  }
+
+  function startProgressSeek() {
+    const video = videoRef.current;
+    if (!video) return;
+    resumeAfterSeekRef.current = !video.paused;
+    video.pause();
+  }
+
+  function finishProgressSeek() {
+    const video = videoRef.current;
+    const resume = resumeAfterSeekRef.current;
+    resumeAfterSeekRef.current = false;
+    if (video && resume) void video.play().catch(() => setPlaying(false));
   }
 
   function changePlaybackRate(delta: number) {
@@ -1676,7 +1708,19 @@ function FindingVideo({
         "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
-        <div className="video-progress-shell group flex h-2 items-center">
+        <div className="video-progress-shell group relative flex h-2 items-center">
+          {progressHoverTime !== null && videoDuration > 0 && (
+            <div
+              data-video-frame-preview
+              className="pointer-events-none absolute bottom-full z-20 mb-2 w-40 -translate-x-1/2 overflow-hidden rounded-md border border-white/20 bg-black shadow-xl"
+              style={{ left: `clamp(5rem, ${progressHoverPercent ?? 0}%, calc(100% - 5rem))` }}
+            >
+              <video ref={previewVideoRef} className="aspect-video w-full object-contain" src={artifact.url} preload="metadata" muted playsInline aria-hidden="true" />
+              <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] tabular-nums text-white">
+                {formatVideoTime(progressHoverTime)}
+              </span>
+            </div>
+          )}
           <input
             className="video-progress h-1 w-full cursor-pointer transition-[height] duration-150 group-hover:h-2 motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
             type="range"
@@ -1686,6 +1730,12 @@ function FindingVideo({
             value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
             style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)` }}
             disabled={!videoDuration}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId);
+              startProgressSeek();
+            }}
+            onPointerUp={finishProgressSeek}
+            onPointerCancel={finishProgressSeek}
             onPointerMove={(event) => {
               const bounds = event.currentTarget.getBoundingClientRect();
               setProgressHoverPercent(Math.min(100, Math.max(0, (event.clientX - bounds.left) / bounds.width * 100)));
