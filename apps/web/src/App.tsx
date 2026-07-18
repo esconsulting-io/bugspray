@@ -96,14 +96,16 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
   const lastRepro = lastReproFilterOptions.some(({ value }) => value === requestedLastRepro) ? requestedLastRepro! : "";
   const requestedPage = Number(searchParams.get("page"));
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
-  const canonicalParams = new URLSearchParams({ sort: sortField, direction: sortDirection });
+  const canonicalParams = new URLSearchParams();
+  if (sortField !== "createdAt") canonicalParams.set("sort", sortField);
+  if (sortDirection !== "desc") canonicalParams.set("direction", sortDirection);
   if (status) canonicalParams.set("status", status);
   if (severityFilter) canonicalParams.set("severity", severityFilter);
   includedTags.forEach((tag) => canonicalParams.append("includeTag", tag));
   excludedTags.forEach((tag) => canonicalParams.append("excludeTag", tag));
   if (lastRepro) canonicalParams.set("lastRepro", lastRepro);
   if (q) canonicalParams.set("q", q);
-  canonicalParams.set("page", String(page));
+  if (page !== 1) canonicalParams.set("page", String(page));
   return { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams };
 }
 const statusMenuOptions = statuses.map((status) => ({
@@ -376,7 +378,7 @@ function Dashboard() {
       const next = new URLSearchParams(current);
       update(next);
       if (resetPage) next.set("page", "1");
-      return next;
+      return readFindingsQuery(next).canonicalParams;
     }, { replace: true });
   }
 

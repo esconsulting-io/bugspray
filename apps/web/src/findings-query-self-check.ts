@@ -36,7 +36,16 @@ assert.deepEqual(
     page: 2
   }
 );
-assert.equal(query.canonicalParams.get("page"), "2");
+assert.equal(
+  query.canonicalParams.toString(),
+  "sort=severity&direction=asc&status=open&severity=Critical&includeTag=pagination&excludeTag=sample&lastRepro=no_test&q=Pagination&page=2"
+);
+
+const defaults = readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=1"));
+assert.equal(defaults.canonicalParams.toString(), "");
+assert.equal(readFindingsQuery(new URLSearchParams("sort=severity&direction=desc&page=1")).canonicalParams.toString(), "sort=severity");
+assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=asc&page=1")).canonicalParams.toString(), "direction=asc");
+assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=2")).canonicalParams.toString(), "page=2");
 
 const invalid = readFindingsQuery(new URLSearchParams(
   "sort=unknown&direction=sideways&status=unknown&severity=Unknown&includeTag=%20ui%20&includeTag=UI&lastRepro=unknown&page=0"
@@ -60,7 +69,7 @@ assert.deepEqual(
     includedTags: ["ui"],
     lastRepro: "",
     page: 1,
-    canonical: "sort=createdAt&direction=desc&includeTag=ui&page=1"
+    canonical: "includeTag=ui"
   }
 );
 
