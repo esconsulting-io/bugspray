@@ -1,18 +1,67 @@
 import { test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 
-const installVideoCursor = () => {
+const CDP_ATTRIBUTE_PAIR_SIZE = 2;
+const CDP_ATTRIBUTE_VALUE_OFFSET = 1;
+const FIRST_CAPTURE_GROUP_INDEX = 1;
+const NEXT_TASK_DELAY_MS = 0;
+const VIDEO_CURSOR_CONFIG = {
+  centerDivisor: 2,
+  fullSize: "100%",
+  overlay: { zIndex: 2147483647, focusBorderMix: "25%" },
+  cursor: {
+    initialLeft: "50vw",
+    initialTop: "50vh",
+    widthPx: 40,
+    heightPx: 49,
+    inactiveOpacity: 0.5,
+    activeOpacity: 1,
+    fadeDurationMs: 160,
+    glideDurationMs: 900,
+    glideEasing: "cubic-bezier(.22,.8,.32,1)",
+    idleDelayMs: 2500,
+    shadow: "drop-shadow(0 2px 2px rgb(0 0 0 / .45))",
+    layer: 2,
+    strokeWidth: 2.1,
+    svgViewBox: "0 0 24 24",
+    svgPath: "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"
+  },
+  ripple: {
+    startSizePx: 24,
+    endSizePx: 88,
+    borderWidthPx: 4,
+    durationMs: 600,
+    midpoint: "70%",
+    midpointOpacity: 0.85,
+    borderRadius: "50%",
+    hiddenOpacity: 0,
+    visibleOpacity: 1,
+    layer: 1
+  },
+  typing: {
+    durationMs: 1000,
+    startDelayMs: 500,
+    pastedTextMinimumCharacters: 2,
+    minimumVisibleCharacters: 1,
+    layer: 0
+  },
+  scrollSettleDelayMs: 500,
+  openingHoldDurationMs: 900,
+  finalHoldDurationMs: 1800
+};
+
+const installVideoCursor = (config) => {
   const mount = () => {
     if (!document.documentElement || document.querySelector("[data-bugspray-video-cursor]")) return;
 
     const host = document.createElement("div");
     host.dataset.bugsprayVideoCursor = "";
     host.popover = "manual";
-    host.style.cssText = "position:fixed;inset:0;margin:0;border:0;padding:0;background:transparent;overflow:visible;pointer-events:none;z-index:2147483647";
+    host.style.cssText = `position:fixed;inset:0;margin:0;border:0;padding:0;background:transparent;overflow:visible;pointer-events:none;z-index:${config.overlay.zIndex}`;
     const focusStyle = document.createElement("style");
     focusStyle.textContent = `
       [data-bugspray-video-hidden-focus] {
-        border-color: color-mix(in srgb, currentColor 25%, transparent) !important;
+        border-color: color-mix(in srgb, currentColor ${config.overlay.focusBorderMix}, transparent) !important;
         box-shadow: none !important;
         caret-color: transparent !important;
         outline: none !important;
@@ -24,41 +73,41 @@ const installVideoCursor = () => {
     shadow.innerHTML = `<style>
       .cursor {
         position: fixed;
-        left: 50vw;
-        top: 50vh;
-        width: 40px;
-        height: 49px;
-        opacity: .5;
-        transition: left 720ms cubic-bezier(.22,.8,.32,1), top 720ms cubic-bezier(.22,.8,.32,1), opacity 160ms ease;
-        filter: drop-shadow(0 2px 2px rgb(0 0 0 / .45));
+        left: ${config.cursor.initialLeft};
+        top: ${config.cursor.initialTop};
+        width: ${config.cursor.widthPx}px;
+        height: ${config.cursor.heightPx}px;
+        opacity: ${config.cursor.inactiveOpacity};
+        transition: left ${config.cursor.glideDurationMs}ms ${config.cursor.glideEasing}, top ${config.cursor.glideDurationMs}ms ${config.cursor.glideEasing}, opacity ${config.cursor.fadeDurationMs}ms ease;
+        filter: ${config.cursor.shadow};
         will-change: left, top;
-        z-index: 2;
+        z-index: ${config.cursor.layer};
       }
-      .cursor.active { opacity: 1; }
+      .cursor.active { opacity: ${config.cursor.activeOpacity}; }
       .click-ripple {
         position: fixed;
         box-sizing: border-box;
-        width: 24px;
-        height: 24px;
-        border: 4px solid #ef4444;
-        border-radius: 50%;
-        opacity: 0;
+        width: ${config.ripple.startSizePx}px;
+        height: ${config.ripple.startSizePx}px;
+        border: ${config.ripple.borderWidthPx}px solid #ef4444;
+        border-radius: ${config.ripple.borderRadius};
+        opacity: ${config.ripple.hiddenOpacity};
         transform: translate(-50%, -50%);
-        z-index: 1;
+        z-index: ${config.ripple.layer};
       }
-      .typing-overlay { position: fixed; box-sizing: border-box; overflow: hidden; pointer-events: none; z-index: 0; }
-      .click-ripple.active { animation: click-ripple 600ms ease-out; }
+      .typing-overlay { position: fixed; box-sizing: border-box; overflow: hidden; pointer-events: none; z-index: ${config.typing.layer}; }
+      .click-ripple.active { animation: click-ripple ${config.ripple.durationMs}ms ease-out; }
       @keyframes click-ripple {
-        from { width: 24px; height: 24px; opacity: 1; }
-        70% { opacity: .85; }
-        to { width: 88px; height: 88px; opacity: 0; }
+        from { width: ${config.ripple.startSizePx}px; height: ${config.ripple.startSizePx}px; opacity: ${config.ripple.visibleOpacity}; }
+        ${config.ripple.midpoint} { opacity: ${config.ripple.midpointOpacity}; }
+        to { width: ${config.ripple.endSizePx}px; height: ${config.ripple.endSizePx}px; opacity: ${config.ripple.hiddenOpacity}; }
       }
-      svg { display: block; width: 100%; height: 100%; overflow: visible; }
+      svg { display: block; width: ${config.fullSize}; height: ${config.fullSize}; overflow: visible; }
     </style>
     <div class="cursor" aria-hidden="true">
-      <svg viewBox="0 0 24 24">
-        <path d="M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"
-          fill="white" stroke="black" stroke-width="2.1" stroke-linejoin="round" />
+      <svg viewBox="${config.cursor.svgViewBox}">
+        <path d="${config.cursor.svgPath}"
+          fill="white" stroke="black" stroke-width="${config.cursor.strokeWidth}" stroke-linejoin="round" />
       </svg>
     </div>
     <div class="click-ripple" aria-hidden="true"></div>`;
@@ -87,8 +136,8 @@ const installVideoCursor = () => {
     let visualActions = Promise.resolve();
     let guardedFocusTarget;
     let hiddenFocusTarget;
-    let cursorX = innerWidth / 2;
-    let cursorY = innerHeight / 2;
+    let cursorX = innerWidth / config.centerDivisor;
+    let cursorY = innerHeight / config.centerDivisor;
     let idleTimer;
     let scrollTimer;
     let finishScroll;
@@ -104,7 +153,7 @@ const installVideoCursor = () => {
     const activateCursor = () => {
       cursor.classList.add("active");
       clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => cursor.classList.remove("active"), 2500);
+      idleTimer = setTimeout(() => cursor.classList.remove("active"), config.cursor.idleDelayMs);
     };
     const sharesFocus = (target, focused) => target === focused || target.contains(focused) || focused.contains(target);
     const cursorIsOver = (target) => {
@@ -140,7 +189,7 @@ const installVideoCursor = () => {
       ripple.classList.remove("active");
       void ripple.offsetWidth;
       ripple.classList.add("active");
-      rippleFinished = new Promise((resolve) => setTimeout(resolve, 600));
+      rippleFinished = new Promise((resolve) => setTimeout(resolve, config.ripple.durationMs));
     };
     const showTyping = (target, text) => {
       stopTyping();
@@ -197,7 +246,7 @@ const installVideoCursor = () => {
         finishTyping();
       };
       const typeNext = (now) => {
-        const nextIndex = Math.min(characters.length, Math.max(1, Math.ceil(characters.length * (now - startedAt) / 1000)));
+        const nextIndex = Math.min(characters.length, Math.max(config.typing.minimumVisibleCharacters, Math.ceil(characters.length * (now - startedAt) / config.typing.durationMs)));
         if (nextIndex !== index) {
           index = nextIndex;
           overlay.textContent = characters.slice(0, index).join("");
@@ -214,7 +263,7 @@ const installVideoCursor = () => {
           if (finished) return;
           startedAt = performance.now();
           frame = requestAnimationFrame(typeNext);
-        }, 500);
+        }, config.typing.startDelayMs);
       });
     };
     window.addEventListener("bugspray-video-action-idle", () => {
@@ -227,7 +276,7 @@ const installVideoCursor = () => {
         activateCursor();
         cursor.style.left = event.detail.x + "px";
         cursor.style.top = event.detail.y + "px";
-      }, event.detail.openingHold || 0, 720);
+      }, event.detail.openingHold || 0, config.cursor.glideDurationMs);
       queueVisualAction(() => {
         cursorX = event.detail.x;
         cursorY = event.detail.y;
@@ -274,14 +323,14 @@ const installVideoCursor = () => {
         const finish = finishScroll;
         finishScroll = undefined;
         finish();
-      }, 500);
+      }, config.scrollSettleDelayMs);
     }, { capture: true, passive: true });
     document.addEventListener("input", (event) => {
       const target = event.target;
       const isTextControl = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLElement && target.isContentEditable;
       if (!isTextControl || typeof event.data !== "string") return;
       window.dispatchEvent(new CustomEvent("bugspray-video-action-idle"));
-      if (target instanceof HTMLInputElement && target.type === "password" || Array.from(event.data).length < 2) return;
+      if (target instanceof HTMLInputElement && target.type === "password" || Array.from(event.data).length < config.typing.pastedTextMinimumCharacters) return;
       const text = "value" in target ? target.value : target.innerText;
       if (text) showTyping(target, text);
     }, { capture: true, passive: true });
@@ -292,7 +341,7 @@ const installVideoCursor = () => {
 };
 
 test.beforeEach(async ({ context, page }) => {
-  await context.addInitScript(installVideoCursor);
+  await context.addInitScript(installVideoCursor, VIDEO_CURSOR_CONFIG);
 
   const cdp = await context.newCDPSession(page);
   await cdp.send("DOM.enable");
@@ -303,7 +352,6 @@ test.beforeEach(async ({ context, page }) => {
   let actionTitleNodeId;
   const annotationNodeIds = new Set();
   let actionTargetSent = false;
-  let fakeClickTimer;
   let videoStartMarked = false;
   let videoFirstActionAt;
 
@@ -316,40 +364,40 @@ test.beforeEach(async ({ context, page }) => {
   });
 
   const attributes = (node) => Object.fromEntries(
-    Array.from({ length: (node.attributes || []).length / 2 }, (_, index) =>
-      [node.attributes[index * 2], node.attributes[index * 2 + 1]])
+    Array.from({ length: (node.attributes || []).length / CDP_ATTRIBUTE_PAIR_SIZE }, (_, index) =>
+      [node.attributes[index * CDP_ATTRIBUTE_PAIR_SIZE], node.attributes[index * CDP_ATTRIBUTE_PAIR_SIZE + CDP_ATTRIBUTE_VALUE_OFFSET]])
   );
   const useNormalActionDuration = () => {
     if (!firstAction || !openingHoldUsed) return;
     firstAction = false;
-    void page.screencast.showActions({ cursor: "none", duration: 1500 }).catch(() => {});
+    void page.screencast.showActions({ cursor: "none", duration: VIDEO_CURSOR_CONFIG.cursor.glideDurationMs }).catch(() => {});
   };
   const sendActionTarget = async (style = "", center = false) => {
-    const pixel = (name) => Number(style.match(new RegExp(`${name}:\\s*(-?[\\d.]+)px`))?.[1]);
+    const pixel = (name) => Number(style.match(new RegExp(`${name}:\\s*(-?[\\d.]+)px`))?.[FIRST_CAPTURE_GROUP_INDEX]);
     const left = pixel("left");
     const top = pixel("top");
-    const x = left + (center ? pixel("width") / 2 : 0);
-    const y = top + (center ? pixel("height") / 2 : 0);
+    const x = left + (center ? pixel("width") / VIDEO_CURSOR_CONFIG.centerDivisor : 0);
+    const y = top + (center ? pixel("height") / VIDEO_CURSOR_CONFIG.centerDivisor : 0);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     if (actionTargetSent) return;
     actionTargetSent = true;
-    const openingHold = firstAction && !openingHoldUsed ? 900 : 0;
+    const openingHold = firstAction && !openingHoldUsed ? VIDEO_CURSOR_CONFIG.openingHoldDurationMs : 0;
     const { result } = await cdp.send("Runtime.evaluate", {
       expression: `(() => {
-        if (document.readyState === "loading" || !document.querySelector("[data-bugspray-video-cursor]")) return 0;
+        if (document.readyState === "loading" || !document.querySelector("[data-bugspray-video-cursor]")) return "unavailable";
         const target = document.elementsFromPoint(${x}, ${y}).find((element) =>
           !element.closest("[data-bugspray-video-cursor]") && !element.tagName.startsWith("X-PW-")
         );
         const interactive = Boolean(target?.closest('button,a[href],input,textarea,select,[role="button"],[role="link"],[role="menuitem"],[role="textbox"],[contenteditable]:not([contenteditable="false"])'));
         window.dispatchEvent(new CustomEvent("bugspray-video-action-target", { detail: { x: ${x}, y: ${y}, openingHold: interactive ? ${openingHold} : 0 } }));
-        return interactive ? 2 : 1;
+        return interactive ? "interactive" : "target";
       })()`
     });
-    if (!result.value) {
+    if (result.value === "unavailable") {
       actionTargetSent = false;
       return;
     }
-    const interactive = result.value === 2;
+    const interactive = result.value === "interactive";
     openingHoldUsed = openingHoldUsed || interactive && Boolean(openingHold);
     if (interactive && !videoStartMarked && process.env.QA_REPRO_VIDEO_START_PATH) {
       videoStartMarked = true;
@@ -357,17 +405,13 @@ test.beforeEach(async ({ context, page }) => {
     }
     return { x, y, interactive };
   };
-  const scheduleFakeClick = async ({ x, y }) => {
+  const queueFakeClick = async ({ x, y }) => {
     if (!actionPointNodeId) return;
     const { attributes: pointAttributes } = await cdp.send("DOM.getAttributes", { nodeId: actionPointNodeId });
     if (!pointAttributes.includes("hidden")) return;
-    clearTimeout(fakeClickTimer);
-    fakeClickTimer = setTimeout(() => {
-      fakeClickTimer = undefined;
-      void cdp.send("Runtime.evaluate", {
-        expression: `window.dispatchEvent(new CustomEvent("bugspray-video-action-click", { detail: { x: ${x}, y: ${y} } }))`
-      }).catch(() => {});
-    }, 720);
+    await cdp.send("Runtime.evaluate", {
+      expression: `window.dispatchEvent(new CustomEvent("bugspray-video-action-click", { detail: { x: ${x}, y: ${y} } }))`
+    });
   };
   const dimForNonPointerAction = async () => {
     if (!actionPointNodeId || actionHighlightNodeId) return;
@@ -383,7 +427,7 @@ test.beforeEach(async ({ context, page }) => {
     let style = attributes(node).style || "";
     if (node.nodeName === "X-PW-HIGHLIGHT") {
       actionHighlightNodeId = node.nodeId;
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, NEXT_TASK_DELAY_MS));
       const live = await cdp.send("DOM.getAttributes", { nodeId: node.nodeId }).catch(() => ({ attributes: [] }));
       style = attributes(live).style || "";
     }
@@ -395,13 +439,12 @@ test.beforeEach(async ({ context, page }) => {
     if (node.nodeName === "X-PW-ACTION-POINT") {
       actionPointNodeId = node.nodeId;
       if (!attributes(node).hidden) {
-        clearTimeout(fakeClickTimer);
         await sendActionTarget(style).catch(() => {});
       }
     }
     if (node.nodeName === "X-PW-HIGHLIGHT") {
       const target = await sendActionTarget(style, true).catch(() => {});
-      if (target) await scheduleFakeClick(target).catch(() => {});
+      if (target) await queueFakeClick(target).catch(() => {});
     }
     if (node.nodeName === "X-PW-TITLE") {
       actionTitleNodeId = node.nodeId;
@@ -428,7 +471,6 @@ test.beforeEach(async ({ context, page }) => {
     }
     if (nodeId === actionHighlightNodeId) {
       actionHighlightNodeId = undefined;
-      clearTimeout(fakeClickTimer);
     }
   });
   cdp.on("DOM.attributeModified", ({ nodeId, name, value }) => {
@@ -447,7 +489,6 @@ test.beforeEach(async ({ context, page }) => {
   cdp.on("DOM.attributeRemoved", async ({ nodeId, name }) => {
     if (name !== "hidden") return;
     if (nodeId === actionPointNodeId) {
-      clearTimeout(fakeClickTimer);
       const { node } = await cdp.send("DOM.describeNode", { nodeId }).catch(() => ({ node: null }));
       if (node) await sendActionTarget(attributes(node).style).catch(() => {});
     }
@@ -461,7 +502,6 @@ test.beforeEach(async ({ context, page }) => {
     actionHighlightNodeId = undefined;
     actionTitleNodeId = undefined;
     actionTargetSent = false;
-    clearTimeout(fakeClickTimer);
     void cdp.send("DOM.getDocument", { depth: -1, pierce: true }).catch(() => {});
   };
   cdp.on("DOM.documentUpdated", observeDocument);
@@ -469,5 +509,5 @@ test.beforeEach(async ({ context, page }) => {
 });
 
 test.afterEach(async ({ page }) => {
-  if (!page.isClosed()) await new Promise((resolve) => setTimeout(resolve, 1800));
+  if (!page.isClosed()) await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
 });
