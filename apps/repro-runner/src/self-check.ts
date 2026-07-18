@@ -104,6 +104,7 @@ try {
   assert.equal(existsSync(preparedCursor), true);
   const preparedCursorSource = readFileSync(preparedCursor, "utf8");
   assert.match(preparedCursorSource, /bugsprayVideoRipple/);
+  assert.match(preparedCursorSource, /stroke-width="2\.1"/);
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
   assert.match(preparedCursorSource, /bugsprayVideoTyping/);
