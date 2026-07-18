@@ -256,7 +256,12 @@ pre {
 .video-progress {
   appearance: none;
   border-radius: 9999px;
+  background-color: transparent;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 100% 4px;
   box-shadow: none;
+  transition: background-size 150ms ease;
 }
 
 .video-progress::-webkit-slider-runnable-track {
@@ -399,6 +404,10 @@ pre {
 
   .video-progress::-webkit-slider-thumb,
   .video-progress::-moz-range-thumb {
+    transition: none;
+  }
+
+  .video-progress {
     transition: none;
   }
 }
