@@ -95,6 +95,28 @@ try {
     headers: { Authorization: `Bearer ${apiToken}` }
   });
   assert.equal(serviceSchema.endpoint, "POST /api/findings");
+  const seededForm = new FormData();
+  seededForm.append("metadata", JSON.stringify({
+    title: "Access self-check finding",
+    description: [
+      "What happened:\nSave opened an empty modal.",
+      "Expected behavior:\nThe modal explains the save result.",
+      "Actual behavior:\nThe modal was empty.",
+      "User impact:\nUsers cannot confirm the save.",
+      "Evidence:\nThe settled state was inspected."
+    ].join("\n\n"),
+    url: "https://app.example.com/settings",
+    severity: 5,
+    reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
+    requiresAuth: false,
+    reproValidationRequired: false
+  }));
+  seededForm.append("screenshot", new Blob(["verified screenshot"], { type: "image/png" }), "final-state.png");
+  const seededFinding = await responseJson<{ id: string }>(`${baseUrl}/api/findings`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiToken}` },
+    body: seededForm
+  }, 201);
   const invalidFeedback = await responseJson<{ details: string[] }>(`${baseUrl}/api/agent-feedback`, {
     ...jsonRequest("POST", { feedback: "" }),
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` }
@@ -132,8 +154,7 @@ try {
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
     const submitSchema = JSON.stringify(submitTool?.inputSchema);
     assert.match(submitSchema, /dataBase64/);
-    assert.match(submitSchema, /screenshots/);
-    assert.doesNotMatch(submitSchema, /screenshotPaths|reproScriptPath/);
+    assert.doesNotMatch(submitSchema, /screenshots|visualEvidence|screenshotPaths|reproScriptPath|not_automatable/);
     const reportingGuide = await mcpClient.callTool({ name: "get_reporting_guide", arguments: {} });
     assert.match(JSON.stringify(reportingGuide.content), /https:\/\/www\.bugspray\.io/);
     const feedback = await mcpClient.callTool({
@@ -148,9 +169,9 @@ try {
     const invalidInlineArtifact = await mcpClient.callTool({
       name: "submit_finding",
       arguments: remoteSubmission({
-        visualEvidence: {
-          basis: "static",
-          screenshots: [{ filename: "final-state.png", dataBase64: "not base64" }]
+        automation: {
+          status: "attached",
+          reproScript: { filename: "remote-repro.spec.ts", dataBase64: "not base64" }
         }
       })
     });
@@ -160,70 +181,37 @@ try {
     const pathLikeFilename = await mcpClient.callTool({
       name: "submit_finding",
       arguments: remoteSubmission({
-        visualEvidence: {
-          basis: "static",
-          screenshots: [{
-            filename: "../final-state.png",
-            dataBase64: Buffer.from("verified remote screenshot").toString("base64")
-          }]
+        automation: {
+          status: "attached",
+          reproScript: {
+            filename: "../remote-repro.spec.ts",
+            dataBase64: Buffer.from("// deterministic remote repro").toString("base64")
+          }
         }
       })
     });
     assert.equal(pathLikeFilename.isError, true);
     assert.match(JSON.stringify(pathLikeFilename.content), /filename must not contain a path/);
 
-    const submission = await mcpClient.callTool({
+    const unavailableSubmission = await mcpClient.callTool({
       name: "submit_finding",
-      arguments: remoteSubmission({
-        automation: {
-          status: "blocked",
-          omissionReason: "This deployment intentionally disables repro execution for the access self-check."
-        }
-      })
+      arguments: remoteSubmission()
     });
-    assert.match(JSON.stringify(submission.content), /needs_review/);
-    const result = JSON.parse(String((submission.content as Array<{ text?: string }>)[0]?.text)) as { id: string };
-    const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: result.id } });
-    assert.match(JSON.stringify(stored.content), /remote-final-state\.png/);
+    assert.equal(unavailableSubmission.isError, true);
+    assert.match(JSON.stringify(unavailableSubmission.content), /validation is unavailable/i);
+
+    const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: seededFinding.id } });
+    assert.match(JSON.stringify(stored.content), /final-state\.png/);
     const inProgress = await mcpClient.callTool({
       name: "update_finding_status",
-      arguments: { findingId: result.id, status: "in_progress" }
+      arguments: { findingId: seededFinding.id, status: "in_progress" }
     });
     assert.match(JSON.stringify(inProgress.content), /in_progress/);
     const fixed = await mcpClient.callTool({
       name: "update_finding_status",
-      arguments: { findingId: result.id, status: "fixed" }
+      arguments: { findingId: seededFinding.id, status: "fixed" }
     });
     assert.match(JSON.stringify(fixed.content), /fixed/);
-
-    const temporalSubmission = await mcpClient.callTool({
-      name: "submit_finding",
-      arguments: remoteSubmission({
-        title: "Remote temporal MCP self-check finding",
-        visualEvidence: {
-          basis: "temporal",
-          video: {
-            filename: "remote-interaction.webm",
-            dataBase64: Buffer.from("verified remote video").toString("base64")
-          },
-          videoReviewed: true,
-          observedSequence: "The dialog opens, closes without input, and the original form remains visible.",
-          screenshots: [{
-            filename: "remote-temporal-final-state.png",
-            dataBase64: Buffer.from("verified remote final state").toString("base64")
-          }]
-        },
-        automation: {
-          status: "blocked",
-          omissionReason: "The third-party test environment is unavailable."
-        }
-      })
-    });
-    const temporalResult = JSON.parse(String((temporalSubmission.content as Array<{ text?: string }>)[0]?.text)) as { id: string };
-    const storedTemporal = await mcpClient.callTool({ name: "get_finding", arguments: { id: temporalResult.id } });
-    assert.match(JSON.stringify(storedTemporal.content), /remote-interaction\.webm/);
-    assert.match(JSON.stringify(storedTemporal.content), /remote-temporal-final-state\.png/);
-    assert.match(JSON.stringify(storedTemporal.content), /Temporal evidence review/);
   } finally {
     await mcpClient.close();
   }
@@ -268,19 +256,12 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
       "Expected behavior:\nThe modal explains the save result.",
       "Actual behavior:\nThe modal was empty.",
       "User impact:\nUsers cannot confirm the save.",
-      "Evidence:\nSee remote-final-state.png."
+      "Evidence:\nThe settled failure was inspected before scripting the repro."
     ].join("\n\n"),
     url: "https://app.example.com/settings",
     severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
     finalStateVerified: true,
-    visualEvidence: {
-      basis: "static",
-      screenshots: [{
-        filename: "remote-final-state.png",
-        dataBase64: Buffer.from("verified remote screenshot").toString("base64")
-      }]
-    },
     automation: {
       status: "attached",
       reproScript: {

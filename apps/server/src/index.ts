@@ -1719,6 +1719,12 @@ app.post(
       for (const [field, fileList] of Object.entries(files || {})) {
         for (const file of fileList) validateUploadedFile(field, file);
       }
+      const visualFiles = [...(files?.video || []), ...(files?.screenshot || [])];
+      if (metadata.reproValidationRequired && visualFiles.length > 0) {
+        throw badRequest(
+          "Validated repro submissions cannot include video or screenshot uploads; Bugspray records the validation run."
+        );
+      }
       const scriptFiles = files?.reproScript || [];
       if (metadata.reproValidationRequired && scriptFiles.length !== 1) {
         throw badRequest("reproValidationRequired requires one reproScript upload.");

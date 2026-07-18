@@ -2263,7 +2263,13 @@ async function createFinding(
   const metadataText = typeof rawMetadata === "string" ? rawMetadata : JSON.stringify(rawMetadata);
   const metadata = parseFindingMetadata(metadataText);
   await validateAuthSelection(metadata.requiresAuth, metadata.authProfileId);
-  if (!uploads.some((upload) => upload.field === "video" || upload.field === "screenshot")) {
+  const hasVisualUpload = uploads.some((upload) => upload.field === "video" || upload.field === "screenshot");
+  if (metadata.reproValidationRequired && hasVisualUpload) {
+    throw badRequest(
+      "Validated repro submissions cannot include video or screenshot uploads; Bugspray records the validation run."
+    );
+  }
+  if (!metadata.reproValidationRequired && !hasVisualUpload) {
     throw badRequest("At least one video or screenshot is required.");
   }
   const scriptUpload = uploads.find((upload) => upload.field === "reproScript");

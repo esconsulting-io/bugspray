@@ -523,6 +523,31 @@ test("wait for cancellation", async () => {
 });
 `], { type: "text/plain" }), "repro.spec.ts");
   const created = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
+  const rejectedValidationEvidence = new FormData();
+  rejectedValidationEvidence.append("metadata", JSON.stringify({
+    title: "Rejected agent visual evidence",
+    description: validDescription,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Open settings", "Observe the failure"],
+    requiresAuth: false,
+    reproValidationRequired: true
+  }));
+  rejectedValidationEvidence.append(
+    "screenshot",
+    new Blob(["agent screenshot"], { type: "image/png" }),
+    "agent-screenshot.png"
+  );
+  rejectedValidationEvidence.append(
+    "reproScript",
+    new Blob(["// deterministic repro"], { type: "text/plain" }),
+    "agent-repro.spec.ts"
+  );
+  const rejectedVisual = await json<{ error: string }>(`${baseUrl}/api/findings`, {
+    method: "POST",
+    body: rejectedValidationEvidence
+  }, 400);
+  assert.match(rejectedVisual.error, /cannot include video or screenshot uploads/);
   const slackNotification = slackRequests.find(({ pathname, body }) =>
     pathname === "/chat.postMessage" && String(body.text || "").includes("Tagged API smoke")
   );
