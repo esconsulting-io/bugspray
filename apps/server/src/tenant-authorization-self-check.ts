@@ -7,6 +7,8 @@ assert.equal(tenantRoleAllowsRequest("reviewer", "PATCH", "/api/findings/finding
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/github"), true);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro-validation"), true);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro"), false);
+assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/fix-verifications"), false);
+assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/findings/finding_1/fix-verifications"), true);
 assert.equal(tenantRoleAllowsRequest("reviewer", "GET", "/api/integrations/slack/install"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/integrations/slack/channels"), true);
 assert.equal(tenantRoleAllowsRequest("admin", "PATCH", "/api/settings"), true);

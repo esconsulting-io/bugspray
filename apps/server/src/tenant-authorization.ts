@@ -25,7 +25,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
     pathname.startsWith("/api/auth-profiles/") ||
     pathname === "/api/auth-profiles" ||
     pathname.startsWith("/api/repro-runs/") ||
-    /^\/api\/findings\/[^/]+\/repro$/.test(pathname)
+    /^\/api\/findings\/[^/]+\/(?:repro|fix-verifications)$/.test(pathname)
   ) return "admin";
   if (
     (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(pathname)) ||

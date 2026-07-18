@@ -712,6 +712,46 @@ test("wait for cancellation", async () => {
   assert.equal(stoppedRun.outcome, "cancelled");
   assert.ok(stoppedRun.artifacts?.some((artifact) => artifact.kind === "stderr"), "the cancelled process should exit and record its signal");
 
+  const findingBeforeFix = await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`);
+  const fixScript = `import { test } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+
+test("verify proposed fix", async ({ page }) => {
+  await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
+  await page.locator("body").waitFor();
+  writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
+    outcome: "not_reproduced",
+    summary: "The proposed fix passed."
+  }));
+});
+`;
+  const submittedFix = await json<{ reproRunId: string; status: string }>(
+    `${baseUrl}/api/findings/${created.id}/fix-verifications`,
+    jsonRequest("POST", {
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/123",
+      commitSha: "0123456789abcdef0123456789abcdef01234567",
+      targetUrl: baseUrl,
+      reproScript: {
+        filename: "fix-verification.spec.ts",
+        dataBase64: Buffer.from(fixScript).toString("base64")
+      }
+    }),
+    202
+  );
+  assert.equal(submittedFix.status, "queued");
+  let completedFix = await json<ReproRun>(`${baseUrl}/api/repro-runs/${submittedFix.reproRunId}`);
+  for (let attempt = 0; attempt < 200 && !completedFix.finishedAt; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    completedFix = await json<ReproRun>(`${baseUrl}/api/repro-runs/${submittedFix.reproRunId}`);
+  }
+  assert.equal(completedFix.outcome, "not_reproduced");
+  assert.equal(completedFix.verificationPullRequestUrl, "https://github.com/SynclyUS/bugspray/pull/123");
+  assert.equal(completedFix.verificationCommitSha, "0123456789abcdef0123456789abcdef01234567");
+  assert.equal(completedFix.verificationTargetUrl, baseUrl);
+  assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "video" && artifact.sizeBytes > 0));
+  assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_script" && artifact.findingId === null));
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, findingBeforeFix.status);
+
   failSlackPosts = true;
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({

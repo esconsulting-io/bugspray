@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -14,6 +15,7 @@ import {
   cancelWorkerRepro,
   completeWorkerReproValidation,
   createWorkerArtifactResponse,
+  createWorkerApp,
   createWorkerMcpApiRequest,
   resolveTenantMember
 } from "./worker-app.js";
@@ -30,6 +32,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0006_authenticated_d
 database.exec(await readFile(path.join(rootDir, "migrations/0007_tenant_memberships.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0008_service_tokens.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0009_automatic_profile_reauthentication.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0011_fix_verification.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -87,7 +90,9 @@ const artifacts = {
     return {
       body: new Blob([body]).stream(),
       httpEtag: '"self-check"',
-      size: bytes.length
+      size: bytes.length,
+      async arrayBuffer() { return Uint8Array.from(body).buffer; },
+      async text() { return new TextDecoder().decode(body); }
     };
   }
 };
@@ -529,6 +534,85 @@ assert.deepEqual({ ...database.prepare("SELECT outcome, summary, error FROM repr
   summary: "Validation did not produce a video.",
   error: "A reproduced validation must include a non-empty video artifact."
 });
+
+const canonicalRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
+  reproRunId: string;
+  status: string;
+};
+assert.equal(canonicalRun.status, "queued");
+assert.ok(database.prepare("SELECT repro_script_artifact_id FROM repro_runs WHERE id = ?").get(canonicalRun.reproRunId)?.repro_script_artifact_id);
+
+const fixVerification = await api(`/findings/${validationDraft.id}/fix-verifications`, {
+  method: "POST",
+  body: JSON.stringify({
+    pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/123",
+    commitSha: "0123456789abcdef0123456789abcdef01234567",
+    targetUrl: "https://pr-123.example.com",
+    reproScript: {
+      filename: "fix-verification.spec.ts",
+      dataBase64: Buffer.from("// verify proposed fix").toString("base64")
+    }
+  })
+}) as { reproRunId: string; status: string };
+assert.equal(fixVerification.status, "queued");
+assert.deepEqual({ ...database.prepare(`SELECT verification_pull_request_url, verification_commit_sha,
+  verification_target_url FROM repro_runs WHERE id = ?`).get(fixVerification.reproRunId) }, {
+  verification_pull_request_url: "https://github.com/SynclyUS/bugspray/pull/123",
+  verification_commit_sha: "0123456789abcdef0123456789abcdef01234567",
+  verification_target_url: "https://pr-123.example.com"
+});
+assert.deepEqual({ ...database.prepare(`SELECT finding_id, repro_run_id, kind FROM artifacts
+  WHERE repro_run_id = ? AND kind = 'repro_script'`).get(fixVerification.reproRunId) }, {
+  finding_id: null,
+  repro_run_id: fixVerification.reproRunId,
+  kind: "repro_script"
+});
+const fixDetail = await api(`/findings/${validationDraft.id}`) as {
+  reproRuns: Array<{ id: string; verificationPullRequestUrl: string | null; artifacts: Array<{ kind: string }> }>;
+};
+const storedFixRun = fixDetail.reproRuns.find((run) => run.id === fixVerification.reproRunId);
+assert.equal(storedFixRun?.verificationPullRequestUrl, "https://github.com/SynclyUS/bugspray/pull/123");
+assert.deepEqual(storedFixRun?.artifacts.map((artifact) => artifact.kind), ["repro_script"]);
+const fixRunnerMessage = queuedJobs.at(-1)!;
+const workerApp = createWorkerApp(bindings, async () => {});
+const workerServer = workerApp.listen(0, "127.0.0.1");
+await once(workerServer, "listening");
+const workerAddress = workerServer.address();
+assert.ok(workerAddress && typeof workerAddress === "object");
+const runnerHeaders = {
+  Authorization: `Bearer ${fixRunnerMessage.token}`,
+  "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID
+};
+try {
+  const bundleResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${fixRunnerMessage.jobId}/bundle`,
+    { headers: runnerHeaders }
+  );
+  const bundleText = await bundleResponse.text();
+  assert.equal(bundleResponse.status, 200, bundleText);
+  const bundle = JSON.parse(bundleText) as { appBaseUrl: string; script: { filename: string } };
+  assert.equal(bundle.appBaseUrl, "https://pr-123.example.com");
+  assert.equal(bundle.script.filename, "fix-verification.spec.ts");
+  const completionResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${fixRunnerMessage.jobId}/complete`,
+    {
+      method: "POST",
+      headers: { ...runnerHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ outcome: "not_reproduced", summary: "The proposed fix passed.", exitCode: 0 })
+    }
+  );
+  assert.equal(completionResponse.status, 200, await completionResponse.text());
+} finally {
+  workerServer.close();
+  await once(workerServer, "close");
+}
+assert.deepEqual({ ...database.prepare("SELECT outcome, summary, error FROM repro_runs WHERE id = ?")
+  .get(fixVerification.reproRunId) }, {
+  outcome: "inconclusive",
+  summary: "Fix verification did not produce a video.",
+  error: "A conclusive fix verification must include a non-empty runner video."
+});
+assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "open");
 
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, runner_status)

@@ -16,6 +16,7 @@ await writeFile(reproScriptPath, "// deterministic repro");
 
 const submittedBodies: string[] = [];
 const retriedBodies: string[] = [];
+const fixVerificationBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
 const updatedFindingBodies: string[] = [];
 const searchedStatuses: Array<string | null> = [];
@@ -126,6 +127,20 @@ const apiServer = createServer((request, response) => {
     });
     return;
   }
+  if (request.method === "POST" && url.pathname === "/api/findings/finding_1/repro") {
+    response.writeHead(202).end(JSON.stringify({ reproRunId: "repro_canonical", status: "queued" }));
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/findings/finding_1/fix-verifications") {
+    let submittedBody = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => {
+      fixVerificationBodies.push(submittedBody);
+      response.writeHead(202).end(JSON.stringify({ reproRunId: "repro_fix", status: "queued" }));
+    });
+    return;
+  }
   response.writeHead(404).end(JSON.stringify({ error: "not found" }));
 });
 
@@ -164,9 +179,11 @@ try {
     "get_reporting_guide",
     "list_auth_profiles",
     "retry_repro_validation",
+    "run_finding_repro",
     "search_findings",
     "submit_feedback",
     "submit_finding",
+    "submit_fix_verification",
     "update_finding_status"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
@@ -194,6 +211,11 @@ try {
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
+  const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
+  assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /pullRequestUrl/);
+  assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /commitSha/);
+  assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /targetUrl/);
+  assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /reproScriptPath/);
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
@@ -262,6 +284,32 @@ try {
   });
   assert.match(JSON.stringify(updatedFinding.content), /fixed/);
   assert.deepEqual(JSON.parse(updatedFindingBodies[0]), { status: "fixed" });
+  const canonicalRepro = await client.callTool({
+    name: "run_finding_repro",
+    arguments: { findingId: "finding_1" }
+  });
+  assert.match(JSON.stringify(canonicalRepro.content), /repro_canonical/);
+  const fixVerification = await client.callTool({
+    name: "submit_fix_verification",
+    arguments: {
+      findingId: "finding_1",
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/123",
+      commitSha: "0123456789abcdef0123456789abcdef01234567",
+      targetUrl: "https://pr-123.example.com",
+      reproScriptPath
+    }
+  });
+  assert.match(JSON.stringify(fixVerification.content), /repro_fix/);
+  assert.match(JSON.stringify(fixVerification.content), /not_reproduced means the fix passed/);
+  assert.deepEqual(JSON.parse(fixVerificationBodies[0]), {
+    pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/123",
+    commitSha: "0123456789abcdef0123456789abcdef01234567",
+    targetUrl: "https://pr-123.example.com",
+    reproScript: {
+      filename: "repro.spec.ts",
+      dataBase64: "Ly8gZGV0ZXJtaW5pc3RpYyByZXBybw=="
+    }
+  });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.match(JSON.stringify(reportingGuide.content), /authoritative visual evidence/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);

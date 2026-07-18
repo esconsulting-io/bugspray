@@ -136,6 +136,12 @@ test("bug remains after the page settles", async ({ page }, testInfo) => {
 ## Submission errors
 
 Read descriptive tool errors instead of guessing. Schema and upload failures include field-level details and the live ingestion contract. Fix the payload and retry once. If the retry fails, call get_ingestion_stats and report the returned details plus whether the failure was schema_error, upload_error, or server_error.
+
+## Existing findings and fix verification
+
+- Call run_finding_repro to rerun the finding's canonical attached script. Poll get_finding for the new repro run.
+- Call submit_fix_verification with a pull request URL, its full commit SHA, a Bugspray-reachable target URL, and a self-contained Playwright script for that exact build. Bugspray records and styles the run; do not upload your own video.
+- Fix verification does not replace the canonical finding repro or change the finding status. not_reproduced means the fix passed; reproduced means the bug persists. A conclusive result is retained only when the runner produced a non-empty video.
 `;
 
 const httpUrl = z.string().url().refine(
@@ -260,6 +266,24 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const retrySchema = artifactMode === "inline"
     ? z.object({ findingId: z.string().trim().min(1), reproScript: inlineArtifactSchema }).strict()
     : z.object({ findingId: z.string().trim().min(1), reproScriptPath: reproScriptPathSchema }).strict();
+  const fixVerificationBaseSchema = {
+    findingId: z.string().trim().min(1),
+    pullRequestUrl: httpUrl.describe("Pull request URL for the proposed fix."),
+    commitSha: z.string().trim().regex(
+      /^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/,
+      "Use the full 40- or 64-character hexadecimal commit SHA."
+    ),
+    targetUrl: httpUrl.describe("Bugspray-reachable base URL serving the exact commit under test.")
+  };
+  const fixVerificationSchema = artifactMode === "inline"
+    ? z.object({
+        ...fixVerificationBaseSchema,
+        reproScript: inlineArtifactSchema.describe("Self-contained Playwright script for this fix verification.")
+      }).strict()
+    : z.object({
+        ...fixVerificationBaseSchema,
+        reproScriptPath: reproScriptPathSchema.describe("Absolute path to the self-contained Playwright script.")
+      }).strict();
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
@@ -366,6 +390,51 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status })
     })))
+  );
+
+  server.registerTool(
+    "run_finding_repro",
+    {
+      title: "Run a finding's canonical repro",
+      description:
+        "Run the finding's existing canonical Playwright repro in Bugspray. Poll get_finding for the resulting runner-recorded video, trace, screenshots, and outcome.",
+      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+    },
+    async ({ findingId }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}/repro`, {
+      method: "POST"
+    }))
+  );
+
+  server.registerTool(
+    "submit_fix_verification",
+    {
+      title: "Submit PR fix verification",
+      description:
+        "Run a PR-linked Playwright verification against the exact reachable build. Bugspray records the styled video and keeps the finding's canonical repro unchanged. Poll get_finding: not_reproduced means the fix passed, reproduced means the bug persists, and the finding status is never changed automatically.",
+      inputSchema: fixVerificationSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+    },
+    async (input: Record<string, unknown>) => {
+      const findingId = String(input.findingId);
+      const reproScript = artifactMode === "inline"
+        ? input.reproScript
+        : await readReproScript(String(input.reproScriptPath));
+      const result = await api(`/findings/${encodeURIComponent(findingId)}/fix-verifications`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pullRequestUrl: input.pullRequestUrl,
+          commitSha: input.commitSha,
+          targetUrl: input.targetUrl,
+          reproScript
+        })
+      });
+      return toolResult({
+        ...(result && typeof result === "object" && !Array.isArray(result) ? result : { result }),
+        interpretation: "Poll get_finding. not_reproduced means the fix passed; reproduced means the bug persists. Finding status is unchanged."
+      });
+    }
   );
 
   server.registerTool(

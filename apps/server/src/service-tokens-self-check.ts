@@ -8,6 +8,8 @@ const tenantA = bindingsWithToken("tenant-a", await hashToken(tenantAToken));
 const tenantB = bindingsWithToken("tenant-b", await hashToken(tenantBToken));
 
 assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/repro-validation"), "submit");
+assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/repro"), "submit");
+assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/fix-verifications"), "submit");
 
 assert.equal(
   (await authenticateManagedServiceToken(tenantA, tenantAToken, "GET", "/api/findings"))?.id,

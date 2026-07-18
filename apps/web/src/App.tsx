@@ -1878,7 +1878,7 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
       {groups.map((group) => {
         const selected = group.id === selectedId;
         const thumbnail = primaryEvidenceArtifact(group)!;
-        const label = group.run ? (group.run.outcome ? outcomeLabel(group.run.outcome) : "Running") : "Original";
+        const label = evidenceGroupLabel(group);
         return (
           <button
             key={group.id}
@@ -1931,6 +1931,20 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
   const run = group.run;
   return (
     <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-5">
+      {run?.verificationPullRequestUrl && (
+        <EvidenceDetail label="Fix verification">
+          <a
+            className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
+            href={run.verificationPullRequestUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {pullRequestLabel(run.verificationPullRequestUrl)}
+            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+          {run.verificationCommitSha && <code className="mt-1 block break-all text-xs">{run.verificationCommitSha}</code>}
+        </EvidenceDetail>
+      )}
       <EvidenceDetail label="Run time">{formatDate(run?.startedAt || group.timestamp)}</EvidenceDetail>
       <EvidenceDetail label="Outcome">{run?.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Original upload"}</EvidenceDetail>
       <EvidenceDetail label="Summary">{run?.summary || run?.error || (run ? "Running" : "Evidence submitted with the finding.")}</EvidenceDetail>
@@ -1938,6 +1952,18 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
       <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
     </dl>
   );
+}
+
+export function evidenceGroupLabel(group: EvidenceGroup) {
+  if (group.run?.verificationPullRequestUrl) {
+    return `Fix verification for ${pullRequestLabel(group.run.verificationPullRequestUrl)}`;
+  }
+  return group.run ? (group.run.outcome ? outcomeLabel(group.run.outcome) : "Running") : "Original";
+}
+
+function pullRequestLabel(url: string) {
+  const number = new URL(url).pathname.match(/\/pull\/(\d+)(?:\/|$)/)?.[1];
+  return number ? `PR #${number}` : "PR";
 }
 
 function EvidenceDetail({ label, children }: { label: string; children: ReactNode }) {

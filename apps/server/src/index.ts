@@ -324,6 +324,9 @@ db.exec(`
     repro_script_artifact_id TEXT,
     validation_attempt INTEGER,
     platform_retry INTEGER NOT NULL DEFAULT 0,
+    verification_pull_request_url TEXT,
+    verification_commit_sha TEXT,
+    verification_target_url TEXT,
     FOREIGN KEY (finding_id) REFERENCES findings(id) ON DELETE CASCADE
   );
 
@@ -391,6 +394,9 @@ db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").ru
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
 ensureColumn("repro_runs", "validation_attempt", "INTEGER");
 ensureColumn("repro_runs", "platform_retry", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("repro_runs", "verification_pull_request_url", "TEXT");
+ensureColumn("repro_runs", "verification_commit_sha", "TEXT");
+ensureColumn("repro_runs", "verification_target_url", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "github_token", "TEXT");
@@ -516,7 +522,12 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     validationAttempt: row.validation_attempt === null || row.validation_attempt === undefined
       ? null
       : Number(row.validation_attempt),
-    platformRetry: Number(row.platform_retry || 0)
+    platformRetry: Number(row.platform_retry || 0),
+    verificationPullRequestUrl: row.verification_pull_request_url
+      ? String(row.verification_pull_request_url)
+      : null,
+    verificationCommitSha: row.verification_commit_sha ? String(row.verification_commit_sha) : null,
+    verificationTargetUrl: row.verification_target_url ? String(row.verification_target_url) : null
   };
 }
 
@@ -2163,6 +2174,75 @@ app.post("/api/findings/:id/repro", (req, res, next) => {
   }
 });
 
+app.post("/api/findings/:id/fix-verifications", (req, res, next) => {
+  const reproRunId = makeId("repro");
+  let scriptPath = "";
+  let persisted = false;
+  try {
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (!REPRO_EXECUTION_AVAILABLE) {
+      throw new HttpError(409, "Repro execution is disabled for this deployment.");
+    }
+    if (!getSettings().trustedReproExecution) {
+      throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
+    }
+    validateAuthSelection(finding.requiresAuth, finding.authProfileId);
+    const input = parseFixVerificationInput(req.body);
+    const timestamp = nowIso();
+    const targetDir = path.join(RUN_ARTIFACT_DIR, reproRunId, "submitted");
+    fs.mkdirSync(targetDir, { recursive: true });
+    scriptPath = path.join(targetDir, input.reproScript.filename);
+    fs.writeFileSync(scriptPath, input.reproScript.bytes, { flag: "wx" });
+
+    db.exec("BEGIN");
+    try {
+      db.prepare(`INSERT INTO repro_runs
+        (id, finding_id, started_at, created_artifacts, verification_pull_request_url,
+         verification_commit_sha, verification_target_url)
+        VALUES (?, ?, ?, '[]', ?, ?, ?)`).run(
+        reproRunId,
+        finding.id,
+        timestamp,
+        input.pullRequestUrl,
+        input.commitSha,
+        input.targetUrl
+      );
+      const artifactId = insertArtifact({
+        reproRunId,
+        kind: "repro_script",
+        filename: input.reproScript.filename,
+        mimeType: "text/plain",
+        sizeBytes: input.reproScript.bytes.length,
+        storagePath: toStoragePath(scriptPath)
+      });
+      db.prepare("UPDATE repro_runs SET repro_script_artifact_id = ? WHERE id = ?").run(artifactId, reproRunId);
+      db.prepare("UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?").run(
+        reproRunId,
+        timestamp,
+        finding.id
+      );
+      db.exec("COMMIT");
+      persisted = true;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+
+    setImmediate(() => void runRepro(reproRunId));
+    res.status(202).json({
+      reproRunId,
+      status: "queued",
+      pullRequestUrl: input.pullRequestUrl,
+      commitSha: input.commitSha,
+      targetUrl: input.targetUrl
+    });
+  } catch (error) {
+    if (!persisted && scriptPath) fs.rmSync(path.dirname(scriptPath), { recursive: true, force: true });
+    next(error);
+  }
+});
+
 app.post("/api/findings/:id/repro-validation", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
@@ -2223,6 +2303,23 @@ function parseInlineReproScript(value: unknown) {
   const bytes = Buffer.from(input.dataBase64, "base64");
   if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw badRequest("reproScript must be between 1 byte and 2 MB.");
   return { filename, bytes };
+}
+
+function parseFixVerificationInput(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw badRequest("Fix verification input must be an object.");
+  }
+  const input = value as Record<string, unknown>;
+  const commitSha = typeof input.commitSha === "string" ? input.commitSha.trim().toLowerCase() : "";
+  if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commitSha)) {
+    throw badRequest("commitSha must be a full 40- or 64-character hexadecimal commit SHA.");
+  }
+  return {
+    pullRequestUrl: requiredHttpUrl(input.pullRequestUrl, "pullRequestUrl"),
+    commitSha,
+    targetUrl: requiredHttpUrl(input.targetUrl, "targetUrl"),
+    reproScript: parseInlineReproScript(input.reproScript)
+  };
 }
 
 function queueLocalValidationRun(
@@ -2549,7 +2646,7 @@ async function runRepro(reproRunId: string) {
         QA_REPRO_OUTPUT_DIR: outputDir,
         QA_REPRO_TEST_DIR: runDir,
         QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
-        APP_BASE_URL: finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
+        APP_BASE_URL: run.verificationTargetUrl || finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
         PLAYWRIGHT_STORAGE_STATE: storageState
       }, (timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000);
       stdout = result.stdout;
@@ -2574,7 +2671,19 @@ async function runRepro(reproRunId: string) {
     }
     artifactIds.push(...collectRunArtifacts(reproRunId, outputDir));
 
-    const result = readReproResult(resultPath);
+    let result = readReproResult(resultPath);
+    if (
+      run.verificationPullRequestUrl &&
+      (result.outcome === "reproduced" || result.outcome === "not_reproduced") &&
+      !db.prepare(`SELECT id FROM artifacts
+        WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`).get(reproRunId)
+    ) {
+      result = {
+        outcome: "inconclusive",
+        summary: "Fix verification did not produce a video.",
+        error: "A conclusive fix verification must include a non-empty runner video."
+      };
+    }
     const finished = finishRepro(reproRunId, {
       outcome: result.outcome,
       summary: result.summary,
@@ -2585,7 +2694,12 @@ async function runRepro(reproRunId: string) {
     if (!finished && artifactIds.length) {
       db.prepare("UPDATE repro_runs SET created_artifacts = ? WHERE id = ? AND outcome = 'cancelled'").run(JSON.stringify(artifactIds), reproRunId);
     }
-    if (finished && run.validationAttempt === null && (result.outcome === "reproduced" || result.outcome === "not_reproduced")) {
+    if (
+      finished &&
+      run.validationAttempt === null &&
+      !run.verificationPullRequestUrl &&
+      (result.outcome === "reproduced" || result.outcome === "not_reproduced")
+    ) {
       db.prepare("UPDATE findings SET status = ?, updated_at = ? WHERE id = ?").run(
         result.outcome === "reproduced" ? "open" : "fixed",
         nowIso(),
