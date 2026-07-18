@@ -115,7 +115,7 @@ const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenu
 const lastReproFilterOptions = [
   { value: "", label: "All last repro" },
   { value: "reproduced", label: "Still failing" },
-  { value: "not_reproduced", label: "Looks fixed" },
+  { value: "not_reproduced", label: "Passing" },
   { value: "inconclusive", label: "Inconclusive" },
   { value: "failed_to_run", label: "Runner failed" },
   { value: "cancelled", label: "Cancelled" },
@@ -651,7 +651,7 @@ function Dashboard() {
                   {sortHeader("status", "Status")}
                   {sortHeader("severity", "Severity")}
                   {sortHeader("title", "Title")}
-                  {sortHeader("url", "Page/URL")}
+                  {sortHeader("url", "Page")}
                   {sortHeader("createdAt", "Found at")}
                   {sortHeader("agent", "Agent")}
                   {sortHeader("lastResult", "Last repro result")}
@@ -704,7 +704,18 @@ function Dashboard() {
                       <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={includeTag} />
                     </Td>
                     <Td className="min-w-[136px] max-w-xs">
-                      <span className="block w-[clamp(112px,16vw,296px)] truncate">{finding.url || "No URL"}</span>
+                      {finding.url ? (
+                        <a
+                          className="block w-[clamp(112px,16vw,296px)] truncate text-slate-600 hover:text-slate-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-300"
+                          href={finding.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={finding.url}
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
+                        </a>
+                      ) : "No URL"}
                     </Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>{finding.agentName || "Unknown"}</Td>
@@ -2945,7 +2956,8 @@ function SeveritySelect({
 
   return (
     <MenuSelect
-      className={cn("!min-w-0 w-32 !justify-center !gap-0 px-2 text-center text-sm hover:brightness-95 [&>svg]:hidden", classes)}
+      className={cn("status-motion !min-w-0 w-28 !gap-2 !px-2 hover:brightness-95", classes)}
+      menuClassName="!p-1 [&>button]:!gap-1 [&>button]:!px-1.5"
       value={level}
       options={severityOptions}
       onValueChange={(value) => {
@@ -2975,7 +2987,8 @@ function StatusSelect({
   return (
     <MenuSelect
       align={align}
-      className={cn("status-motion w-40 hover:brightness-95", statusColor(value))}
+      className={cn("status-motion w-36 !gap-2 !px-2 hover:brightness-95", statusColor(value))}
+      menuClassName="!p-1 [&>button]:!gap-1 [&>button]:!px-1.5"
       value={value}
       options={statusMenuOptions}
       onValueChange={(status) => onChange(status as FindingStatus)}
@@ -3449,17 +3462,20 @@ function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact:
 }
 
 function statusLabel(status: FindingStatus) {
-  return status === "needs_review"
-    ? "untriaged"
-    : status === "dismissed"
-      ? "false positive"
-      : status.replaceAll("_", " ");
+  return {
+    needs_review: "Untriaged",
+    open: "Open",
+    in_progress: "In progress",
+    fixed: "Fixed",
+    dismissed: "False positive",
+    duplicate: "Duplicate"
+  }[status];
 }
 
 function outcomeLabel(outcome: ReproOutcome | "not_run" | "no_test") {
   return {
     reproduced: "Still failing",
-    not_reproduced: "Looks fixed",
+    not_reproduced: "Passing",
     inconclusive: "Inconclusive",
     failed_to_run: "Runner failed",
     cancelled: "Cancelled",
