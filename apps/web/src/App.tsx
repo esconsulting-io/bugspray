@@ -1066,15 +1066,6 @@ function FindingPage() {
               >
                 {detail.title}
               </h1>
-              <SeveritySelect
-                severity={detail.severity}
-                onChange={(severity) => {
-                  setActionError("");
-                  return patch({ severity });
-                }}
-                onError={(err) => setActionError(err instanceof Error ? err.message : String(err))}
-                aria-label="Update finding severity"
-              />
             </div>
             <FindingTags tags={detail.tags} />
             <div className="flex flex-wrap gap-3 text-sm text-slate-500">
@@ -1137,15 +1128,26 @@ function FindingPage() {
                 </>
                 : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
             </Button>
-            <StatusSelect
-              align="right"
-              value={detail.status}
-              onChange={(nextStatus) => {
-                if (nextStatus === "dismissed") setFalsePositiveMode("mark");
-                else void patch({ status: nextStatus });
-              }}
-              aria-label="Update finding status"
-            />
+            <div className="flex gap-2">
+              <SeveritySelect
+                severity={detail.severity}
+                onChange={(severity) => {
+                  setActionError("");
+                  return patch({ severity });
+                }}
+                onError={(err) => setActionError(err instanceof Error ? err.message : String(err))}
+                aria-label="Update finding severity"
+              />
+              <StatusSelect
+                align="right"
+                value={detail.status}
+                onChange={(nextStatus) => {
+                  if (nextStatus === "dismissed") setFalsePositiveMode("mark");
+                  else void patch({ status: nextStatus });
+                }}
+                aria-label="Update finding status"
+              />
+            </div>
           </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
@@ -1414,6 +1416,7 @@ function FindingVideo({
   const [progressHoverPercent, setProgressHoverPercent] = useState<number | null>(null);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
+  const [hasAudio, setHasAudio] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [fullscreen, setFullscreen] = useState(false);
   const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
@@ -1428,6 +1431,7 @@ function FindingVideo({
     setEnded(false);
     setCurrentTime(0);
     setVideoDuration(0);
+    setHasAudio(false);
     let removeDurationListener: (() => void) | null = null;
 
     const discoverDuration = () => {
@@ -1457,10 +1461,20 @@ function FindingVideo({
       }
     };
 
-    if (video.readyState >= 1) discoverDuration();
+    const detectAudio = () => {
+      const stream = (video as HTMLVideoElement & { captureStream?: () => MediaStream }).captureStream?.();
+      setHasAudio(stream ? stream.getAudioTracks().length > 0 : true);
+    };
+
+    if (video.readyState >= 1) {
+      discoverDuration();
+      detectAudio();
+    }
     video.addEventListener("loadedmetadata", discoverDuration);
+    video.addEventListener("loadedmetadata", detectAudio);
     return () => {
       video.removeEventListener("loadedmetadata", discoverDuration);
+      video.removeEventListener("loadedmetadata", detectAudio);
       removeDurationListener?.();
     };
   }, [artifact.url]);
@@ -1708,7 +1722,7 @@ function FindingVideo({
         "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
-        <div className="video-progress-shell group relative flex h-2 items-center">
+        <div className="video-progress-shell group relative flex h-6 items-center">
           {progressHoverTime !== null && videoDuration > 0 && (
             <div
               data-video-frame-preview
@@ -1722,13 +1736,16 @@ function FindingVideo({
             </div>
           )}
           <input
-            className="video-progress h-1 w-full cursor-pointer transition-[height] duration-150 group-hover:h-2 motion-reduce:transition-none focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
+            className="video-progress h-6 w-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
             type="range"
             min="0"
             max={videoDuration || 0}
             step="any"
             value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
-            style={{ background: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)` }}
+            style={{
+              backgroundImage: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)`,
+              backgroundSize: progressHoverPercent === null ? "100% 4px" : "100% 8px"
+            }}
             disabled={!videoDuration}
             onPointerDown={(event) => {
               event.currentTarget.setPointerCapture(event.pointerId);
@@ -1756,37 +1773,38 @@ function FindingVideo({
           </button>
           <span className="whitespace-nowrap rounded-full bg-black/50 px-2 py-1 text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
           <div className="ml-auto flex items-center gap-2 rounded-full bg-black/50">
-            <button type="button" className={controlButtonClass} onClick={toggleMute} aria-label={muted || volume === 0 ? "Unmute video" : "Mute video"} title={muted || volume === 0 ? "Unmute" : "Mute"}>
-              {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-            </button>
-            <input
-              className="h-1 w-[55px] cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
-              type="range"
-              min="0"
-              max="1"
-              step="0.05"
-              value={muted ? 0 : volume}
-              onChange={(event) => {
-                const nextVolume = Number(event.target.value);
-                if (videoRef.current) {
-                  videoRef.current.volume = nextVolume;
-                  videoRef.current.muted = nextVolume === 0;
-                }
-                setVolume(nextVolume);
-              }}
-              aria-label="Video volume"
-            />
+            {hasAudio && <>
+              <button type="button" className={controlButtonClass} onClick={toggleMute} aria-label={muted || volume === 0 ? "Unmute video" : "Mute video"} title={muted || volume === 0 ? "Unmute" : "Mute"}>
+                {muted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+              <input
+                className="h-1 w-[55px] cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={muted ? 0 : volume}
+                onChange={(event) => {
+                  const nextVolume = Number(event.target.value);
+                  if (videoRef.current) {
+                    videoRef.current.volume = nextVolume;
+                    videoRef.current.muted = nextVolume === 0;
+                  }
+                  setVolume(nextVolume);
+                }}
+                aria-label="Video volume"
+              />
+            </>}
             <button
               ref={speedTriggerRef}
               type="button"
               popoverTarget={speedSliderId}
-              className="inline-flex h-8 w-[68px] items-center justify-center gap-1 rounded-md px-2 text-xs text-white outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/70"
+              className="inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full px-2 text-xs text-white outline-none hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/70"
               aria-label="Playback speed"
               aria-haspopup="dialog"
               aria-expanded={speedSliderOpen}
             >
               <span className="tabular-nums">{playbackRate}x</span>
-              <ChevronDown className={cn("h-4 w-4 opacity-60 transition-transform", !speedSliderOpen && "rotate-180")} aria-hidden="true" />
             </button>
             <div
               id={speedSliderId}
@@ -3309,7 +3327,7 @@ function FindingTags({
         <button
           key={tag}
           type="button"
-          className="rounded-full outline-none transition hover:brightness-95 focus-visible:ring-2 focus-visible:ring-sky-300"
+          className="rounded-md outline-none transition hover:brightness-95 focus-visible:ring-2 focus-visible:ring-sky-300"
           aria-label={`Include tag ${tag}`}
           onClick={(event) => {
             event.stopPropagation();
@@ -3325,7 +3343,7 @@ function FindingTags({
         <>
           <button
             type="button"
-            className="inline-flex cursor-help items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600 outline-none transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-800 focus-visible:ring-2 focus-visible:ring-sky-300"
+            className="inline-flex cursor-help items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600 outline-none transition hover:border-slate-300 hover:bg-slate-100 hover:text-slate-800 focus-visible:ring-2 focus-visible:ring-sky-300"
             aria-describedby={onTagClick ? undefined : tooltipId}
             aria-controls={onTagClick ? tooltipId : undefined}
             aria-haspopup={onTagClick ? "dialog" : undefined}
