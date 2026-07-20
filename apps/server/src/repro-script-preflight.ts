@@ -16,6 +16,7 @@ const allowedImports = new Set(["@playwright/test"]);
 export function validateReproScript(source: string): ReproScriptPreflight {
   const issues: ReproScriptIssue[] = [];
   const scannable = maskComments(source);
+  const structure = maskComments(source, true);
   const add = (
     severity: ReproScriptIssue["severity"],
     ruleId: string,
@@ -72,6 +73,44 @@ export function validateReproScript(source: string): ReproScriptPreflight {
         "A dynamic waitForTimeout cannot be verified as a final pause; prefer a concrete ready or terminal-state assertion."
       );
     }
+  }
+
+  for (const match of scannable.matchAll(/\.(isVisible|isHidden)\s*\(([^)]*)\)/g)) {
+    const prefix = scannable.slice(0, match.index);
+    if (/\btimeout\s*:/.test(match[2])) {
+      add(
+        "error",
+        "ignored-state-query-timeout",
+        match.index,
+        `.${match[1]}() ignores its timeout and returns immediately; use a web-first expect assertion or locator.waitFor() before sampling state.`
+      );
+    } else if (!hasConcreteWait(prefix)) {
+      add(
+        "error",
+        "nonwaiting-state-query-before-ready",
+        match.index,
+        `.${match[1]}() returns immediately, but no concrete ready-state wait precedes it; establish readiness with a web-first expect assertion or locator.waitFor().`
+      );
+    }
+  }
+
+  for (const match of scannable.matchAll(/\bpage\s*\.\s*(?:locator\s*\(\s*["']body["']\s*\)\s*\.\s*(?:innerText|textContent|allInnerTexts)\s*\(|(?:innerText|textContent)\s*\(\s*["']body["'])/g)) {
+    add(
+      "error",
+      "whole-page-outcome-sampling",
+      match.index,
+      "Whole-page text can match unrelated persistent copy; scope outcome evidence to the exact field, alert, status, or symptom container."
+    );
+  }
+
+  for (const match of scannable.matchAll(/\b(?:finish|reportOutcome|writeResult|setOutcome)\s*\(\s*["']reproduced["']/g)) {
+    if (isConditionallyGuarded(structure, match.index)) continue;
+    add(
+      "error",
+      "unguarded-reproduced-outcome",
+      match.index,
+      "A literal reproduced outcome must be guarded by the exact named bug symptom; use inconclusive for ambiguous or merely inconsistent fallback states."
+    );
   }
 
   for (const match of scannable.matchAll(/\.(first|nth)\s*\(/g)) {
@@ -134,7 +173,38 @@ function lineAt(source: string, index: number) {
   return source.slice(0, index).split("\n").length;
 }
 
-function maskComments(source: string) {
+function hasConcreteWait(prefix: string) {
+  const actions = [...prefix.matchAll(/\.(?:goto|reload|click|dblclick|fill|press|selectOption|check|uncheck|setInputFiles|dragTo)\s*\(/g)];
+  const sinceLastAction = prefix.slice(actions.at(-1)?.index ?? 0);
+  return /\bexpect(?:\s*\.\s*poll)?\s*\(/.test(sinceLastAction)
+    || /\.(?:waitFor|waitForURL|waitForLoadState|waitForResponse|waitForFunction)\s*\(/.test(sinceLastAction);
+}
+
+function isConditionallyGuarded(structure: string, index: number) {
+  // ponytail: rescanning is bounded by the 2 MB upload limit; parse once if that ceiling grows.
+  const blocks: boolean[] = [];
+  let statementStart = 0;
+  let parenthesisDepth = 0;
+  for (let cursor = 0; cursor < index; cursor += 1) {
+    const character = structure[cursor];
+    if (character === "(") parenthesisDepth += 1;
+    else if (character === ")") parenthesisDepth = Math.max(0, parenthesisDepth - 1);
+    else if (character === "{") {
+      const header = structure.slice(statementStart, cursor);
+      blocks.push(/\b(?:if|else|switch)\b/.test(header));
+      statementStart = cursor + 1;
+    } else if (character === "}") {
+      blocks.pop();
+      statementStart = cursor + 1;
+    } else if (character === ";" && parenthesisDepth === 0) {
+      statementStart = cursor + 1;
+    }
+  }
+  if (blocks.includes(true)) return true;
+  return /\bif\s*\([\s\S]*\)\s*(?:return\s+)?$/.test(structure.slice(statementStart, index));
+}
+
+function maskComments(source: string, maskStrings = false) {
   let result = "";
   let quote = "";
   let escaped = false;
@@ -142,7 +212,7 @@ function maskComments(source: string) {
     const character = source[index];
     const next = source[index + 1];
     if (quote) {
-      result += character;
+      result += maskStrings && character !== "\n" ? " " : character;
       if (escaped) escaped = false;
       else if (character === "\\") escaped = true;
       else if (character === quote) quote = "";
@@ -150,7 +220,7 @@ function maskComments(source: string) {
     }
     if (character === '"' || character === "'" || character === "`") {
       quote = character;
-      result += character;
+      result += maskStrings ? " " : character;
       continue;
     }
     if (character === "/" && next === "/") {

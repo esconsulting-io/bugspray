@@ -26,6 +26,34 @@ assert.deepEqual(risky.warnings.map(({ ruleId, line }) => ({ ruleId, line })), [
   { ruleId: "hardcoded-displayed-value", line: 5 }
 ]);
 
+const guardedLiteralOutcome = validateReproScript(valid.replace(
+  'writeFileSync(resultPath, JSON.stringify({ outcome: await bug.isVisible() ? "reproduced" : "not_reproduced" }));',
+  `await expect(bug.or(healthy).first()).toBeVisible();
+  if (await bug.isVisible()) finish("reproduced");
+  else finish("not_reproduced");`
+));
+assert.equal(guardedLiteralOutcome.errors.some(({ ruleId }) => ruleId === "unguarded-reproduced-outcome"), false);
+
+const lowQuality = validateReproScript(`${valid}
+async function badOutcome(page: any) {
+  const symptom = page.getByText("Bug");
+  if (!(await symptom.isVisible({ timeout: 15_000 }))) return;
+  const pageText = await page.locator("body").innerText();
+  if (pageText.includes("Healthy")) finish("not_reproduced");
+  finish("reproduced");
+}`);
+assert.deepEqual(lowQuality.errors.slice(-3).map(({ ruleId }) => ruleId), [
+  "ignored-state-query-timeout",
+  "whole-page-outcome-sampling",
+  "unguarded-reproduced-outcome"
+]);
+
+const immediateSample = validateReproScript(valid.replace(
+  "await expect(bug.or(healthy).first()).toBeVisible();",
+  "if (!(await bug.isVisible())) return;"
+));
+assert.ok(immediateSample.errors.some(({ ruleId }) => ruleId === "nonwaiting-state-query-before-ready"));
+
 const invalid = validateReproScript(`import helper from "./target-repo-helper";
 test("bad", async ({ page }) => {
   await page.waitForTimeout(2_000);
