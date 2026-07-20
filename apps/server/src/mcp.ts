@@ -96,7 +96,9 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. Wait for the real ready state and the specific final-state signal for each action.
 - Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
+- Every reproduced branch must prove the exact symptom named by the finding. If only a related invariant or ambiguous fallback state fails, return inconclusive or report it as a separately titled finding; never use reproduced as a catch-all.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
+- isVisible and isHidden return immediately and ignore timeout options. Use web-first expect assertions or locator.waitFor for readiness. Never use whole-page body text as outcome evidence; scope feedback and symptoms to their exact field, alert, status, or component.
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, do not submit it as an agent finding.
 - Do not depend on list order or wall-clock timing. When creating data, prefer isolated records named with QA_REPRO_RUN_ID. Existing observed shared data is acceptable when it is the only safe fixture. ${sharedFixtureGuidance}
 - Run the repro before attaching it when the environment supports the runner. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
@@ -163,7 +165,7 @@ const authenticationSchema = z.discriminatedUnion("mode", [
 ]);
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create isolated state with QA_REPRO_RUN_ID when safe, and explicitly handle both the bug and healthy terminal states. ${sharedFixtureGuidance}`;
+  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create isolated state with QA_REPRO_RUN_ID when safe, and explicitly handle both the bug and healthy terminal states. Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
 const localAutomationSchema = z.object({
   status: z.literal("attached"),
   reproScriptPath: reproScriptPathSchema.describe(
