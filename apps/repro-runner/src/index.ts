@@ -18,6 +18,8 @@ const AUTH_CHILD_NAVIGATION_MULTIPLIER = 3;
 const AUTH_CHILD_GRACE_SECONDS = 10;
 const DISCOVERY_NAVIGATION_TIMEOUT_MS = 60_000;
 const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
+const REPRO_CHILD_MAX_BUFFER_BYTES = 25 * 1024 * 1024;
+const AUTH_CHILD_MAX_BUFFER_BYTES = 1024 * 1024;
 const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
@@ -237,6 +239,77 @@ function unprivilegedOptions() {
   return process.getuid?.() === 0 ? { uid: 1000, gid: 1000 } : {};
 }
 
+type ChildProcessResult = { stdout: string; stderr: string };
+type ChildProcessError = Error & {
+  stdout?: string;
+  stderr?: string;
+  code?: number | null;
+  signal?: NodeJS.Signals | null;
+};
+
+export async function runChildProcess(
+  args: string[],
+  extraEnvironment: Record<string, string>,
+  options: { timeoutMs: number; maxBufferBytes: number; label: string }
+): Promise<ChildProcessResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, {
+      cwd: path.resolve("."),
+      env: childEnvironment(extraEnvironment),
+      ...unprivilegedOptions(),
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let outputBytes = 0;
+    let failure: ChildProcessError | null = null;
+
+    const stop = () => {
+      if (!child.pid) return;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    };
+    const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+      if (failure) return;
+      outputBytes += chunk.length;
+      if (outputBytes > options.maxBufferBytes) {
+        failure = new Error(`${options.label} exceeded its output limit.`);
+        stop();
+        return;
+      }
+      chunks.push(chunk);
+    };
+
+    child.stdout.on("data", collect(stdout));
+    child.stderr.on("data", collect(stderr));
+    child.once("error", (error) => {
+      failure = error;
+    });
+    const timeout = setTimeout(() => {
+      failure = new Error(`${options.label} timed out.`);
+      stop();
+    }, options.timeoutMs);
+    child.once("close", (code, signal) => {
+      clearTimeout(timeout);
+      const result = {
+        stdout: Buffer.concat(stdout).toString("utf8"),
+        stderr: Buffer.concat(stderr).toString("utf8")
+      };
+      if (!failure && code === 0) {
+        resolve(result);
+        return;
+      }
+      const error = failure || new Error(`${options.label} exited with ${signal || code || "an unknown error"}.`);
+      Object.assign(error, result, { code, signal });
+      reject(error);
+    });
+  });
+}
+
 function prepareRunDirectory(runId: string) {
   fs.mkdirSync(RUN_ROOT, { recursive: true });
   const runDir = fs.mkdtempSync(path.join(RUN_ROOT, `${runId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 80)}-`));
@@ -400,26 +473,23 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   let stderr = "";
   let exitCode: number | null = 0;
   try {
-    const result = await execFileAsync(
-      process.execPath,
+    const result = await runChildProcess(
       [path.resolve("node_modules/@playwright/test/cli.js"), "test", scriptPath, "--config", path.resolve("playwright.repro.config.ts")],
       {
-        cwd: path.resolve("."),
-        env: childEnvironment({
-          QA_FINDING_ID: bundle.findingId,
-          QA_REPRO_RUN_ID: runId,
-          QA_REPRO_RESULT_PATH: resultPath,
-          QA_REPRO_VIDEO_START_PATH: videoStartPath,
-          QA_REPRO_OUTPUT_DIR: outputDir,
-          QA_REPRO_TEST_DIR: runDir,
-          QA_REPRO_TIMEOUT_SECONDS: String(bundle.timeoutSeconds),
-          APP_BASE_URL: bundle.appBaseUrl,
-          ...(statePath ? { PLAYWRIGHT_STORAGE_STATE: statePath } : {})
-        }),
-        ...unprivilegedOptions(),
-        timeout: (bundle.timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000,
-        maxBuffer: 25 * 1024 * 1024,
-        killSignal: "SIGTERM"
+        QA_FINDING_ID: bundle.findingId,
+        QA_REPRO_RUN_ID: runId,
+        QA_REPRO_RESULT_PATH: resultPath,
+        QA_REPRO_VIDEO_START_PATH: videoStartPath,
+        QA_REPRO_OUTPUT_DIR: outputDir,
+        QA_REPRO_TEST_DIR: runDir,
+        QA_REPRO_TIMEOUT_SECONDS: String(bundle.timeoutSeconds),
+        APP_BASE_URL: bundle.appBaseUrl,
+        ...(statePath ? { PLAYWRIGHT_STORAGE_STATE: statePath } : {})
+      },
+      {
+        timeoutMs: (bundle.timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000,
+        maxBufferBytes: REPRO_CHILD_MAX_BUFFER_BYTES,
+        label: "Playwright repro"
       }
     );
     stdout = result.stdout;
@@ -621,44 +691,6 @@ async function runAuthChild() {
   fs.writeFileSync(outputPath, JSON.stringify(await validateAuthInChild(input)), { mode: 0o600 });
 }
 
-async function runAuthChildProcess(inputPath: string, outputPath: string, timeoutMs: number) {
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), RUNNER_SOURCE], {
-      cwd: path.resolve("."),
-      env: childEnvironment({
-        QA_RUNNER_AUTH_CHILD_INPUT: inputPath,
-        QA_RUNNER_AUTH_CHILD_OUTPUT: outputPath
-      }),
-      ...unprivilegedOptions(),
-      detached: true,
-      stdio: "ignore"
-    });
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      try {
-        process.kill(-child.pid!, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
-    }, timeoutMs);
-    child.once("error", (error) => {
-      clearTimeout(timeout);
-      reject(error);
-    });
-    child.once("exit", (code, signal) => {
-      clearTimeout(timeout);
-      if (timedOut) {
-        reject(new Error("Authentication validation timed out."));
-      } else if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`Authentication validation exited with ${signal || code || "an unknown error"}.`));
-      }
-    });
-  });
-}
-
 async function checkAuthState(
   runId: string,
   bundle: Pick<ValidateAuthBundle, "timeoutSeconds" | "storageState" | "loginUrl" | "verifyUrl"> & {
@@ -678,10 +710,17 @@ async function checkAuthState(
       automaticReauth: bundle.automaticReauth
     }), { mode: 0o600 });
     if (process.getuid?.() === 0) fs.chownSync(inputPath, 1000, 1000);
-    await runAuthChildProcess(
-      inputPath,
-      outputPath,
-      (bundle.timeoutSeconds * AUTH_CHILD_NAVIGATION_MULTIPLIER + AUTH_CHILD_GRACE_SECONDS) * 1000
+    await runChildProcess(
+      [path.resolve("node_modules/tsx/dist/cli.mjs"), RUNNER_SOURCE],
+      {
+        QA_RUNNER_AUTH_CHILD_INPUT: inputPath,
+        QA_RUNNER_AUTH_CHILD_OUTPUT: outputPath
+      },
+      {
+        timeoutMs: (bundle.timeoutSeconds * AUTH_CHILD_NAVIGATION_MULTIPLIER + AUTH_CHILD_GRACE_SECONDS) * 1000,
+        maxBufferBytes: AUTH_CHILD_MAX_BUFFER_BYTES,
+        label: "Authentication validation"
+      }
     );
     const result = JSON.parse(fs.readFileSync(outputPath, "utf8")) as AuthChildResult;
     if (result.storageState) result.storageState = storageState(result.storageState);
