@@ -10,6 +10,7 @@ import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
 import type { AuthProfile } from "../../shared/types.js";
 import { agentFeedbackSchema } from "./validation.js";
+import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
   isRemoteBugsprayUrl,
   prepareUpload,
@@ -64,7 +65,7 @@ Use this sequence:
 6. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
-9. Call submit_finding with one reproducible, user-impacting bug and one deterministic Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
+9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 The repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script, call retry_repro_validation, and poll again; do not start new discovery instead. For platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry.
 
@@ -73,6 +74,8 @@ Descriptions must contain these labeled sections: What happened, Expected behavi
 ${severityRubric}
 
 Every submission must attach one .ts, .js, or .mjs Playwright repro. Optional Playwright trace and JSON console or network logs may accompany it. Agents cannot attach screenshots or video and cannot submit blocked or not_automatable findings. If a deterministic repro cannot be written, do not submit the finding.
+
+Run validate_repro_script immediately before submit_finding and before retry_repro_validation. Static errors block submission and include rule IDs and line numbers. Warnings identify risks that require judgment but do not reject otherwise valid scripts.
 
 ## Readable Playwright video capture
 
@@ -274,6 +277,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         findingId: z.string().trim().min(1),
         reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract)
       }).strict();
+  const reproPreflightSchema = artifactMode === "inline"
+    ? z.object({ reproScript: inlineArtifactSchema.describe(rerunnableReproContract) }).strict()
+    : z.object({ reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract) }).strict();
   const fixVerificationBaseSchema = {
     findingId: z.string().trim().min(1),
     pullRequestUrl: httpUrl.describe("Pull request URL for the proposed fix."),
@@ -306,7 +312,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. A pending or action_required validation draft is not a submitted finding. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. Run validate_repro_script on the final script, fix errors, and review warnings before submission or retry. A pending or action_required validation draft is not a submitted finding. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
 
@@ -367,6 +373,20 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       query.set("direction", input.direction);
       return toolResult(decorateFindingList(await api(`/findings?${query}`)));
     }
+  );
+
+  server.registerTool(
+    "validate_repro_script",
+    {
+      title: "Validate a Playwright repro script",
+      description:
+        "Run deterministic static checks before submit_finding or retry_repro_validation. Fix every error, review warnings for stale shared data or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
+      inputSchema: reproPreflightSchema,
+      annotations: readOnlyAnnotations
+    },
+    async (input: Record<string, unknown>) => preflightToolResult(
+      await preflightMcpReproScript(input, artifactMode)
+    )
   );
 
   server.registerTool(
@@ -781,11 +801,18 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input: LocalSubmission | InlineSubmission) => {
+      const preflight = await preflightMcpReproScript(
+        artifactMode === "inline"
+          ? { reproScript: (input as InlineSubmission).automation.reproScript }
+          : { reproScriptPath: (input as LocalSubmission).automation.reproScriptPath },
+        artifactMode
+      );
+      if (!preflight.accepted) return preflightToolResult(preflight);
       const metadata = {
         title: input.title,
         description: input.description,
@@ -803,27 +830,30 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       if (artifactMode === "path" && isRemoteBugsprayUrl(bugsprayUrl)) {
         const files = await prepareLocalSubmissionFiles(input as LocalSubmission);
         const uploadIds = await uploadStagedFiles(api, files);
-        return toolResult(decorateValidationState(await api("/findings", {
+        return toolResult(withReproPreflight(decorateValidationState(await api("/findings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ metadata, uploadIds })
-        })));
+        })), preflight));
       }
       if (artifactMode === "inline" && options.apiRequest) {
-        return toolResult(decorateValidationState(await api("/findings", {
+        return toolResult(withReproPreflight(decorateValidationState(await api("/findings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             metadata,
             inlineFiles: inlineSubmissionFiles(input as InlineSubmission)
           })
-        })));
+        })), preflight));
       }
 
       const form = new FormData();
       form.append("metadata", JSON.stringify(metadata));
       await appendSubmissionFiles(form, input, artifactMode);
-      return toolResult(decorateValidationState(await api("/findings", { method: "POST", body: form })));
+      return toolResult(withReproPreflight(
+        decorateValidationState(await api("/findings", { method: "POST", body: form })),
+        preflight
+      ));
     }
   );
 
@@ -832,20 +862,22 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        "Replace the attached Playwright script after validation returned action_required, then poll get_finding until passed or another terminal result. Keep repairing action_required drafts before new discovery. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.",
+        "Replace the attached Playwright script after validation returned action_required. Run validate_repro_script first; static errors block retry and warnings require review. Then poll get_finding until passed or another terminal result. Keep repairing action_required drafts before new discovery. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.",
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
+      const preflight = await preflightMcpReproScript(input, artifactMode);
+      if (!preflight.accepted) return preflightToolResult(preflight);
       const reproScript = artifactMode === "inline"
         ? (input as { reproScript: { filename: string; dataBase64: string } }).reproScript
         : await readReproScript((input as { reproScriptPath: string }).reproScriptPath);
-      return toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
+      return toolResult(withReproPreflight(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reproScript })
-      })));
+      })), preflight));
     }
   );
 
@@ -899,6 +931,13 @@ async function readReproScript(reproScriptPath: string) {
   const file = await readFile(reproScriptPath);
   if (file.byteLength > 2 * 1024 * 1024) throw new Error("reproScriptPath must be at most 2 MB.");
   return { filename: path.basename(reproScriptPath), dataBase64: file.toString("base64") };
+}
+
+async function preflightMcpReproScript(input: Record<string, unknown>, artifactMode: ArtifactMode) {
+  const artifact = artifactMode === "inline"
+    ? input.reproScript as InlineArtifact
+    : await readReproScript(String(input.reproScriptPath));
+  return validateReproScript(inlineArtifactBytes("reproScript", artifact).toString("utf8"));
 }
 
 function parseMcpBaseUrl(value: string, name: string) {
@@ -961,6 +1000,24 @@ function toolResult(data: unknown) {
     content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
     structuredContent
   };
+}
+
+function preflightToolResult(preflight: ReproScriptPreflight) {
+  const result = toolResult({
+    ...preflight,
+    requiredAction: preflight.accepted
+      ? preflight.warnings.length
+        ? "Review the warnings, revise risks that apply, and rerun validate_repro_script before submission."
+        : "Static preflight passed. Submit this exact script for recorded validation."
+      : "Fix every error and rerun validate_repro_script. No finding or browser run was created."
+  });
+  return preflight.accepted ? result : { ...result, isError: true };
+}
+
+function withReproPreflight(data: unknown, preflight: ReproScriptPreflight) {
+  return data && typeof data === "object" && !Array.isArray(data)
+    ? { ...data as Record<string, unknown>, reproPreflight: preflight }
+    : { data, reproPreflight: preflight };
 }
 
 function decorateValidationState(data: unknown) {
@@ -1070,24 +1127,30 @@ async function appendSubmissionFiles(
 
 async function appendInlineFiles(form: FormData, field: string, artifacts: InlineArtifact[]) {
   for (const artifact of artifacts) {
-    if (/[\\/\u0000-\u001f\u007f]/.test(artifact.filename)) {
-      throw new Error(`${field} filename must not contain a path or control characters: ${artifact.filename}`);
-    }
-    if (artifact.dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(artifact.dataBase64)) {
-      throw new Error(`${field} dataBase64 must be valid padded base64.`);
-    }
-    const bytes = Buffer.from(artifact.dataBase64, "base64");
-    if (bytes.length === 0) throw new Error(`${field} file is empty: ${artifact.filename}`);
-    const maxBytes = field === "reproScript" ? 2 * 1024 * 1024 : MAX_INLINE_ARTIFACT_BYTES;
-    if (bytes.length > maxBytes) {
-      throw new Error(`${field} file exceeds the remote MCP limit of ${maxBytes / 1024 / 1024} MB: ${artifact.filename}`);
-    }
+    const bytes = inlineArtifactBytes(field, artifact);
     form.append(
       field,
       new Blob([new Uint8Array(bytes)], { type: mimeType(field, artifact.filename) }),
       artifact.filename
     );
   }
+}
+
+function inlineArtifactBytes(field: string, artifact: InlineArtifact) {
+  if (/[\\/\u0000-\u001f\u007f]/.test(artifact.filename)) {
+    throw new Error(`${field} filename must not contain a path or control characters: ${artifact.filename}`);
+  }
+  mimeType(field, artifact.filename);
+  if (artifact.dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(artifact.dataBase64)) {
+    throw new Error(`${field} dataBase64 must be valid padded base64.`);
+  }
+  const bytes = Buffer.from(artifact.dataBase64, "base64");
+  if (bytes.length === 0) throw new Error(`${field} file is empty: ${artifact.filename}`);
+  const maxBytes = field === "reproScript" ? 2 * 1024 * 1024 : MAX_INLINE_ARTIFACT_BYTES;
+  if (bytes.length > maxBytes) {
+    throw new Error(`${field} file exceeds the remote MCP limit of ${maxBytes / 1024 / 1024} MB: ${artifact.filename}`);
+  }
+  return bytes;
 }
 
 function inlineSubmissionFiles(submission: InlineSubmission) {

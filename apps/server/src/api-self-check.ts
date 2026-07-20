@@ -548,6 +548,27 @@ test("wait for cancellation", async () => {
     body: rejectedValidationEvidence
   }, 400);
   assert.match(rejectedVisual.error, /cannot include video or screenshot uploads/);
+  const rejectedStaticRepro = new FormData();
+  rejectedStaticRepro.append("metadata", JSON.stringify({
+    title: "Rejected static repro",
+    description: validDescription,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Open settings", "Observe the failure"],
+    requiresAuth: false,
+    reproValidationRequired: true
+  }));
+  rejectedStaticRepro.append(
+    "reproScript",
+    new Blob(["await page.waitForTimeout(2_000)"], { type: "text/plain" }),
+    "bad-repro.spec.ts"
+  );
+  const rejectedStatic = await json<{ error: string; details: string[] }>(`${baseUrl}/api/findings`, {
+    method: "POST",
+    body: rejectedStaticRepro
+  }, 400);
+  assert.match(rejectedStatic.error, /failed deterministic preflight/);
+  assert.ok(rejectedStatic.details.some((detail) => detail.startsWith("presentation-timeout-too-long at line 1:")));
   const slackNotification = slackRequests.find(({ pathname, body }) =>
     pathname === "/chat.postMessage" && String(body.text || "").includes("Tagged API smoke")
   );

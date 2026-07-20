@@ -36,7 +36,14 @@ import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
 import { prepareReproScript, trimRecordedVideoStarts } from "../../repro-runner/src/index.js";
-import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
+import {
+  badRequest,
+  enforceReproScriptPreflight,
+  HttpError,
+  parseAgentFeedback,
+  parseFindingMetadata,
+  validateTags
+} from "./validation.js";
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
@@ -1740,6 +1747,9 @@ app.post(
       if (metadata.reproValidationRequired && scriptFiles.length !== 1) {
         throw badRequest("reproValidationRequired requires one reproScript upload.");
       }
+      if (metadata.reproValidationRequired) {
+        enforceReproScriptPreflight(fs.readFileSync(scriptFiles[0].path, "utf8"));
+      }
       const settings = getSettings();
       if (metadata.reproValidationRequired && (!REPRO_EXECUTION_AVAILABLE || !settings.trustedReproExecution)) {
         throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
@@ -2255,6 +2265,7 @@ app.post("/api/findings/:id/repro-validation", (req, res, next) => {
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
     const script = parseInlineReproScript(req.body.reproScript);
+    enforceReproScriptPreflight(script.bytes.toString("utf8"));
     const targetDir = path.join(FINDING_ARTIFACT_DIR, finding.id, "repro");
     fs.mkdirSync(targetDir, { recursive: true });
     const targetPath = uniquePath(targetDir, script.filename);

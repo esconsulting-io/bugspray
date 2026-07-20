@@ -425,11 +425,18 @@ const validationMetadata = {
   title: "Validation-gated worker finding",
   reproValidationRequired: true
 };
+const validValidationScript = `import { test } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+const resultPath = process.env.QA_REPRO_RESULT_PATH!;
+test("checks both outcomes", async () => {
+  const reproduced = true;
+  writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
+});`;
 const validationFiles = [
   {
     field: "reproScript",
     filename: "first-attempt.spec.ts",
-    dataBase64: Buffer.from("// first deterministic attempt").toString("base64")
+    dataBase64: Buffer.from(validValidationScript).toString("base64")
   }
 ];
 await assert.rejects(() => api("/findings", {
@@ -437,6 +444,18 @@ await assert.rejects(() => api("/findings", {
   body: JSON.stringify({ metadata: validationMetadata, inlineFiles: [...inlineFiles, ...validationFiles] })
 }), /cannot include video or screenshot uploads/);
 const queuedBeforeValidation = queuedJobs.length;
+await assert.rejects(() => api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: { ...validationMetadata, title: "Rejected static repro" },
+    inlineFiles: [{
+      ...validationFiles[0],
+      dataBase64: Buffer.from("await page.waitForTimeout(2_000)").toString("base64")
+    }]
+  })
+}), /failed deterministic preflight/);
+assert.equal(queuedJobs.length, queuedBeforeValidation);
+assert.equal(objects.size, 1, "a static repro rejection should remove its uploaded R2 object");
 const validationDraft = await api("/findings", {
   method: "POST",
   body: JSON.stringify({ metadata: validationMetadata, inlineFiles: validationFiles })
@@ -462,7 +481,7 @@ const revised = await api(`/findings/${validationDraft.id}/repro-validation`, {
   body: JSON.stringify({
     reproScript: {
       filename: "second-attempt.spec.ts",
-      dataBase64: Buffer.from("// revised deterministic attempt").toString("base64")
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
     }
   })
 }) as { reproRunId: string; validationAttempt: number; reproValidationStatus: string };

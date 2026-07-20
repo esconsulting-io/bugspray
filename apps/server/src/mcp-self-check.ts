@@ -12,7 +12,25 @@ import { createBugsprayMcpServer } from "./mcp.js";
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
 const reproScriptPath = path.join(tempDir, "repro.spec.ts");
-await writeFile(reproScriptPath, "// deterministic repro");
+const validReproScript = `import { test } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+const resultPath = process.env.QA_REPRO_RESULT_PATH!;
+test("checks both outcomes", async ({ page }) => {
+  const reproduced = true;
+  writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
+});`;
+await writeFile(reproScriptPath, validReproScript);
+const riskyReproScriptPath = path.join(tempDir, "risky.spec.ts");
+await writeFile(riskyReproScriptPath, validReproScript.replace(
+  "const reproduced = true;",
+  `const value = page.getByRole("row").first().getByText("$420");\n  const reproduced = await value.isVisible();`
+));
+const invalidReproScriptPath = path.join(tempDir, "invalid.spec.ts");
+await writeFile(invalidReproScriptPath, `import helper from "./target-helper";
+test("invalid", async ({ page }) => {
+  await page.waitForTimeout(2_000);
+  return helper;
+});`);
 
 const submittedBodies: string[] = [];
 const retriedBodies: string[] = [];
@@ -184,7 +202,8 @@ try {
     "submit_feedback",
     "submit_finding",
     "submit_fix_verification",
-    "update_finding_status"
+    "update_finding_status",
+    "validate_repro_script"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
@@ -213,6 +232,8 @@ try {
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
+  const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
+  assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /pullRequestUrl/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /commitSha/);
@@ -310,7 +331,7 @@ try {
     targetUrl: "https://pr-123.example.com",
     reproScript: {
       filename: "repro.spec.ts",
-      dataBase64: "Ly8gZGV0ZXJtaW5pc3RpYyByZXBybw=="
+      dataBase64: Buffer.from(validReproScript).toString("base64")
     }
   });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
@@ -326,6 +347,29 @@ try {
   assert.match(JSON.stringify(authProfiles.content), /auth_member/);
   assert.match(JSON.stringify(authProfiles.content), /automaticReauthConfigured/);
   assert.doesNotMatch(JSON.stringify(authProfiles.content), /statePath|secret\/auth|username|password/);
+
+  const cleanPreflight = await client.callTool({
+    name: "validate_repro_script",
+    arguments: { reproScriptPath }
+  });
+  assert.deepEqual(cleanPreflight.structuredContent, {
+    accepted: true,
+    errors: [],
+    warnings: [],
+    requiredAction: "Static preflight passed. Submit this exact script for recorded validation."
+  });
+  const riskyPreflight = await client.callTool({
+    name: "validate_repro_script",
+    arguments: { reproScriptPath: riskyReproScriptPath }
+  });
+  assert.match(JSON.stringify(riskyPreflight.content), /list-order-locator/);
+  assert.match(JSON.stringify(riskyPreflight.content), /hardcoded-displayed-value/);
+  const invalidPreflight = await client.callTool({
+    name: "validate_repro_script",
+    arguments: { reproScriptPath: invalidReproScriptPath }
+  });
+  assert.equal(invalidPreflight.isError, true);
+  assert.match(JSON.stringify(invalidPreflight.content), /unsupported-import/);
 
   const invalidFeedback = await client.callTool({ name: "submit_feedback", arguments: { feedback: "   " } });
   assert.equal(invalidFeedback.isError, true);
@@ -383,6 +427,16 @@ try {
   assert.match(JSON.stringify(submission.content), /finding_2/);
   assert.match(JSON.stringify(submission.content), /Validation draft only/);
   assert.match(JSON.stringify(submission.content), /not a submitted finding/);
+  assert.match(JSON.stringify(submission.content), /reproPreflight/);
+
+  const submittedBeforeStaticRejection = submittedBodies.length;
+  const staticRejection = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ automation: { status: "attached", reproScriptPath: invalidReproScriptPath } })
+  });
+  assert.equal(staticRejection.isError, true);
+  assert.match(JSON.stringify(staticRejection.content), /No finding or browser run was created/);
+  assert.equal(submittedBodies.length, submittedBeforeStaticRejection);
 
   const validationRetry = await client.callTool({
     name: "retry_repro_validation",
@@ -391,7 +445,7 @@ try {
   assert.match(JSON.stringify(validationRetry.content), /repro_2/);
   assert.match(JSON.stringify(validationRetry.content), /Poll get_finding/);
   assert.match(retriedBodies[0] || "", /repro\.spec\.ts/);
-  assert.match(retriedBodies[0] || "", /Ly8gZGV0ZXJtaW5pc3RpYyByZXBybw==/);
+  assert.ok((retriedBodies[0] || "").includes(Buffer.from(validReproScript).toString("base64")));
 
   const apiRejection = await client.callTool({
     name: "submit_finding",
