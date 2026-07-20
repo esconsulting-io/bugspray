@@ -8,7 +8,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN corepack enable \
   && corepack prepare pnpm@11.1.2 --activate \
   && apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates dumb-init ffmpeg \
+  && apt-get install -y --no-install-recommends ca-certificates dumb-init ffmpeg xvfb \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -21,7 +21,10 @@ RUN pnpm install --frozen-lockfile --prod \
 COPY playwright.repro.config.ts ./
 COPY apps/repro-runner/src/index.ts apps/repro-runner/src/index.ts
 COPY apps/repro-runner/src/video-cursor.mjs apps/repro-runner/src/video-cursor.mjs
+COPY apps/repro-runner/src/recording-self-check.ts apps/repro-runner/src/recording-self-check.ts
 RUN mkdir -p /app/run && chown node:node /app/run
+RUN QA_REPRO_RECORDING_SELF_CHECK_DIR=/app/run \
+  node node_modules/tsx/dist/cli.mjs apps/repro-runner/src/recording-self-check.ts
 
 # Discovery sessions serve browser commands here; one-shot repro jobs simply leave the port unused.
 EXPOSE 8080

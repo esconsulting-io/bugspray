@@ -27,10 +27,48 @@ const RUN_ROOT = path.resolve("run");
 const RUNNER_SOURCE = fileURLToPath(import.meta.url);
 const VIDEO_CURSOR_FILENAME = "bugspray-video-cursor.mjs";
 const VIDEO_CURSOR_SOURCE = fileURLToPath(new URL("./video-cursor.mjs", import.meta.url));
+export const REPRO_VIDEO_CONFIG = {
+  width: 2048,
+  height: 1152,
+  framesPerSecond: 25,
+  displayDepth: 24,
+  displayFileDescriptor: 1,
+  displayScreenIndex: 0,
+  displayOffsetX: 0,
+  displayOffsetY: 0,
+  displayStartTimeoutMs: 5_000,
+  recorderStartTimeoutMs: 5_000,
+  recorderStopTimeoutMs: 5_000,
+  diagnosticBytes: 16 * 1024,
+  captureFilename: "repro-video.mp4",
+  captureEncoding: {
+    codec: "libx264",
+    preset: "ultrafast",
+    tune: "zerolatency",
+    crf: 12,
+    threads: 2,
+    pixelFormat: "yuv420p",
+    moveMetadataToStart: "+faststart",
+    progressIntervalSeconds: 0.1
+  },
+  trimEncoding: {
+    codec: "libx264",
+    preset: "fast",
+    crf: 12,
+    threads: 2,
+    pixelFormat: "yuv420p",
+    moveMetadataToStart: "+faststart"
+  }
+} as const;
 
 type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
 type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot";
-export type VideoTiming = { firstActionAt: number; videoEndedAt: number };
+export type VideoTiming = { firstActionAt: number };
+type ReproRecording = {
+  display: string;
+  startedAt: number;
+  stop: (outputDir: string) => Promise<void>;
+};
 type AutomaticReauth = {
   username: string;
   password: string;
@@ -239,6 +277,183 @@ function unprivilegedOptions() {
   return process.getuid?.() === 0 ? { uid: 1000, gid: 1000 } : {};
 }
 
+type ManagedProcess = ReturnType<typeof spawn>;
+
+export function isMissingCaptureExecutableError(error: unknown) {
+  return error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+function processIsRunning(child: ManagedProcess) {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+function waitForProcessClose(child: ManagedProcess, timeoutMs: number) {
+  if (!processIsRunning(child)) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const timeout = setTimeout(() => finish(false), timeoutMs);
+    const finish = (closed: boolean) => {
+      clearTimeout(timeout);
+      child.off("close", onClose);
+      resolve(closed);
+    };
+    const onClose = () => finish(true);
+    child.once("close", onClose);
+  });
+}
+
+async function stopManagedProcess(child: ManagedProcess, gracefulStop: () => void, timeoutMs: number) {
+  if (!processIsRunning(child)) return;
+  gracefulStop();
+  if (await waitForProcessClose(child, timeoutMs)) return;
+  child.kill("SIGKILL");
+  await waitForProcessClose(child, timeoutMs);
+}
+
+function collectProcessDiagnostics(child: ManagedProcess) {
+  let diagnostics = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    diagnostics = `${diagnostics}${chunk.toString("utf8")}`.slice(-REPRO_VIDEO_CONFIG.diagnosticBytes);
+  });
+  return () => diagnostics.trim();
+}
+
+function firstOutputLine(
+  child: ManagedProcess,
+  timeoutMs: number,
+  label: string,
+  accept: (line: string) => string | undefined,
+  diagnostics: () => string
+) {
+  const stdout = child.stdout;
+  if (!stdout) return Promise.reject(new Error(`${label} did not expose stdout.`));
+  return new Promise<string>((resolve, reject) => {
+    let buffered = "";
+    let settled = false;
+    const timeout = setTimeout(() => finish(new Error(`${label} did not become ready within ${timeoutMs}ms.`)), timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timeout);
+      stdout.off("data", onData);
+      child.off("error", onError);
+      child.off("close", onClose);
+    };
+    const finish = (error?: Error, value?: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(value!);
+    };
+    const onData = (chunk: Buffer) => {
+      buffered += chunk.toString("utf8");
+      for (let newline = buffered.indexOf("\n"); newline >= 0; newline = buffered.indexOf("\n")) {
+        const line = buffered.slice(0, newline).trim();
+        buffered = buffered.slice(newline + 1);
+        const value = accept(line);
+        if (value !== undefined) {
+          stdout.resume();
+          finish(undefined, value);
+          return;
+        }
+      }
+    };
+    const onError = (error: Error) => finish(error);
+    const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+      const detail = diagnostics();
+      finish(new Error(`${label} exited before becoming ready (${signal || code || "unknown"}).${detail ? ` ${detail}` : ""}`));
+    };
+    stdout.on("data", onData);
+    child.once("error", onError);
+    child.once("close", onClose);
+  });
+}
+
+export function reproCaptureArguments(display: string, videoPath: string) {
+  const { captureEncoding } = REPRO_VIDEO_CONFIG;
+  const input = `${display}.${REPRO_VIDEO_CONFIG.displayScreenIndex}+${REPRO_VIDEO_CONFIG.displayOffsetX},${REPRO_VIDEO_CONFIG.displayOffsetY}`;
+  return [
+    "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
+    "-framerate", String(REPRO_VIDEO_CONFIG.framesPerSecond),
+    "-video_size", `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}`,
+    "-i", input, "-an", "-c:v", captureEncoding.codec, "-preset", captureEncoding.preset,
+    "-tune", captureEncoding.tune, "-crf", String(captureEncoding.crf),
+    "-threads", String(captureEncoding.threads), "-pix_fmt", captureEncoding.pixelFormat,
+    "-movflags", captureEncoding.moveMetadataToStart, "-progress", "pipe:1",
+    "-stats_period", String(captureEncoding.progressIntervalSeconds), "-nostats", videoPath
+  ];
+}
+
+export async function startReproRecording(captureDir: string): Promise<ReproRecording> {
+  fs.mkdirSync(captureDir, { recursive: true });
+  const xvfb = spawn("Xvfb", [
+    "-displayfd", String(REPRO_VIDEO_CONFIG.displayFileDescriptor),
+    "-screen", String(REPRO_VIDEO_CONFIG.displayScreenIndex),
+    `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}x${REPRO_VIDEO_CONFIG.displayDepth}`,
+    "-nolisten", "tcp", "-ac"
+  ], {
+    env: childEnvironment(),
+    ...unprivilegedOptions(),
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const xvfbDiagnostics = collectProcessDiagnostics(xvfb);
+  let ffmpeg: ManagedProcess | undefined;
+  try {
+    const displayNumber = await firstOutputLine(
+      xvfb,
+      REPRO_VIDEO_CONFIG.displayStartTimeoutMs,
+      "Xvfb",
+      (line) => /^\d+$/.test(line) ? line : undefined,
+      xvfbDiagnostics
+    );
+    const display = `:${displayNumber}`;
+    const videoPath = path.join(captureDir, REPRO_VIDEO_CONFIG.captureFilename);
+    const startedAt = Date.now();
+    ffmpeg = spawn("ffmpeg", reproCaptureArguments(display, videoPath), {
+      env: childEnvironment({ DISPLAY: display }),
+      ...unprivilegedOptions(),
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    const ffmpegDiagnostics = collectProcessDiagnostics(ffmpeg);
+    await firstOutputLine(
+      ffmpeg,
+      REPRO_VIDEO_CONFIG.recorderStartTimeoutMs,
+      "FFmpeg display capture",
+      (line) => line.startsWith("frame=") && Number(line.slice("frame=".length)) > 0 ? line : undefined,
+      ffmpegDiagnostics
+    );
+    let stopped = false;
+    return {
+      display,
+      startedAt,
+      stop: async (outputDir) => {
+        const outputPath = path.join(outputDir, REPRO_VIDEO_CONFIG.captureFilename);
+        if (stopped) return;
+        stopped = true;
+        try {
+          await stopManagedProcess(
+            ffmpeg!,
+            () => ffmpeg!.stdin?.end("q\n"),
+            REPRO_VIDEO_CONFIG.recorderStopTimeoutMs
+          );
+          if (ffmpeg!.exitCode !== 0) {
+            const detail = ffmpegDiagnostics();
+            throw new Error(`FFmpeg display capture exited with ${ffmpeg!.signalCode || ffmpeg!.exitCode || "unknown"}.${detail ? ` ${detail}` : ""}`);
+          }
+        } finally {
+          await stopManagedProcess(xvfb, () => xvfb.kill("SIGTERM"), REPRO_VIDEO_CONFIG.recorderStopTimeoutMs);
+        }
+        fs.mkdirSync(outputDir, { recursive: true });
+        if (path.resolve(videoPath) !== path.resolve(outputPath)) fs.renameSync(videoPath, outputPath);
+      }
+    };
+  } catch (error) {
+    if (ffmpeg) {
+      await stopManagedProcess(ffmpeg, () => ffmpeg!.kill("SIGTERM"), REPRO_VIDEO_CONFIG.recorderStopTimeoutMs);
+    }
+    await stopManagedProcess(xvfb, () => xvfb.kill("SIGTERM"), REPRO_VIDEO_CONFIG.recorderStopTimeoutMs);
+    throw error;
+  }
+}
+
 type ChildProcessResult = { stdout: string; stderr: string };
 type ChildProcessError = Error & {
   stdout?: string;
@@ -383,11 +598,13 @@ export function prepareReproScript(content: Buffer, filename: string, runDir: st
 export async function trimVideoStart(videoPath: string, startMs: number) {
   if (!Number.isFinite(startMs) || startMs <= 0) return;
   const trimmedPath = path.join(path.dirname(videoPath), `.trimmed-${path.basename(videoPath)}`);
+  const { trimEncoding } = REPRO_VIDEO_CONFIG;
   try {
     await execFileAsync("ffmpeg", [
       "-loglevel", "error", "-y", "-ss", (startMs / 1000).toFixed(3), "-i", videoPath,
-      "-map", "0:v:0", "-c:v", "libvpx", "-deadline", "realtime", "-cpu-used", "8",
-      "-crf", "24", "-b:v", "0", "-pix_fmt", "yuv420p", trimmedPath
+      "-map", "0:v:0", "-an", "-c:v", trimEncoding.codec, "-preset", trimEncoding.preset,
+      "-crf", String(trimEncoding.crf), "-threads", String(trimEncoding.threads),
+      "-pix_fmt", trimEncoding.pixelFormat, "-movflags", trimEncoding.moveMetadataToStart, trimmedPath
     ]);
     fs.renameSync(trimmedPath, videoPath);
   } catch {
@@ -395,24 +612,12 @@ export async function trimVideoStart(videoPath: string, startMs: number) {
   }
 }
 
-export function videoStartOffset(durationMs: number, timing: VideoTiming) {
-  const startMs = durationMs - (timing.videoEndedAt - timing.firstActionAt);
+export function videoStartOffset(recordingStartedAt: number, timing: VideoTiming) {
+  const startMs = timing.firstActionAt - recordingStartedAt;
   return Number.isFinite(startMs) && startMs > 0 ? startMs : 0;
 }
 
-async function videoDurationMs(videoPath: string) {
-  try {
-    const { stdout } = await execFileAsync("ffprobe", [
-      "-v", "error", "-show_entries", "format=duration",
-      "-of", "default=noprint_wrappers=1:nokey=1", videoPath
-    ]);
-    return Number(String(stdout).trim()) * 1000;
-  } catch {
-    return 0;
-  }
-}
-
-export async function trimRecordedVideoStarts(outputDir: string, timingPath: string) {
+export async function trimRecordedVideoStarts(outputDir: string, timingPath: string, recordingStartedAt: number) {
   if (!fs.existsSync(timingPath)) return;
   let timing: VideoTiming;
   try {
@@ -420,8 +625,8 @@ export async function trimRecordedVideoStarts(outputDir: string, timingPath: str
   } catch {
     return;
   }
-  for (const videoPath of walkFiles(outputDir).filter((candidate) => path.extname(candidate).toLowerCase() === ".webm")) {
-    await trimVideoStart(videoPath, videoStartOffset(await videoDurationMs(videoPath), timing));
+  for (const videoPath of walkFiles(outputDir).filter((candidate) => path.extname(candidate).toLowerCase() === ".mp4")) {
+    await trimVideoStart(videoPath, videoStartOffset(recordingStartedAt, timing));
   }
 }
 
@@ -472,7 +677,9 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   let stdout = "";
   let stderr = "";
   let exitCode: number | null = 0;
+  let recording: ReproRecording | undefined;
   try {
+    recording = await startReproRecording(runDir);
     const result = await runChildProcess(
       [path.resolve("node_modules/@playwright/test/cli.js"), "test", scriptPath, "--config", path.resolve("playwright.repro.config.ts")],
       {
@@ -483,7 +690,10 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
         QA_REPRO_OUTPUT_DIR: outputDir,
         QA_REPRO_TEST_DIR: runDir,
         QA_REPRO_TIMEOUT_SECONDS: String(bundle.timeoutSeconds),
+        QA_REPRO_VIDEO_WIDTH: String(REPRO_VIDEO_CONFIG.width),
+        QA_REPRO_VIDEO_HEIGHT: String(REPRO_VIDEO_CONFIG.height),
         APP_BASE_URL: bundle.appBaseUrl,
+        DISPLAY: recording.display,
         ...(statePath ? { PLAYWRIGHT_STORAGE_STATE: statePath } : {})
       },
       {
@@ -500,9 +710,19 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
     stderr = execError.stderr || execError.message;
     exitCode = typeof execError.code === "number" ? execError.code : null;
     if (execError.signal && !stderr.includes(execError.signal)) stderr += `\nSignal: ${execError.signal}`;
+  } finally {
+    if (recording) {
+      try {
+        await recording.stop(outputDir);
+      } catch (error) {
+        stderr = [stderr, `Video recording failed: ${error instanceof Error ? error.message : String(error)}`]
+          .filter(Boolean).join("\n");
+        exitCode = null;
+      }
+    }
   }
 
-  await trimRecordedVideoStarts(outputDir, videoStartPath);
+  if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.startedAt);
 
   const artifacts: OutputArtifact[] = [];
   if (stdout.trim()) {

@@ -81,7 +81,7 @@ Run validate_repro_script immediately before submit_finding and before retry_rep
 
 Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
 
-When Bugspray runs an attached repro, it automatically records at 1280x720 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
+When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - Keep the viewport stable and avoid unrelated tab changes, diagnostics, or cleanup during capture.

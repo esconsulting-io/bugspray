@@ -35,7 +35,13 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
-import { prepareReproScript, trimRecordedVideoStarts } from "../../repro-runner/src/index.js";
+import {
+  REPRO_VIDEO_CONFIG,
+  isMissingCaptureExecutableError,
+  prepareReproScript,
+  startReproRecording,
+  trimRecordedVideoStarts
+} from "../../repro-runner/src/index.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -81,6 +87,7 @@ const API_TOKEN = process.env.QA_SUITE_TOKEN || "";
 const ACCESS_CONTROL_ENABLED = IS_PRODUCTION || Boolean(ADMIN_PASSWORD);
 const REPRO_EXECUTION_AVAILABLE = envFlag("BUGSPRAY_ENABLE_REPRO_EXECUTION", !IS_PRODUCTION);
 const LOCAL_AUTH_BROWSER_AVAILABLE = envFlag("BUGSPRAY_ENABLE_LOCAL_AUTH_BROWSER", !IS_PRODUCTION);
+const FORCE_NATIVE_REPRO_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_CONFIG = readGitHubAppConfig({
   appId: process.env.BUGSPRAY_GITHUB_APP_ID,
@@ -2520,6 +2527,13 @@ function reproProcessEnvironment(): NodeJS.ProcessEnv {
   );
 }
 
+function reproRunIsFinished(reproRunId: string) {
+  const row = db.prepare("SELECT finished_at FROM repro_runs WHERE id = ?").get(reproRunId) as
+    | { finished_at?: unknown }
+    | undefined;
+  return Boolean(row?.finished_at);
+}
+
 async function runRepro(reproRunId: string) {
   try {
     const runRow = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(reproRunId) as
@@ -2621,8 +2635,7 @@ async function runRepro(reproRunId: string) {
       storageState = authStatePath(profile.id);
     }
 
-    const latestRun = db.prepare("SELECT finished_at FROM repro_runs WHERE id = ?").get(reproRunId) as { finished_at?: string | null } | undefined;
-    if (latestRun?.finished_at) return;
+    if (reproRunIsFinished(reproRunId)) return;
 
     const scriptArtifact = asArtifact(script);
     const timeoutSeconds = Math.min(settings.reproTimeoutSeconds, MAX_REPRO_TIMEOUT_SECONDS);
@@ -2642,7 +2655,18 @@ async function runRepro(reproRunId: string) {
     let stdout = "";
     let stderr = "";
     let exitCode: number | null = 0;
+    let recording: Awaited<ReturnType<typeof startReproRecording>> | undefined;
+    let useNativeVideo = FORCE_NATIVE_REPRO_VIDEO;
     try {
+      if (!useNativeVideo) {
+        try {
+          recording = await startReproRecording(runDir);
+        } catch (error) {
+          if (!isMissingCaptureExecutableError(error)) throw error;
+          useNativeVideo = true;
+        }
+      }
+      if (reproRunIsFinished(reproRunId)) return;
       const result = await runReproProcess(reproRunId, [
         "exec",
         "playwright",
@@ -2659,7 +2683,11 @@ async function runRepro(reproRunId: string) {
         QA_REPRO_OUTPUT_DIR: outputDir,
         QA_REPRO_TEST_DIR: runDir,
         QA_REPRO_TIMEOUT_SECONDS: String(timeoutSeconds),
+        QA_REPRO_VIDEO_WIDTH: String(REPRO_VIDEO_CONFIG.width),
+        QA_REPRO_VIDEO_HEIGHT: String(REPRO_VIDEO_CONFIG.height),
         APP_BASE_URL: run.verificationTargetUrl || finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
+        ...(recording ? { DISPLAY: recording.display } : {}),
+        ...(useNativeVideo ? { QA_REPRO_USE_NATIVE_VIDEO: "1" } : {}),
         PLAYWRIGHT_STORAGE_STATE: storageState
       }, (timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000);
       stdout = result.stdout;
@@ -2671,9 +2699,19 @@ async function runRepro(reproRunId: string) {
       stderr = execError.stderr || execError.message;
       exitCode = typeof execError.code === "number" ? execError.code : null;
       if (execError.signal && !stderr.includes(execError.signal)) stderr += `\nSignal: ${execError.signal}`;
+    } finally {
+      if (recording) {
+        try {
+          await recording.stop(outputDir);
+        } catch (error) {
+          stderr = [stderr, `Video recording failed: ${error instanceof Error ? error.message : String(error)}`]
+            .filter(Boolean).join("\n");
+          exitCode = null;
+        }
+      }
     }
 
-    await trimRecordedVideoStarts(outputDir, videoStartPath);
+    if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.startedAt);
 
     const artifactIds: string[] = [];
     if (stdout.trim()) {
