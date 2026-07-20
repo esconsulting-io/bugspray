@@ -1,3 +1,4 @@
+import { RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
 import type {
   Artifact,
   ArtifactKind,
@@ -87,7 +88,7 @@ const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const FINDINGS_PAGE_SIZE = 50;
 const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
 const UPLOAD_PART_BYTES = 20 * 1024 * 1024;
-const RUNNER_TOKEN_TTL_MS = 15 * 60 * 1000;
+const RUNNER_TOKEN_TTL_MS = RUNNER_TOKEN_TTL_SECONDS * 1000;
 const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;

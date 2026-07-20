@@ -24,6 +24,7 @@
       "class_name": "BugsprayContainer",
       "image": "./Dockerfile.repro",
       "instance_type": "standard-2",
+      "rollout_active_grace_period": 900,
       "max_instances": 5
     }
   ],
