@@ -205,17 +205,20 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
-  assert.match(JSON.stringify(submitTool?.inputSchema), /Existing observed shared data is acceptable/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
+  assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /pullRequestUrl/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /commitSha/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /targetUrl/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /reproScriptPath/);
+  assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
@@ -312,6 +315,8 @@ try {
   });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.match(JSON.stringify(reportingGuide.content), /authoritative visual evidence/i);
+  assert.match(JSON.stringify(reportingGuide.content), /Never hardcode amounts, counts, dates, or timestamps/);
+  assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
