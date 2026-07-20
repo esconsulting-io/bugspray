@@ -169,6 +169,17 @@ try {
 }
 
 const authServer = createServer((request, response) => {
+  if (request.url === "/hanging-settings") {
+    response.setHeader("Content-Type", "text/html");
+    response.end('<script>setTimeout(() => location.href = "/hanging-login", 700)</script>');
+    return;
+  }
+  if (request.url === "/hanging-login" && request.method === "POST") return;
+  if (request.url === "/hanging-login") {
+    response.setHeader("Content-Type", "text/html");
+    response.end('<form method="post"><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button></form>');
+    return;
+  }
   if (request.url === "/settings") {
     response.setHeader("Content-Type", "text/html");
     response.end(request.headers.cookie?.includes("session=valid")
@@ -235,6 +246,19 @@ try {
   });
   assert.equal(failedResult.valid, false);
   assert.match(failedResult.error || "", /^Automatic reauthentication failed:/);
+  const hangingResult = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/hanging-login`,
+    verifyUrl: `${baseUrl}/hanging-settings`,
+    timeoutSeconds: 2,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "test-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(hangingResult.valid, false);
+  assert.match(hangingResult.error || "", /^Automatic reauthentication failed:/);
 } finally {
   authServer.close();
   await once(authServer, "close");

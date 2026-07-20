@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
@@ -497,6 +497,8 @@ async function automaticReauthenticatePage(
   navigationTimeoutMs: number
 ) {
   const credentials = input.automaticReauth!;
+  page.setDefaultTimeout(navigationTimeoutMs);
+  page.setDefaultNavigationTimeout(navigationTimeoutMs);
   const signInOrigins = new Set([
     new URL(input.verifyUrl).origin,
     new URL(input.loginUrl).origin,
@@ -619,6 +621,44 @@ async function runAuthChild() {
   fs.writeFileSync(outputPath, JSON.stringify(await validateAuthInChild(input)), { mode: 0o600 });
 }
 
+async function runAuthChildProcess(inputPath: string, outputPath: string, timeoutMs: number) {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), RUNNER_SOURCE], {
+      cwd: path.resolve("."),
+      env: childEnvironment({
+        QA_RUNNER_AUTH_CHILD_INPUT: inputPath,
+        QA_RUNNER_AUTH_CHILD_OUTPUT: outputPath
+      }),
+      ...unprivilegedOptions(),
+      detached: true,
+      stdio: "ignore"
+    });
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs);
+    child.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      clearTimeout(timeout);
+      if (timedOut) {
+        reject(new Error("Authentication validation timed out."));
+      } else if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`Authentication validation exited with ${signal || code || "an unknown error"}.`));
+      }
+    });
+  });
+}
+
 async function checkAuthState(
   runId: string,
   bundle: Pick<ValidateAuthBundle, "timeoutSeconds" | "storageState" | "loginUrl" | "verifyUrl"> & {
@@ -638,16 +678,11 @@ async function checkAuthState(
       automaticReauth: bundle.automaticReauth
     }), { mode: 0o600 });
     if (process.getuid?.() === 0) fs.chownSync(inputPath, 1000, 1000);
-    await execFileAsync(process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), RUNNER_SOURCE], {
-      cwd: path.resolve("."),
-      env: childEnvironment({
-        QA_RUNNER_AUTH_CHILD_INPUT: inputPath,
-        QA_RUNNER_AUTH_CHILD_OUTPUT: outputPath
-      }),
-      ...unprivilegedOptions(),
-      timeout: (bundle.timeoutSeconds * AUTH_CHILD_NAVIGATION_MULTIPLIER + AUTH_CHILD_GRACE_SECONDS) * 1000,
-      killSignal: "SIGKILL"
-    });
+    await runAuthChildProcess(
+      inputPath,
+      outputPath,
+      (bundle.timeoutSeconds * AUTH_CHILD_NAVIGATION_MULTIPLIER + AUTH_CHILD_GRACE_SECONDS) * 1000
+    );
     const result = JSON.parse(fs.readFileSync(outputPath, "utf8")) as AuthChildResult;
     if (result.storageState) result.storageState = storageState(result.storageState);
     return result;
