@@ -437,7 +437,7 @@ function renderConfig(manifest: TenantManifest) {
     containers: [{
       class_name: "BugsprayContainer",
       image: "../../Dockerfile.repro",
-      instance_type: "standard-1",
+      instance_type: "standard-2",
       max_instances: 5
     }],
     durable_objects: { bindings: [{ name: "REPRO_CONTAINER", class_name: "BugsprayContainer" }] },
