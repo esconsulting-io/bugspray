@@ -620,9 +620,12 @@ await artifacts.put(staleAuthKey, await encryptJson(bindings.BUGSPRAY_DATA_KEY, 
 database.prepare(`UPDATE auth_profiles
   SET status = 'ready', storage_state_object_key = ? WHERE id = 'profile_discovery'`).run(staleAuthKey);
 database.prepare(`INSERT INTO findings
-  (id, title, description, severity, status, repro_steps, tags, requires_auth, auth_profile_id, created_at, updated_at)
-  VALUES ('finding_auth_repro', 'Authenticated repro', 'Checks automatic reauthentication.', 5, 'open', '[]', '[]', 1,
-    'profile_discovery', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+  (id, title, description, url, severity, status, repro_steps, tags, requires_auth, auth_profile_id, created_at, updated_at)
+  VALUES ('finding_auth_repro', 'Authenticated repro', 'Checks automatic reauthentication.',
+    'https://app.example.com/revenue/risk', 5, 'open', '[]', '[]', 1, 'profile_discovery', ?, ?)`).run(
+  new Date().toISOString(),
+  new Date().toISOString()
+);
 const authScriptKey = "findings/finding_auth_repro/repro.spec.ts";
 await artifacts.put(authScriptKey, Buffer.from("// authenticated repro"));
 database.prepare(`INSERT INTO artifacts
@@ -659,8 +662,10 @@ try {
   );
   const authBundle = await authBundleResponse.json() as {
     automaticReauth?: { username: string; password: string };
+    verifyUrl?: string;
   };
   assert.equal(authBundleResponse.status, 200);
+  assert.equal(authBundle.verifyUrl, "https://app.example.com/revenue/risk");
   assert.deepEqual(authBundle.automaticReauth, {
     username: "test@example.com",
     password: "test-password",

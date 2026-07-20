@@ -3327,7 +3327,10 @@ function registerInternalRunnerRoutes(
       if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
       storageState = await decryptJson(env.BUGSPRAY_DATA_KEY, await stateObject.text());
       loginUrl = String(profileRow.login_url);
-      verifyUrl = String(profileRow.verify_url);
+      const profileVerifyUrl = String(profileRow.verify_url);
+      verifyUrl = finding.url && originFromUrl(finding.url) === originFromUrl(profileVerifyUrl)
+        ? finding.url
+        : profileVerifyUrl;
       automaticReauth = await readAutomaticReauth(env, profileRow);
     }
     const settings = await getSettings();
