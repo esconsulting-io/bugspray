@@ -13,9 +13,14 @@ import {
   enforceOutputCaps,
   parseBundle,
   prepareReproScript,
+  runChildProcess,
   validateAuthInChild,
   videoStartOffset
 } from "./index.js";
+
+const CHILD_PROCESS_TIMEOUT_MS = 500;
+const CHILD_PROCESS_MAX_BUFFER_BYTES = 1024 * 1024;
+const CHILD_PROCESS_MAX_ELAPSED_MS = 5_000;
 
 const repro = parseBundle({
   findingId: "finding-1",
@@ -167,6 +172,24 @@ try {
 } finally {
   rmSync(outputDir, { recursive: true, force: true });
 }
+
+const childProcessStartedAt = Date.now();
+await assert.rejects(
+  runChildProcess(
+    [
+      "-e",
+      'const { spawn } = require("node:child_process"); spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "inherit" }); setInterval(() => {}, 1000);'
+    ],
+    {},
+    {
+      timeoutMs: CHILD_PROCESS_TIMEOUT_MS,
+      maxBufferBytes: CHILD_PROCESS_MAX_BUFFER_BYTES,
+      label: "Process tree self-check"
+    }
+  ),
+  /Process tree self-check timed out\./
+);
+assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 
 const authServer = createServer((request, response) => {
   if (request.url === "/hanging-settings") {
