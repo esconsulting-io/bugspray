@@ -1,3 +1,5 @@
+export const RUNNER_TOKEN_TTL_SECONDS = 15 * 60;
+
 export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "duplicate" | "needs_review";
 
 export type ReproValidationStatus = "not_required" | "pending" | "passed" | "action_required" | "platform_error";

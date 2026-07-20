@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { RUNNER_TOKEN_TTL_SECONDS } from "../apps/shared/types.js";
 import { decryptBackupBytes, encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -438,6 +439,7 @@ function renderConfig(manifest: TenantManifest) {
       class_name: "BugsprayContainer",
       image: "../../Dockerfile.repro",
       instance_type: "standard-2",
+      rollout_active_grace_period: RUNNER_TOKEN_TTL_SECONDS,
       max_instances: 5
     }],
     durable_objects: { bindings: [{ name: "REPRO_CONTAINER", class_name: "BugsprayContainer" }] },
