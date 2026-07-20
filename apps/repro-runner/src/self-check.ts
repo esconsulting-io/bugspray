@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -11,6 +13,7 @@ import {
   enforceOutputCaps,
   parseBundle,
   prepareReproScript,
+  validateAuthInChild,
   videoStartOffset
 } from "./index.js";
 
@@ -21,10 +24,16 @@ const repro = parseBundle({
   script: { filename: "repro.spec.ts", contentBase64: Buffer.from("// repro").toString("base64") },
   storageState: { cookies: [], origins: [] },
   loginUrl: "https://example.com/login",
-  verifyUrl: "https://example.com/settings"
+  verifyUrl: "https://example.com/settings",
+  automaticReauth: {
+    username: "test@example.com",
+    password: "test-password",
+    allowedOrigins: ["https://auth.example.com"]
+  }
 });
 assert.equal(repro.mode, "repro");
 assert.equal(repro.script.content.toString(), "// repro");
+assert.equal(repro.automaticReauth?.username, "test@example.com");
 assert.equal(
   decorateReproScript(Buffer.from("// repro")).toString(),
   'import "./bugspray-video-cursor.mjs";\n// repro'
@@ -157,6 +166,79 @@ try {
   assert.equal(artifactForFile(screenshot)?.kind, "screenshot");
 } finally {
   rmSync(outputDir, { recursive: true, force: true });
+}
+
+const authServer = createServer((request, response) => {
+  if (request.url === "/settings") {
+    response.setHeader("Content-Type", "text/html");
+    response.end(request.headers.cookie?.includes("session=valid")
+      ? "<h1>Settings</h1>"
+      : '<script>setTimeout(() => location.href = "/login", 700)</script>');
+    return;
+  }
+  if (request.url === "/login" && request.method === "POST") {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      if (!body.includes("email=test%40example.com") || !body.includes("password=test-password")) {
+        response.writeHead(401).end("Invalid credentials");
+        return;
+      }
+      response.writeHead(302, { "Set-Cookie": "session=valid; Path=/; HttpOnly", Location: "/settings" }).end();
+    });
+    return;
+  }
+  if (request.url === "/login") {
+    response.setHeader("Content-Type", "text/html");
+    response.end('<form method="post"><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button></form>');
+    return;
+  }
+  response.writeHead(404).end();
+});
+authServer.listen(0, "127.0.0.1");
+await once(authServer, "listening");
+const authAddress = authServer.address();
+assert.ok(authAddress && typeof authAddress === "object");
+const authStateDir = mkdtempSync(path.join(tmpdir(), "bugspray-auth-check-"));
+const authStatePath = path.join(authStateDir, "storage-state.json");
+writeFileSync(authStatePath, JSON.stringify({ cookies: [], origins: [] }));
+try {
+  const baseUrl = `http://127.0.0.1:${authAddress.port}`;
+  const result = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/login`,
+    verifyUrl: `${baseUrl}/settings`,
+    timeoutSeconds: 10,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "test-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(result.valid, true, result.error || undefined);
+  assert.equal(result.reauthenticated, true);
+  assert.equal(
+    (result.storageState?.cookies as Array<{ name: string }> | undefined)?.some(({ name }) => name === "session"),
+    true
+  );
+  const failedResult = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/login`,
+    verifyUrl: `${baseUrl}/settings`,
+    timeoutSeconds: 10,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "wrong-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(failedResult.valid, false);
+  assert.match(failedResult.error || "", /^Automatic reauthentication failed:/);
+} finally {
+  authServer.close();
+  await once(authServer, "close");
+  rmSync(authStateDir, { recursive: true, force: true });
 }
 
 console.log("repro runner self-check passed");
