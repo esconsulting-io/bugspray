@@ -151,7 +151,8 @@ try {
       "submit_feedback",
       "submit_finding",
       "submit_fix_verification",
-      "update_finding_status"
+      "update_finding_status",
+      "validate_repro_script"
     ]);
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
     const submitSchema = JSON.stringify(submitTool?.inputSchema);
@@ -271,7 +272,13 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
       status: "attached",
       reproScript: {
         filename: "remote-repro.spec.ts",
-        dataBase64: Buffer.from("// deterministic remote repro").toString("base64")
+        dataBase64: Buffer.from(`import { test } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+const resultPath = process.env.QA_REPRO_RESULT_PATH!;
+test("checks both outcomes", async () => {
+  const reproduced = true;
+  writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
+});`).toString("base64")
       }
     },
     authentication: { mode: "none" },

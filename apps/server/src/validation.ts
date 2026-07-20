@@ -1,6 +1,7 @@
 import { missingDescriptionSections } from "../../shared/descriptions.js";
 import type { Finding } from "../../shared/types.js";
 import { z } from "zod";
+import { reproScriptErrorDetails, validateReproScript } from "./repro-script-preflight.js";
 
 type FindingMetadata = Pick<
   Finding,
@@ -53,6 +54,14 @@ export class HttpError extends Error {
 
 export function badRequest(message: string, details?: string[]) {
   return new HttpError(400, message, details);
+}
+
+export function enforceReproScriptPreflight(source: string) {
+  const result = validateReproScript(source);
+  if (!result.accepted) {
+    throw badRequest("reproScript failed deterministic preflight.", reproScriptErrorDetails(result));
+  }
+  return result;
 }
 
 export function parseAgentFeedback(raw: unknown) {

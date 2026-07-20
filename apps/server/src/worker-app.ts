@@ -47,7 +47,14 @@ import {
   validateDataKey
 } from "./cloudflare-storage.js";
 import { escapeLikePattern } from "./utils.js";
-import { badRequest, HttpError, parseAgentFeedback, parseFindingMetadata, validateTags } from "./validation.js";
+import {
+  badRequest,
+  enforceReproScriptPreflight,
+  HttpError,
+  parseAgentFeedback,
+  parseFindingMetadata,
+  validateTags
+} from "./validation.js";
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
@@ -2314,6 +2321,9 @@ async function createFinding(
   if (metadata.reproValidationRequired && !scriptUpload) {
     throw badRequest("reproValidationRequired requires one reproScript upload.");
   }
+  if (metadata.reproValidationRequired && scriptUpload) {
+    await enforceStoredReproScriptPreflight(env, scriptUpload);
+  }
   if (metadata.reproValidationRequired && !(await getWorkerSettings(env)).trustedReproExecution) {
     throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
   }
@@ -3047,6 +3057,7 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
   let persisted = false;
   try {
     const [upload] = await putInlineUploads(env, [{ field: "reproScript", ...(reproScript as object) }], uploadedObjectKeys);
+    await enforceStoredReproScriptPreflight(env, upload);
     const attemptRow = await first<{ attempt: number }>(
       env.DB,
       "SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs WHERE finding_id = ?",
@@ -3102,6 +3113,12 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
     }
     throw error;
   }
+}
+
+async function enforceStoredReproScriptPreflight(env: BugsprayBindings, upload: StoredUpload) {
+  const object = await env.ARTIFACTS.get(upload.objectKey);
+  if (!object) throw badRequest("reproScript upload is missing from artifact storage.");
+  return enforceReproScriptPreflight(await object.text());
 }
 
 async function readJsonArtifact<T>(env: BugsprayBindings, artifact: Artifact): Promise<T[]> {
