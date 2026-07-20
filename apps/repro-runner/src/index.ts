@@ -11,6 +11,12 @@ const outcomes = new Set(["reproduced", "not_reproduced", "inconclusive", "faile
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const MAX_STORAGE_STATE_BYTES = 5 * 1024 * 1024;
 const AUTH_VALIDATION_TIMEOUT_SECONDS = 30;
+const AUTH_REDIRECT_SETTLE_MS = 1_000;
+const AUTH_NETWORK_IDLE_TIMEOUT_MS = 5_000;
+const AUTOMATIC_REAUTH_MAX_ATTEMPTS = 4;
+const AUTH_CHILD_NAVIGATION_MULTIPLIER = 3;
+const AUTH_CHILD_GRACE_SECONDS = 10;
+const DISCOVERY_NAVIGATION_TIMEOUT_MS = 60_000;
 const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
@@ -23,6 +29,11 @@ const VIDEO_CURSOR_SOURCE = fileURLToPath(new URL("./video-cursor.mjs", import.m
 type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
 type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot";
 export type VideoTiming = { firstActionAt: number; videoEndedAt: number };
+type AutomaticReauth = {
+  username: string;
+  password: string;
+  allowedOrigins: string[];
+};
 
 type ReproBundle = {
   mode: "repro";
@@ -33,6 +44,7 @@ type ReproBundle = {
   storageState?: Record<string, unknown>;
   loginUrl?: string;
   verifyUrl?: string;
+  automaticReauth?: AutomaticReauth;
 };
 
 type ValidateAuthBundle = {
@@ -49,11 +61,7 @@ type DiscoveryBundle = {
   loginUrl: string;
   verifyUrl: string;
   allowedOrigin: string;
-  automaticReauth?: {
-    username: string;
-    password: string;
-    allowedOrigins: string[];
-  };
+  automaticReauth?: AutomaticReauth;
 };
 
 export type RunnerBundle = ReproBundle | ValidateAuthBundle | DiscoveryBundle;
@@ -112,6 +120,27 @@ function storageState(value: unknown) {
   return value as Record<string, unknown>;
 }
 
+function automaticReauth(value: unknown): AutomaticReauth {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("automaticReauth must be an object.");
+  }
+  const input = value as Record<string, unknown>;
+  const username = requiredString(input.username, "automaticReauth.username", 320);
+  const password = requiredString(input.password, "automaticReauth.password", 2_048);
+  if (!Array.isArray(input.allowedOrigins) || input.allowedOrigins.length > 5) {
+    throw new Error("automaticReauth.allowedOrigins must be an array of at most 5 HTTPS origins.");
+  }
+  const allowedOrigins = input.allowedOrigins.map((candidate, index) => {
+    const origin = httpUrl(candidate, `automaticReauth.allowedOrigins[${index}]`);
+    const url = new URL(origin);
+    if (url.protocol !== "https:" || url.origin !== origin.replace(/\/$/, "")) {
+      throw new Error("automaticReauth.allowedOrigins must contain HTTPS origins without paths.");
+    }
+    return url.origin;
+  });
+  return { username, password, allowedOrigins: [...new Set(allowedOrigins)] };
+}
+
 export function discoveryNavigationAllowed(value: string, allowedOrigin: string | string[]) {
   try {
     const origin = new URL(value).origin;
@@ -150,24 +179,7 @@ export function parseBundle(value: unknown): RunnerBundle {
       allowedOrigin: new URL(allowedOrigin).origin
     };
     if (input.automaticReauth !== undefined) {
-      if (!input.automaticReauth || typeof input.automaticReauth !== "object" || Array.isArray(input.automaticReauth)) {
-        throw new Error("automaticReauth must be an object.");
-      }
-      const automaticReauth = input.automaticReauth as Record<string, unknown>;
-      const username = requiredString(automaticReauth.username, "automaticReauth.username", 320);
-      const password = requiredString(automaticReauth.password, "automaticReauth.password", 2_048);
-      if (!Array.isArray(automaticReauth.allowedOrigins) || automaticReauth.allowedOrigins.length > 5) {
-        throw new Error("automaticReauth.allowedOrigins must be an array of at most 5 HTTPS origins.");
-      }
-      const allowedOrigins = automaticReauth.allowedOrigins.map((candidate, index) => {
-        const origin = httpUrl(candidate, `automaticReauth.allowedOrigins[${index}]`);
-        const url = new URL(origin);
-        if (url.protocol !== "https:" || url.origin !== origin.replace(/\/$/, "")) {
-          throw new Error("automaticReauth.allowedOrigins must contain HTTPS origins without paths.");
-        }
-        return url.origin;
-      });
-      parsed.automaticReauth = { username, password, allowedOrigins: [...new Set(allowedOrigins)] };
+      parsed.automaticReauth = automaticReauth(input.automaticReauth);
     }
     return parsed;
   }
@@ -196,6 +208,7 @@ export function parseBundle(value: unknown): RunnerBundle {
     parsed.storageState = storageState(input.storageState);
     parsed.loginUrl = httpUrl(input.loginUrl, "loginUrl");
     parsed.verifyUrl = httpUrl(input.verifyUrl, "verifyUrl");
+    if (input.automaticReauth !== undefined) parsed.automaticReauth = automaticReauth(input.automaticReauth);
   }
   return parsed;
 }
@@ -440,32 +453,158 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   return { ...readReproResult(resultPath), exitCode, artifactIds } satisfies Completion;
 }
 
-type AuthChildInput = { statePath: string; loginUrl: string; verifyUrl: string; timeoutSeconds: number };
+type AuthChildInput = {
+  statePath: string;
+  loginUrl: string;
+  verifyUrl: string;
+  timeoutSeconds: number;
+  automaticReauth?: AutomaticReauth;
+};
+
+type AuthChildResult = {
+  valid: boolean;
+  error: string | null;
+  storageState?: Record<string, unknown>;
+  reauthenticated?: boolean;
+};
 
 function sameLoginPage(current: URL, login: URL) {
   const normalize = (pathname: string) => pathname.replace(/\/+$/, "") || "/";
-  return current.origin === login.origin && normalize(current.pathname) === normalize(login.pathname);
+  const currentPath = normalize(current.pathname);
+  const loginPath = normalize(login.pathname);
+  return current.origin === login.origin &&
+    (currentPath === loginPath || (loginPath !== "/" && currentPath.startsWith(`${loginPath}/`)));
 }
 
-async function validateAuthInChild(input: AuthChildInput) {
+function authenticatedPage(page: Page, loginUrl: string, verifyUrl: string) {
+  try {
+    const current = new URL(page.url());
+    return current.origin === new URL(verifyUrl).origin && !sameLoginPage(current, new URL(loginUrl));
+  } catch {
+    return false;
+  }
+}
+
+async function settleAuthPage(page: Page) {
+  await page.waitForLoadState("domcontentloaded", { timeout: AUTH_NETWORK_IDLE_TIMEOUT_MS }).catch(() => {});
+  await page.waitForLoadState("networkidle", { timeout: AUTH_NETWORK_IDLE_TIMEOUT_MS }).catch(() => {});
+  await page.waitForTimeout(AUTH_REDIRECT_SETTLE_MS);
+}
+
+async function automaticReauthenticatePage(
+  page: Page,
+  input: Pick<AuthChildInput, "loginUrl" | "verifyUrl" | "automaticReauth">,
+  navigationTimeoutMs: number
+) {
+  const credentials = input.automaticReauth!;
+  const signInOrigins = new Set([
+    new URL(input.verifyUrl).origin,
+    new URL(input.loginUrl).origin,
+    ...credentials.allowedOrigins
+  ]);
+  await page.goto(input.loginUrl, { waitUntil: "domcontentloaded", timeout: navigationTimeoutMs });
+  await settleAuthPage(page);
+
+  for (let attempt = 0; attempt < AUTOMATIC_REAUTH_MAX_ATTEMPTS &&
+    !authenticatedPage(page, input.loginUrl, input.verifyUrl); attempt += 1) {
+    const currentOrigin = new URL(page.url()).origin;
+    if (!signInOrigins.has(currentOrigin)) {
+      throw new Error(`Sign-in navigated to unapproved origin ${currentOrigin}.`);
+    }
+
+    const continueWithEmail = page.getByRole("button", { name: /continue with email/i }).first();
+    if (await continueWithEmail.isVisible().catch(() => false)) {
+      await continueWithEmail.click();
+      await settleAuthPage(page);
+    }
+
+    const username = page.locator([
+      'input[type="email"]:visible',
+      'input[name="email"]:visible',
+      'input[name="username"]:visible',
+      'input[autocomplete="username"]:visible'
+    ].join(", ")).first();
+    const password = page.locator([
+      'input[type="password"]:visible',
+      'input[name="password"]:visible',
+      'input[autocomplete="current-password"]:visible'
+    ].join(", ")).first();
+    const hasUsername = await username.isVisible().catch(() => false);
+    const hasPassword = await password.isVisible().catch(() => false);
+    if (!hasUsername && !hasPassword) {
+      throw new Error("The sign-in page requires unsupported interaction such as MFA or CAPTCHA.");
+    }
+    if (hasUsername) await username.fill(credentials.username);
+    if (hasPassword) await password.fill(credentials.password);
+
+    const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
+    if (await submit.isVisible().catch(() => false)) await submit.click();
+    else await (hasPassword ? password : username).press("Enter");
+    await settleAuthPage(page);
+  }
+
+  const response = await page.goto(input.verifyUrl, { waitUntil: "domcontentloaded", timeout: navigationTimeoutMs });
+  await settleAuthPage(page);
+  if (!authenticatedPage(page, input.loginUrl, input.verifyUrl)) {
+    throw new Error("The application returned to the login page.");
+  }
+  if (!response || response.status() < 200 || response.status() >= 300) {
+    throw new Error(`Authentication validation returned ${response?.status() ?? "no HTTP response"}.`);
+  }
+}
+
+export async function validateAuthInChild(input: AuthChildInput): Promise<AuthChildResult> {
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ storageState: input.statePath });
+    const allowedOrigins = [
+      new URL(input.verifyUrl).origin,
+      new URL(input.loginUrl).origin,
+      ...(input.automaticReauth?.allowedOrigins || [])
+    ];
+    await context.route("**/*", async (route) => {
+      const request = route.request();
+      if (request.isNavigationRequest() && !request.frame().parentFrame() &&
+        !discoveryNavigationAllowed(request.url(), allowedOrigins)) {
+        await route.abort("blockedbyclient");
+        return;
+      }
+      await route.continue();
+    });
     const page = await context.newPage();
     const response = await page.goto(input.verifyUrl, {
       waitUntil: "domcontentloaded",
       timeout: input.timeoutSeconds * 1000
     });
-    const current = new URL(page.url());
-    const verify = new URL(input.verifyUrl);
-    const login = new URL(input.loginUrl);
-    if (sameLoginPage(current, login)) return { valid: false, error: "Authentication validation redirected to the login page." };
-    if (current.origin !== verify.origin) return { valid: false, error: "Authentication validation redirected outside the application origin." };
-    if (!response || response.status() < 200 || response.status() >= 300) {
+    await settleAuthPage(page);
+    let reauthenticated = false;
+    if (!authenticatedPage(page, input.loginUrl, input.verifyUrl)) {
+      if (!input.automaticReauth) {
+        const current = new URL(page.url());
+        return sameLoginPage(current, new URL(input.loginUrl))
+          ? { valid: false, error: "Authentication validation redirected to the login page." }
+          : { valid: false, error: "Authentication validation redirected outside the application origin." };
+      }
+      try {
+        await automaticReauthenticatePage(page, input, input.timeoutSeconds * 1000);
+        reauthenticated = true;
+      } catch (error) {
+        return {
+          valid: false,
+          error: `${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`
+        };
+      }
+    }
+    if (!reauthenticated && (!response || response.status() < 200 || response.status() >= 300)) {
       return { valid: false, error: `Authentication validation returned ${response?.status() ?? "no HTTP response"}.` };
     }
-    return { valid: true, error: null };
+    return {
+      valid: true,
+      error: null,
+      storageState: await context.storageState() as Record<string, unknown>,
+      reauthenticated
+    };
   } catch (error) {
     return { valid: false, error: error instanceof Error ? error.message : String(error) };
   } finally {
@@ -480,28 +619,45 @@ async function runAuthChild() {
   fs.writeFileSync(outputPath, JSON.stringify(await validateAuthInChild(input)), { mode: 0o600 });
 }
 
-async function runAuthValidation(runId: string, bundle: ValidateAuthBundle): Promise<Completion> {
+async function checkAuthState(
+  runId: string,
+  bundle: Pick<ValidateAuthBundle, "timeoutSeconds" | "storageState" | "loginUrl" | "verifyUrl"> & {
+    automaticReauth?: AutomaticReauth;
+  }
+) {
   const runDir = prepareRunDirectory(runId);
-  const statePath = writeStorageState(runDir, bundle.storageState);
-  const inputPath = path.join(runDir, "auth-input.json");
-  const outputPath = path.join(runDir, "auth-result.json");
-  fs.writeFileSync(inputPath, JSON.stringify({
-    statePath,
-    loginUrl: bundle.loginUrl,
-    verifyUrl: bundle.verifyUrl,
-    timeoutSeconds: bundle.timeoutSeconds
-  }), { mode: 0o444 });
-  await execFileAsync(process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), RUNNER_SOURCE], {
-    cwd: path.resolve("."),
-    env: childEnvironment({
-      QA_RUNNER_AUTH_CHILD_INPUT: inputPath,
-      QA_RUNNER_AUTH_CHILD_OUTPUT: outputPath
-    }),
-    ...unprivilegedOptions(),
-    timeout: (bundle.timeoutSeconds + 10) * 1000,
-    killSignal: "SIGKILL"
-  });
-  const result = JSON.parse(fs.readFileSync(outputPath, "utf8")) as { valid?: boolean; error?: string | null };
+  try {
+    const statePath = writeStorageState(runDir, bundle.storageState);
+    const inputPath = path.join(runDir, "auth-input.json");
+    const outputPath = path.join(runDir, "auth-result.json");
+    fs.writeFileSync(inputPath, JSON.stringify({
+      statePath,
+      loginUrl: bundle.loginUrl,
+      verifyUrl: bundle.verifyUrl,
+      timeoutSeconds: bundle.timeoutSeconds,
+      automaticReauth: bundle.automaticReauth
+    }), { mode: 0o600 });
+    if (process.getuid?.() === 0) fs.chownSync(inputPath, 1000, 1000);
+    await execFileAsync(process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), RUNNER_SOURCE], {
+      cwd: path.resolve("."),
+      env: childEnvironment({
+        QA_RUNNER_AUTH_CHILD_INPUT: inputPath,
+        QA_RUNNER_AUTH_CHILD_OUTPUT: outputPath
+      }),
+      ...unprivilegedOptions(),
+      timeout: (bundle.timeoutSeconds * AUTH_CHILD_NAVIGATION_MULTIPLIER + AUTH_CHILD_GRACE_SECONDS) * 1000,
+      killSignal: "SIGKILL"
+    });
+    const result = JSON.parse(fs.readFileSync(outputPath, "utf8")) as AuthChildResult;
+    if (result.storageState) result.storageState = storageState(result.storageState);
+    return result;
+  } finally {
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+}
+
+async function runAuthValidation(runId: string, bundle: ValidateAuthBundle): Promise<Completion> {
+  const result = await checkAuthState(runId, bundle);
   return result.valid
     ? { outcome: "reproduced", summary: "Authentication state is valid.", error: null, exitCode: null, artifactIds: [] }
     : {
@@ -597,77 +753,6 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
     if (current.origin !== allowedOrigin) throw new Error(`Browser navigation left the allowed origin ${allowedOrigin}.`);
   };
 
-  const sameLoginPage = (value: string) => {
-    const current = new URL(value);
-    const login = new URL(bundle.loginUrl);
-    const loginPath = login.pathname.replace(/\/+$/, "") || "/";
-    return current.origin === login.origin &&
-      (current.pathname === loginPath || (loginPath !== "/" && current.pathname.startsWith(`${loginPath}/`)));
-  };
-
-  const authenticated = () => {
-    try {
-      return new URL(page.url()).origin === allowedOrigin && !sameLoginPage(page.url());
-    } catch {
-      return false;
-    }
-  };
-
-  const settle = async () => {
-    await page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
-    await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
-  };
-
-  const automaticReauthenticate = async () => {
-    const credentials = bundle.automaticReauth!;
-    authenticationOriginsAllowed = true;
-    await page.goto(bundle.loginUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await settle();
-
-    for (let attempt = 0; attempt < 4 && !authenticated(); attempt += 1) {
-      const currentOrigin = new URL(page.url()).origin;
-      if (!signInOrigins.has(currentOrigin)) {
-        throw new Error(`Sign-in navigated to unapproved origin ${currentOrigin}.`);
-      }
-
-      const continueWithEmail = page.getByRole("button", { name: /continue with email/i }).first();
-      if (await continueWithEmail.isVisible().catch(() => false)) {
-        await continueWithEmail.click();
-        await settle();
-      }
-
-      const username = page.locator([
-        'input[type="email"]:visible',
-        'input[name="email"]:visible',
-        'input[name="username"]:visible',
-        'input[autocomplete="username"]:visible'
-      ].join(", ")).first();
-      const password = page.locator([
-        'input[type="password"]:visible',
-        'input[name="password"]:visible',
-        'input[autocomplete="current-password"]:visible'
-      ].join(", ")).first();
-      const hasUsername = await username.isVisible().catch(() => false);
-      const hasPassword = await password.isVisible().catch(() => false);
-      if (!hasUsername && !hasPassword) {
-        throw new Error("The sign-in page requires unsupported interaction such as MFA or CAPTCHA.");
-      }
-      if (hasUsername) await username.fill(credentials.username);
-      if (hasPassword) await password.fill(credentials.password);
-
-      const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
-      if (await submit.isVisible().catch(() => false)) await submit.click();
-      else await (hasPassword ? password : username).press("Enter");
-      await page.waitForTimeout(1_000);
-      await settle();
-    }
-
-    await page.goto(bundle.verifyUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await settle();
-    if (!authenticated()) throw new Error("The application returned to the login page.");
-    authenticationOriginsAllowed = false;
-  };
-
   const observePage = (candidate: Page) => {
     page = candidate;
     candidate.on("console", (message) => {
@@ -707,12 +792,13 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
     context.on("page", (openedPage) => {
       if (openedPage !== page) void openedPage.close();
     });
-    await page.goto(bundle.verifyUrl, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    await settle();
-    if (!authenticated()) {
+    await page.goto(bundle.verifyUrl, { waitUntil: "domcontentloaded", timeout: DISCOVERY_NAVIGATION_TIMEOUT_MS });
+    await settleAuthPage(page);
+    if (!authenticatedPage(page, bundle.loginUrl, bundle.verifyUrl)) {
       if (!bundle.automaticReauth) throw new Error("Authentication state redirected to the login page.");
       try {
-        await automaticReauthenticate();
+        authenticationOriginsAllowed = true;
+        await automaticReauthenticatePage(page, bundle, DISCOVERY_NAVIGATION_TIMEOUT_MS);
       } catch (error) {
         throw new Error(`${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`);
       }
@@ -741,7 +827,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
       if (!input.url) throw new Error("url is required.");
       const target = new URL(input.url);
       if (!discoveryNavigationAllowed(target.href, allowedOrigin)) throw new Error(`Navigation is limited to ${allowedOrigin}.`);
-      await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: DISCOVERY_NAVIGATION_TIMEOUT_MS });
       return snapshot();
     }
     const locator = await uniqueLocator(page, input.locator);
@@ -829,7 +915,9 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
         return;
       }
       if (request.method === "GET" && pathname === "/storage-state") {
-        if (!authenticated()) throw new Error("Authentication state redirected to the login page.");
+        if (!authenticatedPage(page, bundle.loginUrl, bundle.verifyUrl)) {
+          throw new Error("Authentication state redirected to the login page.");
+        }
         currentStorageState = await context.storageState();
         const body = Buffer.from(JSON.stringify(currentStorageState));
         response.writeHead(200, {
@@ -921,32 +1009,52 @@ async function main() {
     if (bundle.mode === "validate_auth") {
       completion = await runAuthValidation(runId, bundle);
     } else {
-      const authValidation = bundle.storageState
-        ? await runAuthValidation(runId, {
-            mode: "validate_auth",
+      const authCheck = bundle.storageState
+        ? await checkAuthState(runId, {
             timeoutSeconds: Math.min(bundle.timeoutSeconds, AUTH_VALIDATION_TIMEOUT_SECONDS),
             storageState: bundle.storageState,
             loginUrl: bundle.loginUrl!,
-            verifyUrl: bundle.verifyUrl!
+            verifyUrl: bundle.verifyUrl!,
+            automaticReauth: bundle.automaticReauth
           })
         : null;
-      completion = authValidation?.outcome === "failed_to_run" ? authValidation : await runRepro(runId, bundle, async (artifact) => {
-        const data = artifact.data || fs.readFileSync(artifact.path!);
-        const form = new FormData();
-        form.set("kind", artifact.kind);
-        form.set("file", new Blob([new Uint8Array(data)]), artifact.filename);
-        const response = await fetch(endpoint(baseUrl, runId, "artifacts"), {
-          method: "POST",
-          headers,
-          body: form,
-          signal: AbortSignal.timeout(120_000)
+      if (authCheck && !authCheck.valid) {
+        completion = {
+          outcome: "failed_to_run",
+          summary: "Authentication state is invalid.",
+          error: authCheck.error || "Authentication validation failed.",
+          exitCode: null,
+          artifactIds: []
+        };
+      } else {
+        const reproBundle = authCheck?.storageState ? { ...bundle, storageState: authCheck.storageState } : bundle;
+        if (authCheck?.reauthenticated) {
+          const response = await fetch(endpoint(baseUrl, runId, "auth-state"), {
+            method: "PUT",
+            headers: { ...headers, "Content-Type": "application/json" },
+            body: JSON.stringify(authCheck.storageState),
+            signal: AbortSignal.timeout(30_000)
+          });
+          if (!response.ok) throw new Error(`Authentication state callback failed: ${await responseError(response)}`);
+        }
+        completion = await runRepro(runId, reproBundle, async (artifact) => {
+          const data = artifact.data || fs.readFileSync(artifact.path!);
+          const form = new FormData();
+          form.set("kind", artifact.kind);
+          form.set("file", new Blob([new Uint8Array(data)]), artifact.filename);
+          const response = await fetch(endpoint(baseUrl, runId, "artifacts"), {
+            method: "POST",
+            headers,
+            body: form,
+            signal: AbortSignal.timeout(120_000)
+          });
+          if (!response.ok) throw new Error(`Artifact upload failed: ${await responseError(response)}`);
+          const uploaded = await response.json() as { artifactId?: unknown; id?: unknown };
+          const artifactId = uploaded.artifactId ?? uploaded.id;
+          if (typeof artifactId !== "string" || !artifactId) throw new Error("Artifact callback did not return an artifact ID.");
+          return artifactId;
         });
-        if (!response.ok) throw new Error(`Artifact upload failed: ${await responseError(response)}`);
-        const uploaded = await response.json() as { artifactId?: unknown; id?: unknown };
-        const artifactId = uploaded.artifactId ?? uploaded.id;
-        if (typeof artifactId !== "string" || !artifactId) throw new Error("Artifact callback did not return an artifact ID.");
-        return artifactId;
-      });
+      }
     }
   } catch (error) {
     if (runnerMode === "discovery") throw error;

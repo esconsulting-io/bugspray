@@ -86,6 +86,7 @@ const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;
 const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
 const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
+const STORAGE_STATE_BODY_LIMIT = "6mb";
 export const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
@@ -1032,17 +1033,27 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   return asDiscoverySession((await getDiscoverySession(env, id)));
 }
 
-export async function persistWorkerDiscoveryState(
+async function readAutomaticReauth(env: BugsprayBindings, profile: Record<string, unknown>) {
+  if (!profile.automatic_reauth_credentials ||
+    (profile.reauth_blocked_until && String(profile.reauth_blocked_until) > nowIso())) return undefined;
+  return {
+    ...await decryptJson<{ username: string; password: string }>(
+      env.BUGSPRAY_DATA_KEY,
+      String(profile.automatic_reauth_credentials)
+    ),
+    allowedOrigins: parseAutomaticReauthOrigins(parseJson(profile.automatic_reauth_origins, []))
+  };
+}
+
+async function persistWorkerAuthState(
   env: BugsprayBindings,
-  sessionId: string,
-  response: Response
+  profileId: string,
+  state: unknown
 ) {
-  const row = await getDiscoverySession(env, sessionId);
-  const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(row.auth_profile_id)]);
+  const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [profileId]);
   if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
-  const state = await discoveryResponse(response);
   validateStorageState(state);
-  const objectKey = `auth/${String(row.auth_profile_id)}/${crypto.randomUUID()}.json.enc`;
+  const objectKey = `auth/${profileId}/${crypto.randomUUID()}.json.enc`;
   await env.ARTIFACTS.put(
     objectKey,
     await encryptJson(env.BUGSPRAY_DATA_KEY, state),
@@ -1056,7 +1067,7 @@ export async function persistWorkerDiscoveryState(
        SET status = 'ready', error = NULL, storage_state_object_key = ?, last_validated_at = ?,
            reauth_failure_count = 0, reauth_blocked_until = NULL, updated_at = ?
        WHERE id = ?`,
-      [objectKey, timestamp, timestamp, String(row.auth_profile_id)]
+      [objectKey, timestamp, timestamp, profileId]
     );
   } catch (error) {
     await env.ARTIFACTS.delete(objectKey);
@@ -1064,6 +1075,16 @@ export async function persistWorkerDiscoveryState(
   }
   const previousKey = profile.storage_state_object_key ? String(profile.storage_state_object_key) : null;
   if (previousKey && previousKey !== objectKey) await env.ARTIFACTS.delete(previousKey);
+}
+
+export async function persistWorkerDiscoveryState(
+  env: BugsprayBindings,
+  sessionId: string,
+  response: Response
+) {
+  const row = await getDiscoverySession(env, sessionId);
+  const state = await discoveryResponse(response);
+  await persistWorkerAuthState(env, String(row.auth_profile_id), state);
 }
 
 export async function recordAutomaticReauthFailure(
@@ -3244,15 +3265,7 @@ function registerInternalRunnerRoutes(
         if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
         storageState = await decryptJson<Record<string, unknown>>(env.BUGSPRAY_DATA_KEY, await stateObject.text());
       }
-      const automaticReauth = profileRow.automatic_reauth_credentials
-        ? {
-            ...await decryptJson<{ username: string; password: string }>(
-              env.BUGSPRAY_DATA_KEY,
-              String(profileRow.automatic_reauth_credentials)
-            ),
-            allowedOrigins: parseAutomaticReauthOrigins(parseJson(profileRow.automatic_reauth_origins, []))
-          }
-        : undefined;
+      const automaticReauth = await readAutomaticReauth(env, profileRow);
       if (!profileRow.storage_state_object_key && !automaticReauth) {
         throw new HttpError(409, "Authentication profile is not ready.");
       }
@@ -3306,6 +3319,7 @@ function registerInternalRunnerRoutes(
     let storageState: Record<string, unknown> | undefined;
     let loginUrl: string | undefined;
     let verifyUrl: string | undefined;
+    let automaticReauth: Awaited<ReturnType<typeof readAutomaticReauth>> = undefined;
     if (finding.requiresAuth && finding.authProfileId) {
       const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [finding.authProfileId]);
       if (!profileRow?.storage_state_object_key) throw new HttpError(409, "Authentication profile is not ready.");
@@ -3314,6 +3328,7 @@ function registerInternalRunnerRoutes(
       storageState = await decryptJson(env.BUGSPRAY_DATA_KEY, await stateObject.text());
       loginUrl = String(profileRow.login_url);
       verifyUrl = String(profileRow.verify_url);
+      automaticReauth = await readAutomaticReauth(env, profileRow);
     }
     const settings = await getSettings();
     await run(env.DB, "UPDATE repro_runs SET runner_status = 'running' WHERE id = ?", [String(job.repro_run_id)]);
@@ -3327,12 +3342,31 @@ function registerInternalRunnerRoutes(
       storageState,
       loginUrl,
       verifyUrl,
+      automaticReauth,
       appBaseUrl: runRow.verification_target_url
         ? String(runRow.verification_target_url)
         : finding.appBaseUrl || settings.appBaseUrl || originFromUrl(finding.url) || "",
       timeoutSeconds: Math.min(settings.reproTimeoutSeconds, MAX_REPRO_TIMEOUT_SECONDS)
     });
   }));
+
+  app.put(
+    "/api/internal/repro-runs/:id/auth-state",
+    runnerAuth,
+    express.json({ limit: STORAGE_STATE_BODY_LIMIT }),
+    asyncRoute(async (req, res) => {
+      const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+      if (job.kind !== "repro") throw badRequest("Only repro jobs can refresh authentication state.");
+      const runRow = await first(env.DB, "SELECT finding_id FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
+      if (!runRow) throw new HttpError(404, "Repro run no longer exists.");
+      const finding = await getFinding(String(runRow.finding_id));
+      if (!finding?.requiresAuth || !finding.authProfileId) {
+        throw badRequest("The repro run does not use an authentication profile.");
+      }
+      await persistWorkerAuthState(env, finding.authProfileId, req.body);
+      res.json({ updated: true });
+    })
+  );
 
   app.post(
     "/api/internal/repro-runs/:id/artifacts",
@@ -3436,6 +3470,28 @@ function registerInternalRunnerRoutes(
           [nowIso(), completedError, job.id]
         )
       ];
+      if (completedOutcome === "failed_to_run" && completedError?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
+        const finding = await getFinding(String(runRow.finding_id));
+        if (finding?.authProfileId) {
+          updates.push(statement(
+            env.DB,
+            `UPDATE auth_profiles
+             SET status = 'expired', error = ?,
+                 reauth_failure_count = COALESCE(reauth_failure_count, 0) + 1,
+                 reauth_blocked_until = CASE
+                   WHEN COALESCE(reauth_failure_count, 0) + 1 >= ? THEN ? ELSE NULL END,
+                 updated_at = ?
+             WHERE id = ?`,
+            [
+              completedError.slice(0, 2_000),
+              AUTOMATIC_REAUTH_FAILURE_LIMIT,
+              new Date(Date.now() + AUTOMATIC_REAUTH_BLOCK_MS).toISOString(),
+              nowIso(),
+              finding.authProfileId
+            ]
+          ));
+        }
+      }
       if (
         runRow.validation_attempt === null &&
         !runRow.verification_pull_request_url &&
@@ -3452,7 +3508,7 @@ function registerInternalRunnerRoutes(
       }
       await env.DB.batch(updates);
       if (runRow.validation_attempt !== null) {
-        await completeWorkerReproValidation(env, runRow, completedOutcome);
+        await completeWorkerReproValidation(env, runRow, completedOutcome, completedError);
       }
       res.json({ completed: true });
     })
@@ -3462,7 +3518,8 @@ function registerInternalRunnerRoutes(
 export async function completeWorkerReproValidation(
   env: BugsprayBindings,
   runRow: Record<string, unknown>,
-  outcome: ReproOutcome
+  outcome: ReproOutcome,
+  error: string | null = null
 ) {
   const findingId = String(runRow.finding_id);
   if (outcome === "reproduced") {
@@ -3492,7 +3549,8 @@ export async function completeWorkerReproValidation(
     }
     return;
   }
-  if (outcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0) {
+  if (outcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
+    !error?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
     await queueWorkerPlatformRetry(env, runRow);
     return;
   }
@@ -3603,7 +3661,12 @@ async function completeAuthValidation(
     statement(
       env.DB,
       "UPDATE auth_profiles SET status = ?, error = ?, updated_at = ? WHERE id = ?",
-      [previousKey ? "ready" : "invalid", error || "The uploaded session could not be validated.", timestamp, String(job.auth_profile_id)]
+      [
+        pending ? (previousKey ? "ready" : "invalid") : "expired",
+        error || "The uploaded session could not be validated.",
+        timestamp,
+        String(job.auth_profile_id)
+      ]
     ),
     statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?", [
       timestamp,

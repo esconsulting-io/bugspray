@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  decryptJson,
   encryptJson,
   hashToken,
   type BugsprayBindings,
@@ -613,6 +614,100 @@ assert.deepEqual({ ...database.prepare("SELECT outcome, summary, error FROM repr
   error: "A conclusive fix verification must include a non-empty runner video."
 });
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "open");
+
+const staleAuthKey = "auth/profile_discovery/stale.json.enc";
+await artifacts.put(staleAuthKey, await encryptJson(bindings.BUGSPRAY_DATA_KEY, { cookies: [], origins: [] }));
+database.prepare(`UPDATE auth_profiles
+  SET status = 'ready', storage_state_object_key = ? WHERE id = 'profile_discovery'`).run(staleAuthKey);
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, tags, requires_auth, auth_profile_id, created_at, updated_at)
+  VALUES ('finding_auth_repro', 'Authenticated repro', 'Checks automatic reauthentication.', 5, 'open', '[]', '[]', 1,
+    'profile_discovery', ?, ?)`).run(new Date().toISOString(), new Date().toISOString());
+const authScriptKey = "findings/finding_auth_repro/repro.spec.ts";
+await artifacts.put(authScriptKey, Buffer.from("// authenticated repro"));
+database.prepare(`INSERT INTO artifacts
+  (id, finding_id, kind, filename, size_bytes, object_key, created_at)
+  VALUES ('artifact_auth_repro', 'finding_auth_repro', 'repro_script', 'repro.spec.ts', 22, ?, ?)`).run(
+  authScriptKey,
+  new Date().toISOString()
+);
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id)
+  VALUES ('repro_auth_refresh', 'finding_auth_repro', ?, '[]', 'queued', 'artifact_auth_repro')`).run(new Date().toISOString());
+const authRunnerToken = "auth-runner-token";
+database.prepare(`INSERT INTO runner_jobs
+  (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+  VALUES ('runner_auth_refresh', 'repro', 'repro_auth_refresh', 'queued', ?, ?, ?)`).run(
+  await hashToken(authRunnerToken),
+  new Date(Date.now() + 60_000).toISOString(),
+  new Date().toISOString()
+);
+const authWorkerApp = createWorkerApp(bindings, async () => {});
+const authWorkerServer = authWorkerApp.listen(0, "127.0.0.1");
+await once(authWorkerServer, "listening");
+const authWorkerAddress = authWorkerServer.address();
+assert.ok(authWorkerAddress && typeof authWorkerAddress === "object");
+const authRunnerHeaders = {
+  Authorization: `Bearer ${authRunnerToken}`,
+  "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+  "Content-Type": "application/json"
+};
+try {
+  const authBundleResponse = await fetch(
+    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_refresh/bundle`,
+    { headers: authRunnerHeaders }
+  );
+  const authBundle = await authBundleResponse.json() as {
+    automaticReauth?: { username: string; password: string };
+  };
+  assert.equal(authBundleResponse.status, 200);
+  assert.deepEqual(authBundle.automaticReauth, {
+    username: "test@example.com",
+    password: "test-password",
+    allowedOrigins: ["https://auth.example.com"]
+  });
+  const refreshedState = {
+    cookies: [{ name: "session", value: "valid", domain: "app.example.com", path: "/" }],
+    origins: []
+  };
+  const authStateResponse = await fetch(
+    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_refresh/auth-state`,
+    { method: "PUT", headers: authRunnerHeaders, body: JSON.stringify(refreshedState) }
+  );
+  assert.equal(authStateResponse.status, 200, await authStateResponse.text());
+  const refreshedKey = String(database.prepare("SELECT storage_state_object_key FROM auth_profiles WHERE id = 'profile_discovery'").get()?.storage_state_object_key);
+  assert.notEqual(refreshedKey, staleAuthKey);
+  assert.equal(objects.has(staleAuthKey), false);
+  assert.deepEqual(
+    await decryptJson(bindings.BUGSPRAY_DATA_KEY, new TextDecoder().decode(objects.get(refreshedKey))),
+    refreshedState
+  );
+  const authFailure = "Automatic reauthentication failed: Invalid credentials.";
+  const authCompletionResponse = await fetch(
+    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_refresh/complete`,
+    {
+      method: "POST",
+      headers: authRunnerHeaders,
+      body: JSON.stringify({
+        outcome: "failed_to_run",
+        summary: "Authentication state is invalid.",
+        error: authFailure,
+        exitCode: null,
+        artifactIds: []
+      })
+    }
+  );
+  assert.equal(authCompletionResponse.status, 200, await authCompletionResponse.text());
+  assert.deepEqual({ ...database.prepare(`SELECT status, error, reauth_failure_count
+    FROM auth_profiles WHERE id = 'profile_discovery'`).get() }, {
+    status: "expired",
+    error: authFailure,
+    reauth_failure_count: 1
+  });
+} finally {
+  authWorkerServer.close();
+  await once(authWorkerServer, "close");
+}
 
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, runner_status)

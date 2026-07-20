@@ -375,7 +375,7 @@ async function finishFailedJob(
   if (job.repro_run_id) {
     const reproRun = await first(requestBindings.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
     if (reproRun?.validation_attempt !== null && reproRun?.validation_attempt !== undefined) {
-      await completeWorkerReproValidation(requestBindings, reproRun, "failed_to_run");
+      await completeWorkerReproValidation(requestBindings, reproRun, "failed_to_run", error);
     }
   }
 }
