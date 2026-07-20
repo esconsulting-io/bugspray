@@ -258,7 +258,7 @@ try {
     /Bugspray generates the authoritative visual evidence/,
     /Record only the final deterministic Playwright repro run/,
     /smooth jumbo cursor/,
-    /1280x720/,
+    /2048x1152/,
     /500ms delay between Playwright operations/,
     /Use Playwright locator actions such as click, fill, check, press, and selectOption/,
     /Do not add waitForTimeout calls between steps just to make the recording readable/,

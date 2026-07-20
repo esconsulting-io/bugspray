@@ -5,9 +5,17 @@ const CDP_ATTRIBUTE_PAIR_SIZE = 2;
 const CDP_ATTRIBUTE_VALUE_OFFSET = 1;
 const FIRST_CAPTURE_GROUP_INDEX = 1;
 const NEXT_TASK_DELAY_MS = 0;
+const NATIVE_ANNOTATION_OVERLAY_HTML = "<span></span>";
+const NATIVE_ANNOTATION_MASK_CSS = "x-pw-title,x-pw-highlight,x-pw-action-point,x-pw-action-cursor{display:none!important}";
+const USE_NATIVE_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
+const NATIVE_ANNOTATION_MASK_ERRORS = new WeakMap();
 const VIDEO_CURSOR_CONFIG = {
   centerDivisor: 2,
   fullSize: "100%",
+  browser: {
+    fullscreenSettleDurationMs: 3500,
+    initialActionAnnotationDurationMs: 1800
+  },
   overlay: { zIndex: 2147483647, focusBorderMix: "25%" },
   cursor: {
     initialLeft: "50vw",
@@ -73,34 +81,36 @@ const installVideoCursor = (config) => {
     shadow.innerHTML = `<style>
       .cursor {
         position: fixed;
-        left: ${config.cursor.initialLeft};
-        top: ${config.cursor.initialTop};
+        left: 0;
+        top: 0;
         width: ${config.cursor.widthPx}px;
         height: ${config.cursor.heightPx}px;
         opacity: ${config.cursor.inactiveOpacity};
-        transition: left ${config.cursor.glideDurationMs}ms ${config.cursor.glideEasing}, top ${config.cursor.glideDurationMs}ms ${config.cursor.glideEasing}, opacity ${config.cursor.fadeDurationMs}ms ease;
+        transform: translate3d(${config.cursor.initialLeft}, ${config.cursor.initialTop}, 0);
+        transition: transform ${config.cursor.glideDurationMs}ms ${config.cursor.glideEasing}, opacity ${config.cursor.fadeDurationMs}ms ease;
         filter: ${config.cursor.shadow};
-        will-change: left, top;
+        will-change: transform, opacity;
         z-index: ${config.cursor.layer};
       }
       .cursor.active { opacity: ${config.cursor.activeOpacity}; }
       .click-ripple {
         position: fixed;
         box-sizing: border-box;
-        width: ${config.ripple.startSizePx}px;
-        height: ${config.ripple.startSizePx}px;
+        width: ${config.ripple.endSizePx}px;
+        height: ${config.ripple.endSizePx}px;
         border: ${config.ripple.borderWidthPx}px solid #ef4444;
         border-radius: ${config.ripple.borderRadius};
         opacity: ${config.ripple.hiddenOpacity};
-        transform: translate(-50%, -50%);
+        transform: translate(-50%, -50%) scale(${config.ripple.startSizePx / config.ripple.endSizePx});
+        will-change: transform, opacity;
         z-index: ${config.ripple.layer};
       }
       .typing-overlay { position: fixed; box-sizing: border-box; overflow: hidden; pointer-events: none; z-index: ${config.typing.layer}; }
       .click-ripple.active { animation: click-ripple ${config.ripple.durationMs}ms ease-out; }
       @keyframes click-ripple {
-        from { width: ${config.ripple.startSizePx}px; height: ${config.ripple.startSizePx}px; opacity: ${config.ripple.visibleOpacity}; }
+        from { transform: translate(-50%, -50%) scale(${config.ripple.startSizePx / config.ripple.endSizePx}); opacity: ${config.ripple.visibleOpacity}; }
         ${config.ripple.midpoint} { opacity: ${config.ripple.midpointOpacity}; }
-        to { width: ${config.ripple.endSizePx}px; height: ${config.ripple.endSizePx}px; opacity: ${config.ripple.hiddenOpacity}; }
+        to { transform: translate(-50%, -50%) scale(1); opacity: ${config.ripple.hiddenOpacity}; }
       }
       svg { display: block; width: ${config.fullSize}; height: ${config.fullSize}; overflow: visible; }
     </style>
@@ -128,6 +138,9 @@ const installVideoCursor = (config) => {
 
     const cursor = shadow.querySelector(".cursor");
     const ripple = shadow.querySelector(".click-ripple");
+    const moveCursor = (x, y) => {
+      cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    };
     ripple.dataset.bugsprayVideoRipple = "";
     let rippleFinished = Promise.resolve();
     let scrollFinished = Promise.resolve();
@@ -144,8 +157,9 @@ const installVideoCursor = (config) => {
     const queueVisualAction = (action, pauseBefore = 0, pauseAfter = 0) => {
       const waitForTyping = typingFinished;
       visualActions = visualActions.then(() => Promise.all([waitForTyping, scrollFinished])).then(() => {
-        if (pauseBefore) return new Promise((resolve) => setTimeout(resolve, pauseBefore)).then(action);
-        action();
+        const runAction = () => action();
+        if (pauseBefore) return new Promise((resolve) => setTimeout(resolve, pauseBefore)).then(runAction);
+        runAction();
       }).then(() => {
         if (pauseAfter) return new Promise((resolve) => setTimeout(resolve, pauseAfter));
       });
@@ -274,8 +288,7 @@ const installVideoCursor = (config) => {
       const guardedTarget = guardFocusAt(event.detail.x, event.detail.y);
       queueVisualAction(() => {
         activateCursor();
-        cursor.style.left = event.detail.x + "px";
-        cursor.style.top = event.detail.y + "px";
+        moveCursor(event.detail.x, event.detail.y);
       }, event.detail.openingHold || 0, config.cursor.glideDurationMs);
       queueVisualAction(() => {
         cursorX = event.detail.x;
@@ -292,8 +305,7 @@ const installVideoCursor = (config) => {
         activateCursor();
         cursorX = event.clientX;
         cursorY = event.clientY;
-        cursor.style.left = event.clientX + "px";
-        cursor.style.top = event.clientY + "px";
+        moveCursor(event.clientX, event.clientY);
       });
     }, { capture: true, passive: true });
     document.addEventListener("click", (event) => {
@@ -344,7 +356,17 @@ test.beforeEach(async ({ context, page }) => {
   await context.addInitScript(installVideoCursor, VIDEO_CURSOR_CONFIG);
 
   const cdp = await context.newCDPSession(page);
+  if (!USE_NATIVE_VIDEO) {
+    const { windowId } = await cdp.send("Browser.getWindowForTarget");
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "fullscreen" } });
+    await page.waitForTimeout(VIDEO_CURSOR_CONFIG.browser.fullscreenSettleDurationMs);
+  }
+  await page.screencast.showActions({
+    cursor: "none",
+    duration: VIDEO_CURSOR_CONFIG.browser.initialActionAnnotationDurationMs
+  });
   await cdp.send("DOM.enable");
+  let maskedDocumentBackendNodeId;
   let firstAction = true;
   let openingHoldUsed = false;
   let actionPointNodeId;
@@ -353,15 +375,56 @@ test.beforeEach(async ({ context, page }) => {
   const annotationNodeIds = new Set();
   let actionTargetSent = false;
   let videoStartMarked = false;
-  let videoFirstActionAt;
 
-  page.once("close", () => {
-    if (!videoFirstActionAt || !process.env.QA_REPRO_VIDEO_START_PATH) return;
-    writeFileSync(process.env.QA_REPRO_VIDEO_START_PATH, JSON.stringify({
-      firstActionAt: videoFirstActionAt,
-      videoEndedAt: Date.now()
-    }));
+  const annotationShadowRoots = (node, roots = []) => {
+    if (node.nodeName === "X-PW-GLASS") roots.push(...(node.shadowRoots || []));
+    for (const child of node.children || []) annotationShadowRoots(child, roots);
+    return roots;
+  };
+  const maskNativeAnnotations = async () => {
+    if (page.isClosed()) return;
+    let { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true });
+    if (root.backendNodeId === maskedDocumentBackendNodeId) return;
+    await page.screencast.showOverlay(NATIVE_ANNOTATION_OVERLAY_HTML);
+    ({ root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }));
+    const shadowRoots = annotationShadowRoots(root);
+    if (!shadowRoots.length) throw new Error("Could not initialize Playwright's native annotation layer.");
+    for (const shadowRoot of shadowRoots) {
+      const { object } = await cdp.send("DOM.resolveNode", { nodeId: shadowRoot.nodeId });
+      if (!object.objectId) throw new Error("Could not access Playwright's native annotation layer.");
+      try {
+        await cdp.send("Runtime.callFunctionOn", {
+          objectId: object.objectId,
+          functionDeclaration: `function(css) {
+            if (this.querySelector("style[data-bugspray-native-annotation-mask]")) return;
+            const style = this.ownerDocument.createElement("style");
+            style.dataset.bugsprayNativeAnnotationMask = "";
+            style.textContent = css;
+            this.appendChild(style);
+          }`,
+          arguments: [{ value: NATIVE_ANNOTATION_MASK_CSS }]
+        });
+      } finally {
+        await cdp.send("Runtime.releaseObject", { objectId: object.objectId });
+      }
+    }
+    maskedDocumentBackendNodeId = root.backendNodeId;
+  };
+
+  const goto = page.goto.bind(page);
+  page.goto = async (...args) => {
+    const response = await goto(...args);
+    await maskNativeAnnotations();
+    return response;
+  };
+  page.on("framenavigated", (frame) => {
+    if (frame === page.mainFrame()) {
+      void maskNativeAnnotations().catch((error) => {
+        NATIVE_ANNOTATION_MASK_ERRORS.set(page, error instanceof Error ? error : new Error(String(error)));
+      });
+    }
   });
+  await maskNativeAnnotations();
 
   const attributes = (node) => Object.fromEntries(
     Array.from({ length: (node.attributes || []).length / CDP_ATTRIBUTE_PAIR_SIZE }, (_, index) =>
@@ -401,7 +464,7 @@ test.beforeEach(async ({ context, page }) => {
     openingHoldUsed = openingHoldUsed || interactive && Boolean(openingHold);
     if (interactive && !videoStartMarked && process.env.QA_REPRO_VIDEO_START_PATH) {
       videoStartMarked = true;
-      videoFirstActionAt = Date.now();
+      writeFileSync(process.env.QA_REPRO_VIDEO_START_PATH, JSON.stringify({ firstActionAt: Date.now() }));
     }
     return { x, y, interactive };
   };
@@ -509,5 +572,8 @@ test.beforeEach(async ({ context, page }) => {
 });
 
 test.afterEach(async ({ page }) => {
+  const maskError = NATIVE_ANNOTATION_MASK_ERRORS.get(page);
+  NATIVE_ANNOTATION_MASK_ERRORS.delete(page);
+  if (maskError) throw maskError;
   if (!page.isClosed()) await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
 });

@@ -7,12 +7,15 @@ import path from "node:path";
 import {
   MAX_ARTIFACT_BYTES,
   MAX_TOTAL_ARTIFACT_BYTES,
+  REPRO_VIDEO_CONFIG,
   artifactForFile,
   decorateReproScript,
   discoveryNavigationAllowed,
   enforceOutputCaps,
+  isMissingCaptureExecutableError,
   parseBundle,
   prepareReproScript,
+  reproCaptureArguments,
   runChildProcess,
   validateAuthInChild,
   videoStartOffset
@@ -106,8 +109,38 @@ assert.throws(
   new RegExp(`${MAX_TOTAL_ARTIFACT_BYTES / 1024 / 1024} MiB`)
 );
 assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, or discovery/);
-assert.equal(videoStartOffset(23_000, { firstActionAt: 15_000, videoEndedAt: 30_000 }), 8_000);
-assert.equal(videoStartOffset(10_000, { firstActionAt: 15_000, videoEndedAt: 30_000 }), 0);
+assert.equal(videoStartOffset(10_000, { firstActionAt: 15_000 }), 5_000);
+assert.equal(videoStartOffset(20_000, { firstActionAt: 15_000 }), 0);
+assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("missing"), { code: "ENOENT" })), true);
+assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("denied"), { code: "EACCES" })), false);
+assert.deepEqual(
+  reproCaptureArguments(":42", "/tmp/repro.mp4"),
+  [
+    "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
+    "-framerate", String(REPRO_VIDEO_CONFIG.framesPerSecond),
+    "-video_size", `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}`,
+    "-i", ":42.0+0,0", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+    "-tune", "zerolatency", "-crf", "12", "-threads", "2", "-pix_fmt", "yuv420p",
+    "-movflags", "+faststart", "-progress", "pipe:1", "-stats_period", "0.1", "-nostats",
+    "/tmp/repro.mp4"
+  ]
+);
+const runnerSource = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+assert.match(runnerSource, /captureFilename: "repro-video\.mp4"/);
+assert.match(runnerSource, /displayDepth: 24/);
+assert.match(runnerSource, /framesPerSecond: 25/);
+assert.match(runnerSource, /spawn\("Xvfb"/);
+assert.match(runnerSource, /spawn\("ffmpeg"/);
+const reproConfigSource = readFileSync(new URL("../../../playwright.repro.config.ts", import.meta.url), "utf8");
+assert.match(reproConfigSource, /QA_REPRO_VIDEO_WIDTH/);
+assert.match(reproConfigSource, /QA_REPRO_VIDEO_HEIGHT/);
+assert.match(reproConfigSource, /viewport: reproVideoSize/);
+assert.match(reproConfigSource, /process\.env\.QA_REPRO_USE_NATIVE_VIDEO === "1"/);
+assert.match(reproConfigSource, /headless: useNativeVideo/);
+assert.match(reproConfigSource, /video: useNativeVideo \? \{ mode: "on", size: reproVideoSize \} : "off"/);
+const reproDockerfile = readFileSync(new URL("../../../Dockerfile.repro", import.meta.url), "utf8");
+assert.match(reproDockerfile, /apt-get install[^\n]*ffmpeg xvfb/);
+assert.match(reproDockerfile, /recording-self-check\.ts/);
 
 const outputDir = mkdtempSync(path.join(tmpdir(), "bugspray-runner-check-"));
 try {
@@ -127,9 +160,15 @@ try {
   assert.match(preparedCursorSource, /waitForTyping = typingFinished/);
   assert.match(preparedCursorSource, /waitForRipple = rippleFinished/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, config\.ripple\.durationMs\)/);
+  assert.match(preparedCursorSource, /will-change: transform, opacity/);
+  assert.match(preparedCursorSource, /scale\(\$\{config\.ripple\.startSizePx \/ config\.ripple\.endSizePx\}\)/);
+  assert.doesNotMatch(preparedCursorSource, /to \{ width: \$\{config\.ripple\.endSizePx\}px/);
   assert.match(preparedCursorSource, /}, config\.typing\.startDelayMs\)/);
   assert.match(preparedCursorSource, /}, config\.scrollSettleDelayMs\)/);
-  assert.match(preparedCursorSource, /transition: left \$\{config\.cursor\.glideDurationMs\}ms/);
+  assert.match(preparedCursorSource, /transition: transform \$\{config\.cursor\.glideDurationMs\}ms/);
+  assert.match(preparedCursorSource, /transform: translate3d\(\$\{config\.cursor\.initialLeft\}, \$\{config\.cursor\.initialTop\}, 0\)/);
+  assert.match(preparedCursorSource, /cursor\.style\.transform = `translate3d\(\$\{x\}px, \$\{y\}px, 0\)`/);
+  assert.doesNotMatch(preparedCursorSource, /transition: left|cursor\.style\.(?:left|top)/);
   assert.match(preparedCursorSource, /openingHold \|\| 0, config\.cursor\.glideDurationMs/);
   assert.match(preparedCursorSource, /addInitScript\(installVideoCursor, VIDEO_CURSOR_CONFIG\)/);
   assert.match(preparedCursorSource, /document\.elementsFromPoint\(x, y\)/);
@@ -144,9 +183,22 @@ try {
   assert.match(preparedCursorSource, /annotationNodeIds\.has\(nodeId\)/);
   assert.match(preparedCursorSource, /name === "style".*display:none!important/);
   assert.match(preparedCursorSource, /animation:none!important/);
+  assert.match(preparedCursorSource, /NATIVE_ANNOTATION_MASK_CSS/);
+  assert.match(preparedCursorSource, /showOverlay\(NATIVE_ANNOTATION_OVERLAY_HTML\)/);
+  assert.match(preparedCursorSource, /DOM\.resolveNode/);
+  assert.match(preparedCursorSource, /data-bugspray-native-annotation-mask/);
+  assert.match(preparedCursorSource, /await maskNativeAnnotations\(\)/);
+  assert.match(preparedCursorSource, /NATIVE_ANNOTATION_MASK_ERRORS\.set\(page/);
+  assert.match(preparedCursorSource, /if \(maskError\) throw maskError/);
+  assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
   assert.match(preparedCursorSource, /openingHold: interactive \? \$\{openingHold\} : 0/);
   assert.match(preparedCursorSource, /showActions\(\{ cursor: "none", duration: VIDEO_CURSOR_CONFIG\.cursor\.glideDurationMs \}\)/);
+  assert.match(preparedCursorSource, /duration: VIDEO_CURSOR_CONFIG\.browser\.initialActionAnnotationDurationMs/);
+  assert.match(preparedCursorSource, /Browser\.getWindowForTarget/);
+  assert.match(preparedCursorSource, /Browser\.setWindowBounds/);
+  assert.match(preparedCursorSource, /windowState: "fullscreen"/);
+  assert.match(preparedCursorSource, /fullscreenSettleDurationMs/);
   assert.doesNotMatch(preparedCursorSource, /actionAnnotationDurationMs/);
   assert.match(preparedCursorSource, /!firstAction \|\| !openingHoldUsed/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, VIDEO_CURSOR_CONFIG\.finalHoldDurationMs\)/);
@@ -157,8 +209,8 @@ try {
   assert.doesNotMatch(preparedCursorSource, /fakeClickTimer|scheduleFakeClick/);
   assert.match(preparedCursorSource, /bugspray-video-action-click/);
   assert.match(preparedCursorSource, /QA_REPRO_VIDEO_START_PATH/);
-  assert.match(preparedCursorSource, /page\.once\("close"/);
-  assert.match(preparedCursorSource, /videoEndedAt: Date\.now\(\)/);
+  assert.match(preparedCursorSource, /JSON\.stringify\(\{ firstActionAt: Date\.now\(\) \}\)/);
+  assert.doesNotMatch(preparedCursorSource, /videoEndedAt/);
   assert.match(preparedCursorSource, /document\.readyState === "loading"/);
   assert.match(preparedCursorSource, /\[role="menuitem"\]/);
   assert.match(preparedCursorSource, /interactive && !videoStartMarked/);

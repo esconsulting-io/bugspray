@@ -145,11 +145,13 @@ seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 const testServer = startTestServer(rootDir, {
   BUGSPRAY_ADMIN_PASSWORD: "",
   HOST: "127.0.0.1",
+  NODE_ENV: "test",
   LINEAR_API_KEY: "lin_api_ignored",
   LINEAR_TEAM_ID: "team_ignored",
   PORT: String(port),
   QA_SUITE_DATA_DIR: dataDir,
   QA_SUITE_TOKEN: "",
+  QA_REPRO_USE_NATIVE_VIDEO: "1",
   PATH: `${ffmpegBinDir}${path.delimiter}${process.env.PATH || ""}`,
   FFMPEG_ARGS_PATH: ffmpegArgsPath,
   GITHUB_API_URL: `http://127.0.0.1:${githubPort}`,
