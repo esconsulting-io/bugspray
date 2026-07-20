@@ -16,6 +16,9 @@ const releaseSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding
 assert.equal(config.name, "bugspray");
 assert.equal(config.workers_dev, false);
 assert.equal(config.preview_urls, false);
+assert.equal((config.containers as Array<Record<string, unknown>>)[0]?.instance_type, "standard-2");
+const rootConfig = JSON.parse(readFileSync(path.join(root, "wrangler.jsonc"), "utf8")) as Record<string, unknown>;
+assert.equal((rootConfig.containers as Array<Record<string, unknown>>)[0]?.instance_type, "standard-2");
 assert.deepEqual(config.vars, {
   BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1",
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
