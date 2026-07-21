@@ -166,6 +166,7 @@ try {
   assert.match(preparedCursorSource, /overlay\.textContent = previousText/);
   assert.match(preparedCursorSource, /scrollIntoView\(\{ behavior: "smooth"/);
   assert.match(preparedCursorSource, /visualActions\.then\(\(\) => scrollFinished\)/);
+  assert.match(preparedCursorSource, /activateCursor\(\);\s+clearTimeout\(idleTimer\);\s+host\.dataset\.bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, config\.ripple\.durationMs\)/);
   assert.match(preparedCursorSource, /return runAction\(\)/);
   assert.match(preparedCursorSource, /return new Promise\(\(resolve\) => setTimeout\(resolve, config\.ripple\.durationMs\)\)/);

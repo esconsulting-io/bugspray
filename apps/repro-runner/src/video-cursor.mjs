@@ -272,6 +272,7 @@ const installVideoCursor = (config) => {
     };
     const showRipple = (x, y) => {
       activateCursor();
+      clearTimeout(idleTimer);
       host.dataset.bugsprayVideoRipple = String(++rippleCount);
       ripple.style.left = x + "px";
       ripple.style.top = y + "px";
