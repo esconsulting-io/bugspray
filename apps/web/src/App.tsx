@@ -493,8 +493,7 @@ function Dashboard() {
 
   async function runRepro(finding: Finding) {
     await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
-    prepareFindingTransition(finding.id);
-    navigate(`/findings/${finding.id}`, { viewTransition: true, state: { findingTitle: finding.title } });
+    await load();
   }
 
   async function archiveFinding(finding: Finding) {
