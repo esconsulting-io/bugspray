@@ -1,3 +1,4 @@
+import { MCP_ACTIVITY_RECENT_LIMIT } from "../../shared/types.js";
 import type {
   Artifact,
   ArtifactKind,
@@ -12,6 +13,7 @@ import type {
   IngestionOutcome,
   IngestionStats,
   LinearIssueLink,
+  McpActivity,
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
@@ -35,6 +37,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
+import { isMcpActivityDeployment } from "./tenant.js";
 import {
   REPRO_VIDEO_CONFIG,
   isMissingCaptureExecutableError,
@@ -48,6 +51,7 @@ import {
   HttpError,
   parseAgentFeedback,
   parseFindingMetadata,
+  parseMcpActivity,
   validateTags
 } from "./validation.js";
 import {
@@ -377,6 +381,26 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS mcp_activity (
+    id TEXT PRIMARY KEY,
+    tool_name TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('success', 'error')),
+    duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+    service_token_id TEXT,
+    service_token_name TEXT,
+    client_name TEXT,
+    client_version TEXT,
+    agent_name TEXT,
+    source_run_id TEXT,
+    finding_id TEXT,
+    repro_run_id TEXT,
+    discovery_session_id TEXT,
+    script_sha256 TEXT,
+    validation_errors TEXT NOT NULL DEFAULT '[]',
+    validation_warnings TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS findings_status_idx ON findings(status);
   CREATE INDEX IF NOT EXISTS findings_created_at_idx ON findings(created_at);
   CREATE INDEX IF NOT EXISTS findings_severity_idx ON findings(severity);
@@ -386,6 +410,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS ingestion_events_created_at_idx ON ingestion_events(created_at);
   CREATE INDEX IF NOT EXISTS ingestion_events_outcome_idx ON ingestion_events(outcome);
   CREATE INDEX IF NOT EXISTS agent_feedback_created_at_idx ON agent_feedback(created_at);
+  CREATE INDEX IF NOT EXISTS mcp_activity_created_at_idx ON mcp_activity(created_at);
+  CREATE INDEX IF NOT EXISTS mcp_activity_finding_id_idx ON mcp_activity(finding_id);
+  CREATE INDEX IF NOT EXISTS mcp_activity_script_sha256_idx ON mcp_activity(script_sha256);
 `);
 
 function ensureColumn(table: string, column: string, definition: string) {
@@ -561,6 +588,28 @@ function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
   };
 }
 
+function asMcpActivity(row: Record<string, unknown>): McpActivity {
+  return {
+    id: String(row.id),
+    toolName: String(row.tool_name),
+    status: String(row.status) as McpActivity["status"],
+    durationMs: Number(row.duration_ms),
+    serviceTokenId: row.service_token_id ? String(row.service_token_id) : null,
+    serviceTokenName: row.service_token_name ? String(row.service_token_name) : null,
+    clientName: row.client_name ? String(row.client_name) : null,
+    clientVersion: row.client_version ? String(row.client_version) : null,
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    findingId: row.finding_id ? String(row.finding_id) : null,
+    reproRunId: row.repro_run_id ? String(row.repro_run_id) : null,
+    discoverySessionId: row.discovery_session_id ? String(row.discovery_session_id) : null,
+    scriptSha256: row.script_sha256 ? String(row.script_sha256) : null,
+    validationErrors: parseJson(row.validation_errors, []),
+    validationWarnings: parseJson(row.validation_warnings, []),
+    createdAt: String(row.created_at)
+  };
+}
+
 function logIngestionEvent(input: {
   outcome: IngestionOutcome;
   agentName?: string | null;
@@ -717,6 +766,7 @@ function getSettings(): Settings {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
@@ -1219,7 +1269,8 @@ app.post(
       apiToken: API_TOKEN,
       artifactMode: "inline",
       localAuthentication: false,
-      publicBaseUrl: PUBLIC_URL || `${req.protocol}://${req.get("host")}`
+      publicBaseUrl: PUBLIC_URL || `${req.protocol}://${req.get("host")}`,
+      activityActor: res.locals.bugsprayServiceToken
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on("close", () => {
@@ -1269,6 +1320,41 @@ function requireIngestionToken(req: express.Request, res: express.Response, next
   if (req.header("authorization") === `Bearer ${API_TOKEN}`) return next();
   return res.status(401).json({ error: "Missing or invalid ingestion token." });
 }
+
+app.post("/api/mcp-activity", requireIngestionToken, (req, res, next) => {
+  try {
+    const activity = parseMcpActivity(req.body);
+    const id = makeId("mcp");
+    db.prepare(
+      `INSERT INTO mcp_activity
+        (id, tool_name, status, duration_ms, service_token_id, service_token_name, client_name, client_version,
+         agent_name, source_run_id, finding_id, repro_run_id, discovery_session_id,
+         script_sha256, validation_errors, validation_warnings, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      activity.toolName,
+      activity.status,
+      activity.durationMs,
+      activity.serviceTokenId || null,
+      activity.serviceTokenName || null,
+      activity.clientName || null,
+      activity.clientVersion || null,
+      activity.agentName || null,
+      activity.sourceRunId || null,
+      activity.findingId || null,
+      activity.reproRunId || null,
+      activity.discoverySessionId || null,
+      activity.scriptSha256 || null,
+      JSON.stringify(activity.validationErrors),
+      JSON.stringify(activity.validationWarnings),
+      nowIso()
+    );
+    res.status(201).json({ id, received: true });
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.get("/api/health", (_req, res) => {
   try {
@@ -1703,6 +1789,16 @@ app.get("/api/ingestion-stats", (_req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+app.get("/api/mcp-activity", (_req, res) => {
+  if (!isMcpActivityDeployment(PUBLIC_URL)) {
+    return res.status(404).json({ error: "API route not found." });
+  }
+  const activity = (db.prepare("SELECT * FROM mcp_activity ORDER BY created_at DESC LIMIT ?")
+    .all(MCP_ACTIVITY_RECENT_LIMIT) as Record<string, unknown>[])
+    .map(asMcpActivity);
+  res.json({ activity });
 });
 
 app.post("/api/agent-feedback", (req, res, next) => {

@@ -35,11 +35,43 @@ const findingMetadataKeys = [
   "reproValidationRequired"
 ] as const;
 const allowedFindingMetadataKeys = new Set<string>(findingMetadataKeys);
+const MCP_ACTIVITY_NAME_MAX_LENGTH = 100;
+const MCP_ACTIVITY_ID_MAX_LENGTH = 200;
+const MCP_ACTIVITY_ISSUE_MESSAGE_MAX_LENGTH = 1000;
+const MCP_ACTIVITY_ISSUE_LIMIT = 100;
+const MCP_ACTIVITY_MAX_DURATION_MS = 24 * 60 * 60 * 1000;
+const MCP_ACTIVITY_MAX_SCRIPT_LINES = 2_000_000;
+const MCP_TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]+$/;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
 export const agentFeedbackSchema = z.object({
   feedback: z.string().trim().min(1, "feedback must not be empty.").max(5000, "feedback must be 5000 characters or fewer."),
   agentName: z.string().trim().min(1).max(100).optional(),
   sourceRunId: z.string().trim().min(1).max(200).optional()
+}).strict();
+
+const mcpValidationIssueSchema = z.object({
+  ruleId: z.string().trim().min(1).max(MCP_ACTIVITY_NAME_MAX_LENGTH),
+  line: z.number().int().min(1).max(MCP_ACTIVITY_MAX_SCRIPT_LINES),
+  message: z.string().trim().min(1).max(MCP_ACTIVITY_ISSUE_MESSAGE_MAX_LENGTH)
+}).strict();
+
+export const mcpActivitySchema = z.object({
+  toolName: z.string().trim().min(1).max(MCP_ACTIVITY_NAME_MAX_LENGTH).regex(MCP_TOOL_NAME_PATTERN),
+  status: z.enum(["success", "error"]),
+  durationMs: z.number().int().min(0).max(MCP_ACTIVITY_MAX_DURATION_MS),
+  serviceTokenId: z.string().trim().min(1).max(MCP_ACTIVITY_ID_MAX_LENGTH).optional(),
+  serviceTokenName: z.string().trim().min(1).max(MCP_ACTIVITY_NAME_MAX_LENGTH).optional(),
+  clientName: z.string().trim().min(1).max(MCP_ACTIVITY_NAME_MAX_LENGTH).optional(),
+  clientVersion: z.string().trim().min(1).max(MCP_ACTIVITY_NAME_MAX_LENGTH).optional(),
+  agentName: z.string().trim().min(1).max(MCP_ACTIVITY_NAME_MAX_LENGTH).optional(),
+  sourceRunId: z.string().trim().min(1).max(MCP_ACTIVITY_ID_MAX_LENGTH).optional(),
+  findingId: z.string().trim().min(1).max(MCP_ACTIVITY_ID_MAX_LENGTH).optional(),
+  reproRunId: z.string().trim().min(1).max(MCP_ACTIVITY_ID_MAX_LENGTH).optional(),
+  discoverySessionId: z.string().trim().min(1).max(MCP_ACTIVITY_ID_MAX_LENGTH).optional(),
+  scriptSha256: z.string().regex(SHA256_HEX_PATTERN).optional(),
+  validationErrors: z.array(mcpValidationIssueSchema).max(MCP_ACTIVITY_ISSUE_LIMIT).default([]),
+  validationWarnings: z.array(mcpValidationIssueSchema).max(MCP_ACTIVITY_ISSUE_LIMIT).default([])
 }).strict();
 
 export class HttpError extends Error {
@@ -70,6 +102,15 @@ export function parseAgentFeedback(raw: unknown) {
   throw badRequest(
     "feedback does not match the agent feedback schema.",
     result.error.issues.map((issue) => `${issue.path.join(".") || "feedback"}: ${issue.message}`)
+  );
+}
+
+export function parseMcpActivity(raw: unknown) {
+  const result = mcpActivitySchema.safeParse(raw);
+  if (result.success) return result.data;
+  throw badRequest(
+    "activity does not match the MCP activity schema.",
+    result.error.issues.map((issue) => `${issue.path.join(".") || "activity"}: ${issue.message}`)
   );
 }
 

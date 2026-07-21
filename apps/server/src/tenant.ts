@@ -21,6 +21,11 @@ export type TenantDeployment = {
 };
 
 const tenantIdPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
+const PRIMARY_BUGSPRAY_ORIGIN = "https://www.bugspray.io";
+
+export function isMcpActivityDeployment(publicOrigin: string | null | undefined) {
+  return publicOrigin === PRIMARY_BUGSPRAY_ORIGIN;
+}
 
 export function readTenantDeployment(env: TenantBindings): TenantDeployment {
   const id = env.BUGSPRAY_TENANT_ID?.trim();

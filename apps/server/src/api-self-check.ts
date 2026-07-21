@@ -170,6 +170,7 @@ try {
   const initialSettings = await json<Settings>(`${baseUrl}/api/settings`);
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
+    mcpActivityAvailable: false,
     trustedReproExecution: false,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: true,
@@ -188,6 +189,8 @@ try {
     slackChannelId: null,
     slackChannelName: ""
   });
+  const hiddenMcpActivity = await fetch(`${baseUrl}/api/mcp-activity`);
+  assert.equal(hiddenMcpActivity.status, 404);
 
   await json(`${baseUrl}/api/settings/submission-skill`, undefined, 404);
   const unconfiguredLinear = await json<{ error: string }>(`${baseUrl}/api/findings/finding_legacy/linear`, {

@@ -34,6 +34,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0007_tenant_membersh
 database.exec(await readFile(path.join(rootDir, "migrations/0008_service_tokens.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0009_automatic_profile_reauthentication.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0011_fix_verification.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -251,6 +252,36 @@ const storedFeedback = database.prepare(
 assert.equal(storedFeedback?.feedback, "The submission error did not identify the rejected field.");
 assert.equal(storedFeedback?.agent_name, "worker-self-check");
 assert.equal(storedFeedback?.source_run_id, "run_feedback");
+const mcpActivity = await api("/mcp-activity", {
+  method: "POST",
+  body: JSON.stringify({
+    toolName: "validate_repro_script",
+    status: "error",
+    durationMs: 12,
+    serviceTokenId: "token_managed",
+    serviceTokenName: "Managed self-check",
+    sourceRunId: "run_validation",
+    scriptSha256: "a".repeat(64),
+    validationErrors: [{ ruleId: "unsupported-import", line: 2, message: "Unsupported import." }]
+  })
+}) as { id: string; received: boolean };
+assert.match(mcpActivity.id, /^mcp_/);
+assert.equal(mcpActivity.received, true);
+assert.deepEqual({ ...database.prepare(
+  `SELECT tool_name, status, service_token_name, source_run_id, script_sha256, validation_errors
+   FROM mcp_activity WHERE id = ?`
+).get(mcpActivity.id) }, {
+  tool_name: "validate_repro_script",
+  status: "error",
+  service_token_name: "Managed self-check",
+  source_run_id: "run_validation",
+  script_sha256: "a".repeat(64),
+  validation_errors: '[{"ruleId":"unsupported-import","line":2,"message":"Unsupported import."}]'
+});
+await assert.rejects(() => api("/mcp-activity", {
+  method: "POST",
+  body: JSON.stringify({ toolName: "browser_fill", status: "success", durationMs: 1, rawArguments: { password: "secret" } })
+}), /MCP activity schema/);
 const metadata = {
   title: "Worker MCP adapter self-check",
   description: [

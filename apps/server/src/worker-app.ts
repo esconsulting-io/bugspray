@@ -1,4 +1,4 @@
-import { RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
+import { MCP_ACTIVITY_RECENT_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
 import type {
   Artifact,
   ArtifactKind,
@@ -14,6 +14,7 @@ import type {
   IngestionOutcome,
   IngestionStats,
   LinearIssueLink,
+  McpActivity,
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
@@ -54,6 +55,7 @@ import {
   HttpError,
   parseAgentFeedback,
   parseFindingMetadata,
+  parseMcpActivity,
   validateTags
 } from "./validation.js";
 import {
@@ -72,7 +74,7 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
-import { readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
+import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 import {
   authenticateManagedServiceToken,
@@ -339,6 +341,28 @@ function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
     metadataTitle: row.metadata_title ? String(row.metadata_title) : null,
     metadataFields: parseJson<string[]>(row.metadata_fields, []),
     artifactCount: Number(row.artifact_count || 0)
+  };
+}
+
+function asMcpActivity(row: Record<string, unknown>): McpActivity {
+  return {
+    id: String(row.id),
+    toolName: String(row.tool_name),
+    status: String(row.status) as McpActivity["status"],
+    durationMs: Number(row.duration_ms),
+    serviceTokenId: row.service_token_id ? String(row.service_token_id) : null,
+    serviceTokenName: row.service_token_name ? String(row.service_token_name) : null,
+    clientName: row.client_name ? String(row.client_name) : null,
+    clientVersion: row.client_version ? String(row.client_version) : null,
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    findingId: row.finding_id ? String(row.finding_id) : null,
+    reproRunId: row.repro_run_id ? String(row.repro_run_id) : null,
+    discoverySessionId: row.discovery_session_id ? String(row.discovery_session_id) : null,
+    scriptSha256: row.script_sha256 ? String(row.script_sha256) : null,
+    validationErrors: parseJson(row.validation_errors, []),
+    validationWarnings: parseJson(row.validation_warnings, []),
+    createdAt: String(row.created_at)
   };
 }
 
@@ -851,6 +875,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
@@ -941,6 +966,39 @@ async function submitAgentFeedback(env: BugsprayBindings, raw: unknown) {
     `INSERT INTO agent_feedback (id, feedback, agent_name, source_run_id, created_at)
      VALUES (?, ?, ?, ?, ?)`,
     [id, feedback.feedback, feedback.agentName || null, feedback.sourceRunId || null, nowIso()]
+  );
+  return { id, received: true };
+}
+
+async function submitMcpActivity(env: BugsprayBindings, raw: unknown) {
+  const activity = parseMcpActivity(raw);
+  const id = makeId("mcp");
+  await run(
+    env.DB,
+    `INSERT INTO mcp_activity
+      (id, tool_name, status, duration_ms, service_token_id, service_token_name, client_name, client_version,
+       agent_name, source_run_id, finding_id, repro_run_id, discovery_session_id,
+       script_sha256, validation_errors, validation_warnings, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      activity.toolName,
+      activity.status,
+      activity.durationMs,
+      activity.serviceTokenId || null,
+      activity.serviceTokenName || null,
+      activity.clientName || null,
+      activity.clientVersion || null,
+      activity.agentName || null,
+      activity.sourceRunId || null,
+      activity.findingId || null,
+      activity.reproRunId || null,
+      activity.discoverySessionId || null,
+      activity.scriptSha256 || null,
+      JSON.stringify(activity.validationErrors),
+      JSON.stringify(activity.validationWarnings),
+      nowIso()
+    ]
   );
   return { id, received: true };
 }
@@ -1229,6 +1287,9 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
     if (method === "GET" && url.pathname === "/api/ingestion-stats") return getWorkerIngestionStats(env);
     if (method === "POST" && url.pathname === "/api/agent-feedback") {
       return submitAgentFeedback(env, parseMcpJsonBody(init?.body));
+    }
+    if (method === "POST" && url.pathname === "/api/mcp-activity") {
+      return submitMcpActivity(env, parseMcpJsonBody(init?.body));
     }
     if (method === "GET" && url.pathname === "/api/auth-profiles") {
       return {
@@ -1959,6 +2020,19 @@ function registerApplicationRoutes(
   }));
 
   app.get("/api/ingestion-stats", asyncRoute(async (_req, res) => res.json(await getWorkerIngestionStats(env))));
+
+  app.get("/api/mcp-activity", asyncRoute(async (_req, res) => {
+    if (!isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL)) {
+      throw new HttpError(404, "API route not found.");
+    }
+    const activity = (await all(
+      env.DB,
+      "SELECT * FROM mcp_activity ORDER BY created_at DESC LIMIT ?",
+      [MCP_ACTIVITY_RECENT_LIMIT]
+    ))
+      .map(asMcpActivity);
+    res.json({ activity });
+  }));
 
   app.post("/api/agent-feedback", asyncRoute(async (req, res) => {
     res.status(201).json(await submitAgentFeedback(env, req.body));

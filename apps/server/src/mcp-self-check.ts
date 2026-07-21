@@ -3,6 +3,7 @@ import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotoc
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -37,6 +38,7 @@ const retriedBodies: string[] = [];
 const fixVerificationBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
 const updatedFindingBodies: string[] = [];
+const activityBodies: string[] = [];
 const searchedStatuses: Array<string | null> = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
@@ -87,6 +89,16 @@ const apiServer = createServer((request, response) => {
         statePath: "/secret/auth.json"
       }]
     }));
+    return;
+  }
+  if (request.method === "POST" && url.pathname === "/api/mcp-activity") {
+    let submittedBody = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => {
+      activityBodies.push(submittedBody);
+      response.writeHead(201).end(JSON.stringify({ id: `mcp_${activityBodies.length}`, received: true }));
+    });
     return;
   }
   if (request.method === "POST" && url.pathname === "/api/agent-feedback") {
@@ -462,6 +474,19 @@ try {
   assert.match(submittedBody, /reproValidationRequired/);
   assert.match(submittedBody, /auth_member/);
   assert.doesNotMatch(submittedBody, /finalStateVerified/);
+  const activity = activityBodies.map((body) => JSON.parse(body) as Record<string, unknown>);
+  const scriptSha256 = createHash("sha256").update(validReproScript).digest("hex");
+  assert.ok(activity.some((event) => event.toolName === "validate_repro_script" &&
+    event.status === "success" && event.scriptSha256 === scriptSha256));
+  assert.ok(activity.some((event) => event.toolName === "submit_finding" &&
+    event.status === "success" && event.findingId === "finding_2" && event.scriptSha256 === scriptSha256));
+  assert.ok(activity.some((event) => event.toolName === "validate_repro_script" &&
+    event.status === "error" && Array.isArray(event.validationErrors) && event.validationErrors.length > 0));
+  assert.ok(activity.some((event) => event.toolName === "submit_feedback" && event.status === "error"));
+  assert.ok(activity.some((event) => event.toolName === "run_finding_repro" &&
+    event.findingId === "finding_1" && event.reproRunId === "repro_canonical"));
+  assert.ok(activity.some((event) => event.clientName === "bugspray-mcp-self-check" && event.clientVersion === "1.0.0"));
+  assert.doesNotMatch(JSON.stringify(activity), /test-password|dataBase64|The schema error did not identify/);
 } finally {
   await client.close();
   await new Promise<void>((resolve, reject) => apiServer.close((error) => error ? reject(error) : resolve()));

@@ -1,4 +1,5 @@
 export const RUNNER_TOKEN_TTL_SECONDS = 15 * 60;
+export const MCP_ACTIVITY_RECENT_LIMIT = 100;
 
 export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "duplicate" | "needs_review";
 
@@ -189,6 +190,7 @@ export type FindingDetail = Finding & {
 
 export type Settings = {
   appBaseUrl: string;
+  mcpActivityAvailable: boolean;
   trustedReproExecution: boolean;
   reproExecutionAvailable: boolean;
   localAuthBrowserAvailable: boolean;
@@ -241,4 +243,36 @@ export type IngestionStats = {
     platformErrors: number;
   };
   recentEvents: IngestionEvent[];
+};
+
+export type McpActivityStatus = "success" | "error";
+
+export type McpValidationIssue = {
+  ruleId: string;
+  line: number;
+  message: string;
+};
+
+export type McpActivity = {
+  id: string;
+  toolName: string;
+  status: McpActivityStatus;
+  durationMs: number;
+  serviceTokenId: string | null;
+  serviceTokenName: string | null;
+  clientName: string | null;
+  clientVersion: string | null;
+  agentName: string | null;
+  sourceRunId: string | null;
+  findingId: string | null;
+  reproRunId: string | null;
+  discoverySessionId: string | null;
+  scriptSha256: string | null;
+  validationErrors: McpValidationIssue[];
+  validationWarnings: McpValidationIssue[];
+  createdAt: string;
+};
+
+export type McpActivityResponse = {
+  activity: McpActivity[];
 };
