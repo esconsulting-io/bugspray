@@ -161,6 +161,7 @@ try {
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
   assert.match(preparedCursorSource, /bugsprayVideoTyping/);
+  assert.match(preparedCursorSource, /host\.dataset\.bugsprayVideoTyping = String\(\+\+typingCount\)/);
   assert.match(preparedCursorSource, /visualActions\.then\(\(\) => scrollFinished\)/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, config\.ripple\.durationMs\)/);
   assert.match(preparedCursorSource, /return runAction\(\)/);
@@ -170,7 +171,8 @@ try {
   assert.match(preparedCursorSource, /scale\(\$\{config\.ripple\.startSizePx \/ config\.ripple\.endSizePx\}\)/);
   assert.doesNotMatch(preparedCursorSource, /to \{ width: \$\{config\.ripple\.endSizePx\}px/);
   assert.match(preparedCursorSource, /}, config\.typing\.startDelayMs\)/);
-  assert.match(preparedCursorSource, /showTyping\(target, text\), NEXT_TASK_DELAY_MS, config\.typing\.endDelayMs/);
+  assert.match(preparedCursorSource, /const startTyping = prepareTyping\(target, text\)/);
+  assert.match(preparedCursorSource, /queueVisualAction\(startTyping, undefined, config\.typing\.endDelayMs\)/);
   assert.match(preparedCursorSource, /}, config\.scrollSettleDelayMs\)/);
   assert.match(preparedCursorSource, /transition: transform \$\{config\.cursor\.glideDurationMs\}ms/);
   assert.match(preparedCursorSource, /transform: translate3d\(\$\{config\.cursor\.initialLeft\}, \$\{config\.cursor\.initialTop\}, 0\)/);

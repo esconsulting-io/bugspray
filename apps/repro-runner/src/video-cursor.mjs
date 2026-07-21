@@ -145,7 +145,6 @@ const installVideoCursor = (config) => {
     };
     ripple.dataset.bugsprayVideoRipple = "";
     let scrollFinished = Promise.resolve();
-    let stopTyping = () => {};
     let visualActions = Promise.resolve();
     let guardedFocusTarget;
     let currentActionTarget;
@@ -161,6 +160,7 @@ const installVideoCursor = (config) => {
     let finishScroll;
     let syntheticClickTimer;
     let rippleCount = 0;
+    let typingCount = 0;
     const queueVisualAction = (action, pauseBefore = 0, pauseAfter = 0) => {
       visualActions = visualActions.then(() => scrollFinished).then(() => {
         const runAction = () => action();
@@ -216,9 +216,7 @@ const installVideoCursor = (config) => {
       ripple.classList.add("active");
       return new Promise((resolve) => setTimeout(resolve, config.ripple.durationMs));
     };
-    const showTyping = (target, text) => {
-      stopTyping();
-      window.dispatchEvent(new CustomEvent("bugspray-video-action-idle"));
+    const prepareTyping = (target, text) => {
       const style = getComputedStyle(target);
       const rect = target.getBoundingClientRect();
       const borderLeft = parseFloat(style.borderLeftWidth) || 0;
@@ -268,6 +266,7 @@ const installVideoCursor = (config) => {
         clearTimeout(startTimer);
         cancelAnimationFrame(frame);
         overlay.remove();
+        host.dataset.bugsprayVideoTyping = String(++typingCount);
         finishTyping();
       };
       const typeNext = (now) => {
@@ -281,13 +280,16 @@ const installVideoCursor = (config) => {
         if (index === characters.length) finish();
         else frame = requestAnimationFrame(typeNext);
       };
-      stopTyping = finish;
-      startTimer = setTimeout(() => {
-        if (finished) return;
-        startedAt = performance.now();
-        frame = requestAnimationFrame(typeNext);
-      }, config.typing.startDelayMs);
-      return typingFinished;
+      return () => {
+        shadow.appendChild(overlay);
+        window.dispatchEvent(new CustomEvent("bugspray-video-action-idle"));
+        startTimer = setTimeout(() => {
+          if (finished) return;
+          startedAt = performance.now();
+          frame = requestAnimationFrame(typeNext);
+        }, config.typing.startDelayMs);
+        return typingFinished;
+      };
     };
     const queueSyntheticTextClick = (target) => {
       if (currentActionClickQueued || !currentActionPoint || !currentActionTarget || !isTextControl(target) || !sharesFocus(currentActionTarget, target)) return;
@@ -395,7 +397,10 @@ const installVideoCursor = (config) => {
         return;
       }
       const text = "value" in target ? target.value : target.innerText;
-      if (text) queueVisualAction(() => showTyping(target, text), NEXT_TASK_DELAY_MS, config.typing.endDelayMs);
+      if (text) {
+        const startTyping = prepareTyping(target, text);
+        queueVisualAction(startTyping, undefined, config.typing.endDelayMs);
+      }
     }, { capture: true, passive: true });
   };
 

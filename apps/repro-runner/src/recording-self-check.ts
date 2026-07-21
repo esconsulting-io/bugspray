@@ -42,11 +42,14 @@ const fixture = encodeURIComponent(\`
 \`);
 
 test("keeps synthetic and real clicks synchronized", async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto(\`data:text/html,\${fixture}\`);
   const cursor = page.locator("[data-bugspray-video-cursor]");
 
   await page.getByLabel("Maximum attempts").fill("21");
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-ripple")).toBe("1");
+  await expect.poll(() => cursor.getAttribute("data-bugspray-video-typing")).toBe("1");
 
   await page.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-ripple")).toBe("2");
@@ -56,9 +59,11 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
   const restoredCursor = page.locator("[data-bugspray-video-cursor]");
   await restoredInput.fill("3");
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("1");
+  await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-typing")).toBe("1");
 
   await restoredInput.fill("30");
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("2");
+  await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-typing")).toBe("2");
 
   await restoredInput.pressSequentially("45");
   await expect(restoredInput).toHaveValue("4530");
@@ -73,6 +78,7 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
 
   await page.getByRole("button", { name: "Save" }).click();
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("5");
+  expect(pageErrors).toEqual([]);
 });
 `;
 
