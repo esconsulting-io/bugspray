@@ -841,7 +841,6 @@ function Dashboard() {
                   {sortHeader("title", "Title")}
                   {sortHeader("url", "Page")}
                   {sortHeader("createdAt", "Found at")}
-                  {sortHeader("agent", "Agent")}
                   {sortHeader("lastResult", "Last repro result")}
                   {sortHeader("lastRepro", "Last repro run")}
                   <Th aria-label="Finding actions" />
@@ -933,7 +932,6 @@ function Dashboard() {
                       ) : "No URL"}
                     </Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
-                    <Td>{finding.agentName || "Unknown"}</Td>
                     <Td>
                       <OutcomeBadge
                         outcome={finding.latestOutcome || (finding.hasReproScript ? "not_run" : "no_test")}
