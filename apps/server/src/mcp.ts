@@ -1,6 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, openAsBlob } from "node:fs";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +25,7 @@ const localAuthProcesses = new Map<string, ChildProcess>();
 const MAX_INLINE_ARTIFACT_BYTES = 25 * 1024 * 1024;
 const MAX_INLINE_ARTIFACT_BASE64_LENGTH = Math.ceil(MAX_INLINE_ARTIFACT_BYTES / 3) * 4;
 const API_REQUEST_TIMEOUT_MS = 120_000;
+const MCP_ACTIVITY_REQUEST_TIMEOUT_MS = 2_000;
 
 type ArtifactMode = "path" | "inline";
 
@@ -34,7 +37,16 @@ export type BugsprayMcpServerOptions = {
   localAuthentication?: boolean;
   authenticatedDiscovery?: boolean;
   publicBaseUrl?: string;
+  activityActor?: { id?: string; name: string };
 };
+
+type ObservableToolRequest = {
+  params: { name: string; arguments?: Record<string, unknown> };
+};
+type ObservableToolHandler = (
+  request: ObservableToolRequest,
+  extra: unknown
+) => CallToolResult | Promise<CallToolResult>;
 const findingBar = `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
@@ -303,6 +315,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
+  const activityActor = options.activityActor || { name: "Local MCP client" };
   const api = options.apiRequest || ((pathname: string, init?: RequestInit) => requestApi({
     bugsprayUrl,
     apiToken: options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "",
@@ -317,6 +330,42 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. Run validate_repro_script on the final script, fix errors, and review warnings before submission or retry. A pending or action_required validation draft is not a submitted finding. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
+
+  // McpServer installs tools/call on the first registerTool call, so wrap its public setter before registration.
+  const setRequestHandler = server.server.setRequestHandler.bind(server.server) as (
+    schema: unknown,
+    handler: ObservableToolHandler
+  ) => void;
+  server.server.setRequestHandler = ((schema: unknown, handler: ObservableToolHandler) => {
+    if (schema !== CallToolRequestSchema) return setRequestHandler(schema, handler);
+    return setRequestHandler(schema, async (request, extra) => {
+      const startedAt = performance.now();
+      try {
+        const result = await handler(request, extra);
+        await recordMcpActivity(
+          api,
+          activityActor,
+          server.server.getClientVersion(),
+          request.params.name,
+          request.params.arguments,
+          result,
+          startedAt
+        );
+        return result;
+      } catch (error) {
+        await recordMcpActivity(
+          api,
+          activityActor,
+          server.server.getClientVersion(),
+          request.params.name,
+          request.params.arguments,
+          undefined,
+          startedAt
+        );
+        throw error;
+      }
+    });
+  }) as typeof server.server.setRequestHandler;
 
   server.registerTool(
     "get_reporting_guide",
@@ -927,6 +976,97 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   );
 
   return server;
+}
+
+async function recordMcpActivity(
+  api: (pathname: string, init?: RequestInit) => Promise<unknown>,
+  actor: BugsprayMcpServerOptions["activityActor"],
+  client: { name: string; version: string } | undefined,
+  toolName: string,
+  input: unknown,
+  result: CallToolResult | undefined,
+  startedAt: number
+) {
+  const inputRecord = objectRecord(input);
+  const output = objectRecord(result?.structuredContent);
+  const attachedPreflight = objectRecord(output.reproPreflight);
+  const preflight = toolName === "validate_repro_script" || Array.isArray(output.errors)
+    ? output
+    : attachedPreflight;
+  const validationErrors = validationIssues(preflight.errors);
+  const validationWarnings = validationIssues(preflight.warnings);
+  const findingId = stringValue(inputRecord.findingId)
+    || (toolName === "get_finding" ? stringValue(inputRecord.id) : undefined)
+    || (toolName === "submit_finding" ? stringValue(output.id) : undefined);
+  const reproRunId = stringValue(output.reproRunId);
+  const discoverySessionId = stringValue(inputRecord.sessionId)
+    || (toolName === "start_authenticated_discovery" ? stringValue(output.id) : undefined);
+  const agentName = stringValue(inputRecord.agentName);
+  const sourceRunId = stringValue(inputRecord.sourceRunId);
+  const scriptSha256 = result?.structuredContent ? await reproScriptSha256(inputRecord) : undefined;
+  try {
+    await api("/mcp-activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(MCP_ACTIVITY_REQUEST_TIMEOUT_MS),
+      body: JSON.stringify({
+        toolName,
+        status: !result || result.isError ? "error" : "success",
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        ...(actor?.id ? { serviceTokenId: actor.id } : {}),
+        ...(actor?.name ? { serviceTokenName: actor.name } : {}),
+        ...(client?.name ? { clientName: client.name } : {}),
+        ...(client?.version ? { clientVersion: client.version } : {}),
+        ...(agentName ? { agentName } : {}),
+        ...(sourceRunId ? { sourceRunId } : {}),
+        ...(findingId ? { findingId } : {}),
+        ...(reproRunId ? { reproRunId } : {}),
+        ...(discoverySessionId ? { discoverySessionId } : {}),
+        ...(scriptSha256 ? { scriptSha256 } : {}),
+        validationErrors,
+        validationWarnings
+      })
+    });
+  } catch (error) {
+    console.error(`Could not record MCP activity for ${toolName}:`, error instanceof Error ? error.message : error);
+  }
+}
+
+function objectRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function stringValue(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function validationIssues(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((candidate) => {
+    const issue = objectRecord(candidate);
+    const ruleId = stringValue(issue.ruleId);
+    const message = stringValue(issue.message);
+    const line = Number(issue.line);
+    return ruleId && message && Number.isSafeInteger(line) && line > 0
+      ? [{ ruleId, line, message }]
+      : [];
+  });
+}
+
+async function reproScriptSha256(input: Record<string, unknown>) {
+  try {
+    const automation = objectRecord(input.automation);
+    const inlineArtifact = objectRecord(input.reproScript).dataBase64
+      ? objectRecord(input.reproScript)
+      : objectRecord(automation.reproScript);
+    const inlineData = stringValue(inlineArtifact.dataBase64);
+    if (inlineData) return createHash("sha256").update(Buffer.from(inlineData, "base64")).digest("hex");
+    const reproScriptPath = stringValue(input.reproScriptPath) || stringValue(automation.reproScriptPath);
+    if (!reproScriptPath) return undefined;
+    return createHash("sha256").update(await readFile(reproScriptPath)).digest("hex");
+  } catch {
+    return undefined;
+  }
 }
 
 async function readReproScript(reproScriptPath: string) {

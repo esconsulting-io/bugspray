@@ -257,7 +257,8 @@ async function handleMcpRequest(
     artifactMode: "inline",
     authenticatedDiscovery: true,
     localAuthentication: false,
-    publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL
+    publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
+    activityActor: managedToken || { name: "Default service token" }
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);

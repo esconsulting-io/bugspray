@@ -11,6 +11,8 @@ import type {
   IngestionOutcome,
   IngestionStats,
   LinearIssueLink,
+  McpActivity,
+  McpActivityResponse,
   ReproRun,
   ReproOutcome,
   SlackChannel,
@@ -130,6 +132,8 @@ const lastReproFilterOptions = [
   { value: "no_test", label: "No test attached" }
 ];
 const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+const MILLISECONDS_PER_SECOND = 1000;
+const MCP_SCRIPT_HASH_PREVIEW_LENGTH = 10;
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
 
@@ -2139,6 +2143,7 @@ function SettingsPage({ session }: { session: Session }) {
   const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
   const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
+  const [mcpActivity, setMcpActivity] = useState<McpActivity[] | null>(null);
   const [error, setError] = useState("");
   const authNameInputRef = useRef<HTMLInputElement>(null);
   const [success, setSuccess] = useState(
@@ -2165,6 +2170,9 @@ function SettingsPage({ session }: { session: Session }) {
         setAuthProfiles(profileResponse.authProfiles);
       })
       .catch((err) => setError(err.message));
+    void api<McpActivityResponse>("/api/mcp-activity")
+      .then((response) => setMcpActivity(response.activity))
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, []);
 
   useEffect(() => {
@@ -2882,6 +2890,7 @@ function SettingsPage({ session }: { session: Session }) {
       </Card>
 
       {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+      {mcpActivity && <McpActivityCard activity={mcpActivity} />}
     </div>
   );
 }
@@ -2967,6 +2976,126 @@ function IngestionReason({ event }: { event: IngestionEvent }) {
       {event.details.slice(0, 3).map((detail) => (
         <div key={detail} className="text-xs text-slate-500">{detail}</div>
       ))}
+    </div>
+  );
+}
+
+function McpActivityCard({ activity }: { activity: McpActivity[] }) {
+  const failures = activity.filter((event) => event.status === "error").length;
+  const actors = new Set(activity.map((event) =>
+    event.serviceTokenId || event.serviceTokenName || event.agentName || event.clientName
+  ).filter(Boolean)).size;
+  const validatedScripts = new Set(activity
+    .filter((event) => event.toolName === "validate_repro_script" && event.scriptSha256)
+    .map((event) => event.scriptSha256)).size;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>MCP activity</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-slate-600">
+          Sanitized tool metadata only. Bugspray does not store raw tool arguments, credentials, browser state, or response bodies here.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Metric label="Recent calls" value={String(activity.length)} />
+          <Metric label="Failures" value={String(failures)} />
+          <Metric label="Actors" value={String(actors)} />
+          <Metric label="Scripts validated" value={String(validatedScripts)} />
+        </div>
+        {activity.length === 0 ? (
+          <EmptyState>No MCP tool calls have been logged yet.</EmptyState>
+        ) : (
+          <div className="overflow-x-auto">
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Time</Th>
+                  <Th>Tool</Th>
+                  <Th>Result</Th>
+                  <Th>Actor</Th>
+                  <Th>Context</Th>
+                  <Th>Validation</Th>
+                  <Th>Duration</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {activity.map((event) => (
+                  <tr key={event.id}>
+                    <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
+                    <Td className="font-mono text-xs">{event.toolName}</Td>
+                    <Td><McpActivityStatusBadge status={event.status} /></Td>
+                    <Td>
+                      <div>{event.agentName || event.serviceTokenName || event.clientName || "Unknown"}</div>
+                      {event.agentName && event.serviceTokenName && <div className="text-xs text-slate-500">{event.serviceTokenName}</div>}
+                      {event.clientName && <div className="text-xs text-slate-500">{event.clientName}{event.clientVersion ? ` ${event.clientVersion}` : ""}</div>}
+                    </Td>
+                    <Td><McpActivityContext event={event} validationMatched={hasMatchingPriorValidation(activity, event)} /></Td>
+                    <Td><McpValidationSummary event={event} /></Td>
+                    <Td className="whitespace-nowrap">{formatDurationMs(event.durationMs)}</Td>
+                  </tr>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export function hasMatchingPriorValidation(activity: McpActivity[], event: McpActivity) {
+  if (!event.scriptSha256) return false;
+  // ponytail: activity is capped at 100 rows; index by hash if that window grows.
+  return activity.some((candidate) =>
+    candidate.toolName === "validate_repro_script" &&
+    candidate.status === "success" &&
+    candidate.scriptSha256 === event.scriptSha256 &&
+    Date.parse(candidate.createdAt) <= Date.parse(event.createdAt)
+  );
+}
+
+function McpActivityStatusBadge({ status }: { status: McpActivity["status"] }) {
+  return status === "success"
+    ? <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">Success</Badge>
+    : <Badge className="border-red-200 bg-red-50 text-red-800">Failed</Badge>;
+}
+
+function McpActivityContext({ event, validationMatched }: { event: McpActivity; validationMatched: boolean }) {
+  const submitsScript = event.toolName === "submit_finding" || event.toolName === "retry_repro_validation";
+  return (
+    <div className="space-y-1 text-xs">
+      {event.findingId && <Link className="block text-slate-800 hover:underline" to={`/findings/${event.findingId}`}>{event.findingId}</Link>}
+      {event.reproRunId && <div className="text-slate-500">Run {event.reproRunId}</div>}
+      {event.discoverySessionId && <div className="text-slate-500">Discovery {event.discoverySessionId}</div>}
+      {event.sourceRunId && <div className="text-slate-500">Agent run {event.sourceRunId}</div>}
+      {event.scriptSha256 && <div className="font-mono text-slate-500" title={event.scriptSha256}>Script {event.scriptSha256.slice(0, MCP_SCRIPT_HASH_PREVIEW_LENGTH)}</div>}
+      {submitsScript && event.scriptSha256 && (
+        <Badge className={validationMatched
+          ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+          : "border-amber-200 bg-amber-50 text-amber-800"}>
+          {validationMatched ? "Matches validation" : "No recent validation match"}
+        </Badge>
+      )}
+      {!event.findingId && !event.reproRunId && !event.discoverySessionId && !event.sourceRunId && !event.scriptSha256 && (
+        <span className="text-slate-400">—</span>
+      )}
+    </div>
+  );
+}
+
+function McpValidationSummary({ event }: { event: McpActivity }) {
+  const issues = [...event.validationErrors, ...event.validationWarnings];
+  if (!issues.length) return <span className="text-slate-400">—</span>;
+  const first = issues[0];
+  return (
+    <div className="max-w-sm space-y-1 text-xs">
+      <div className="flex flex-wrap gap-1">
+        {event.validationErrors.length > 0 && <Badge className="border-red-200 bg-red-50 text-red-800">{event.validationErrors.length} error{event.validationErrors.length === 1 ? "" : "s"}</Badge>}
+        {event.validationWarnings.length > 0 && <Badge className="border-amber-200 bg-amber-50 text-amber-800">{event.validationWarnings.length} warning{event.validationWarnings.length === 1 ? "" : "s"}</Badge>}
+      </div>
+      <div title={first.message}><span className="font-mono">{first.ruleId}</span> at line {first.line}: {first.message}</div>
+      {issues.length > 1 && <div className="text-slate-500">+{issues.length - 1} more</div>}
     </div>
   );
 }
@@ -3545,6 +3674,12 @@ function ingestionOutcomeLabel(outcome: IngestionOutcome) {
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function formatDurationMs(durationMs: number) {
+  return durationMs < MILLISECONDS_PER_SECOND
+    ? `${durationMs}ms`
+    : `${(durationMs / MILLISECONDS_PER_SECOND).toFixed(1)}s`;
 }
 
 function duration(start: string, finished: string | null, now: number) {

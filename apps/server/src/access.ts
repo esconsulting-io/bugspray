@@ -156,8 +156,19 @@ export function createAccessControl(options: AccessOptions) {
   }
 
   async function requireServiceToken(req: express.Request, res: express.Response, next: express.NextFunction) {
-    if ((!options.enabled && !options.apiToken) || hasApiToken(req)) return next();
-    if (await managedServiceIdentity(req)) return next();
+    if (!options.enabled && !options.apiToken) {
+      res.locals.bugsprayServiceToken = { name: "Local MCP client" };
+      return next();
+    }
+    if (hasApiToken(req)) {
+      res.locals.bugsprayServiceToken = { name: "Default service token" };
+      return next();
+    }
+    const managedToken = await managedServiceIdentity(req);
+    if (managedToken) {
+      res.locals.bugsprayServiceToken = managedToken;
+      return next();
+    }
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("WWW-Authenticate", "Bearer");
     return res.status(401).json({ error: "Provide a valid bugspray service token." });
