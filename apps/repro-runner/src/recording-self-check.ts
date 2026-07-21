@@ -37,6 +37,8 @@ const fixture = encodeURIComponent(\`
       <label for="attempts">Maximum attempts</label>
       <input id="attempts" value="3" style="display:block;margin:40px;width:400px;height:80px;font-size:32px">
       <button type="button" style="margin:40px;width:300px;height:80px;font-size:32px">Save</button>
+      <div style="height:1400px"></div>
+      <button type="button" style="margin:40px;width:400px;height:80px;font-size:32px">Save below fold</button>
     </body>
   </html>
 \`);
@@ -51,7 +53,7 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-ripple")).toBe("1");
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-typing")).toBe("1");
 
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-ripple")).toBe("2");
 
   await page.reload();
@@ -76,8 +78,26 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
   await expect(restoredInput).toHaveValue("45306");
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("4");
 
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("5");
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.bugsprayScrollSamples = "0";
+    document.documentElement.dataset.bugsprayTypingAtFirstScroll = "";
+    document.addEventListener("scroll", () => {
+      if (!document.documentElement.dataset.bugsprayTypingAtFirstScroll) {
+        document.documentElement.dataset.bugsprayTypingAtFirstScroll =
+          document.querySelector("[data-bugspray-video-cursor]")?.getAttribute("data-bugspray-video-typing") || "0";
+      }
+      const samples = Number(document.documentElement.dataset.bugsprayScrollSamples);
+      document.documentElement.dataset.bugsprayScrollSamples = String(samples + 1);
+    }, { capture: true, passive: true });
+  });
+  await restoredInput.fill("21");
+  await page.getByRole("button", { name: "Save below fold" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.bugsprayTypingAtFirstScroll)).toBe("3");
+  await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.bugsprayScrollSamples))).toBeGreaterThan(1);
+  await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("7");
   expect(pageErrors).toEqual([]);
 });
 `;
