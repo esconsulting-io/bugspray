@@ -659,6 +659,64 @@ try {
     }
   );
   assert.equal(completionResponse.status, 200, await completionResponse.text());
+  const loginResponse = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password: bindings.BUGSPRAY_ADMIN_PASSWORD })
+  });
+  assert.equal(loginResponse.status, 200, await loginResponse.text());
+  const applicationHeaders = {
+    Cookie: (loginResponse.headers.get("set-cookie") || "").split(";", 1)[0],
+    Origin: String(bindings.QA_SUITE_PUBLIC_URL)
+  };
+  const validationDraftUrl = `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}`;
+  const archiveResponse = await fetch(validationDraftUrl, { method: "DELETE", headers: applicationHeaders });
+  const archiveText = await archiveResponse.text();
+  assert.equal(archiveResponse.status, 200, archiveText);
+  assert.deepEqual(JSON.parse(archiveText), { archived: true });
+  const archivedDetailResponse = await fetch(
+    validationDraftUrl,
+    { headers: applicationHeaders }
+  );
+  const archivedDetailText = await archivedDetailResponse.text();
+  assert.equal(archivedDetailResponse.status, 200, archivedDetailText);
+  const archivedDetail = JSON.parse(archivedDetailText) as {
+    id: string;
+    artifacts: Array<{ filename: string }>;
+  };
+  assert.equal(archivedDetail.id, validationDraft.id);
+  assert.deepEqual(archivedDetail.artifacts.map(({ filename }) => filename), [
+    "first-attempt.spec.ts",
+    "second-attempt.spec.ts"
+  ]);
+  const archivedUpdateResponse = await fetch(
+    validationDraftUrl,
+    {
+      method: "PATCH",
+      headers: { ...applicationHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ severity: 2 })
+    }
+  );
+  const archivedUpdateText = await archivedUpdateResponse.text();
+  assert.equal(archivedUpdateResponse.status, 200, archivedUpdateText);
+  const archivedUpdate = JSON.parse(archivedUpdateText) as { severity: number };
+  assert.equal(archivedUpdate.severity, 2);
+  assert.equal(database.prepare("SELECT severity FROM findings WHERE id = ?").get(validationDraft.id)?.severity, 2);
+  const archivedStatusUpdate = await api(`/findings/${validationDraft.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "fixed" })
+  }) as { status: string };
+  assert.equal(archivedStatusUpdate.status, "fixed");
+  const archivedListResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/findings`,
+    { headers: applicationHeaders }
+  );
+  const archivedListText = await archivedListResponse.text();
+  assert.equal(archivedListResponse.status, 200, archivedListText);
+  const archivedList = JSON.parse(archivedListText) as { findings: Array<{ id: string }> };
+  assert.equal(archivedList.findings.some(({ id }) => id === validationDraft.id), false);
+  const repeatedArchiveResponse = await fetch(validationDraftUrl, { method: "DELETE", headers: applicationHeaders });
+  assert.equal(repeatedArchiveResponse.status, 404, await repeatedArchiveResponse.text());
 } finally {
   workerServer.close();
   await once(workerServer, "close");
@@ -669,7 +727,7 @@ assert.deepEqual({ ...database.prepare("SELECT outcome, summary, error FROM repr
   summary: "Fix verification did not produce a video.",
   error: "A conclusive fix verification must include a non-empty runner video."
 });
-assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "open");
+assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "fixed");
 
 const staleAuthKey = "auth/profile_discovery/stale.json.enc";
 await artifacts.put(staleAuthKey, await encryptJson(bindings.BUGSPRAY_DATA_KEY, { cookies: [], origins: [] }));

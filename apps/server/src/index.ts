@@ -652,7 +652,7 @@ function tryLogIngestionEvent(input: Parameters<typeof logIngestionEvent>[0]) {
 }
 
 function getFinding(id: string) {
-  const row = db.prepare("SELECT * FROM findings WHERE id = ? AND archived_at IS NULL").get(id) as Record<string, unknown> | undefined;
+  const row = db.prepare("SELECT * FROM findings WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   return row ? asFinding(row) : null;
 }
 

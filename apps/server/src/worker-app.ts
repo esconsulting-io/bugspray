@@ -845,7 +845,7 @@ function slackApiUrl(env: BugsprayBindings) {
 }
 
 async function getWorkerFinding(env: BugsprayBindings, id: string) {
-  const row = await first(env.DB, "SELECT * FROM findings WHERE id = ? AND archived_at IS NULL", [id]);
+  const row = await first(env.DB, "SELECT * FROM findings WHERE id = ?", [id]);
   return row ? asFinding(row) : null;
 }
 
@@ -1377,7 +1377,7 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
       const findingId = decodeRouteSegment(findingUpdateMatch[1]);
       const result = await run(
         env.DB,
-        "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+        "UPDATE findings SET status = ?, updated_at = ? WHERE id = ?",
         [String(body.status), nowIso(), findingId]
       );
       if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
