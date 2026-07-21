@@ -8,7 +8,7 @@ const NEXT_TASK_DELAY_MS = 0;
 const NATIVE_ANNOTATION_OVERLAY_HTML = "<span></span>";
 const NATIVE_ANNOTATION_MASK_CSS = "x-pw-title,x-pw-highlight,x-pw-action-point,x-pw-action-cursor{display:none!important}";
 const USE_NATIVE_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
-const NATIVE_ANNOTATION_MASK_ERRORS = new WeakMap();
+const NATIVE_ANNOTATION_MASK_STATES = new WeakMap();
 const VIDEO_CURSOR_CONFIG = {
   centerDivisor: 2,
   fullSize: "100%",
@@ -53,6 +53,7 @@ const VIDEO_CURSOR_CONFIG = {
     minimumVisibleCharacters: 1,
     layer: 0
   },
+  focus: { syntheticClickDelayMs: NEXT_TASK_DELAY_MS },
   scrollSettleDelayMs: 500,
   openingHoldDurationMs: 900,
   finalHoldDurationMs: 1800
@@ -142,24 +143,28 @@ const installVideoCursor = (config) => {
       cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     };
     ripple.dataset.bugsprayVideoRipple = "";
-    let rippleFinished = Promise.resolve();
     let scrollFinished = Promise.resolve();
-    let typingFinished = Promise.resolve();
     let stopTyping = () => {};
     let visualActions = Promise.resolve();
     let guardedFocusTarget;
+    let currentActionTarget;
+    let currentActionPoint;
+    let currentActionClickQueued = false;
+    let pointerTarget;
+    let keyboardInput = false;
     let hiddenFocusTarget;
     let cursorX = innerWidth / config.centerDivisor;
     let cursorY = innerHeight / config.centerDivisor;
     let idleTimer;
     let scrollTimer;
     let finishScroll;
+    let syntheticClickTimer;
+    let rippleCount = 0;
     const queueVisualAction = (action, pauseBefore = 0, pauseAfter = 0) => {
-      const waitForTyping = typingFinished;
-      visualActions = visualActions.then(() => Promise.all([waitForTyping, scrollFinished])).then(() => {
+      visualActions = visualActions.then(() => scrollFinished).then(() => {
         const runAction = () => action();
         if (pauseBefore) return new Promise((resolve) => setTimeout(resolve, pauseBefore)).then(runAction);
-        runAction();
+        return runAction();
       }).then(() => {
         if (pauseAfter) return new Promise((resolve) => setTimeout(resolve, pauseAfter));
       });
@@ -170,6 +175,7 @@ const installVideoCursor = (config) => {
       idleTimer = setTimeout(() => cursor.classList.remove("active"), config.cursor.idleDelayMs);
     };
     const sharesFocus = (target, focused) => target === focused || target.contains(focused) || focused.contains(target);
+    const isTextControl = (target) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLElement && target.isContentEditable;
     const cursorIsOver = (target) => {
       const rect = target.getBoundingClientRect();
       return cursorX >= rect.left && cursorX <= rect.right && cursorY >= rect.top && cursorY <= rect.bottom;
@@ -187,27 +193,31 @@ const installVideoCursor = (config) => {
     const guardFocusAt = (x, y) => {
       const target = document.elementsFromPoint(x, y).find((element) => !element.tagName.startsWith("X-PW-"));
       if (!(target instanceof HTMLElement)) return;
+      clearTimeout(syntheticClickTimer);
       guardedFocusTarget = target;
+      currentActionTarget = target;
+      currentActionPoint = { x, y };
+      currentActionClickQueued = false;
+      pointerTarget = undefined;
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && sharesFocus(target, focused)) {
         hideFocusVisual(focused);
-        focused.blur();
       }
       return target;
     };
     const showRipple = (x, y) => {
       activateCursor();
-      host.dataset.bugsprayVideoRipple = "active";
+      host.dataset.bugsprayVideoRipple = String(++rippleCount);
       ripple.style.left = x + "px";
       ripple.style.top = y + "px";
       ripple.classList.remove("active");
       void ripple.offsetWidth;
       ripple.classList.add("active");
-      rippleFinished = new Promise((resolve) => setTimeout(resolve, config.ripple.durationMs));
+      return new Promise((resolve) => setTimeout(resolve, config.ripple.durationMs));
     };
     const showTyping = (target, text) => {
       stopTyping();
-      const waitForRipple = rippleFinished;
+      window.dispatchEvent(new CustomEvent("bugspray-video-action-idle"));
       const style = getComputedStyle(target);
       const rect = target.getBoundingClientRect();
       const borderLeft = parseFloat(style.borderLeftWidth) || 0;
@@ -248,7 +258,7 @@ const installVideoCursor = (config) => {
       let startedAt;
       let finished = false;
       let finishTyping;
-      typingFinished = new Promise((resolve) => {
+      const typingFinished = new Promise((resolve) => {
         finishTyping = resolve;
       });
       const finish = () => {
@@ -271,14 +281,21 @@ const installVideoCursor = (config) => {
         else frame = requestAnimationFrame(typeNext);
       };
       stopTyping = finish;
-      void waitForRipple.then(() => {
+      startTimer = setTimeout(() => {
         if (finished) return;
-        startTimer = setTimeout(() => {
-          if (finished) return;
-          startedAt = performance.now();
-          frame = requestAnimationFrame(typeNext);
-        }, config.typing.startDelayMs);
-      });
+        startedAt = performance.now();
+        frame = requestAnimationFrame(typeNext);
+      }, config.typing.startDelayMs);
+      return typingFinished;
+    };
+    const queueSyntheticTextClick = (target) => {
+      if (currentActionClickQueued || !currentActionPoint || !currentActionTarget || !isTextControl(target) || !sharesFocus(currentActionTarget, target)) return;
+      window.dispatchEvent(new CustomEvent("bugspray-video-action-click", { detail: currentActionPoint }));
+    };
+    const scheduleSyntheticTextClick = (target) => {
+      if (currentActionClickQueued || pointerTarget && sharesFocus(pointerTarget, target)) return;
+      clearTimeout(syntheticClickTimer);
+      syntheticClickTimer = setTimeout(() => queueSyntheticTextClick(target), config.focus.syntheticClickDelayMs);
     };
     window.addEventListener("bugspray-video-action-idle", () => {
       clearTimeout(idleTimer);
@@ -298,8 +315,23 @@ const installVideoCursor = (config) => {
       });
     });
     window.addEventListener("bugspray-video-action-click", (event) => {
+      if (currentActionClickQueued && currentActionTarget && isTextControl(currentActionTarget)) return;
+      currentActionClickQueued = true;
+      clearTimeout(syntheticClickTimer);
       queueVisualAction(() => showRipple(event.detail.x, event.detail.y));
     });
+    document.addEventListener("pointerdown", (event) => {
+      if (event.target instanceof HTMLElement) pointerTarget = event.target;
+    }, { capture: true, passive: true });
+    document.addEventListener("pointercancel", () => {
+      pointerTarget = undefined;
+    }, { capture: true, passive: true });
+    document.addEventListener("keydown", () => {
+      keyboardInput = true;
+    }, { capture: true, passive: true });
+    document.addEventListener("keyup", () => {
+      keyboardInput = false;
+    }, { capture: true, passive: true });
     document.addEventListener("mousemove", (event) => {
       queueVisualAction(() => {
         activateCursor();
@@ -309,6 +341,11 @@ const installVideoCursor = (config) => {
       });
     }, { capture: true, passive: true });
     document.addEventListener("click", (event) => {
+      if (event.target instanceof HTMLElement && currentActionTarget && sharesFocus(currentActionTarget, event.target)) {
+        currentActionClickQueued = true;
+        clearTimeout(syntheticClickTimer);
+      }
+      pointerTarget = undefined;
       queueVisualAction(() => showRipple(event.clientX, event.clientY));
     }, { capture: true, passive: true });
     document.addEventListener("focusin", (event) => {
@@ -316,11 +353,14 @@ const installVideoCursor = (config) => {
       if (!(focused instanceof HTMLElement)) return;
       if (guardedFocusTarget && sharesFocus(guardedFocusTarget, focused)) {
         hideFocusVisual(focused);
-        focused.blur();
+        if (pointerTarget && sharesFocus(pointerTarget, focused)) focused.blur();
       } else if (cursorIsOver(focused)) {
         revealFocusVisual(focused);
       } else {
         hideFocusVisual(focused);
+      }
+      if (currentActionTarget && sharesFocus(currentActionTarget, focused) && isTextControl(focused)) {
+        scheduleSyntheticTextClick(focused);
       }
     }, { capture: true });
     document.addEventListener("scroll", () => {
@@ -339,12 +379,22 @@ const installVideoCursor = (config) => {
     }, { capture: true, passive: true });
     document.addEventListener("input", (event) => {
       const target = event.target;
-      const isTextControl = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLElement && target.isContentEditable;
-      if (!isTextControl || typeof event.data !== "string") return;
-      window.dispatchEvent(new CustomEvent("bugspray-video-action-idle"));
-      if (target instanceof HTMLInputElement && target.type === "password" || Array.from(event.data).length < config.typing.pastedTextMinimumCharacters) return;
+      if (!isTextControl(target)) return;
+      const isCurrentAction = Boolean(currentActionTarget && sharesFocus(currentActionTarget, target));
+      const typedWithKeyboard = keyboardInput;
+      keyboardInput = false;
+      if (isCurrentAction) queueSyntheticTextClick(target);
+      if (isCurrentAction && !typedWithKeyboard) target.blur();
+      if (typeof event.data !== "string" || target instanceof HTMLInputElement && target.type === "password") {
+        queueVisualAction(() => window.dispatchEvent(new CustomEvent("bugspray-video-action-idle")));
+        return;
+      }
+      if ((!isCurrentAction || typedWithKeyboard) && Array.from(event.data).length < config.typing.pastedTextMinimumCharacters) {
+        queueVisualAction(() => window.dispatchEvent(new CustomEvent("bugspray-video-action-idle")));
+        return;
+      }
       const text = "value" in target ? target.value : target.innerText;
-      if (text) showTyping(target, text);
+      if (text) queueVisualAction(() => showTyping(target, text));
     }, { capture: true, passive: true });
   };
 
@@ -375,6 +425,8 @@ test.beforeEach(async ({ context, page }) => {
   const annotationNodeIds = new Set();
   let actionTargetSent = false;
   let videoStartMarked = false;
+  const maskState = { pending: Promise.resolve(), error: undefined };
+  NATIVE_ANNOTATION_MASK_STATES.set(page, maskState);
 
   const annotationShadowRoots = (node, roots = []) => {
     if (node.nodeName === "X-PW-GLASS") roots.push(...(node.shadowRoots || []));
@@ -410,21 +462,33 @@ test.beforeEach(async ({ context, page }) => {
     }
     maskedDocumentBackendNodeId = root.backendNodeId;
   };
+  const queueNativeAnnotationMask = () => {
+    const task = maskState.pending.then(maskNativeAnnotations);
+    maskState.pending = task.then(
+      () => { maskState.error = undefined; },
+      (error) => { maskState.error = error instanceof Error ? error : new Error(String(error)); }
+    );
+    return task;
+  };
 
   const goto = page.goto.bind(page);
   page.goto = async (...args) => {
     const response = await goto(...args);
-    await maskNativeAnnotations();
+    await queueNativeAnnotationMask();
+    return response;
+  };
+  const reload = page.reload.bind(page);
+  page.reload = async (...args) => {
+    const response = await reload(...args);
+    await queueNativeAnnotationMask();
     return response;
   };
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame()) {
-      void maskNativeAnnotations().catch((error) => {
-        NATIVE_ANNOTATION_MASK_ERRORS.set(page, error instanceof Error ? error : new Error(String(error)));
-      });
+      void queueNativeAnnotationMask().catch(() => {});
     }
   });
-  await maskNativeAnnotations();
+  await queueNativeAnnotationMask();
 
   const attributes = (node) => Object.fromEntries(
     Array.from({ length: (node.attributes || []).length / CDP_ATTRIBUTE_PAIR_SIZE }, (_, index) =>
@@ -572,8 +636,9 @@ test.beforeEach(async ({ context, page }) => {
 });
 
 test.afterEach(async ({ page }) => {
-  const maskError = NATIVE_ANNOTATION_MASK_ERRORS.get(page);
-  NATIVE_ANNOTATION_MASK_ERRORS.delete(page);
-  if (maskError) throw maskError;
+  const maskState = NATIVE_ANNOTATION_MASK_STATES.get(page);
+  await maskState?.pending;
   if (!page.isClosed()) await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
+  NATIVE_ANNOTATION_MASK_STATES.delete(page);
+  if (maskState?.error) throw maskState.error;
 });

@@ -2807,7 +2807,7 @@ async function runRepro(reproRunId: string) {
       }
     }
 
-    if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.startedAt);
+    if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.readyAt);
 
     const artifactIds: string[] = [];
     if (stdout.trim()) {
