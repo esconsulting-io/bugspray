@@ -87,6 +87,10 @@ main {
   view-transition-name: theater-video-panel;
 }
 
+html.theater-transition main {
+  view-transition-name: none;
+}
+
 ::view-transition-group(theater-video-panel) {
   animation-duration: 180ms;
   animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);

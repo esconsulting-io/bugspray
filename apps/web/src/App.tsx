@@ -1081,12 +1081,14 @@ function FindingPage() {
 
     const panel = document.getElementById("finding-video-panel");
     const transitionVersion = ++theaterTransitionVersion.current;
+    document.documentElement.classList.add("theater-transition");
     panel?.classList.add("theater-transition-panel");
     const transition = document.startViewTransition(() => {
       flushSync(() => setTheaterMode((enabled) => !enabled));
     });
     void transition.finished.finally(() => {
       if (transitionVersion !== theaterTransitionVersion.current) return;
+      document.documentElement.classList.remove("theater-transition");
       panel?.classList.remove("theater-transition-panel");
     });
   }
