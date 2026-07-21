@@ -1,5 +1,9 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
+
+export const RUNNER_CAPACITY_RETRY_DELAY_SECONDS = 15;
+
 export type BugsprayBindings = {
   ASSETS: Fetcher;
   ARTIFACTS: R2Bucket;
@@ -61,6 +65,36 @@ export async function all<T extends Record<string, unknown>>(
 
 export async function run(db: D1Database, sql: string, values: SqlValue[] = []) {
   return db.prepare(sql).bind(...values).run();
+}
+
+export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
+  const row = await first<{ count: number }>(
+    db,
+    `SELECT
+      (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running') AND id != ?) +
+      (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?) AS count`,
+    [jobId, jobId]
+  );
+  return Number(row?.count || 0) < RUNNER_ACTIVE_LIMIT;
+}
+
+export async function deferRunnerForCapacity(
+  env: Pick<BugsprayBindings, "DB" | "REPRO_QUEUE">,
+  message: RunnerQueueMessage,
+  discovery: boolean,
+  now = Date.now()
+) {
+  const deferred = await run(
+    env.DB,
+    discovery
+      ? "UPDATE discovery_sessions SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')"
+      : "UPDATE runner_jobs SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')",
+    [new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString(), message.jobId]
+  );
+  if (!Number(deferred.meta.changes || 0)) return false;
+  // A fresh delayed message keeps capacity waits out of the job's start-failure retry budget.
+  await env.REPRO_QUEUE.send(message, { delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
+  return true;
 }
 
 export function statement(db: D1Database, sql: string, values: SqlValue[] = []) {

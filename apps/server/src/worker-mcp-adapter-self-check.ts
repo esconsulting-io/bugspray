@@ -4,9 +4,11 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
+  deferRunnerForCapacity,
   decryptJson,
   encryptJson,
   hashToken,
+  runnerCapacityAvailable,
   type BugsprayBindings,
   type RunnerQueueMessage,
   type SqlValue
@@ -99,11 +101,15 @@ const artifacts = {
   }
 };
 const queuedJobs: RunnerQueueMessage[] = [];
+const queuedJobDelays: number[] = [];
 
 const bindings = {
   ARTIFACTS: artifacts,
   DB: db,
-  REPRO_QUEUE: { async send(message: RunnerQueueMessage) { queuedJobs.push(message); } },
+  REPRO_QUEUE: { async send(message: RunnerQueueMessage, options?: { delaySeconds?: number }) {
+    queuedJobs.push(message);
+    queuedJobDelays.push(options?.delaySeconds || 0);
+  } },
   BUGSPRAY_ADMIN_PASSWORD: "local-cloudflare-password",
   BUGSPRAY_BOOTSTRAP_OWNER_EMAIL: "owner@example.com",
   BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -772,6 +778,54 @@ database.prepare(`INSERT INTO runner_jobs
   (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
   VALUES (?, 'repro', ?, 'running', ?, ?, ?)`
 ).run("job_worker_cancel", "repro_worker_cancel", "token-hash", "2026-01-02T01:00:00.000Z", "2026-01-02T00:00:00.000Z");
+assert.equal(await runnerCapacityAvailable(bindings.DB, "queued_job"), true);
+database.prepare("UPDATE discovery_sessions SET status = 'running', finished_at = NULL WHERE id = ?").run(discovery.id);
+for (const [id, status] of [["job_capacity_1", "running"], ["job_capacity_2", "starting"]]) {
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, ?, ?, ?, ?)`
+  ).run(id, "repro_worker_cancel", status, "token-hash", "2026-01-02T01:00:00.000Z", "2026-01-02T00:00:00.000Z");
+}
+assert.equal(await runnerCapacityAvailable(bindings.DB, "queued_job"), false);
+assert.equal(await runnerCapacityAvailable(bindings.DB, "job_worker_cancel"), true);
+assert.equal(await runnerCapacityAvailable(bindings.DB, "job_capacity_2"), true);
+database.prepare(`INSERT INTO runner_jobs
+  (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+  VALUES (?, 'repro', ?, 'queued', ?, ?, ?)`
+).run("job_capacity_deferred", "repro_worker_cancel", "token-hash", "2026-01-02T01:00:00.000Z", "2026-01-02T00:00:00.000Z");
+const queuedBeforeDeferral = queuedJobs.length;
+assert.equal(await deferRunnerForCapacity(bindings, {
+  jobId: "job_capacity_deferred",
+  tenantId: bindings.BUGSPRAY_TENANT_ID,
+  token: "capacity-token"
+}, false, Date.parse("2026-01-02T00:00:00.000Z")), true);
+assert.equal(queuedJobs.length, queuedBeforeDeferral + 1);
+assert.equal(queuedJobs.at(-1)?.jobId, "job_capacity_deferred");
+assert.equal(queuedJobDelays.at(-1), 15);
+assert.equal(database.prepare("SELECT token_expires_at FROM runner_jobs WHERE id = ?")
+  .get("job_capacity_deferred")?.token_expires_at, "2026-01-02T00:15:00.000Z");
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id = ?").run("job_capacity_deferred");
+assert.equal(await deferRunnerForCapacity(bindings, {
+  jobId: "job_capacity_deferred",
+  token: "capacity-token"
+}, false), false);
+assert.equal(queuedJobs.length, queuedBeforeDeferral + 1);
+database.prepare(`INSERT INTO discovery_sessions
+  (id, auth_profile_id, status, token_hash, token_expires_at, created_at, last_active_at, idle_expires_at, hard_expires_at)
+  VALUES (?, 'profile_discovery', 'queued', ?, ?, ?, ?, ?, ?)`
+).run("discovery_capacity_deferred", "token-hash", "2026-01-02T01:00:00.000Z", "2026-01-02T00:00:00.000Z",
+  "2026-01-02T00:00:00.000Z", "2026-01-02T01:00:00.000Z", "2026-01-02T01:00:00.000Z");
+assert.equal(await deferRunnerForCapacity(bindings, {
+  jobId: "discovery_capacity_deferred",
+  token: "capacity-token"
+}, true, Date.parse("2026-01-02T00:00:00.000Z")), true);
+assert.equal(database.prepare("SELECT token_expires_at FROM discovery_sessions WHERE id = ?")
+  .get("discovery_capacity_deferred")?.token_expires_at, "2026-01-02T00:15:00.000Z");
+database.prepare("UPDATE discovery_sessions SET status = 'finished' WHERE id = ?").run("discovery_capacity_deferred");
+database.prepare("UPDATE discovery_sessions SET status = 'finished', finished_at = ? WHERE id = ?")
+  .run("2026-01-02T00:00:02.000Z", discovery.id);
+database.prepare("UPDATE runner_jobs SET status = 'finished', finished_at = ? WHERE id LIKE 'job_capacity_%'")
+  .run("2026-01-02T00:00:02.000Z");
 let stoppedJob = "";
 assert.deepEqual(await cancelWorkerRepro(bindings, "repro_worker_cancel", async (jobId) => { stoppedJob = jobId; }), { cancelled: true });
 assert.equal(stoppedJob, "job_worker_cancel");
@@ -781,6 +835,7 @@ assert.equal(cancelledRun.summary, "Stopped by user.");
 assert.equal(cancelledRun.runner_status, "finished");
 assert.ok(cancelledRun.finished_at);
 assert.equal((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get("job_worker_cancel") as Record<string, unknown>).status, "finished");
+assert.equal(await runnerCapacityAvailable(bindings.DB, "queued_job"), true);
 assert.deepEqual(await cancelWorkerRepro(bindings, "repro_worker_cancel", async () => assert.fail("finished jobs must not stop twice")), { cancelled: true });
 
 database.close();
