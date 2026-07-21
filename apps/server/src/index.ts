@@ -37,6 +37,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { escapeLikePattern } from "./utils.js";
+import { isMcpActivityDeployment } from "./tenant.js";
 import {
   REPRO_VIDEO_CONFIG,
   isMissingCaptureExecutableError,
@@ -765,6 +766,7 @@ function getSettings(): Settings {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
@@ -1790,6 +1792,9 @@ app.get("/api/ingestion-stats", (_req, res, next) => {
 });
 
 app.get("/api/mcp-activity", (_req, res) => {
+  if (!isMcpActivityDeployment(PUBLIC_URL)) {
+    return res.status(404).json({ error: "API route not found." });
+  }
   const activity = (db.prepare("SELECT * FROM mcp_activity ORDER BY created_at DESC LIMIT ?")
     .all(MCP_ACTIVITY_RECENT_LIMIT) as Record<string, unknown>[])
     .map(asMcpActivity);

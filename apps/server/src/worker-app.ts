@@ -74,7 +74,7 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
-import { readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
+import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 import {
   authenticateManagedServiceToken,
@@ -875,6 +875,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
     trustedReproExecution: Number(row.trusted_repro_execution) === 1,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
@@ -2021,6 +2022,9 @@ function registerApplicationRoutes(
   app.get("/api/ingestion-stats", asyncRoute(async (_req, res) => res.json(await getWorkerIngestionStats(env))));
 
   app.get("/api/mcp-activity", asyncRoute(async (_req, res) => {
+    if (!isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL)) {
+      throw new HttpError(404, "API route not found.");
+    }
     const activity = (await all(
       env.DB,
       "SELECT * FROM mcp_activity ORDER BY created_at DESC LIMIT ?",

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { readTenantDeployment, requestHasTenantHeader, requestMatchesTenantOrigin } from "./tenant.js";
+import {
+  isMcpActivityDeployment,
+  readTenantDeployment,
+  requestHasTenantHeader,
+  requestMatchesTenantOrigin
+} from "./tenant.js";
 
 const tenant = readTenantDeployment({
   BUGSPRAY_TENANT_ID: "abc-corp",
@@ -19,6 +24,10 @@ assert.equal(requestHasTenantHeader(new Headers({ "X-Bugspray-Tenant": "abc-corp
 assert.equal(requestHasTenantHeader(new Headers({ "X-Bugspray-Tenant": "acme" }), tenant.id), false);
 assert.equal(requestHasTenantHeader(new Headers(), tenant.id), false);
 assert.equal(requestHasTenantHeader(new Headers(), tenant.id, true), true);
+assert.equal(isMcpActivityDeployment("https://www.bugspray.io"), true);
+assert.equal(isMcpActivityDeployment("https://abc-corp.bugspray.io"), false);
+assert.equal(isMcpActivityDeployment("http://www.bugspray.io"), false);
+assert.equal(isMcpActivityDeployment(null), false);
 
 assert.throws(() => readTenantDeployment({
   BUGSPRAY_TENANT_ID: "ABC",

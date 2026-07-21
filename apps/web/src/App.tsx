@@ -2168,11 +2168,13 @@ function SettingsPage({ session }: { session: Session }) {
         setSettings(settingsResponse);
         setIngestionStats(ingestionResponse);
         setAuthProfiles(profileResponse.authProfiles);
+        if (settingsResponse.mcpActivityAvailable) {
+          void api<McpActivityResponse>("/api/mcp-activity")
+            .then((response) => setMcpActivity(response.activity))
+            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+        }
       })
       .catch((err) => setError(err.message));
-    void api<McpActivityResponse>("/api/mcp-activity")
-      .then((response) => setMcpActivity(response.activity))
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   }, []);
 
   useEffect(() => {
@@ -2890,7 +2892,7 @@ function SettingsPage({ session }: { session: Session }) {
       </Card>
 
       {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
-      {mcpActivity && <McpActivityCard activity={mcpActivity} />}
+      {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
     </div>
   );
 }
