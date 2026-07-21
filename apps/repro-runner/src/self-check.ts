@@ -170,6 +170,7 @@ try {
   assert.match(preparedCursorSource, /scale\(\$\{config\.ripple\.startSizePx \/ config\.ripple\.endSizePx\}\)/);
   assert.doesNotMatch(preparedCursorSource, /to \{ width: \$\{config\.ripple\.endSizePx\}px/);
   assert.match(preparedCursorSource, /}, config\.typing\.startDelayMs\)/);
+  assert.match(preparedCursorSource, /showTyping\(target, text\), NEXT_TASK_DELAY_MS, config\.typing\.endDelayMs/);
   assert.match(preparedCursorSource, /}, config\.scrollSettleDelayMs\)/);
   assert.match(preparedCursorSource, /transition: transform \$\{config\.cursor\.glideDurationMs\}ms/);
   assert.match(preparedCursorSource, /transform: translate3d\(\$\{config\.cursor\.initialLeft\}, \$\{config\.cursor\.initialTop\}, 0\)/);

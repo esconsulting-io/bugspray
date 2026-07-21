@@ -49,6 +49,7 @@ const VIDEO_CURSOR_CONFIG = {
   typing: {
     durationMs: 1000,
     startDelayMs: 500,
+    endDelayMs: 500,
     pastedTextMinimumCharacters: 2,
     minimumVisibleCharacters: 1,
     layer: 0
@@ -394,7 +395,7 @@ const installVideoCursor = (config) => {
         return;
       }
       const text = "value" in target ? target.value : target.innerText;
-      if (text) queueVisualAction(() => showTyping(target, text));
+      if (text) queueVisualAction(() => showTyping(target, text), NEXT_TASK_DELAY_MS, config.typing.endDelayMs);
     }, { capture: true, passive: true });
   };
 
