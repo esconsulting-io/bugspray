@@ -19,6 +19,7 @@ import type {
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
+  ReproRunStatus,
   ServiceToken,
   ServiceTokenScope,
   Settings,
@@ -266,6 +267,9 @@ function asFinding(row: Record<string, unknown>): Finding {
       : Number(row.github_issue_number),
     githubIssueUrl: row.github_issue_url ? String(row.github_issue_url) : null,
     latestOutcome: row.latest_outcome ? String(row.latest_outcome) as ReproOutcome : null,
+    latestRunnerStatus: row.latest_runner_status === undefined
+      ? undefined
+      : row.latest_runner_status ? String(row.latest_runner_status) as ReproRunStatus : null,
     latestReproAt: row.latest_repro_at === undefined ? undefined : row.latest_repro_at ? String(row.latest_repro_at) : null,
     artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
     hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
@@ -313,6 +317,7 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     startedAt: String(row.started_at),
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? String(row.outcome) as ReproOutcome : null,
+    runnerStatus: String(row.runner_status) as ReproRunStatus,
     summary: row.summary ? String(row.summary) : null,
     exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
     error: row.error ? String(row.error) : null,
@@ -2661,10 +2666,14 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
     if (["reproduced", "not_reproduced", "inconclusive", "failed_to_run", "cancelled"].includes(lastRepro)) {
       where.push("latest.outcome = ?");
       values.push(lastRepro);
+    } else if (lastRepro === "queued") {
+      where.push("latest.runner_status IN ('queued', 'starting')");
+    } else if (lastRepro === "running") {
+      where.push("latest.runner_status = 'running'");
     } else if (lastRepro === "not_run") {
-      where.push("latest.outcome IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+      where.push("latest.id IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
     } else if (lastRepro === "no_test") {
-      where.push("latest.outcome IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+      where.push("latest.id IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
     } else {
       throw badRequest("Unsupported last repro result.");
     }
@@ -2695,6 +2704,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
     env.DB,
     `SELECT f.*,
       latest.outcome AS latest_outcome,
+      latest.runner_status AS latest_runner_status,
       latest.started_at AS latest_repro_at,
       (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
       EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script

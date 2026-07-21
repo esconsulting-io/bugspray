@@ -13,7 +13,7 @@ const query = readFindingsQuery(new URLSearchParams({
   severity: "Critical",
   includeTag: "pagination",
   excludeTag: "sample",
-  lastRepro: "no_test",
+  lastRepro: "queued",
   q: "Pagination",
   page: "2"
 }));
@@ -36,14 +36,14 @@ assert.deepEqual(
     severity: "Critical",
     includedTags: ["pagination"],
     excludedTags: ["sample"],
-    lastRepro: "no_test",
+    lastRepro: "queued",
     q: "Pagination",
     page: 2
   }
 );
 assert.equal(
   query.canonicalParams.toString(),
-  "sort=severity&direction=asc&status=open&severity=Critical&includeTag=pagination&excludeTag=sample&lastRepro=no_test&q=Pagination&page=2"
+  "sort=severity&direction=asc&status=open&severity=Critical&includeTag=pagination&excludeTag=sample&lastRepro=queued&q=Pagination&page=2"
 );
 
 const defaults = readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=1"));

@@ -17,6 +17,7 @@ import type {
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
+  ReproRunStatus,
   Settings
 } from "../../shared/types.js";
 import { chromium } from "@playwright/test";
@@ -511,6 +512,9 @@ function asFinding(row: Record<string, unknown>): Finding {
     githubIssueNumber: row.github_issue_number === null || row.github_issue_number === undefined ? null : Number(row.github_issue_number),
     githubIssueUrl: row.github_issue_url ? String(row.github_issue_url) : null,
     latestOutcome: row.latest_outcome ? (String(row.latest_outcome) as ReproOutcome) : null,
+    latestRunnerStatus: row.latest_runner_status === undefined
+      ? undefined
+      : row.latest_runner_status ? String(row.latest_runner_status) as ReproRunStatus : null,
     latestReproAt: row.latest_repro_at === undefined ? undefined : row.latest_repro_at ? String(row.latest_repro_at) : null,
     artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
     hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
@@ -558,6 +562,7 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     startedAt: String(row.started_at),
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? (String(row.outcome) as ReproOutcome) : null,
+    runnerStatus: row.finished_at ? "finished" : "running",
     summary: row.summary ? String(row.summary) : null,
     exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
     error: row.error ? String(row.error) : null,
@@ -2021,10 +2026,14 @@ app.get("/api/findings", (req, res, next) => {
       if (["reproduced", "not_reproduced", "inconclusive", "failed_to_run", "cancelled"].includes(req.query.lastRepro)) {
         where.push("latest.outcome = ?");
         params.push(req.query.lastRepro);
+      } else if (req.query.lastRepro === "queued") {
+        where.push("0");
+      } else if (req.query.lastRepro === "running") {
+        where.push("latest.id IS NOT NULL AND latest.finished_at IS NULL");
       } else if (req.query.lastRepro === "not_run") {
-        where.push("latest.outcome IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+        where.push("latest.id IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
       } else if (req.query.lastRepro === "no_test") {
-        where.push("latest.outcome IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+        where.push("latest.id IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
       } else {
         throw badRequest("Unsupported last repro result.");
       }
@@ -2058,6 +2067,7 @@ app.get("/api/findings", (req, res, next) => {
       .prepare(
         `SELECT f.*,
           latest.outcome AS latest_outcome,
+          CASE WHEN latest.id IS NULL THEN NULL WHEN latest.finished_at IS NULL THEN 'running' ELSE 'finished' END AS latest_runner_status,
           latest.started_at AS latest_repro_at,
           (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
           EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script

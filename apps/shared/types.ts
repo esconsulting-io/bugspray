@@ -9,6 +9,8 @@ export type ReproValidationStatus = "not_required" | "pending" | "passed" | "act
 
 export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled" | "not_run";
 
+export type ReproRunStatus = "queued" | "starting" | "running" | "finished";
+
 export type AuthProfileStatus = "not_authenticated" | "authenticating" | "ready" | "expired" | "invalid";
 
 export type AuthProfile = {
@@ -64,6 +66,7 @@ export type Finding = {
   githubIssueNumber: number | null;
   githubIssueUrl: string | null;
   latestOutcome?: ReproOutcome | null;
+  latestRunnerStatus?: ReproRunStatus | null;
   latestReproAt?: string | null;
   artifactCount?: number;
   hasReproScript?: boolean;
@@ -145,6 +148,7 @@ export type ReproRun = {
   startedAt: string;
   finishedAt: string | null;
   outcome: ReproOutcome | null;
+  runnerStatus?: ReproRunStatus;
   summary: string | null;
   exitCode: number | null;
   error: string | null;
