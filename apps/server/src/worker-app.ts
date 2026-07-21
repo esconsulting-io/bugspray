@@ -2810,6 +2810,9 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const updates: string[] = [];
     const values: SqlValue[] = [];
     let falsePositiveFeedback = finding.falsePositiveFeedback;
+    if (req.body.bulkDismiss !== undefined && (req.body.bulkDismiss !== true || req.body.status !== "dismissed")) {
+      throw badRequest("bulkDismiss is only supported when dismissing findings.");
+    }
     if (req.body.requiresAuth !== undefined || req.body.authProfileId !== undefined) {
       let requiresAuth = finding.requiresAuth;
       let authProfileId = finding.authProfileId;
@@ -2845,7 +2848,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       updates.push("false_positive_feedback = ?");
       values.push(falsePositiveFeedback);
     }
-    if (req.body.status === "dismissed" && !falsePositiveFeedback) {
+    if (req.body.status === "dismissed" && !falsePositiveFeedback && req.body.bulkDismiss !== true) {
       throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
     }
     if (req.body.severity !== undefined) {

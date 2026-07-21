@@ -50,6 +50,7 @@ import { flushSync } from "react-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { runBulkAction, type BulkActionResult } from "./bulk-findings";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
@@ -387,9 +388,15 @@ function Dashboard() {
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
   const [runAllBusy, setRunAllBusy] = useState(false);
   const [runAllStatus, setRunAllStatus] = useState("");
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedFindingIds, setSelectedFindingIds] = useState<Set<string>>(() => new Set());
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkResult, setBulkResult] = useState<(BulkActionResult & { label: string }) | null>(null);
   const navigate = useNavigate();
 
   function updateUrl(update: (params: URLSearchParams) => void, resetPage = true) {
+    if (selectedFindingIds.size) setSelectedFindingIds(new Set());
+    if (bulkResult) setBulkResult(null);
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
       update(next);
@@ -526,6 +533,103 @@ function Dashboard() {
     }
   }
 
+  function exitSelectionMode() {
+    setSelectionMode(false);
+    setSelectedFindingIds(new Set());
+  }
+
+  function toggleFindingSelection(findingId: string) {
+    setSelectedFindingIds((current) => {
+      const next = new Set(current);
+      next.has(findingId) ? next.delete(findingId) : next.add(findingId);
+      return next;
+    });
+  }
+
+  async function performBulkAction(
+    label: string,
+    action: (finding: Finding) => Promise<unknown>,
+    skipReason: (finding: Finding) => string | null = () => null,
+    confirmMessage?: (count: number) => string
+  ) {
+    const selected = findings.filter((finding) => selectedFindingIds.has(finding.id));
+    if (!selected.length || (confirmMessage && !window.confirm(confirmMessage(selected.length)))) return;
+    setBulkBusy(true);
+    setBulkResult(null);
+    setError("");
+    try {
+      const result = await runBulkAction(selected, skipReason, action);
+      setBulkResult({ label, ...result });
+      exitSelectionMode();
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  function bulkUpdateStatus(nextStatus: FindingStatus) {
+    void performBulkAction(
+      `Status changed to ${statusLabel(nextStatus)}`,
+      (finding) => api<Finding>(`/api/findings/${finding.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: nextStatus, ...(nextStatus === "dismissed" ? { bulkDismiss: true } : {}) })
+      }),
+      undefined,
+      nextStatus === "dismissed"
+        ? (count) => `Mark ${count} selected ${count === 1 ? "finding" : "findings"} as false positive? No feedback will be collected.`
+        : undefined
+    );
+  }
+
+  function bulkUpdateSeverity(level: SeverityLevel) {
+    const option = severityOptions.find((candidate) => candidate.value === level);
+    if (!option) return;
+    void performBulkAction(
+      `Severity changed to ${option.label}`,
+      (finding) => api<Finding>(`/api/findings/${finding.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ severity: option.score })
+      })
+    );
+  }
+
+  function bulkCreateIssues(provider: "github" | "linear") {
+    const providerLabel = provider === "github" ? "GitHub" : "Linear";
+    void performBulkAction(
+      `${providerLabel} issues created`,
+      (finding) => api(`/api/findings/${finding.id}/${provider}`, { method: "POST" }),
+      (finding) => {
+        const existingUrl = provider === "github" ? finding.githubIssueUrl : finding.linearIssueUrl;
+        if (existingUrl) return `${providerLabel} issue already exists.`;
+        const configured = provider === "github"
+          ? integrationSettings?.githubAppAvailable && integrationSettings.githubConnected && integrationSettings.githubRepository
+          : integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId;
+        return configured ? null : `Connect ${providerLabel} in Settings.`;
+      },
+      (count) => `Create one ${providerLabel} issue for each of ${count} selected ${count === 1 ? "finding" : "findings"}? Existing issues will be skipped.`
+    );
+  }
+
+  function bulkRunRepros() {
+    void performBulkAction(
+      "Repro tests started",
+      (finding) => api(`/api/findings/${finding.id}/repro`, { method: "POST" }),
+      (finding) => !finding.hasReproScript ? "No Playwright test attached." : reproUnavailableReason(finding, authProfiles, integrationSettings),
+      (count) => `Start repro tests for ${count} selected ${count === 1 ? "finding" : "findings"}? Unavailable tests will be skipped.`
+    );
+  }
+
+  function bulkArchive() {
+    void performBulkAction(
+      "Findings archived",
+      (finding) => api(`/api/findings/${finding.id}`, { method: "DELETE" }),
+      undefined,
+      (count) => `Archive ${count} selected ${count === 1 ? "finding" : "findings"}? They will be hidden from the inbox.`
+    );
+  }
+
   function changePage(nextPage: number) {
     updateUrl((params) => params.set("page", String(nextPage)), false);
     document.getElementById("findings-table")?.scrollIntoView();
@@ -563,7 +667,7 @@ function Dashboard() {
   function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, finding: Finding) {
     if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
     event.preventDefault();
-    openFinding(finding);
+    selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding);
   }
 
   function changeSort(field: FindingSortField) {
@@ -604,6 +708,28 @@ function Dashboard() {
   const tags = [...new Set([...availableTags, ...includedTags, ...excludedTags])].sort();
   const runAllUnavailableReason = reproExecutionUnavailableReason(integrationSettings);
   const selectedSeverityFilter = severityOptions.find((option) => option.value === severityFilter);
+  const selectedFindings = findings.filter((finding) => selectedFindingIds.has(finding.id));
+  const allPageFindingsSelected = findings.length > 0 && selectedFindings.length === findings.length;
+  const somePageFindingsSelected = selectedFindings.length > 0 && !allPageFindingsSelected;
+  const bulkActionDisabled = bulkBusy || selectedFindings.length === 0;
+  const githubBulkIssuesAvailable = Boolean(
+    integrationSettings?.githubAppAvailable && integrationSettings.githubConnected && integrationSettings.githubRepository
+  );
+  const linearBulkIssuesAvailable = Boolean(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
+  const bulkIssueOptions = [
+    {
+      value: "github",
+      label: "Create GitHub issues",
+      disabled: !githubBulkIssuesAvailable,
+      title: githubBulkIssuesAvailable ? undefined : "Connect GitHub in Settings"
+    },
+    {
+      value: "linear",
+      label: "Create Linear issues",
+      disabled: !linearBulkIssuesAvailable,
+      title: linearBulkIssuesAvailable ? undefined : "Connect Linear in Settings"
+    }
+  ];
 
   return (
     <div className="space-y-4">
@@ -634,6 +760,19 @@ function Dashboard() {
           />
           <Button
             className="ml-auto"
+            variant="secondary"
+            disabled={bulkBusy}
+            onClick={() => {
+              if (selectionMode) exitSelectionMode();
+              else {
+                setSelectionMode(true);
+                setBulkResult(null);
+              }
+            }}
+          >
+            {selectionMode ? "Done" : "Select"}
+          </Button>
+          <Button
             disabled={runAllBusy || Boolean(runAllUnavailableReason)}
             title={runAllUnavailableReason || undefined}
             aria-label={runAllUnavailableReason ? `Run all tests unavailable: ${runAllUnavailableReason}` : runAllBusy ? "Starting all tests" : "Run all tests"}
@@ -659,13 +798,85 @@ function Dashboard() {
         </CardContent>
       </Card>
 
+      {selectionMode && (
+        <Card aria-label="Bulk finding actions">
+          <CardContent className="flex flex-wrap items-center gap-2">
+            <span className="mr-1 text-sm font-medium text-slate-700" aria-live="polite">
+              {selectedFindings.length} selected
+            </span>
+            <MenuSelect
+              value="Change status"
+              options={statusMenuOptions}
+              disabled={bulkActionDisabled}
+              onValueChange={(value) => bulkUpdateStatus(value as FindingStatus)}
+              aria-label="Change selected findings status"
+            />
+            <MenuSelect
+              value="Change severity"
+              options={severityOptions}
+              disabled={bulkActionDisabled}
+              onValueChange={(value) => bulkUpdateSeverity(value as SeverityLevel)}
+              aria-label="Change selected findings severity"
+            />
+            <MenuSelect
+              value="Create issue"
+              options={bulkIssueOptions}
+              disabled={bulkActionDisabled}
+              onValueChange={(value) => bulkCreateIssues(value as "github" | "linear")}
+              aria-label="Create issues for selected findings"
+            />
+            <Button variant="secondary" disabled={bulkActionDisabled} onClick={bulkRunRepros}>Run repro</Button>
+            <Button variant="danger" disabled={bulkActionDisabled} onClick={bulkArchive}>Archive</Button>
+            <Button variant="ghost" disabled={bulkBusy || selectedFindings.length === 0} onClick={() => setSelectedFindingIds(new Set())}>Clear</Button>
+          </CardContent>
+        </Card>
+      )}
+
       {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
       {runAllStatus && <div role="status" className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{runAllStatus}</div>}
+      {bulkResult && (
+        <div
+          role={bulkResult.failed.length ? "alert" : "status"}
+          className={cn(
+            "rounded-md border p-3 text-sm",
+            bulkResult.failed.length || bulkResult.skipped.length
+              ? "border-amber-200 bg-amber-50 text-amber-900"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          )}
+        >
+          <div className="font-medium">
+            {bulkResult.label}: {bulkResult.succeeded} succeeded, {bulkResult.skipped.length} skipped, {bulkResult.failed.length} failed.
+          </div>
+          {(bulkResult.skipped.length > 0 || bulkResult.failed.length > 0) && (
+            <ul className="mt-2 list-disc space-y-1 pl-5">
+              {bulkResult.skipped.map((item) => <li key={`skipped-${item.id}`}><strong>{item.title}</strong>: {item.reason}</li>)}
+              {bulkResult.failed.map((item) => <li key={`failed-${item.id}`}><strong>{item.title}</strong>: {item.reason}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
       <Card id="findings-table">
           <div className="overflow-x-auto">
             <Table>
               <thead>
                 <tr className="bg-slate-50">
+                  {selectionMode && (
+                    <Th className="w-10">
+                      <input
+                        ref={(input) => {
+                          if (input) input.indeterminate = somePageFindingsSelected;
+                        }}
+                        type="checkbox"
+                        className="h-4 w-4 rounded border-slate-300"
+                        checked={allPageFindingsSelected}
+                        disabled={bulkBusy || findings.length === 0}
+                        onChange={() => setSelectedFindingIds(allPageFindingsSelected
+                          ? new Set()
+                          : new Set(findings.map((finding) => finding.id)))}
+                        aria-label="Select all findings on this page"
+                      />
+                    </Th>
+                  )}
                   {sortHeader("status", "Status")}
                   {sortHeader("severity", "Severity")}
                   {sortHeader("title", "Title")}
@@ -681,48 +892,75 @@ function Dashboard() {
                 {findings.map((finding) => (
                   <tr
                     key={finding.id}
-                    className="cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300"
-                    role="link"
+                    className={cn(
+                      "cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300",
+                      selectionMode && selectedFindingIds.has(finding.id) && "bg-sky-50 hover:bg-sky-50"
+                    )}
+                    role={selectionMode ? undefined : "link"}
                     tabIndex={0}
-                    aria-label={`Open finding ${finding.title}`}
-                    onClick={() => openFinding(finding)}
+                    aria-selected={selectionMode ? selectedFindingIds.has(finding.id) : undefined}
+                    aria-label={selectionMode ? `Select ${finding.title}` : `Open finding ${finding.title}`}
+                    onClick={() => selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding)}
                     onKeyDown={(event) => openFindingFromKeyboard(event, finding)}
                   >
+                    {selectionMode && (
+                      <Td className="w-10">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4 rounded border-slate-300"
+                          checked={selectedFindingIds.has(finding.id)}
+                          disabled={bulkBusy}
+                          onClick={(event) => event.stopPropagation()}
+                          onChange={() => toggleFindingSelection(finding.id)}
+                          aria-label={`Select ${finding.title}`}
+                        />
+                      </Td>
+                    )}
                     <Td className="whitespace-nowrap">
-                      <StatusSelect
-                        value={finding.status}
-                        onChange={(status) => void updateStatus(finding, status)}
-                        aria-label={`Update ${finding.title} status`}
-                      />
+                      {selectionMode
+                        ? <StatusBadge status={finding.status} />
+                        : <StatusSelect
+                            value={finding.status}
+                            onChange={(status) => void updateStatus(finding, status)}
+                            aria-label={`Update ${finding.title} status`}
+                          />}
                     </Td>
                     <Td className="whitespace-nowrap">
-                      <SeveritySelect
-                        severity={finding.severity}
-                        onChange={(severity) => updateSeverity(finding, severity)}
-                        onError={(err) => setError(err instanceof Error ? err.message : String(err))}
-                        aria-label={`Update ${finding.title} severity`}
-                      />
+                      {selectionMode
+                        ? <SeverityBadge severity={finding.severity} />
+                        : <SeveritySelect
+                            severity={finding.severity}
+                            onChange={(severity) => updateSeverity(finding, severity)}
+                            onError={(err) => setError(err instanceof Error ? err.message : String(err))}
+                            aria-label={`Update ${finding.title} severity`}
+                          />}
                     </Td>
                     <Td className="min-w-[320px]">
-                      <Link
-                        viewTransition
-                        id={`finding-title-${finding.id}`}
-                        className="font-medium text-slate-950 hover:underline"
-                        to={`/findings/${finding.id}`}
-                        state={{ findingTitle: finding.title }}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                            prepareFindingTransition(finding.id);
-                          }
-                        }}
-                      >
-                        {finding.title}
-                      </Link>
-                      <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={includeTag} />
+                      {selectionMode
+                        ? <span className="font-medium text-slate-950">{finding.title}</span>
+                        : <Link
+                            viewTransition
+                            id={`finding-title-${finding.id}`}
+                            className="font-medium text-slate-950 hover:underline"
+                            to={`/findings/${finding.id}`}
+                            state={{ findingTitle: finding.title }}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                                prepareFindingTransition(finding.id);
+                              }
+                            }}
+                          >
+                            {finding.title}
+                          </Link>}
+                      <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
                     </Td>
                     <Td className="min-w-[136px] max-w-xs">
-                      {finding.url ? (
+                      {finding.url && selectionMode ? (
+                        <span className="block w-[clamp(112px,16vw,296px)] truncate text-slate-600" title={finding.url}>
+                          {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
+                        </span>
+                      ) : finding.url ? (
                         <a
                           className="block w-[clamp(112px,16vw,296px)] truncate text-slate-600 hover:text-slate-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-300"
                           href={finding.url}
@@ -745,20 +983,22 @@ function Dashboard() {
                     </Td>
                     <Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</Td>
                     <Td>
-                      <FindingActionsMenu
-                        finding={finding}
-                        reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
-                        githubUnavailable={!finding.githubIssueUrl && !(
-                          integrationSettings?.githubAppAvailable &&
-                          integrationSettings.githubConnected &&
-                          integrationSettings.githubRepository
-                        )}
-                        linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId)}
-                        onRunRepro={() => void runRepro(finding)}
-                        onArchive={() => void archiveFinding(finding)}
-                        onGitHub={() => void openIssue(finding, "github")}
-                        onLinear={() => void openIssue(finding, "linear")}
-                      />
+                      {!selectionMode && (
+                        <FindingActionsMenu
+                          finding={finding}
+                          reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
+                          githubUnavailable={!finding.githubIssueUrl && !(
+                            integrationSettings?.githubAppAvailable &&
+                            integrationSettings.githubConnected &&
+                            integrationSettings.githubRepository
+                          )}
+                          linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId)}
+                          onRunRepro={() => void runRepro(finding)}
+                          onArchive={() => void archiveFinding(finding)}
+                          onGitHub={() => void openIssue(finding, "github")}
+                          onLinear={() => void openIssue(finding, "linear")}
+                        />
+                      )}
                     </Td>
                   </tr>
                 ))}

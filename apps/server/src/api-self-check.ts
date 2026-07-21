@@ -835,6 +835,19 @@ test("verify proposed fix", async ({ page }) => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "dismissed" })
   }, 400);
+  await json(`${baseUrl}/api/findings/${created.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open", bulkDismiss: true })
+  }, 400);
+  const bulkDismissed = await json<{ status: string; falsePositiveFeedback: string | null }>(`${baseUrl}/api/findings/${created.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "dismissed", bulkDismiss: true })
+  });
+  assert.equal(bulkDismissed.status, "dismissed");
+  assert.equal(bulkDismissed.falsePositiveFeedback, null);
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "in_progress" }));
   const dismissed = await json<{ status: string; falsePositiveFeedback: string }>(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },

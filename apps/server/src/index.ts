@@ -2119,6 +2119,10 @@ app.patch("/api/findings/:id", (req, res, next) => {
     const params: SQLInputValue[] = [];
     let falsePositiveFeedback = finding.falsePositiveFeedback;
 
+    if (req.body.bulkDismiss !== undefined && (req.body.bulkDismiss !== true || req.body.status !== "dismissed")) {
+      throw badRequest("bulkDismiss is only supported when dismissing findings.");
+    }
+
     if (req.body.requiresAuth !== undefined || req.body.authProfileId !== undefined) {
       let requiresAuth = finding.requiresAuth;
       let authProfileId = finding.authProfileId;
@@ -2155,7 +2159,7 @@ app.patch("/api/findings/:id", (req, res, next) => {
       updates.push("false_positive_feedback = ?");
       params.push(falsePositiveFeedback);
     }
-    if (req.body.status === "dismissed" && !falsePositiveFeedback) {
+    if (req.body.status === "dismissed" && !falsePositiveFeedback && req.body.bulkDismiss !== true) {
       throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
     }
     if (req.body.severity !== undefined) {
