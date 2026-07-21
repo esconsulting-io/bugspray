@@ -163,6 +163,7 @@ try {
   assert.match(preparedCursorSource, /bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /const VIDEO_CURSOR_CONFIG =/);
   assert.match(preparedCursorSource, /glideDurationMs: 1200/);
+  assert.match(preparedCursorSource, /typing: \{\s+durationMs: 2000/);
   assert.match(preparedCursorSource, /stroke-width="\$\{config\.cursor\.strokeWidth\}"/);
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
@@ -219,8 +220,9 @@ try {
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
   assert.match(preparedCursorSource, /openingHold: interactive \? \$\{openingHold\} : 0/);
-  assert.match(preparedCursorSource, /showActions\(\{ cursor: "none", duration: VIDEO_CURSOR_CONFIG\.cursor\.glideDurationMs \}\)/);
-  assert.match(preparedCursorSource, /duration: VIDEO_CURSOR_CONFIG\.browser\.initialActionAnnotationDurationMs/);
+  assert.equal(preparedCursorSource.match(/page\.screencast\.showActions/g)?.length, 1);
+  assert.match(preparedCursorSource, /duration: VIDEO_CURSOR_CONFIG\.cursor\.glideDurationMs/);
+  assert.doesNotMatch(preparedCursorSource, /initialActionAnnotationDurationMs/);
   assert.match(preparedCursorSource, /Browser\.getWindowForTarget/);
   assert.match(preparedCursorSource, /Browser\.setWindowBounds/);
   assert.match(preparedCursorSource, /windowState: "fullscreen"/);

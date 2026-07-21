@@ -15,8 +15,7 @@ const VIDEO_CURSOR_CONFIG = {
   centerDivisor: 2,
   fullSize: "100%",
   browser: {
-    fullscreenSettleDurationMs: 3500,
-    initialActionAnnotationDurationMs: 1800
+    fullscreenSettleDurationMs: 3500
   },
   overlay: { zIndex: 2147483647, focusBorderMix: "25%" },
   cursor: {
@@ -49,7 +48,7 @@ const VIDEO_CURSOR_CONFIG = {
     layer: 1
   },
   typing: {
-    durationMs: 1000,
+    durationMs: 2000,
     startDelayMs: 500,
     endDelayMs: 500,
     pastedTextMinimumCharacters: 2,
@@ -492,7 +491,7 @@ test.beforeEach(async ({ context, page }) => {
   }
   await page.screencast.showActions({
     cursor: "none",
-    duration: VIDEO_CURSOR_CONFIG.browser.initialActionAnnotationDurationMs
+    duration: VIDEO_CURSOR_CONFIG.cursor.glideDurationMs
   });
   await cdp.send("DOM.enable");
   let maskedDocumentBackendNodeId;
@@ -612,10 +611,9 @@ test.beforeEach(async ({ context, page }) => {
     Array.from({ length: (node.attributes || []).length / CDP_ATTRIBUTE_PAIR_SIZE }, (_, index) =>
       [node.attributes[index * CDP_ATTRIBUTE_PAIR_SIZE], node.attributes[index * CDP_ATTRIBUTE_PAIR_SIZE + CDP_ATTRIBUTE_VALUE_OFFSET]])
   );
-  const useNormalActionDuration = () => {
+  const finishFirstAction = () => {
     if (!firstAction || !openingHoldUsed) return;
     firstAction = false;
-    void page.screencast.showActions({ cursor: "none", duration: VIDEO_CURSOR_CONFIG.cursor.glideDurationMs }).catch(() => {});
   };
   const sendActionTarget = async (style = "", center = false) => {
     if (preScrolling) return;
@@ -710,7 +708,7 @@ test.beforeEach(async ({ context, page }) => {
     annotationNodeIds.delete(nodeId);
     if ([actionPointNodeId, actionHighlightNodeId, actionTitleNodeId].includes(nodeId)) {
       actionTargetSent = false;
-      useNormalActionDuration();
+      finishFirstAction();
     }
     if (nodeId === actionHighlightNodeId) {
       actionHighlightNodeId = undefined;
@@ -726,7 +724,7 @@ test.beforeEach(async ({ context, page }) => {
     }
     if (name === "hidden" && [actionPointNodeId, actionHighlightNodeId, actionTitleNodeId].includes(nodeId)) {
       actionTargetSent = false;
-      useNormalActionDuration();
+      finishFirstAction();
     }
   });
   cdp.on("DOM.attributeRemoved", async ({ nodeId, name }) => {
