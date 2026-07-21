@@ -42,8 +42,9 @@ import {
   REPRO_VIDEO_CONFIG,
   isMissingCaptureExecutableError,
   prepareReproScript,
+  recordVideoEnd,
   startReproRecording,
-  trimRecordedVideoStarts
+  trimRecordedVideos
 } from "../../repro-runner/src/index.js";
 import {
   badRequest,
@@ -114,6 +115,7 @@ const VIDEO_TRANSCODE_TIMEOUT_MS = 90_000;
 const AUTH_VERIFY_TIMEOUT_MS = 15_000;
 const authProcesses = new Map<string, ChildProcess>();
 const reproProcesses = new Map<string, ChildProcess>();
+const reproProcessBeforeStop = new WeakMap<ChildProcess, () => void>();
 
 validateRuntimeConfiguration();
 
@@ -2527,6 +2529,15 @@ function signalReproProcess(child: ChildProcess, signal: NodeJS.Signals) {
 }
 
 function stopReproProcess(child: ChildProcess) {
+  const beforeStop = reproProcessBeforeStop.get(child);
+  if (beforeStop) {
+    reproProcessBeforeStop.delete(child);
+    try {
+      beforeStop();
+    } catch (error) {
+      console.error("Could not prepare repro process to stop:", error);
+    }
+  }
   try {
     signalReproProcess(child, "SIGTERM");
   } catch (error) {
@@ -2543,7 +2554,13 @@ function stopReproProcess(child: ChildProcess) {
   child.once("exit", () => clearTimeout(forceKill));
 }
 
-function runReproProcess(reproRunId: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) {
+function runReproProcess(
+  reproRunId: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  beforeForceStop?: () => void
+) {
   return new Promise<{ stdout: string; stderr: string; exitCode: number | null }>((resolve, reject) => {
     const child = spawn("pnpm", args, {
       cwd: ROOT_DIR,
@@ -2560,6 +2577,17 @@ function runReproProcess(reproRunId: string, args: string[], env: NodeJS.Process
     let outputExceeded = false;
     let timedOut = false;
     let settled = false;
+    let forceStopDiagnostic = "";
+    if (beforeForceStop) {
+      reproProcessBeforeStop.set(child, () => {
+        try {
+          beforeForceStop();
+        } catch (error) {
+          forceStopDiagnostic = `Could not prepare repro recording for forced shutdown: ${error instanceof Error ? error.message : String(error)}`;
+          throw error;
+        }
+      });
+    }
     const timeout = setTimeout(() => {
       timedOut = true;
       stopReproProcess(child);
@@ -2584,6 +2612,7 @@ function runReproProcess(reproRunId: string, args: string[], env: NodeJS.Process
       settled = true;
       clearTimeout(timeout);
       reproProcesses.delete(reproRunId);
+      reproProcessBeforeStop.delete(child);
       reject(error);
     });
     child.once("close", (code, signal) => {
@@ -2591,9 +2620,11 @@ function runReproProcess(reproRunId: string, args: string[], env: NodeJS.Process
       settled = true;
       clearTimeout(timeout);
       reproProcesses.delete(reproRunId);
+      reproProcessBeforeStop.delete(child);
       const diagnostics = [
         outputExceeded ? "Playwright output exceeded 25 MiB." : "",
         timedOut ? "Playwright exceeded the repro timeout." : "",
+        forceStopDiagnostic,
         signal ? `Signal: ${signal}` : ""
       ].filter(Boolean).join("\n");
       resolve({
@@ -2789,7 +2820,7 @@ async function runRepro(reproRunId: string) {
         ...(recording ? { DISPLAY: recording.display } : {}),
         ...(useNativeVideo ? { QA_REPRO_USE_NATIVE_VIDEO: "1" } : {}),
         PLAYWRIGHT_STORAGE_STATE: storageState
-      }, (timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000);
+      }, (timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000, () => recordVideoEnd(videoStartPath));
       stdout = result.stdout;
       stderr = result.stderr;
       exitCode = result.exitCode;
@@ -2811,7 +2842,10 @@ async function runRepro(reproRunId: string) {
       }
     }
 
-    if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.readyAt);
+    if (recording) {
+      const trimDiagnostics = await trimRecordedVideos(outputDir, videoStartPath, recording.readyAt);
+      stderr = [stderr, ...trimDiagnostics].filter(Boolean).join("\n");
+    }
 
     const artifactIds: string[] = [];
     if (stdout.trim()) {

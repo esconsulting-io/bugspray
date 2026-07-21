@@ -63,7 +63,7 @@ export const REPRO_VIDEO_CONFIG = {
 
 type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
 type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot";
-export type VideoTiming = { firstActionAt: number };
+export type VideoTiming = { firstActionAt?: number; videoEndedAt?: number };
 type ReproRecording = {
   display: string;
   readyAt: number;
@@ -465,7 +465,7 @@ type ChildProcessError = Error & {
 export async function runChildProcess(
   args: string[],
   extraEnvironment: Record<string, string>,
-  options: { timeoutMs: number; maxBufferBytes: number; label: string }
+  options: { timeoutMs: number; maxBufferBytes: number; label: string; beforeForceStop?: () => void }
 ): Promise<ChildProcessResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
@@ -479,9 +479,21 @@ export async function runChildProcess(
     const stderr: Buffer[] = [];
     let outputBytes = 0;
     let failure: ChildProcessError | null = null;
+    let forceStopPrepared = false;
 
     const stop = () => {
       if (!child.pid) return;
+      if (!forceStopPrepared) {
+        forceStopPrepared = true;
+        try {
+          options.beforeForceStop?.();
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          const diagnostic = `${options.label} could not prepare for forced shutdown: ${detail}`;
+          if (failure) failure.message = `${failure.message} ${diagnostic}`;
+          else failure = new Error(diagnostic);
+        }
+      }
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
@@ -595,39 +607,70 @@ export function prepareReproScript(content: Buffer, filename: string, runDir: st
   return scriptPath;
 }
 
-export async function trimVideoStart(videoPath: string, startMs: number) {
-  if (!Number.isFinite(startMs) || startMs <= 0) return;
+export async function trimVideo(videoPath: string, startMs: number, durationMs = 0) {
+  const trimStart = Number.isFinite(startMs) && startMs > 0;
+  const trimEnd = Number.isFinite(durationMs) && durationMs > 0;
+  if (!trimStart && !trimEnd) return;
   const trimmedPath = path.join(path.dirname(videoPath), `.trimmed-${path.basename(videoPath)}`);
   const { trimEncoding } = REPRO_VIDEO_CONFIG;
   try {
     await execFileAsync("ffmpeg", [
-      "-loglevel", "error", "-y", "-ss", (startMs / 1000).toFixed(3), "-i", videoPath,
+      "-loglevel", "error", "-y",
+      ...(trimStart ? ["-ss", (startMs / 1000).toFixed(3)] : []),
+      "-i", videoPath,
+      ...(trimEnd ? ["-t", (durationMs / 1000).toFixed(3)] : []),
       "-map", "0:v:0", "-an", "-c:v", trimEncoding.codec, "-preset", trimEncoding.preset,
       "-crf", String(trimEncoding.crf), "-threads", String(trimEncoding.threads),
       "-pix_fmt", trimEncoding.pixelFormat, "-movflags", trimEncoding.moveMetadataToStart, trimmedPath
     ]);
     fs.renameSync(trimmedPath, videoPath);
-  } catch {
+  } catch (error) {
     fs.rmSync(trimmedPath, { force: true });
+    throw new Error(
+      `Video trimming failed for ${path.basename(videoPath)}: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
 
 export function videoStartOffset(recordingReadyAt: number, timing: VideoTiming) {
-  const startMs = timing.firstActionAt - recordingReadyAt;
+  const startMs = Number(timing.firstActionAt) - recordingReadyAt;
   return Number.isFinite(startMs) && startMs > 0 ? startMs : 0;
 }
 
-export async function trimRecordedVideoStarts(outputDir: string, timingPath: string, recordingReadyAt: number) {
-  if (!fs.existsSync(timingPath)) return;
+export function videoTrimDuration(recordingReadyAt: number, timing: VideoTiming) {
+  const durationMs = Number(timing.videoEndedAt) - recordingReadyAt - videoStartOffset(recordingReadyAt, timing);
+  return Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+}
+
+export function recordVideoEnd(timingPath: string, videoEndedAt = Date.now()) {
+  const timing = fs.existsSync(timingPath)
+    ? JSON.parse(fs.readFileSync(timingPath, "utf8")) as VideoTiming
+    : {};
+  if (Number.isFinite(timing.videoEndedAt)) return;
+  fs.writeFileSync(timingPath, JSON.stringify({ ...timing, videoEndedAt }));
+}
+
+export async function trimRecordedVideos(outputDir: string, timingPath: string, recordingReadyAt: number) {
+  if (!fs.existsSync(timingPath)) return [];
   let timing: VideoTiming;
   try {
     timing = JSON.parse(fs.readFileSync(timingPath, "utf8")) as VideoTiming;
-  } catch {
-    return;
+  } catch (error) {
+    return [`Video trimming skipped because its timing metadata could not be read: ${error instanceof Error ? error.message : String(error)}`];
   }
+  const diagnostics: string[] = [];
   for (const videoPath of walkFiles(outputDir).filter((candidate) => path.extname(candidate).toLowerCase() === ".mp4")) {
-    await trimVideoStart(videoPath, videoStartOffset(recordingReadyAt, timing));
+    try {
+      await trimVideo(
+        videoPath,
+        videoStartOffset(recordingReadyAt, timing),
+        videoTrimDuration(recordingReadyAt, timing)
+      );
+    } catch (error) {
+      diagnostics.push(error instanceof Error ? error.message : String(error));
+    }
   }
+  return diagnostics;
 }
 
 function readReproResult(resultPath: string): Pick<Completion, "outcome" | "summary" | "error"> {
@@ -699,7 +742,8 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
       {
         timeoutMs: (bundle.timeoutSeconds + REPRO_SHUTDOWN_GRACE_SECONDS) * 1000,
         maxBufferBytes: REPRO_CHILD_MAX_BUFFER_BYTES,
-        label: "Playwright repro"
+        label: "Playwright repro",
+        beforeForceStop: () => recordVideoEnd(videoStartPath)
       }
     );
     stdout = result.stdout;
@@ -707,7 +751,7 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   } catch (error) {
     const execError = error as Error & { stdout?: string; stderr?: string; code?: number | string; signal?: string };
     stdout = execError.stdout || "";
-    stderr = execError.stderr || execError.message;
+    stderr = [execError.stderr, execError.message].filter(Boolean).join("\n");
     exitCode = typeof execError.code === "number" ? execError.code : null;
     if (execError.signal && !stderr.includes(execError.signal)) stderr += `\nSignal: ${execError.signal}`;
   } finally {
@@ -722,7 +766,10 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
     }
   }
 
-  if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.readyAt);
+  if (recording) {
+    const trimDiagnostics = await trimRecordedVideos(outputDir, videoStartPath, recording.readyAt);
+    stderr = [stderr, ...trimDiagnostics].filter(Boolean).join("\n");
+  }
 
   const artifacts: OutputArtifact[] = [];
   if (stdout.trim()) {
