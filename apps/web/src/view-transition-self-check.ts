@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { theaterPanelTransform } from "./App.js";
 
-const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
-const cssSource = readFileSync(new URL("./index.css", import.meta.url), "utf8");
-
-assert.match(appSource, /classList\.add\("theater-transition"\)/);
-assert.match(appSource, /classList\.remove\("theater-transition"\)/);
-assert.match(cssSource, /html\.theater-transition main,?\s*\{\s*view-transition-name:\s*none;/);
+assert.equal(
+  theaterPanelTransform(
+    { left: 20, top: 30, width: 800, height: 450 } as DOMRect,
+    { left: 320, top: 100, width: 400, height: 225 } as DOMRect
+  ),
+  "translate(-300px, -70px) scale(2, 2)"
+);
 
 console.log("view transition self-check passed");
