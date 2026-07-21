@@ -152,7 +152,7 @@ try {
   const preparedCursorSource = readFileSync(preparedCursor, "utf8");
   assert.match(preparedCursorSource, /bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /const VIDEO_CURSOR_CONFIG =/);
-  assert.match(preparedCursorSource, /glideDurationMs: 900/);
+  assert.match(preparedCursorSource, /glideDurationMs: 1200/);
   assert.match(preparedCursorSource, /stroke-width="\$\{config\.cursor\.strokeWidth\}"/);
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
@@ -203,7 +203,7 @@ try {
   assert.match(preparedCursorSource, /!firstAction \|\| !openingHoldUsed/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, VIDEO_CURSOR_CONFIG\.finalHoldDurationMs\)/);
   const cursorImplementation = preparedCursorSource.slice(preparedCursorSource.indexOf("const installVideoCursor"));
-  assert.doesNotMatch(cursorImplementation, /\b(?:160|500|600|900|1000|1500|1800|2500)\b/);
+  assert.doesNotMatch(cursorImplementation, /\b(?:160|500|600|900|1000|1200|1500|1800|2500)\b/);
   assert.match(preparedCursorSource, /sendActionTarget\(style, true\)/);
   assert.match(preparedCursorSource, /if \(target\) await queueFakeClick\(target\)/);
   assert.doesNotMatch(preparedCursorSource, /fakeClickTimer|scheduleFakeClick/);
