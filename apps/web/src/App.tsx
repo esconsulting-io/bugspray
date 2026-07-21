@@ -1976,8 +1976,8 @@ function FindingVideo({
           {progressHoverTime !== null && videoDuration > 0 && (
             <div
               data-video-frame-preview
-              className="pointer-events-none absolute bottom-full z-20 mb-2 w-60 -translate-x-1/2 overflow-hidden rounded-md border border-white/20 bg-black shadow-xl"
-              style={{ left: `clamp(7.5rem, ${progressHoverPercent ?? 0}%, calc(100% - 7.5rem))` }}
+              className="pointer-events-none absolute bottom-full z-20 mb-2 w-[17rem] -translate-x-1/2 overflow-hidden rounded-md border border-white/20 bg-black shadow-xl"
+              style={{ left: `clamp(8.5rem, ${progressHoverPercent ?? 0}%, calc(100% - 8.5rem))` }}
             >
               <video ref={previewVideoRef} className="aspect-video w-full object-contain" src={artifact.url} preload="metadata" muted playsInline aria-hidden="true" />
               <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] tabular-nums text-white">
