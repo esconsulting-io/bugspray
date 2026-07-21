@@ -87,6 +87,17 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
+import {
+  createLinearAppIssue,
+  DEFAULT_LINEAR_API_URL,
+  exchangeLinearCode,
+  linearAuthorizationUrl,
+  listLinearTeams,
+  type LinearOAuthTokens,
+  readLinearOAuthConfig,
+  refreshLinearTokens,
+  revokeLinearTokens
+} from "./linear.js";
 import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
@@ -114,7 +125,7 @@ const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
 const STORAGE_STATE_BODY_LIMIT = "6mb";
 export const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 const APPLICATION_UNAVAILABLE_ERROR_PREFIX = "Application unavailable during authentication validation: ";
-const LINEAR_API_URL = "https://api.linear.app/graphql";
+const LINEAR_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const accessVerifiers = new Map<string, AccessJwtVerifier>();
@@ -710,6 +721,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   app.delete("/api/session", accessControl.logout);
   registerPublicGitHubRoutes(app, env);
   registerPublicSlackRoutes(app, env);
+  registerPublicLinearRoutes(app, env);
   app.use("/api", accessControl.requireApiAccess);
 
   registerApplicationRoutes(app, env, upload, {
@@ -815,6 +827,47 @@ function registerPublicSlackRoutes(app: express.Express, env: BugsprayBindings) 
   }));
 }
 
+function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings) {
+  app.get("/api/integrations/linear/callback", asyncRoute(async (req, res) => {
+    const config = linearConfig(env);
+    if (!config) throw new HttpError(409, "The Linear OAuth app is not configured for this deployment.");
+    if (typeof req.query.error === "string" && req.query.error) {
+      throw badRequest(`Linear authorization failed: ${req.query.error}.`);
+    }
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    if (!state || !code) throw badRequest("Linear returned an invalid authorization callback.");
+    const claimed = await run(
+      env.DB,
+      `UPDATE settings
+       SET linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
+       WHERE id = 1 AND linear_setup_state_hash = ? AND linear_setup_state_expires_at >= ?`,
+      [await hashToken(state), Date.now()]
+    );
+    if (!Number(claimed.meta.changes || 0)) throw badRequest("The Linear connection link expired or was already used.");
+    const connection = await exchangeLinearCode(
+      config,
+      `${env.QA_SUITE_PUBLIC_URL}/api/integrations/linear/callback`,
+      code
+    );
+    await run(
+      env.DB,
+      `UPDATE settings
+       SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
+           linear_team_id = '', linear_team_name = '', linear_api_key = NULL
+       WHERE id = 1`,
+      [
+        await encryptJson(env.BUGSPRAY_DATA_KEY, connection.tokens),
+        connection.workspaceId,
+        connection.workspaceName,
+        connection.appUserId
+      ]
+    );
+    await writeAuditEventBestEffort(env, `linear:${connection.appUserId}`, "CONNECT_LINEAR", "/api/integrations/linear", 200);
+    res.redirect(302, "/settings?linear=connected");
+  }));
+}
+
 function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings) {
   const brokerJson = express.json({ limit: "32kb", type: "application/json" });
   app.post("/api/integrations/broker/slack/callback", brokerJson, asyncRoute(async (req, res) => {
@@ -872,6 +925,49 @@ function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings)
     );
     if (!Number(claimed.meta.changes || 0)) throw badRequest("The GitHub connection state expired or was already used.");
     await writeAuditEventBestEffort(env, payload.actor || "integration-broker", "CONNECT_GITHUB", "/api/integrations/github", 200);
+    res.status(204).end();
+  }));
+
+  app.post("/api/integrations/broker/linear/callback", brokerJson, asyncRoute(async (req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    if (!broker) throw new HttpError(409, "The integration broker is not configured for this deployment.");
+    const result = typeof req.body?.result === "string" ? req.body.result : "";
+    const payload = await verifyBrokerResult<{
+      accessToken: string;
+      actor: string;
+      appUserId: string;
+      expiresAt: number;
+      refreshToken: string;
+      tenantState: string;
+      workspaceId: string;
+      workspaceName: string;
+    }>(broker, result, env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "linear");
+    if (
+      !payload.accessToken || !payload.refreshToken || !Number.isFinite(payload.expiresAt) ||
+      !payload.appUserId || !payload.workspaceId || !payload.workspaceName || !payload.tenantState
+    ) throw badRequest("The broker Linear result is incomplete.");
+    const claimed = await run(
+      env.DB,
+      `UPDATE settings
+       SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
+           linear_team_id = '', linear_team_name = '', linear_api_key = NULL,
+           linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
+       WHERE id = 1 AND linear_setup_state_hash = ? AND linear_setup_state_expires_at >= ?`,
+      [
+        await encryptJson(env.BUGSPRAY_DATA_KEY, {
+          accessToken: payload.accessToken,
+          refreshToken: payload.refreshToken,
+          expiresAt: payload.expiresAt
+        } satisfies LinearOAuthTokens),
+        payload.workspaceId,
+        payload.workspaceName,
+        payload.appUserId,
+        await hashToken(payload.tenantState),
+        Date.now()
+      ]
+    );
+    if (!Number(claimed.meta.changes || 0)) throw badRequest("The Linear connection state expired or was already used.");
+    await writeAuditEventBestEffort(env, payload.actor || "integration-broker", "CONNECT_LINEAR", "/api/integrations/linear", 200);
     res.status(204).end();
   }));
 }
@@ -955,6 +1051,19 @@ function slackApiUrl(env: BugsprayBindings) {
   return (env.SLACK_API_URL?.trim() || DEFAULT_SLACK_API_URL).replace(/\/$/, "");
 }
 
+function linearConfig(env: BugsprayBindings) {
+  return readLinearOAuthConfig({
+    clientId: env.BUGSPRAY_LINEAR_CLIENT_ID,
+    clientSecret: env.BUGSPRAY_LINEAR_CLIENT_SECRET,
+    apiUrl: env.LINEAR_API_URL,
+    oauthUrl: env.LINEAR_OAUTH_URL
+  });
+}
+
+function linearApiUrl(env: BugsprayBindings) {
+  return env.LINEAR_API_URL?.trim() || DEFAULT_LINEAR_API_URL;
+}
+
 async function getWorkerFinding(env: BugsprayBindings, id: string) {
   const row = await first(env.DB, "SELECT * FROM findings WHERE id = ?", [id]);
   return row ? asFinding(row) : null;
@@ -992,8 +1101,12 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     localAuthBrowserAvailable: false,
     automaticReauthAvailable: true,
     reproTimeoutSeconds: Number(row.repro_timeout_seconds),
+    linearAppAvailable: Boolean(broker || linearConfig(env)),
+    linearConnected: Boolean(row.linear_oauth_tokens),
     linearApiKeyConfigured: Boolean(row.linear_api_key),
+    linearWorkspaceName: String(row.linear_workspace_name || ""),
     linearTeamId: String(row.linear_team_id || ""),
+    linearTeamName: String(row.linear_team_name || ""),
     githubAppAvailable: Boolean(broker || githubConfig(env)),
     githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
     githubAccount: String(row.github_account || ""),
@@ -2279,6 +2392,66 @@ function registerApplicationRoutes(
     res.json(await getSettings());
   }));
 
+  app.get("/api/integrations/linear/install", asyncRoute(async (_req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    const config = linearConfig(env);
+    if (!broker && !config) throw new HttpError(409, "Configure the Bugspray integration broker or Linear OAuth app first.");
+    const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+    await run(
+      env.DB,
+      "UPDATE settings SET linear_setup_state_hash = ?, linear_setup_state_expires_at = ? WHERE id = 1",
+      [await hashToken(state), Date.now() + LINEAR_SETUP_STATE_TTL_MS]
+    );
+    await writeAuditEvent(env, responseActor(res), "START_LINEAR_CONNECT", "/api/integrations/linear", 302);
+    if (broker) {
+      const result = await brokerRequest<{ url: string }>(broker, "/internal/linear/authorize", env.BUGSPRAY_TENANT_ID, {
+        actor: responseActor(res),
+        state
+      });
+      return res.redirect(302, result.url);
+    }
+    res.redirect(302, linearAuthorizationUrl(
+      config!,
+      `${env.QA_SUITE_PUBLIC_URL}/api/integrations/linear/callback`,
+      state
+    ));
+  }));
+
+  app.get("/api/integrations/linear/teams", asyncRoute(async (_req, res) => {
+    res.json({ teams: await listLinearTeams(linearApiUrl(env), `Bearer ${await linearAccessToken(env)}`) });
+  }));
+
+  app.delete("/api/integrations/linear", asyncRoute(async (_req, res) => {
+    const row = await first(env.DB, "SELECT linear_oauth_tokens, linear_workspace_id FROM settings WHERE id = 1");
+    const encryptedTokens = String(row?.linear_oauth_tokens || "");
+    const workspaceId = String(row?.linear_workspace_id || "");
+    if (encryptedTokens) {
+      const tokens = await decryptJson<LinearOAuthTokens>(env.BUGSPRAY_DATA_KEY, encryptedTokens);
+      const broker = await readIntegrationBrokerConfig(env);
+      if (broker) {
+        await brokerRequest(broker, "/internal/linear/revoke", env.BUGSPRAY_TENANT_ID, {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          workspaceId
+        });
+      } else {
+        const config = linearConfig(env);
+        if (!config) throw new HttpError(409, "Restore the Linear OAuth deployment secrets before disconnecting.");
+        await revokeLinearTokens(config, tokens);
+      }
+    }
+    await run(
+      env.DB,
+      `UPDATE settings
+       SET linear_oauth_tokens = NULL, linear_workspace_id = '', linear_workspace_name = '', linear_app_user_id = '',
+           linear_team_id = '', linear_team_name = '', linear_api_key = NULL,
+           linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
+       WHERE id = 1`
+    );
+    await writeAuditEvent(env, responseActor(res), "DISCONNECT_LINEAR", "/api/integrations/linear", 200);
+    res.json(await getSettings());
+  }));
+
   app.get("/api/settings", asyncRoute(async (_req, res) => res.json(await getSettings())));
 
   app.patch("/api/settings", asyncRoute(async (req, res) => {
@@ -2292,10 +2465,29 @@ function registerApplicationRoutes(
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
-    const linearTeamId = req.body.linearTeamId === undefined
-      ? current.linearTeamId
-      : typeof req.body.linearTeamId === "string" ? req.body.linearTeamId.trim() : invalidString("linearTeamId");
+    let linearTeamId = current.linearTeamId;
+    let linearTeamName = current.linearTeamName;
+    if (req.body.linearTeamId !== undefined) {
+      if (typeof req.body.linearTeamId !== "string") invalidString("linearTeamId");
+      const requestedId = req.body.linearTeamId.trim();
+      if (!current.linearConnected) {
+        linearTeamId = requestedId;
+        linearTeamName = "";
+      } else if (!requestedId) {
+        linearTeamId = "";
+        linearTeamName = "";
+      } else if (requestedId !== current.linearTeamId || !current.linearTeamName) {
+        const selected = (await listLinearTeams(linearApiUrl(env), `Bearer ${await linearAccessToken(env)}`))
+          .find(({ id }) => id === requestedId);
+        if (!selected) throw badRequest("linearTeamId must identify a team available to the connected Linear app.");
+        linearTeamId = selected.id;
+        linearTeamName = selected.name;
+      }
+    }
     const linearApiKey = await optionalEncryptedSetting(env, req.body.linearApiKey, "linearApiKey");
+    if (linearApiKey.provided && linearApiKey.value && current.linearConnected) {
+      throw new HttpError(409, "Disconnect the Linear OAuth app before configuring a legacy API key.");
+    }
     let githubRepositoryId = current.githubRepositoryId;
     let githubRepository = current.githubRepository;
     if (req.body.githubRepositoryId !== undefined) {
@@ -2358,7 +2550,7 @@ function registerApplicationRoutes(
       env.DB,
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
-           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?,
+           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?
        WHERE id = 1`,
@@ -2369,6 +2561,7 @@ function registerApplicationRoutes(
         linearApiKey.provided ? 1 : 0,
         linearApiKey.value,
         linearTeamId,
+        linearTeamName,
         githubRepositoryId,
         githubRepository,
         slackChannelId,
@@ -2504,6 +2697,12 @@ async function ownerCount(env: BugsprayBindings) {
 function responseActor(res: express.Response) {
   const actor = res.locals.bugsprayActor;
   return typeof actor === "string" && actor ? actor : "unknown";
+}
+
+function responseAttribution(res: express.Response) {
+  const identity = res.locals.bugsprayIdentity as AccessIdentity | undefined;
+  const value = (identity?.name?.trim() || identity?.email?.trim() || responseActor(res)).replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  return ["password-admin", "unknown"].includes(value) || value.startsWith("service-token:") ? undefined : value.slice(0, 320);
 }
 
 async function writeAuditEvent(
@@ -3396,12 +3595,19 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       identifier: finding.linearIssueIdentifier || "",
       url: finding.linearIssueUrl
     } });
-    const created = await createLinearIssue(env, finding, `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`);
+    const actor = responseActor(res);
+    const created = await createLinearIssue(
+      env,
+      finding,
+      `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`,
+      responseAttribution(res)
+    );
     await run(
       env.DB,
       `UPDATE findings SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ? WHERE id = ?`,
       [created.id, created.identifier, created.url, nowIso(), finding.id]
     );
+    await writeAuditEvent(env, actor, "CREATE_LINEAR_ISSUE", `${finding.id}:${created.identifier}`, 201);
     res.status(201).json({ created: true, issue: created });
   }));
 
@@ -3951,33 +4157,63 @@ function parseByteRange(value: string | undefined, size: number) {
   return { offset, length: end - offset + 1 };
 }
 
-async function createLinearIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<LinearIssueLink> {
-  const settings = await first(env.DB, "SELECT linear_api_key, linear_team_id FROM settings WHERE id = 1");
+async function linearAccessToken(env: BugsprayBindings) {
+  const row = await first(env.DB, "SELECT linear_oauth_tokens, linear_workspace_id FROM settings WHERE id = 1");
+  const encrypted = String(row?.linear_oauth_tokens || "");
+  const workspaceId = String(row?.linear_workspace_id || "");
+  if (!encrypted || !workspaceId) throw new HttpError(409, "Connect Linear before selecting a team or creating an issue.");
+  const tokens = await decryptJson<LinearOAuthTokens>(env.BUGSPRAY_DATA_KEY, encrypted);
+  if (!tokens.accessToken || !tokens.refreshToken || !Number.isFinite(tokens.expiresAt)) {
+    throw new Error("The stored Linear OAuth token is invalid.");
+  }
+  if (tokens.expiresAt > Date.now() + 60_000) return tokens.accessToken;
+  const broker = await readIntegrationBrokerConfig(env);
+  let refreshed: LinearOAuthTokens;
+  if (broker) {
+    refreshed = await brokerRequest<LinearOAuthTokens>(
+      broker,
+      "/internal/linear/refresh",
+      env.BUGSPRAY_TENANT_ID,
+      { refreshToken: tokens.refreshToken, workspaceId }
+    );
+  } else {
+    const config = linearConfig(env);
+    if (!config) throw new HttpError(409, "Restore the Linear OAuth deployment secrets before creating issues.");
+    refreshed = await refreshLinearTokens(config, tokens.refreshToken);
+  }
+  if (!refreshed.accessToken || !refreshed.refreshToken || !Number.isFinite(refreshed.expiresAt)) {
+    throw new Error("The Linear integration broker returned invalid OAuth tokens.");
+  }
+  await run(
+    env.DB,
+    "UPDATE settings SET linear_oauth_tokens = ? WHERE id = 1",
+    [await encryptJson(env.BUGSPRAY_DATA_KEY, refreshed)]
+  );
+  return refreshed.accessToken;
+}
+
+async function createLinearIssue(
+  env: BugsprayBindings,
+  finding: Finding,
+  bugsprayUrl: string,
+  createdBy?: string
+): Promise<LinearIssueLink> {
+  const settings = await first(env.DB, "SELECT linear_api_key, linear_oauth_tokens, linear_team_id FROM settings WHERE id = 1");
   const encryptedKey = String(settings?.linear_api_key || "");
   const teamId = String(settings?.linear_team_id || "");
-  if (!encryptedKey || !teamId) throw badRequest("Linear is not configured. Add an API key and team ID in Settings.");
-  const apiKey = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedKey);
-  const response = await fetch(LINEAR_API_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: apiKey },
-    body: JSON.stringify({
-      query: `mutation CreateIssue($input: IssueCreateInput!) {
-        issueCreate(input: $input) { success issue { id identifier url } }
-      }`,
-      variables: { input: { teamId, title: finding.title, description: issueDescription(finding, bugsprayUrl) } }
-    }),
-    signal: AbortSignal.timeout(15_000)
-  });
-  const body = await response.json().catch(() => null) as
-    | { data?: { issueCreate?: { success?: boolean; issue?: LinearIssueLink } }; errors?: Array<{ message?: string }> }
-    | null;
-  if (!response.ok) throw new HttpError(502, `Linear request failed with HTTP ${response.status}.`);
-  if (body?.errors?.length) {
-    throw new HttpError(502, `Linear rejected the issue: ${body.errors.map((error) => error.message).filter(Boolean).join("; ")}`);
+  const oauthConnected = Boolean(settings?.linear_oauth_tokens);
+  if ((!oauthConnected && !encryptedKey) || !teamId) {
+    throw badRequest("Linear is not configured. Connect Linear and select a team in Settings.");
   }
-  const issue = body?.data?.issueCreate?.issue;
-  if (!body?.data?.issueCreate?.success || !issue?.url) throw new HttpError(502, "Linear did not return a created issue.");
-  return issue;
+  const authorization = oauthConnected
+    ? `Bearer ${await linearAccessToken(env)}`
+    : await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedKey);
+  return createLinearAppIssue(linearApiUrl(env), authorization, {
+    teamId,
+    title: finding.title,
+    description: issueDescription(finding, bugsprayUrl, createdBy),
+    ...(oauthConnected && createdBy ? { createdBy } : {})
+  });
 }
 
 async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {

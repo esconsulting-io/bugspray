@@ -98,9 +98,9 @@ The legacy `QA_SUITE_TOKEN` remains only as a per-deployment bootstrap credentia
 
 ### Integrations
 
-Slack workspaces, GitHub installations, selected repositories/channels, Linear credentials, and future integrations are tenant-local records encrypted with that tenant's data key.
+Linear and Slack workspaces, GitHub installations, selected teams/repositories/channels, OAuth tokens, and future integrations are tenant-local records encrypted with that tenant's data key.
 
-Global provider credentials are not copied into every tenant data plane. A minimal integration broker at `integrations.bugspray.io` owns the Slack client secret and GitHub App private key, binds an OAuth transaction to one tenant and initiating user, rejects replay, and delivers or performs only the operation authorized for that tenant. The broker stores no findings or artifacts. Slack access tokens remain encrypted for the tenant data plane; GitHub installation-token creation and API calls are brokered so the global private key never enters a tenant Worker.
+Global provider credentials are not copied into every tenant data plane. A minimal integration broker at `integrations.bugspray.io` owns the Linear and Slack client secrets and GitHub App private key, binds an OAuth transaction to one tenant and initiating user, rejects replay, and delivers or performs only the operation authorized for that tenant. The broker stores no findings or artifacts. Linear and Slack tokens remain encrypted for the tenant data plane; Linear refreshes and GitHub installation-token creation use the broker so global secrets never enter a tenant Worker.
 
 Until that broker is deployed, external tenants must use tenant-specific provider app registrations. Reusing the global GitHub private key across tenant Workers is not an acceptable launch state.
 
@@ -153,7 +153,7 @@ Before an external tenant launches, automated checks must prove:
 - finding, artifact, authentication-state, upload, and repro IDs from A return no data from B;
 - OAuth state cannot be replayed or reassigned to another tenant;
 - Queue messages and runner callbacks fail on tenant mismatch;
-- Slack and GitHub installations cannot be selected across tenants;
+- Linear and Slack workspaces and GitHub installations cannot be selected across tenants;
 - secrets and provider tokens are absent from APIs, logs, manifests, and artifacts;
 - deploying, restoring, suspending, or failing one tenant leaves the others healthy.
 

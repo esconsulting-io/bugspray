@@ -2,7 +2,7 @@
 
 bugspray uses one data-plane deployment per tenant. Syncly, ABC Corp, and Acme each receive a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, service credentials, and Cloudflare Access application. A request cannot choose a tenant or database; the deployment bindings are the tenant boundary.
 
-The shared integration broker owns the Bugspray Slack client secret and GitHub App private key. Tenant administrators still connect their own Slack workspace and GitHub installation from Settings. The resulting installation, selected channel/repository, Slack token, findings, and artifacts remain in that tenant's data plane.
+The shared integration broker owns the Bugspray Linear and Slack client secrets and GitHub App private key. Tenant administrators still connect their own Linear workspace, Slack workspace, and GitHub installation from Settings. The resulting installations, selected team/channel/repository, OAuth tokens, findings, and artifacts remain in that tenant's data plane.
 
 The accepted architecture and threat model are in [tenant-isolation-plan.md](tenant-isolation-plan.md).
 
@@ -12,6 +12,7 @@ Bugspray engineering performs the one-time platform setup and provisions each te
 
 - add or remove members and assign roles;
 - issue scoped, expiring agent tokens;
+- connect that tenant's Linear workspace and choose a team;
 - connect that tenant's Slack workspace and choose a channel;
 - install the GitHub App and choose a repository; and
 - configure authentication profiles and other tenant-local settings.
@@ -46,7 +47,7 @@ Load `CLOUDFLARE_API_TOKEN` from the operator secret manager rather than placing
 
 ## One-time integration broker setup
 
-The broker has its own Worker, hostname, D1 database, signing key, provider credentials, and audit log. It stores tenant broker-token hashes and GitHub installation ownership, but no findings, artifacts, Slack tokens, or tenant encryption keys.
+The broker has its own Worker, hostname, D1 database, signing key, provider credentials, and audit log. It stores tenant broker-token hashes and provider-workspace ownership, but no findings, artifacts, Linear or Slack tokens, or tenant encryption keys.
 
 1. Set the account, Worker name, hostname, and D1 name in `broker/manifest.json`. Tenant Workers currently use a Cloudflare service binding, so they must be provisioned in this same account.
 2. Generate the ES256 signing key and back up the ignored private key in managed secret storage:
@@ -65,8 +66,9 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
 
 4. Review and merge the resulting non-secret `broker/manifest.json` changes.
 5. Create one distributed Slack app with redirect URL `https://integrations.bugspray.io/oauth/slack/callback`, bot scopes `chat:write`, `channels:read`, and `groups:read`, and no event subscriptions or incoming webhooks.
-6. Create one GitHub App with setup URL `https://integrations.bugspray.io/oauth/github/callback`, webhooks disabled, repository permission **Issues: read and write**, and optional **Pull requests: read-only** permission to show linked PR status.
-7. Create one platform Cloudflare Access service token for signed broker callbacks and record its non-secret token ID in the broker manifest:
+6. Create one distributed Linear OAuth app with redirect URL `https://integrations.bugspray.io/oauth/linear/callback`. Bugspray requests `issues:create` with `actor=app`; do not enable agent scopes or webhooks.
+7. Create one GitHub App with setup URL `https://integrations.bugspray.io/oauth/github/callback`, webhooks disabled, repository permission **Issues: read and write**, and optional **Pull requests: read-only** permission to show linked PR status.
+8. Create one platform Cloudflare Access service token for signed broker callbacks and record its non-secret token ID in the broker manifest:
 
    ```bash
    pnpm broker:access -- <cloudflare-service-token-id>
@@ -74,14 +76,14 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
 
    Review and merge this non-secret manifest update before onboarding a tenant. Every tenant Access service policy includes this broker token plus a tenant-specific runner token. Do not use the broker token for tenant agents or human access.
 
-8. Store the broker signing key, provider credentials, and Access credential pair through Wrangler's secure prompts, then run the dry check:
+9. Store the broker signing key, provider credentials, and Access credential pair through Wrangler's secure prompts, then run the dry check:
 
    ```bash
    pnpm broker:secrets
    pnpm broker:check
    ```
 
-9. From clean, fetched `main`, load `BUGSPRAY_BACKUP_KEY` and deploy. The command encrypts a broker D1 export before applying migrations and verifies the exact release SHA:
+10. From clean, fetched `main`, load `BUGSPRAY_BACKUP_KEY` and deploy. The command encrypts a broker D1 export before applying migrations and verifies the exact release SHA:
 
    ```bash
    pnpm broker:deploy -- /secure/bugspray-backups
@@ -130,7 +132,7 @@ pnpm tenant:onboard -- abccorp --deploy \
 
 For a production tenant, this one command deploys the canary on the exact release commit, pauses for smoke-check confirmation, then deploys the customer through the existing canary verification gate. The separate canary command above is needed only when initially onboarding or directly testing the canary.
 
-The deploy phase requires `BUGSPRAY_BACKUP_KEY` and `CLOUDFLARE_API_TOKEN`. It loads each tenant's distinct Access verification credential from that tenant's recovery bundle, including separate credentials for the canary and production target. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Slack access tokens, Linear credentials, and browser authentication state; preserve the recovery directory separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, tenant runner service token, or Access audience between tenants.
+The deploy phase requires `BUGSPRAY_BACKUP_KEY` and `CLOUDFLARE_API_TOKEN`. It loads each tenant's distinct Access verification credential from that tenant's recovery bundle, including separate credentials for the canary and production target. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Linear and Slack OAuth tokens and browser authentication state; preserve the recovery directory separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, tenant runner service token, or Access audience between tenants.
 
 ## First owner and tenant-managed setup
 
@@ -220,8 +222,8 @@ After the isolated-deployment release is stable:
 2. change the manifest to Access mode with `tenant:access`;
 3. change it to broker mode with `tenant:broker`;
 4. register Syncly with the broker and deploy through the release workflow;
-5. confirm Slack and GitHub in Settings; and
-6. rotate the legacy password, bootstrap agent token, Slack client secret, and GitHub private key out of the tenant Worker.
+5. confirm Linear, Slack, and GitHub in Settings; and
+6. rotate the legacy password, bootstrap agent token, provider client secrets, and GitHub private key out of the tenant Worker.
 
 The existing data key must not change during this migration.
 

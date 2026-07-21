@@ -96,6 +96,12 @@ export type LinearIssueLink = {
   url: string;
 };
 
+export type LinearTeam = {
+  id: string;
+  key: string;
+  name: string;
+};
+
 export type GitHubIssueLink = {
   number: number;
   url: string;
@@ -225,8 +231,12 @@ export type Settings = {
   localAuthBrowserAvailable: boolean;
   automaticReauthAvailable: boolean;
   reproTimeoutSeconds: number;
+  linearAppAvailable: boolean;
+  linearConnected: boolean;
   linearApiKeyConfigured: boolean;
+  linearWorkspaceName: string;
   linearTeamId: string;
+  linearTeamName: string;
   githubAppAvailable: boolean;
   githubConnected: boolean;
   githubAccount: string;

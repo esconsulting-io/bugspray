@@ -14,6 +14,7 @@ import type {
   IngestionOutcome,
   IngestionStats,
   LinearIssueLink,
+  LinearTeam,
   McpActivity,
   McpActivityResponse,
   ReproRun,
@@ -957,7 +958,7 @@ function Dashboard() {
                             integrationSettings.githubConnected &&
                             integrationSettings.githubRepository
                           )}
-                          linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId)}
+                          linearUnavailable={!finding.linearIssueUrl && !((integrationSettings?.linearConnected || integrationSettings?.linearApiKeyConfigured) && integrationSettings.linearTeamId)}
                           onRunRepro={() => void runRepro(finding)}
                           onArchive={() => void archiveFinding(finding)}
                           onGitHub={() => void openIssue(finding, "github")}
@@ -1191,7 +1192,7 @@ function FindingPage() {
   const linkedPullRequestRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
   const reproRunning = reproStarting || Boolean(activeReproRun);
   const showFixVerifications = hasFixVerifications(visibleReproRuns);
-  const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
+  const linearUnavailable = !detail.linearIssueUrl && !((integrationSettings?.linearConnected || integrationSettings?.linearApiKeyConfigured) && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
     integrationSettings?.githubAppAvailable &&
     integrationSettings.githubConnected &&
@@ -2523,6 +2524,7 @@ function SettingsPage({ session }: { session: Session }) {
   const [automaticReauthPassword, setAutomaticReauthPassword] = useState("");
   const [automaticReauthOrigins, setAutomaticReauthOrigins] = useState("");
   const [linearApiKey, setLinearApiKey] = useState("");
+  const [linearTeams, setLinearTeams] = useState<LinearTeam[]>([]);
   const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
   const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
@@ -2532,11 +2534,13 @@ function SettingsPage({ session }: { session: Session }) {
   const [error, setError] = useState("");
   const authNameInputRef = useRef<HTMLInputElement>(null);
   const [success, setSuccess] = useState(
-    new URLSearchParams(window.location.search).get("github") === "connected"
-      ? "GitHub connected. Select a repository and save settings."
-      : new URLSearchParams(window.location.search).get("slack") === "connected"
-        ? "Slack connected. Select a channel and save settings."
-        : ""
+    new URLSearchParams(window.location.search).get("linear") === "connected"
+      ? "Linear connected. Select a team and save settings."
+      : new URLSearchParams(window.location.search).get("github") === "connected"
+        ? "GitHub connected. Select a repository and save settings."
+        : new URLSearchParams(window.location.search).get("slack") === "connected"
+          ? "Slack connected. Select a channel and save settings."
+          : ""
   );
 
   useEffect(() => {
@@ -2564,6 +2568,20 @@ function SettingsPage({ session }: { session: Session }) {
       })
       .catch((err) => setError(err.message));
   }, []);
+
+  useEffect(() => {
+    if (!settings?.linearConnected) {
+      setLinearTeams([]);
+      return;
+    }
+    const controller = new AbortController();
+    void api<{ teams: LinearTeam[] }>("/api/integrations/linear/teams", { signal: controller.signal })
+      .then(({ teams }) => setLinearTeams(teams))
+      .catch((err) => {
+        if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => controller.abort();
+  }, [settings?.linearConnected]);
 
   useEffect(() => {
     if (!settings?.githubConnected || !settings.githubAppAvailable) {
@@ -2641,7 +2659,7 @@ function SettingsPage({ session }: { session: Session }) {
       linearTeamId: settings.linearTeamId,
       ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
       ...(settings.slackConnected ? { slackChannelId: settings.slackChannelId } : {}),
-      ...(linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}),
+      ...(!settings.linearAppAvailable && linearApiKey.trim() ? { linearApiKey: linearApiKey.trim() } : {}),
     });
   }
 
@@ -2652,6 +2670,19 @@ function SettingsPage({ session }: { session: Session }) {
       setGithubRepositories([]);
       setError("");
       setSuccess("GitHub disconnected from Bugspray.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function disconnectLinear() {
+    if (!window.confirm("Disconnect Linear? Creating Linear issues from findings will stop until you reconnect.")) return;
+    try {
+      setSettings(await api<Settings>("/api/integrations/linear", { method: "DELETE" }));
+      setLinearTeams([]);
+      setLinearApiKey("");
+      setError("");
+      setSuccess("Linear disconnected from Bugspray.");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -3113,33 +3144,89 @@ function SettingsPage({ session }: { session: Session }) {
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Used when opening a finding as a Linear issue.</p>
-            </div>
-            <label className="block max-w-sm space-y-2">
-              <span className="flex items-center justify-between gap-3 text-sm font-medium text-slate-700">
-                Linear API key
-                <Badge className={settings.linearApiKeyConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.linearApiKeyConfigured ? "Configured" : "Not configured"}
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
+                <Badge className={settings.linearConnected || settings.linearApiKeyConfigured ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.linearConnected ? "Connected" : settings.linearApiKeyConfigured ? "Legacy connection" : "Not connected"}
                 </Badge>
-              </span>
-              <Input
-                className="w-full"
-                type="password"
-                autoComplete="new-password"
-                value={linearApiKey}
-                placeholder={settings.linearApiKeyConfigured ? "Saved" : "lin_api_..."}
-                onChange={(event) => setLinearApiKey(event.target.value)}
-              />
-            </label>
-            <label className="block max-w-sm space-y-2">
-              <span className="block text-sm font-medium text-slate-700">Linear team ID</span>
-              <Input
-                className="w-full"
-                value={settings.linearTeamId}
-                onChange={(event) => setSettings({ ...settings, linearTeamId: event.target.value })}
-              />
-            </label>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Install the Bugspray Linear app, then choose the team that should receive finding issues.
+              </p>
+            </div>
+            {settings.linearConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.linearWorkspaceName}</span>.</p>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Team</span>
+                  <select
+                    data-testid="linear-team"
+                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    value={settings.linearTeamId}
+                    onChange={(event) => {
+                      const team = linearTeams.find(({ id }) => id === event.target.value);
+                      setSettings({
+                        ...settings,
+                        linearTeamId: team?.id ?? "",
+                        linearTeamName: team?.name ?? ""
+                      });
+                    }}
+                  >
+                    <option value="">Select a team</option>
+                    {linearTeams.map((team) => (
+                      <option key={team.id} value={team.id}>{team.key ? `${team.key} — ` : ""}{team.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect Linear
+                </Button>
+              </>
+            ) : settings.linearAppAvailable ? (
+              <>
+                {settings.linearApiKeyConfigured && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    A legacy personal API key is still active. Connect the Linear app to replace it.
+                  </p>
+                )}
+                <Button type="button" onClick={() => window.location.assign("/api/integrations/linear/install")}>Connect Linear</Button>
+                {settings.linearApiKeyConfigured && (
+                  <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
+                    <Trash2 className="h-4 w-4" /> Remove legacy Linear connection
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                  The deployment administrator must configure the Linear OAuth app before it can be connected. Personal API keys remain available for local migration only.
+                </p>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Legacy Linear API key</span>
+                  <Input
+                    className="w-full"
+                    type="password"
+                    autoComplete="new-password"
+                    value={linearApiKey}
+                    placeholder={settings.linearApiKeyConfigured ? "Saved" : "lin_api_..."}
+                    onChange={(event) => setLinearApiKey(event.target.value)}
+                  />
+                </label>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Linear team ID</span>
+                  <Input
+                    className="w-full"
+                    value={settings.linearTeamId}
+                    onChange={(event) => setSettings({ ...settings, linearTeamId: event.target.value })}
+                  />
+                </label>
+                {settings.linearApiKeyConfigured && (
+                  <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
+                    <Trash2 className="h-4 w-4" /> Remove legacy Linear connection
+                  </Button>
+                )}
+              </>
+            )}
           </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
@@ -3269,11 +3356,6 @@ function SettingsPage({ session }: { session: Session }) {
 
           <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-5">
             <Button onClick={() => void save()}>Save settings</Button>
-            {settings.linearApiKeyConfigured && (
-              <Button variant="danger" onClick={() => void updateSettings({ linearApiKey: null })}>
-                <Trash2 className="h-4 w-4" /> Remove Linear key
-              </Button>
-            )}
             {success && <span role="status" className="self-center text-sm text-emerald-700">{success}</span>}
           </div>
         </CardContent>

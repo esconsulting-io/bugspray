@@ -4,7 +4,8 @@ type IssueFinding = Pick<Finding, "title" | "description" | "reproSteps" | "seve
 
 export function issueDescription(
   finding: Omit<IssueFinding, "title">,
-  bugsprayUrl: string
+  bugsprayUrl: string,
+  createdBy?: string
 ) {
   return [
     `Created from bugspray: ${bugsprayUrl}`,
@@ -18,6 +19,7 @@ export function issueDescription(
     "## Metadata",
     `- Severity: ${finding.severity}`,
     `- Status: ${finding.status}`,
+    createdBy ? `- Created by: ${createdBy} via Bugspray` : null,
     finding.tags.length ? `- Tags: ${finding.tags.join(", ")}` : null,
     `- Agent: ${finding.agentName || "unknown"}`,
     finding.url ? `- URL: ${finding.url}` : null,

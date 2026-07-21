@@ -9,6 +9,13 @@ import {
 } from "../apps/server/src/github-app.js";
 import { first, hashToken, run } from "../apps/server/src/cloudflare-storage.js";
 import {
+  exchangeLinearCode,
+  linearAuthorizationUrl,
+  readLinearOAuthConfig,
+  refreshLinearTokens,
+  revokeLinearTokens
+} from "../apps/server/src/linear.js";
+import {
   exchangeSlackCode,
   readSlackAppConfig,
   slackAuthorizationUrl
@@ -23,11 +30,15 @@ type BrokerBindings = {
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
   BUGSPRAY_GITHUB_APP_SLUG?: string;
+  BUGSPRAY_LINEAR_CLIENT_ID?: string;
+  BUGSPRAY_LINEAR_CLIENT_SECRET?: string;
   BUGSPRAY_SLACK_CLIENT_ID?: string;
   BUGSPRAY_SLACK_CLIENT_SECRET?: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   GITHUB_API_URL?: string;
+  LINEAR_API_URL?: string;
+  LINEAR_OAUTH_URL?: string;
   SLACK_API_URL?: string;
 };
 
@@ -54,12 +65,16 @@ export default {
         const tenant = await authenticateTenant(request, env);
         const body = await smallJson(request);
         if (url.pathname === "/internal/slack/authorize") return await slackAuthorize(env, tenant, body);
+        if (url.pathname === "/internal/linear/authorize") return await linearAuthorize(env, tenant, body);
+        if (url.pathname === "/internal/linear/refresh") return await linearRefresh(env, tenant, body);
+        if (url.pathname === "/internal/linear/revoke") return await linearRevoke(env, tenant, body);
         if (url.pathname === "/internal/github/authorize") return await githubAuthorize(env, tenant, body);
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
       }
       if (request.method === "GET" && url.pathname === "/oauth/slack/callback") return await slackCallback(env, url);
+      if (request.method === "GET" && url.pathname === "/oauth/linear/callback") return await linearCallback(env, url);
       if (request.method === "GET" && url.pathname === "/oauth/github/callback") return await githubCallback(env, url);
       return json({ error: "Broker route not found." }, 404);
     } catch (error) {
@@ -90,6 +105,19 @@ async function githubAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: 
   const actor = requiredActor(body.actor);
   const transaction = await createTransaction(env, tenant, "github", state, actor);
   return json({ url: githubInstallationUrl(githubConfig(env), transaction) });
+}
+
+async function linearAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const state = requiredState(body.state);
+  const actor = requiredActor(body.actor);
+  const transaction = await createTransaction(env, tenant, "linear", state, actor);
+  return json({
+    url: linearAuthorizationUrl(
+      linearConfig(env),
+      `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/linear/callback`,
+      transaction
+    )
+  });
 }
 
 async function slackCallback(env: BrokerBindings, url: URL) {
@@ -143,6 +171,44 @@ async function githubCallback(env: BrokerBindings, url: URL) {
   return Response.redirect(`${transaction.publicOrigin}/settings?github=connected`, 302);
 }
 
+async function linearCallback(env: BrokerBindings, url: URL) {
+  const transaction = await claimTransaction(env, requiredQuery(url, "state"), "linear");
+  if (url.searchParams.get("error")) throw badRequest(`Linear authorization failed: ${url.searchParams.get("error")}.`);
+  const connection = await exchangeLinearCode(
+    linearConfig(env),
+    `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/linear/callback`,
+    requiredQuery(url, "code")
+  );
+  await claimLinearWorkspace(env, transaction.tenantId, connection.workspaceId, connection.workspaceName);
+  await deliverResult(env, transaction, {
+    kind: "linear",
+    accessToken: connection.tokens.accessToken,
+    refreshToken: connection.tokens.refreshToken,
+    expiresAt: connection.tokens.expiresAt,
+    appUserId: connection.appUserId,
+    workspaceId: connection.workspaceId,
+    workspaceName: connection.workspaceName
+  });
+  await auditBestEffort(env, transaction.tenantId, "CONNECT_LINEAR", connection.workspaceId, 200);
+  return Response.redirect(`${transaction.publicOrigin}/settings?linear=connected`, 302);
+}
+
+async function linearRefresh(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  await tenantLinearWorkspace(env, tenant.id, body.workspaceId);
+  const refreshToken = requiredLinearToken(body.refreshToken);
+  return json(await refreshLinearTokens(linearConfig(env), refreshToken));
+}
+
+async function linearRevoke(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  await tenantLinearWorkspace(env, tenant.id, body.workspaceId);
+  await revokeLinearTokens(linearConfig(env), {
+    accessToken: requiredLinearToken(body.accessToken),
+    refreshToken: requiredLinearToken(body.refreshToken)
+  });
+  await auditBestEffort(env, tenant.id, "DISCONNECT_LINEAR", String(body.workspaceId), 200);
+  return json({ revoked: true });
+}
+
 async function githubRepositories(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
   return json({ repositories: await listGitHubRepositories(githubConfig(env), installationId) });
@@ -178,7 +244,7 @@ async function githubPullRequest(env: BrokerBindings, tenant: BrokerTenant, body
 async function createTransaction(
   env: BrokerBindings,
   tenant: BrokerTenant,
-  provider: "slack" | "github",
+  provider: "slack" | "github" | "linear",
   tenantState: string,
   actor: string
 ) {
@@ -200,7 +266,7 @@ async function createTransaction(
     .sign(privateKey);
 }
 
-async function claimTransaction(env: BrokerBindings, state: string, provider: "slack" | "github") {
+async function claimTransaction(env: BrokerBindings, state: string, provider: "slack" | "github" | "linear") {
   const { publicKey } = await brokerKeys(env);
   const { payload } = await jwtVerify(state, publicKey, {
     algorithms: ["ES256"],
@@ -248,7 +314,7 @@ async function deliverResult(
     .setExpirationTime(now + 120)
     .sign(privateKey);
   const kind = String(result.kind || "");
-  if (!(["slack", "github"] as string[]).includes(kind)) throw new Error("Broker result kind is invalid.");
+  if (!(["slack", "github", "linear"] as string[]).includes(kind)) throw new Error("Broker result kind is invalid.");
   const response = await fetch(`${transaction.publicOrigin}/api/integrations/broker/${kind}/callback`, {
     method: "POST",
     headers: {
@@ -311,6 +377,39 @@ async function claimSlackWorkspace(
   }
 }
 
+async function claimLinearWorkspace(
+  env: BrokerBindings,
+  tenantId: string,
+  workspaceId: string,
+  workspaceName: string
+) {
+  const timestamp = new Date().toISOString();
+  await run(
+    env.CONTROL_DB,
+    `INSERT INTO broker_linear_workspaces (workspace_id, tenant_id, workspace_name, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(workspace_id) DO UPDATE SET workspace_name = excluded.workspace_name, updated_at = excluded.updated_at
+     WHERE broker_linear_workspaces.tenant_id = excluded.tenant_id`,
+    [workspaceId, tenantId, workspaceName, timestamp, timestamp]
+  );
+  const owner = await first(env.CONTROL_DB, "SELECT tenant_id FROM broker_linear_workspaces WHERE workspace_id = ?", [workspaceId]);
+  if (owner?.tenant_id !== tenantId) {
+    throw Object.assign(new Error("That Linear workspace belongs to another bugspray tenant."), { status: 409 });
+  }
+}
+
+async function tenantLinearWorkspace(env: BrokerBindings, tenantId: string, value: unknown) {
+  const workspaceId = typeof value === "string" ? value.trim() : "";
+  if (!workspaceId) throw badRequest("workspaceId must be a non-empty string.");
+  const row = await first(
+    env.CONTROL_DB,
+    "SELECT 1 AS found FROM broker_linear_workspaces WHERE workspace_id = ? AND tenant_id = ?",
+    [workspaceId, tenantId]
+  );
+  if (!row) throw Object.assign(new Error("The Linear workspace does not belong to this tenant."), { status: 403 });
+  return workspaceId;
+}
+
 async function brokerKeys(env: BrokerBindings) {
   if (!signingKeys) signingKeys = importBrokerKeys(env);
   return signingKeys;
@@ -348,6 +447,7 @@ async function validateBindings(env: BrokerBindings) {
   }
   slackConfig(env);
   githubConfig(env);
+  linearConfig(env);
   await brokerKeys(env);
 }
 
@@ -369,6 +469,17 @@ function githubConfig(env: BrokerBindings) {
     apiUrl: env.GITHUB_API_URL
   });
   if (!config) throw new Error("The broker GitHub App is not configured.");
+  return config;
+}
+
+function linearConfig(env: BrokerBindings) {
+  const config = readLinearOAuthConfig({
+    clientId: env.BUGSPRAY_LINEAR_CLIENT_ID,
+    clientSecret: env.BUGSPRAY_LINEAR_CLIENT_SECRET,
+    apiUrl: env.LINEAR_API_URL,
+    oauthUrl: env.LINEAR_OAUTH_URL
+  });
+  if (!config) throw new Error("The broker Linear OAuth app is not configured.");
   return config;
 }
 
@@ -396,6 +507,13 @@ function requiredActor(value: unknown) {
     throw badRequest("A valid initiating actor is required.");
   }
   return value.trim();
+}
+
+function requiredLinearToken(value: unknown) {
+  if (typeof value !== "string" || value.length < 16 || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw badRequest("A valid Linear OAuth token is required.");
+  }
+  return value;
 }
 
 function requiredQuery(url: URL, name: string) {
