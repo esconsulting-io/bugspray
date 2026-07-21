@@ -66,7 +66,7 @@ type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot";
 export type VideoTiming = { firstActionAt: number };
 type ReproRecording = {
   display: string;
-  startedAt: number;
+  readyAt: number;
   stop: (outputDir: string) => Promise<void>;
 };
 type AutomaticReauth = {
@@ -406,7 +406,6 @@ export async function startReproRecording(captureDir: string): Promise<ReproReco
     );
     const display = `:${displayNumber}`;
     const videoPath = path.join(captureDir, REPRO_VIDEO_CONFIG.captureFilename);
-    const startedAt = Date.now();
     ffmpeg = spawn("ffmpeg", reproCaptureArguments(display, videoPath), {
       env: childEnvironment({ DISPLAY: display }),
       ...unprivilegedOptions(),
@@ -420,10 +419,11 @@ export async function startReproRecording(captureDir: string): Promise<ReproReco
       (line) => line.startsWith("frame=") && Number(line.slice("frame=".length)) > 0 ? line : undefined,
       ffmpegDiagnostics
     );
+    const readyAt = Date.now();
     let stopped = false;
     return {
       display,
-      startedAt,
+      readyAt,
       stop: async (outputDir) => {
         const outputPath = path.join(outputDir, REPRO_VIDEO_CONFIG.captureFilename);
         if (stopped) return;
@@ -612,12 +612,12 @@ export async function trimVideoStart(videoPath: string, startMs: number) {
   }
 }
 
-export function videoStartOffset(recordingStartedAt: number, timing: VideoTiming) {
-  const startMs = timing.firstActionAt - recordingStartedAt;
+export function videoStartOffset(recordingReadyAt: number, timing: VideoTiming) {
+  const startMs = timing.firstActionAt - recordingReadyAt;
   return Number.isFinite(startMs) && startMs > 0 ? startMs : 0;
 }
 
-export async function trimRecordedVideoStarts(outputDir: string, timingPath: string, recordingStartedAt: number) {
+export async function trimRecordedVideoStarts(outputDir: string, timingPath: string, recordingReadyAt: number) {
   if (!fs.existsSync(timingPath)) return;
   let timing: VideoTiming;
   try {
@@ -626,7 +626,7 @@ export async function trimRecordedVideoStarts(outputDir: string, timingPath: str
     return;
   }
   for (const videoPath of walkFiles(outputDir).filter((candidate) => path.extname(candidate).toLowerCase() === ".mp4")) {
-    await trimVideoStart(videoPath, videoStartOffset(recordingStartedAt, timing));
+    await trimVideoStart(videoPath, videoStartOffset(recordingReadyAt, timing));
   }
 }
 
@@ -722,7 +722,7 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
     }
   }
 
-  if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.startedAt);
+  if (recording) await trimRecordedVideoStarts(outputDir, videoStartPath, recording.readyAt);
 
   const artifacts: OutputArtifact[] = [];
   if (stdout.trim()) {
