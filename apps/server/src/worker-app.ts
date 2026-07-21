@@ -9,6 +9,7 @@ import type {
   FindingDetail,
   FindingStatus,
   GitHubIssueLink,
+  GitHubPullRequestStatus,
   GitHubRepository,
   IngestionEvent,
   IngestionOutcome,
@@ -61,6 +62,7 @@ import {
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
+  getGitHubPullRequestStatus,
   githubInstallationUrl,
   hashGitHubState,
   listGitHubRepositories,
@@ -2951,6 +2953,35 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     reproRun.artifacts = await listArtifacts("repro_run_id = ?", [reproRun.id]);
     res.json(reproRun);
   }));
+
+  app.get("/api/repro-runs/:id/pull-request-status", asyncRoute(async (req, res) => {
+    const row = await first(env.DB, "SELECT verification_pull_request_url FROM repro_runs WHERE id = ?", [routeParam(req.params.id)]);
+    if (!row) return res.status(404).json({ error: "Repro run not found." });
+    res.json({ status: await workerGitHubPullRequestStatus(env, String(row.verification_pull_request_url || "")) });
+  }));
+}
+
+async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestUrl: string) {
+  const settings = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
+  const installationId = Number(settings?.github_installation_id);
+  const broker = await readIntegrationBrokerConfig(env);
+  const config = githubConfig(env);
+  if (!pullRequestUrl || (!broker && !config) || !Number.isSafeInteger(installationId) || installationId < 1) return null;
+  try {
+    if (broker) {
+      const result = await brokerRequest<{ status: GitHubPullRequestStatus | null }>(
+        broker,
+        "/internal/github/pull-request",
+        env.BUGSPRAY_TENANT_ID,
+        { installationId, pullRequestUrl }
+      );
+      return result.status;
+    }
+    return await getGitHubPullRequestStatus(config!, installationId, pullRequestUrl);
+  } catch (error) {
+    console.warn("Could not read GitHub pull request status", error);
+    return null;
+  }
 }
 
 async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string) {

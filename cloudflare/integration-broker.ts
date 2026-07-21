@@ -2,6 +2,7 @@ import { importJWK, jwtVerify, SignJWT, type JWK } from "jose";
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
+  getGitHubPullRequestStatus,
   githubInstallationUrl,
   listGitHubRepositories,
   readGitHubAppConfig
@@ -56,6 +57,7 @@ export default {
         if (url.pathname === "/internal/github/authorize") return await githubAuthorize(env, tenant, body);
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
+        if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
       }
       if (request.method === "GET" && url.pathname === "/oauth/slack/callback") return await slackCallback(env, url);
       if (request.method === "GET" && url.pathname === "/oauth/github/callback") return await githubCallback(env, url);
@@ -164,6 +166,13 @@ async function githubIssue(env: BrokerBindings, tenant: BrokerTenant, body: Reco
   );
   await auditBestEffort(env, tenant.id, "CREATE_GITHUB_ISSUE", `${repository}#${issue.number}`, 201);
   return json(issue, 201);
+}
+
+async function githubPullRequest(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const pullRequestUrl = typeof body.pullRequestUrl === "string" ? body.pullRequestUrl : "";
+  if (!pullRequestUrl) throw badRequest("pullRequestUrl is required.");
+  return json({ status: await getGitHubPullRequestStatus(githubConfig(env), installationId, pullRequestUrl) });
 }
 
 async function createTransaction(

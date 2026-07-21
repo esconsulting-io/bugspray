@@ -65,7 +65,7 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
 
 4. Review and merge the resulting non-secret `broker/manifest.json` changes.
 5. Create one distributed Slack app with redirect URL `https://integrations.bugspray.io/oauth/slack/callback`, bot scopes `chat:write`, `channels:read`, and `groups:read`, and no event subscriptions or incoming webhooks.
-6. Create one GitHub App with setup URL `https://integrations.bugspray.io/oauth/github/callback`, webhooks disabled, and repository permission **Issues: read and write**.
+6. Create one GitHub App with setup URL `https://integrations.bugspray.io/oauth/github/callback`, webhooks disabled, repository permission **Issues: read and write**, and optional **Pull requests: read-only** permission to show linked PR status.
 7. Create one platform Cloudflare Access service token for signed broker callbacks and record its non-secret token ID in the broker manifest:
 
    ```bash

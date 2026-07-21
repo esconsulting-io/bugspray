@@ -91,6 +91,8 @@ export type GitHubIssueLink = {
   url: string;
 };
 
+export type GitHubPullRequestStatus = "draft" | "open" | "closed" | "merged";
+
 export type GitHubRepository = {
   id: number;
   fullName: string;

@@ -1,3 +1,5 @@
+import type { GitHubPullRequestStatus } from "../../shared/types.js";
+
 const GITHUB_API_VERSION = "2026-03-10";
 
 export type GitHubAppConfig = {
@@ -107,6 +109,28 @@ export async function createGitHubAppIssue(
     throw new GitHubApiError("GitHub did not return a created issue.");
   }
   return { number: result.number!, url: result.html_url };
+}
+
+export async function getGitHubPullRequestStatus(
+  config: GitHubAppConfig,
+  installationId: number,
+  pullRequestUrl: string
+): Promise<GitHubPullRequestStatus | null> {
+  const url = new URL(pullRequestUrl);
+  const match = url.hostname === "github.com"
+    ? url.pathname.match(/^\/([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/|$)/)
+    : null;
+  if (!match) return null;
+  const response = await githubFetch(
+    config,
+    `/repos/${encodeURIComponent(match[1]!)}/${encodeURIComponent(match[2]!)}/pulls/${match[3]}`,
+    { headers: { Authorization: `Bearer ${await createInstallationToken(config, installationId)}` } }
+  );
+  const result = await response.json() as { state?: "open" | "closed"; draft?: boolean; merged_at?: string | null };
+  if (result.merged_at) return "merged";
+  if (result.state === "closed") return "closed";
+  if (result.state === "open") return result.draft ? "draft" : "open";
+  throw new GitHubApiError("GitHub did not return the expected pull request status.");
 }
 
 async function createInstallationToken(config: GitHubAppConfig, installationId: number, repositoryId?: number) {

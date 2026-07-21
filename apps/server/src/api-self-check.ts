@@ -53,6 +53,9 @@ const githubServer = createServer(async (req, res) => {
   if (pathname === "/repos/acme/widgets/issues" && req.headers.authorization === "Bearer installation-token") {
     return sendJson(res, 201, { number: 42, html_url: "https://github.com/acme/widgets/issues/42" });
   }
+  if (pathname === "/repos/acme/widgets/pulls/7" && req.headers.authorization === "Bearer installation-token") {
+    return sendJson(res, 200, { state: "open", draft: true, merged_at: null });
+  }
   sendJson(res, 401, { message: "Bad test GitHub request" });
 });
 const slackServer = createServer(async (req, res) => {
@@ -378,6 +381,21 @@ try {
   const linkedGithub = await json<{ githubIssueNumber: number; githubIssueUrl: string }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.equal(linkedGithub.githubIssueNumber, 42);
   assert.equal(linkedGithub.githubIssueUrl, "https://github.com/acme/widgets/issues/42");
+  const githubStatusDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  githubStatusDb.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, finished_at, outcome, created_artifacts, verification_pull_request_url)
+    VALUES (?, 'finding_legacy', ?, ?, 'not_run', '[]', ?)`
+  ).run(
+    "repro_github_status",
+    "2026-01-01T00:00:00.000Z",
+    "2026-01-01T00:00:00.000Z",
+    "https://github.com/acme/widgets/pull/7"
+  );
+  githubStatusDb.close();
+  assert.deepEqual(
+    await json(`${baseUrl}/api/repro-runs/repro_github_status/pull-request-status`),
+    { status: "draft" }
+  );
   for (const suffix of ["", "-shm", "-wal"]) {
     const databasePath = path.join(dataDir, `qa.sqlite${suffix}`);
     assert.equal((await stat(databasePath)).mode & 0o777, 0o600);

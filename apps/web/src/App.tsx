@@ -6,6 +6,7 @@ import type {
   FindingListResponse,
   FindingStatus,
   GitHubIssueLink,
+  GitHubPullRequestStatus,
   GitHubRepository,
   IngestionEvent,
   IngestionOutcome,
@@ -1505,18 +1506,7 @@ function FindingPage() {
                           <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator />}</Td>
                           <Td className="whitespace-nowrap">
                             {run.verificationPullRequestUrl ? (
-                              <>
-                                <a
-                                  className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
-                                  href={run.verificationPullRequestUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  {pullRequestLabel(run.verificationPullRequestUrl)}
-                                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                                </a>
-                                {run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
-                              </>
+                              <PullRequestLink run={run} />
                             ) : "—"}
                           </Td>
                           <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
@@ -2289,6 +2279,43 @@ export function evidenceGroupLabel(group: EvidenceGroup) {
 function pullRequestLabel(url: string) {
   const number = new URL(url).pathname.match(/\/pull\/(\d+)(?:\/|$)/)?.[1];
   return number ? `PR #${number}` : "PR";
+}
+
+function PullRequestLink({ run }: { run: ReproRun }) {
+  const [status, setStatus] = useState<GitHubPullRequestStatus | null>(null);
+  const url = run.verificationPullRequestUrl!;
+  useEffect(() => {
+    let active = true;
+    void api<{ status: GitHubPullRequestStatus | null }>(
+      `/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-status`
+    ).then((result) => {
+      if (active) setStatus(result.status);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [run.id]);
+  const color = status && {
+    draft: "border-slate-200 bg-slate-50 text-slate-700",
+    open: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    closed: "border-red-200 bg-red-50 text-red-800",
+    merged: "border-violet-200 bg-violet-50 text-violet-800"
+  }[status];
+  return (
+    <>
+      <span className="inline-flex items-center gap-2">
+        <a
+          className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {pullRequestLabel(url)}
+          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+        </a>
+        {status && <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
+      </span>
+      {run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
+    </>
+  );
 }
 
 function EvidenceDetail({ label, children }: { label: string; children: ReactNode }) {

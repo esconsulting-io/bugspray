@@ -58,6 +58,7 @@ import {
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
+  getGitHubPullRequestStatus,
   githubInstallationUrl,
   hashGitHubState,
   listGitHubRepositories,
@@ -2542,6 +2543,25 @@ app.get("/api/repro-runs/:id", (req, res) => {
   const run = asReproRun(row);
   run.artifacts = listArtifacts("repro_run_id = ?", [run.id]);
   res.json(run);
+});
+
+app.get("/api/repro-runs/:id/pull-request-status", async (req, res) => {
+  const row = db.prepare(
+    "SELECT verification_pull_request_url FROM repro_runs WHERE id = ?"
+  ).get(req.params.id) as Record<string, unknown> | undefined;
+  if (!row) return res.status(404).json({ error: "Repro run not found." });
+  const pullRequestUrl = String(row.verification_pull_request_url || "");
+  const settings = db.prepare("SELECT github_installation_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const installationId = Number(settings.github_installation_id);
+  if (!pullRequestUrl || !GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1) {
+    return res.json({ status: null });
+  }
+  try {
+    res.json({ status: await getGitHubPullRequestStatus(GITHUB_CONFIG, installationId, pullRequestUrl) });
+  } catch (error) {
+    console.warn("Could not read GitHub pull request status", error);
+    res.json({ status: null });
+  }
 });
 
 app.get("/api/artifacts/:id", (req, res, next) => {
