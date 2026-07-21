@@ -53,6 +53,9 @@ const githubServer = createServer(async (req, res) => {
   if (pathname === "/repos/acme/widgets/issues" && req.headers.authorization === "Bearer installation-token") {
     return sendJson(res, 201, { number: 42, html_url: "https://github.com/acme/widgets/issues/42" });
   }
+  if (pathname === "/repos/acme/widgets/pulls/7" && req.headers.authorization === "Bearer installation-token") {
+    return sendJson(res, 200, { state: "open", draft: true, merged_at: null });
+  }
   sendJson(res, 401, { message: "Bad test GitHub request" });
 });
 const slackServer = createServer(async (req, res) => {
@@ -378,6 +381,21 @@ try {
   const linkedGithub = await json<{ githubIssueNumber: number; githubIssueUrl: string }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.equal(linkedGithub.githubIssueNumber, 42);
   assert.equal(linkedGithub.githubIssueUrl, "https://github.com/acme/widgets/issues/42");
+  const githubStatusDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  githubStatusDb.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, finished_at, outcome, created_artifacts, verification_pull_request_url)
+    VALUES (?, 'finding_legacy', ?, ?, 'not_run', '[]', ?)`
+  ).run(
+    "repro_github_status",
+    "2026-01-01T00:00:00.000Z",
+    "2026-01-01T00:00:00.000Z",
+    "https://github.com/acme/widgets/pull/7"
+  );
+  githubStatusDb.close();
+  assert.deepEqual(
+    await json(`${baseUrl}/api/repro-runs/repro_github_status/pull-request-status`),
+    { status: "draft" }
+  );
   for (const suffix of ["", "-shm", "-wal"]) {
     const databasePath = path.join(dataDir, `qa.sqlite${suffix}`);
     assert.equal((await stat(databasePath)).mode & 0o777, 0o600);
@@ -738,7 +756,55 @@ test("wait for cancellation", async () => {
   assert.equal(stoppedRun.outcome, "cancelled");
   assert.ok(stoppedRun.artifacts?.some((artifact) => artifact.kind === "stderr"), "the cancelled process should exit and record its signal");
 
-  const findingBeforeFix = await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`);
+  const findingBeforeFix = await json<{
+    status: string;
+    lastReproRunId: string | null;
+    artifacts: Array<{ id: string; kind: string }>;
+  }>(`${baseUrl}/api/findings/${created.id}`);
+  const canonicalScriptArtifactId = findingBeforeFix.artifacts.find((artifact) => artifact.kind === "repro_script")?.id;
+  assert.ok(canonicalScriptArtifactId);
+  const linkedFix = await json<{ reproRunId: string; status: string }>(
+    `${baseUrl}/api/findings/${created.id}/fix-verifications`,
+    jsonRequest("POST", {
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/122",
+      commitSha: "1123456789abcdef0123456789abcdef01234567"
+    }),
+    202
+  );
+  assert.equal(linkedFix.status, "not_run");
+  const linkedFixRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${linkedFix.reproRunId}`);
+  assert.equal(linkedFixRun.outcome, "not_run");
+  assert.ok(linkedFixRun.finishedAt);
+  assert.equal(linkedFixRun.summary, "PR submitted without verification.");
+  assert.equal(linkedFixRun.verificationPullRequestUrl, "https://github.com/SynclyUS/bugspray/pull/122");
+  assert.equal(linkedFixRun.verificationCommitSha, "1123456789abcdef0123456789abcdef01234567");
+  assert.equal(linkedFixRun.verificationTargetUrl, null);
+  assert.deepEqual(linkedFixRun.artifacts, []);
+  const findingAfterLink = await json<{
+    status: string;
+    lastReproRunId: string | null;
+    latestReproRun: { id: string } | null;
+  }>(
+    `${baseUrl}/api/findings/${created.id}`
+  );
+  assert.equal(findingAfterLink.status, findingBeforeFix.status);
+  assert.equal(findingAfterLink.lastReproRunId, findingBeforeFix.lastReproRunId);
+  assert.equal(findingAfterLink.latestReproRun?.id, findingBeforeFix.lastReproRunId);
+
+  const canonicalFix = await json<{ reproRunId: string; status: string }>(
+    `${baseUrl}/api/findings/${created.id}/fix-verifications`,
+    jsonRequest("POST", {
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/124",
+      commitSha: "2123456789abcdef0123456789abcdef01234567",
+      targetUrl: baseUrl
+    }),
+    202
+  );
+  assert.equal(canonicalFix.status, "queued");
+  const canonicalFixRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${canonicalFix.reproRunId}`);
+  assert.equal(canonicalFixRun.reproScriptArtifactId, canonicalScriptArtifactId);
+  assert.deepEqual(await json(`${baseUrl}/api/repro-runs/${canonicalFix.reproRunId}`, { method: "DELETE" }), { cancelled: true });
+
   const fixScript = `import { test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 

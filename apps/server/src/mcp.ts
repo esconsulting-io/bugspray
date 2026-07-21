@@ -159,7 +159,8 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 ## Existing findings and fix verification
 
 - Call run_finding_repro to rerun the finding's canonical attached script. Poll get_finding for the new repro run.
-- Call submit_fix_verification with a pull request URL, its full commit SHA, a Bugspray-reachable target URL, and a self-contained Playwright script for that exact build. Bugspray records and styles the run; do not upload your own video.
+- Call submit_fix_verification with a pull request URL and its full commit SHA as soon as the proposed fix is ready. This links the PR as not verified without requiring a deployment.
+- To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
 - Fix verification does not replace the canonical finding repro or change the finding status. not_reproduced means the fix passed; reproduced means the bug persists. A conclusive result is retained only when the runner produced a non-empty video.
 `;
 
@@ -301,17 +302,21 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       /^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/,
       "Use the full 40- or 64-character hexadecimal commit SHA."
     ),
-    targetUrl: httpUrl.describe("Bugspray-reachable base URL serving the exact commit under test.")
+    targetUrl: httpUrl.optional().describe("Optional Bugspray-reachable base URL serving the exact commit under test. Omit it to link the PR without running verification.")
   };
   const fixVerificationSchema = artifactMode === "inline"
     ? z.object({
         ...fixVerificationBaseSchema,
-        reproScript: inlineArtifactSchema.describe(`Self-contained Playwright script for this fix verification. ${rerunnableReproContract}`)
-      }).strict()
+        reproScript: inlineArtifactSchema.optional().describe(`Optional replacement Playwright script for this fix verification. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${rerunnableReproContract}`)
+      }).strict().refine((input) => input.reproScript === undefined || input.targetUrl !== undefined, {
+        message: "targetUrl is required when reproScript is provided."
+      })
     : z.object({
         ...fixVerificationBaseSchema,
-        reproScriptPath: reproScriptPathSchema.describe(`Absolute path to the self-contained Playwright script. ${rerunnableReproContract}`)
-      }).strict();
+        reproScriptPath: reproScriptPathSchema.optional().describe(`Optional absolute path to a replacement Playwright script. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${rerunnableReproContract}`)
+      }).strict().refine((input) => input.reproScriptPath === undefined || input.targetUrl !== undefined, {
+        message: "targetUrl is required when reproScriptPath is provided."
+      });
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
@@ -488,9 +493,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   server.registerTool(
     "submit_fix_verification",
     {
-      title: "Submit PR fix verification",
+      title: "Submit fix PR",
       description:
-        "Run a PR-linked Playwright verification against the exact reachable build. Bugspray records the styled video and keeps the finding's canonical repro unchanged. Poll get_finding: not_reproduced means the fix passed, reproduced means the bug persists, and the finding status is never changed automatically.",
+        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied. The finding status is never changed automatically.",
       inputSchema: fixVerificationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -498,7 +503,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const findingId = String(input.findingId);
       const reproScript = artifactMode === "inline"
         ? input.reproScript
-        : await readReproScript(String(input.reproScriptPath));
+        : input.reproScriptPath === undefined
+          ? undefined
+          : await readReproScript(String(input.reproScriptPath));
       const result = await api(`/findings/${encodeURIComponent(findingId)}/fix-verifications`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -509,9 +516,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           reproScript
         })
       });
+      const resultRecord: Record<string, unknown> = result && typeof result === "object" && !Array.isArray(result)
+        ? result as Record<string, unknown>
+        : { result };
       return toolResult({
-        ...(result && typeof result === "object" && !Array.isArray(result) ? result : { result }),
-        interpretation: "Poll get_finding. not_reproduced means the fix passed; reproduced means the bug persists. Finding status is unchanged."
+        ...resultRecord,
+        interpretation: resultRecord.status === "not_run"
+          ? "The PR is linked but not verified. Add a reachable target URL later to run the canonical repro. Finding status is unchanged."
+          : "Poll get_finding. not_reproduced means the fix passed; reproduced means the bug persists. Finding status is unchanged."
       });
     }
   );

@@ -167,7 +167,10 @@ const apiServer = createServer((request, response) => {
     request.on("data", (chunk) => { submittedBody += chunk; });
     request.on("end", () => {
       fixVerificationBodies.push(submittedBody);
-      response.writeHead(202).end(JSON.stringify({ reproRunId: "repro_fix", status: "queued" }));
+      const submission = JSON.parse(submittedBody) as { targetUrl?: string };
+      response.writeHead(202).end(JSON.stringify(submission.targetUrl
+        ? { reproRunId: "repro_fix", status: "queued" }
+        : { reproRunId: "repro_link", status: "not_run" }));
     });
     return;
   }
@@ -252,6 +255,8 @@ try {
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /targetUrl/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /reproScriptPath/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
+  assert.ok(!fixVerificationTool?.inputSchema.required?.includes("targetUrl"));
+  assert.ok(!fixVerificationTool?.inputSchema.required?.includes("reproScriptPath"));
 
   const resources = await client.listResources();
   assert.deepEqual(resources.resources.map((resource) => resource.uri).sort(), [
@@ -284,6 +289,8 @@ try {
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
     /replace-with-healthy-result/,
+    /links the PR as not verified without requiring a deployment/,
+    /reuses the finding's canonical attached script/,
     /no deterministic final-state signal/,
     /catastrophic system-wide loss or compromise/,
     /at most 2 MB/,
@@ -325,6 +332,20 @@ try {
     arguments: { findingId: "finding_1" }
   });
   assert.match(JSON.stringify(canonicalRepro.content), /repro_canonical/);
+  const linkedFix = await client.callTool({
+    name: "submit_fix_verification",
+    arguments: {
+      findingId: "finding_1",
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/122",
+      commitSha: "1123456789abcdef0123456789abcdef01234567"
+    }
+  });
+  assert.match(JSON.stringify(linkedFix.content), /repro_link/);
+  assert.match(JSON.stringify(linkedFix.content), /linked but not verified/);
+  assert.deepEqual(JSON.parse(fixVerificationBodies[0]), {
+    pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/122",
+    commitSha: "1123456789abcdef0123456789abcdef01234567"
+  });
   const fixVerification = await client.callTool({
     name: "submit_fix_verification",
     arguments: {
@@ -337,7 +358,7 @@ try {
   });
   assert.match(JSON.stringify(fixVerification.content), /repro_fix/);
   assert.match(JSON.stringify(fixVerification.content), /not_reproduced means the fix passed/);
-  assert.deepEqual(JSON.parse(fixVerificationBodies[0]), {
+  assert.deepEqual(JSON.parse(fixVerificationBodies[1]), {
     pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/123",
     commitSha: "0123456789abcdef0123456789abcdef01234567",
     targetUrl: "https://pr-123.example.com",

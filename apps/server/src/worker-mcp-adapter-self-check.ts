@@ -599,6 +599,48 @@ const canonicalRun = await api(`/findings/${validationDraft.id}/repro`, { method
 assert.equal(canonicalRun.status, "queued");
 assert.ok(database.prepare("SELECT repro_script_artifact_id FROM repro_runs WHERE id = ?").get(canonicalRun.reproRunId)?.repro_script_artifact_id);
 
+const queuedJobsBeforeFixLink = queuedJobs.length;
+const linkedFix = await api(`/findings/${validationDraft.id}/fix-verifications`, {
+  method: "POST",
+  body: JSON.stringify({
+    pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/122",
+    commitSha: "1123456789abcdef0123456789abcdef01234567"
+  })
+}) as { reproRunId: string; status: string };
+assert.equal(linkedFix.status, "not_run");
+assert.equal(queuedJobs.length, queuedJobsBeforeFixLink);
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = ?").get(validationDraft.id)?.last_repro_run_id,
+  canonicalRun.reproRunId);
+const linkedFixDetail = await api(`/findings/${validationDraft.id}`) as {
+  latestReproRun: { id: string } | null;
+};
+assert.equal(linkedFixDetail.latestReproRun?.id, canonicalRun.reproRunId);
+assert.equal(typeof database.prepare("SELECT finished_at FROM repro_runs WHERE id = ?").get(linkedFix.reproRunId)?.finished_at, "string");
+assert.deepEqual({ ...database.prepare(`SELECT outcome, runner_status, verification_pull_request_url,
+  verification_commit_sha, verification_target_url, repro_script_artifact_id FROM repro_runs WHERE id = ?`)
+  .get(linkedFix.reproRunId) }, {
+  outcome: "not_run",
+  runner_status: "finished",
+  verification_pull_request_url: "https://github.com/SynclyUS/bugspray/pull/122",
+  verification_commit_sha: "1123456789abcdef0123456789abcdef01234567",
+  verification_target_url: null,
+  repro_script_artifact_id: null
+});
+
+const canonicalScriptId = String(database.prepare(`SELECT id FROM artifacts
+  WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1`).get(validationDraft.id)?.id);
+const canonicalFixVerification = await api(`/findings/${validationDraft.id}/fix-verifications`, {
+  method: "POST",
+  body: JSON.stringify({
+    pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/124",
+    commitSha: "2123456789abcdef0123456789abcdef01234567",
+    targetUrl: "https://pr-124.example.com"
+  })
+}) as { reproRunId: string; status: string };
+assert.equal(canonicalFixVerification.status, "queued");
+assert.equal(database.prepare("SELECT repro_script_artifact_id FROM repro_runs WHERE id = ?")
+  .get(canonicalFixVerification.reproRunId)?.repro_script_artifact_id, canonicalScriptId);
+
 const fixVerification = await api(`/findings/${validationDraft.id}/fix-verifications`, {
   method: "POST",
   body: JSON.stringify({

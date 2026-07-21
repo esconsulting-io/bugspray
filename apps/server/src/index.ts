@@ -58,6 +58,7 @@ import {
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
+  getGitHubPullRequestStatus,
   githubInstallationUrl,
   hashGitHubState,
   listGitHubRepositories,
@@ -2103,7 +2104,7 @@ app.get("/api/findings/:id", (req, res, next) => {
       ...finding,
       artifacts,
       reproRuns,
-      latestReproRun: reproRuns[0] || null,
+      latestReproRun: reproRuns.find((run) => run.id === finding.lastReproRunId) || null,
       consoleEntries,
       networkEntries
     };
@@ -2300,6 +2301,38 @@ app.post("/api/findings/:id/fix-verifications", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const input = parseFixVerificationInput(req.body);
+    const timestamp = nowIso();
+    if (!input.targetUrl) {
+      db.exec("BEGIN");
+      try {
+        db.prepare(`INSERT INTO repro_runs
+          (id, finding_id, started_at, finished_at, outcome, summary, created_artifacts,
+           verification_pull_request_url, verification_commit_sha)
+          VALUES (?, ?, ?, ?, 'not_run', ?, '[]', ?, ?)`).run(
+          reproRunId,
+          finding.id,
+          timestamp,
+          timestamp,
+          "PR submitted without verification.",
+          input.pullRequestUrl,
+          input.commitSha
+        );
+        db.prepare("UPDATE findings SET updated_at = ? WHERE id = ?").run(timestamp, finding.id);
+        db.exec("COMMIT");
+        persisted = true;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      return res.status(202).json({
+        reproRunId,
+        status: "not_run",
+        pullRequestUrl: input.pullRequestUrl,
+        commitSha: input.commitSha,
+        targetUrl: null
+      });
+    }
     if (!REPRO_EXECUTION_AVAILABLE) {
       throw new HttpError(409, "Repro execution is disabled for this deployment.");
     }
@@ -2307,35 +2340,44 @@ app.post("/api/findings/:id/fix-verifications", (req, res, next) => {
       throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
-    const input = parseFixVerificationInput(req.body);
-    const timestamp = nowIso();
-    const targetDir = path.join(RUN_ARTIFACT_DIR, reproRunId, "submitted");
-    fs.mkdirSync(targetDir, { recursive: true });
-    scriptPath = path.join(targetDir, input.reproScript.filename);
-    fs.writeFileSync(scriptPath, input.reproScript.bytes, { flag: "wx" });
+    const canonicalScript = input.reproScript ? null : db.prepare(
+      "SELECT id FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1"
+    ).get(finding.id) as { id: string } | undefined;
+    if (!input.reproScript && !canonicalScript) {
+      throw new HttpError(409, "No canonical repro script is attached to this finding.");
+    }
+    if (input.reproScript) {
+      const targetDir = path.join(RUN_ARTIFACT_DIR, reproRunId, "submitted");
+      fs.mkdirSync(targetDir, { recursive: true });
+      scriptPath = path.join(targetDir, input.reproScript.filename);
+      fs.writeFileSync(scriptPath, input.reproScript.bytes, { flag: "wx" });
+    }
 
     db.exec("BEGIN");
     try {
       db.prepare(`INSERT INTO repro_runs
-        (id, finding_id, started_at, created_artifacts, verification_pull_request_url,
-         verification_commit_sha, verification_target_url)
-        VALUES (?, ?, ?, '[]', ?, ?, ?)`).run(
+        (id, finding_id, started_at, created_artifacts, repro_script_artifact_id,
+         verification_pull_request_url, verification_commit_sha, verification_target_url)
+        VALUES (?, ?, ?, '[]', ?, ?, ?, ?)`).run(
         reproRunId,
         finding.id,
         timestamp,
+        canonicalScript?.id || null,
         input.pullRequestUrl,
         input.commitSha,
         input.targetUrl
       );
-      const artifactId = insertArtifact({
-        reproRunId,
-        kind: "repro_script",
-        filename: input.reproScript.filename,
-        mimeType: "text/plain",
-        sizeBytes: input.reproScript.bytes.length,
-        storagePath: toStoragePath(scriptPath)
-      });
-      db.prepare("UPDATE repro_runs SET repro_script_artifact_id = ? WHERE id = ?").run(artifactId, reproRunId);
+      if (input.reproScript) {
+        const artifactId = insertArtifact({
+          reproRunId,
+          kind: "repro_script",
+          filename: input.reproScript.filename,
+          mimeType: "text/plain",
+          sizeBytes: input.reproScript.bytes.length,
+          storagePath: toStoragePath(scriptPath)
+        });
+        db.prepare("UPDATE repro_runs SET repro_script_artifact_id = ? WHERE id = ?").run(artifactId, reproRunId);
+      }
       db.prepare("UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?").run(
         reproRunId,
         timestamp,
@@ -2434,11 +2476,19 @@ function parseFixVerificationInput(value: unknown) {
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commitSha)) {
     throw badRequest("commitSha must be a full 40- or 64-character hexadecimal commit SHA.");
   }
+  const targetUrl = input.targetUrl === undefined || input.targetUrl === null || input.targetUrl === ""
+    ? null
+    : requiredHttpUrl(input.targetUrl, "targetUrl");
+  if (input.reproScript !== undefined && input.reproScript !== null && !targetUrl) {
+    throw badRequest("targetUrl is required when reproScript is provided.");
+  }
   return {
     pullRequestUrl: requiredHttpUrl(input.pullRequestUrl, "pullRequestUrl"),
     commitSha,
-    targetUrl: requiredHttpUrl(input.targetUrl, "targetUrl"),
-    reproScript: parseInlineReproScript(input.reproScript)
+    targetUrl,
+    reproScript: input.reproScript === undefined || input.reproScript === null
+      ? null
+      : parseInlineReproScript(input.reproScript)
   };
 }
 
@@ -2493,6 +2543,25 @@ app.get("/api/repro-runs/:id", (req, res) => {
   const run = asReproRun(row);
   run.artifacts = listArtifacts("repro_run_id = ?", [run.id]);
   res.json(run);
+});
+
+app.get("/api/repro-runs/:id/pull-request-status", async (req, res) => {
+  const row = db.prepare(
+    "SELECT verification_pull_request_url FROM repro_runs WHERE id = ?"
+  ).get(req.params.id) as Record<string, unknown> | undefined;
+  if (!row) return res.status(404).json({ error: "Repro run not found." });
+  const pullRequestUrl = String(row.verification_pull_request_url || "");
+  const settings = db.prepare("SELECT github_installation_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
+  const installationId = Number(settings.github_installation_id);
+  if (!pullRequestUrl || !GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1) {
+    return res.json({ status: null });
+  }
+  try {
+    res.json({ status: await getGitHubPullRequestStatus(GITHUB_CONFIG, installationId, pullRequestUrl) });
+  } catch (error) {
+    console.warn("Could not read GitHub pull request status", error);
+    res.json({ status: null });
+  }
 });
 
 app.get("/api/artifacts/:id", (req, res, next) => {

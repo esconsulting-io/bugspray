@@ -9,6 +9,7 @@ import type {
   FindingDetail,
   FindingStatus,
   GitHubIssueLink,
+  GitHubPullRequestStatus,
   GitHubRepository,
   IngestionEvent,
   IngestionOutcome,
@@ -61,6 +62,7 @@ import {
 import {
   createGitHubAppIssue,
   getGitHubInstallation,
+  getGitHubPullRequestStatus,
   githubInstallationUrl,
   hashGitHubState,
   listGitHubRepositories,
@@ -2736,7 +2738,7 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
     ...finding,
     artifacts,
     reproRuns,
-    latestReproRun: reproRuns[0] || null,
+    latestReproRun: reproRuns.find((run) => run.id === finding.lastReproRunId) || null,
     consoleEntries,
     networkEntries
   };
@@ -2951,6 +2953,35 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     reproRun.artifacts = await listArtifacts("repro_run_id = ?", [reproRun.id]);
     res.json(reproRun);
   }));
+
+  app.get("/api/repro-runs/:id/pull-request-status", asyncRoute(async (req, res) => {
+    const row = await first(env.DB, "SELECT verification_pull_request_url FROM repro_runs WHERE id = ?", [routeParam(req.params.id)]);
+    if (!row) return res.status(404).json({ error: "Repro run not found." });
+    res.json({ status: await workerGitHubPullRequestStatus(env, String(row.verification_pull_request_url || "")) });
+  }));
+}
+
+async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestUrl: string) {
+  const settings = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
+  const installationId = Number(settings?.github_installation_id);
+  const broker = await readIntegrationBrokerConfig(env);
+  const config = githubConfig(env);
+  if (!pullRequestUrl || (!broker && !config) || !Number.isSafeInteger(installationId) || installationId < 1) return null;
+  try {
+    if (broker) {
+      const result = await brokerRequest<{ status: GitHubPullRequestStatus | null }>(
+        broker,
+        "/internal/github/pull-request",
+        env.BUGSPRAY_TENANT_ID,
+        { installationId, pullRequestUrl }
+      );
+      return result.status;
+    }
+    return await getGitHubPullRequestStatus(config!, installationId, pullRequestUrl);
+  } catch (error) {
+    console.warn("Could not read GitHub pull request status", error);
+    return null;
+  }
 }
 
 async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string) {
@@ -3003,38 +3034,94 @@ function parseWorkerFixVerificationInput(value: unknown) {
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commitSha)) {
     throw badRequest("commitSha must be a full 40- or 64-character hexadecimal commit SHA.");
   }
-  if (!input.reproScript || typeof input.reproScript !== "object" || Array.isArray(input.reproScript)) {
+  const targetUrl = input.targetUrl === undefined || input.targetUrl === null || input.targetUrl === ""
+    ? null
+    : requiredHttpUrl(input.targetUrl, "targetUrl");
+  if (input.reproScript !== undefined && input.reproScript !== null &&
+      (typeof input.reproScript !== "object" || Array.isArray(input.reproScript))) {
     throw badRequest("reproScript must be an object.");
+  }
+  if (input.reproScript !== undefined && input.reproScript !== null && !targetUrl) {
+    throw badRequest("targetUrl is required when reproScript is provided.");
   }
   return {
     pullRequestUrl: requiredHttpUrl(input.pullRequestUrl, "pullRequestUrl"),
     commitSha,
-    targetUrl: requiredHttpUrl(input.targetUrl, "targetUrl"),
-    reproScript: input.reproScript as Record<string, unknown>
+    targetUrl,
+    reproScript: input.reproScript === undefined || input.reproScript === null
+      ? null
+      : input.reproScript as Record<string, unknown>
   };
 }
 
 async function startWorkerFixVerification(env: BugsprayBindings, findingId: string, value: unknown) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
+  const input = parseWorkerFixVerificationInput(value);
+  const reproRunId = makeId("repro");
+  const timestamp = nowIso();
+  if (!input.targetUrl) {
+    await env.DB.batch([
+      statement(env.DB, `INSERT INTO repro_runs
+        (id, finding_id, started_at, finished_at, outcome, summary, created_artifacts, runner_status,
+         verification_pull_request_url, verification_commit_sha)
+        VALUES (?, ?, ?, ?, 'not_run', ?, '[]', 'finished', ?, ?)`, [
+        reproRunId,
+        finding.id,
+        timestamp,
+        timestamp,
+        "PR submitted without verification.",
+        input.pullRequestUrl,
+        input.commitSha
+      ]),
+      statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])
+    ]);
+    return {
+      reproRunId,
+      status: "not_run",
+      pullRequestUrl: input.pullRequestUrl,
+      commitSha: input.commitSha,
+      targetUrl: null
+    };
+  }
   if (!(await getWorkerSettings(env)).trustedReproExecution) {
     throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
   }
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
-  const input = parseWorkerFixVerificationInput(value);
   const uploadedObjectKeys: string[] = [];
   let persisted = false;
   try {
-    const [upload] = await putInlineUploads(
-      env,
-      [{ field: "reproScript", ...input.reproScript }],
-      uploadedObjectKeys
-    );
-    const artifactId = makeId("artifact");
-    const reproRunId = makeId("repro");
-    const timestamp = nowIso();
+    let scriptArtifactId: string;
+    let uploadedScriptStatement: ReturnType<typeof statement> | undefined;
+    if (input.reproScript) {
+      const [upload] = await putInlineUploads(
+        env,
+        [{ field: "reproScript", ...input.reproScript }],
+        uploadedObjectKeys
+      );
+      scriptArtifactId = makeId("artifact");
+      uploadedScriptStatement = statement(env.DB, `INSERT INTO artifacts
+        (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+        VALUES (?, NULL, ?, 'repro_script', ?, ?, ?, ?, ?)`, [
+        scriptArtifactId,
+        reproRunId,
+        upload.filename,
+        upload.mimeType,
+        upload.sizeBytes,
+        upload.objectKey,
+        timestamp
+      ]);
+    } else {
+      const canonicalScript = await first(
+        env.DB,
+        "SELECT id FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1",
+        [finding.id]
+      );
+      if (!canonicalScript) throw new HttpError(409, "No canonical repro script is attached to this finding.");
+      scriptArtifactId = String(canonicalScript.id);
+    }
     const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
-    await env.DB.batch([
+    const statements = [
       statement(env.DB, `INSERT INTO repro_runs
         (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
          verification_pull_request_url, verification_commit_sha, verification_target_url)
@@ -3042,21 +3129,10 @@ async function startWorkerFixVerification(env: BugsprayBindings, findingId: stri
         reproRunId,
         finding.id,
         timestamp,
-        artifactId,
+        scriptArtifactId,
         input.pullRequestUrl,
         input.commitSha,
         input.targetUrl
-      ]),
-      statement(env.DB, `INSERT INTO artifacts
-        (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
-        VALUES (?, NULL, ?, 'repro_script', ?, ?, ?, ?, ?)`, [
-        artifactId,
-        reproRunId,
-        upload.filename,
-        upload.mimeType,
-        upload.sizeBytes,
-        upload.objectKey,
-        timestamp
       ]),
       statement(env.DB, `INSERT INTO runner_jobs
         (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
@@ -3072,7 +3148,9 @@ async function startWorkerFixVerification(env: BugsprayBindings, findingId: stri
         timestamp,
         finding.id
       ])
-    ]);
+    ];
+    if (uploadedScriptStatement) statements.splice(1, 0, uploadedScriptStatement);
+    await env.DB.batch(statements);
     persisted = true;
     try {
       await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
