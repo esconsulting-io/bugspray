@@ -170,6 +170,8 @@ function App() {
 }
 
 function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut: (() => void) | null }) {
+  const findingDetailPage = useLocation().pathname.startsWith("/findings/");
+
   async function signOut() {
     const response = await fetch("/api/session", { method: "DELETE" });
     const result = await response.json() as { logoutUrl?: string };
@@ -199,7 +201,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-[1800px] px-4 py-6">
+      <main className={cn("mx-auto px-4 py-6", findingDetailPage ? "max-w-none" : "max-w-[1800px]")}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage />} />
