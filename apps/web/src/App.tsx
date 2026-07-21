@@ -3551,7 +3551,7 @@ function TagFilter({
       {selected.length > 0 && (
         <button
           type="button"
-          className="group absolute right-9 top-1/2 inline-flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded-md border border-slate-200 bg-slate-50 px-1.5 text-xs font-medium text-slate-700 outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-200"
+          className="group absolute right-9 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-200"
           onClick={() => onChange([])}
           aria-label={`Clear ${label.toLowerCase()}`}
           title="Clear selected tags"
