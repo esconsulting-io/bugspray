@@ -1970,7 +1970,7 @@ function FindingVideo({
         "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
-        <div className="video-progress-shell group relative flex h-6 items-center">
+        <div className="video-progress-shell group relative flex h-7 items-center">
           {progressHoverTime !== null && videoDuration > 0 && (
             <div
               data-video-frame-preview
@@ -1984,7 +1984,7 @@ function FindingVideo({
             </div>
           )}
           <input
-            className="video-progress h-6 w-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
+            className="video-progress h-7 w-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-not-allowed disabled:opacity-50"
             type="range"
             min="0"
             max={videoDuration || 0}
