@@ -1445,7 +1445,7 @@ function FindingPage() {
             </CardContent>
           </Card>
 
-          <div className={cn("space-y-4", theaterMode && "lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0")}>
+          <div className={cn("space-y-4", theaterMode ? "lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0" : "lg:row-span-2")}>
             <Card>
               <CardContent>
                 <FindingDescription description={detail.description} />
@@ -1471,50 +1471,50 @@ function FindingPage() {
               </CardContent>
             </Card>
           </div>
-        </div>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Repro History</CardTitle>
-            {detail.latestReproRun && (
-              <div className="pt-2">
-                {reproRunning ? <RunningIndicator /> : detail.latestReproRun.outcome && <OutcomeBadge outcome={detail.latestReproRun.outcome} />}
-              </div>
-            )}
-          </CardHeader>
-          <CardContent>
-            {detail.reproRuns.length === 0 ? (
-              <EmptyState>No repro runs yet.</EmptyState>
-            ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <thead>
-                    <tr>
-                      <Th>Run time</Th>
-                      <Th>Outcome</Th>
-                      <Th>Summary</Th>
-                      <Th>Duration</Th>
-                      <Th>Exit code</Th>
-                      <Th>Artifacts</Th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {detail.reproRuns.map((run) => (
-                      <tr key={run.id}>
-                        <Td>{formatDate(run.startedAt)}</Td>
-                        <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator />}</Td>
-                        <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
-                        <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
-                        <Td>{run.exitCode ?? "N/A"}</Td>
-                        <Td>{run.artifacts?.length || 0}</Td>
+          <Card>
+            <CardHeader>
+              <CardTitle>Repro History</CardTitle>
+              {detail.latestReproRun && (
+                <div className="pt-2">
+                  {reproRunning ? <RunningIndicator /> : detail.latestReproRun.outcome && <OutcomeBadge outcome={detail.latestReproRun.outcome} />}
+                </div>
+              )}
+            </CardHeader>
+            <CardContent>
+              {detail.reproRuns.length === 0 ? (
+                <EmptyState>No repro runs yet.</EmptyState>
+              ) : (
+                <div className="overflow-x-auto">
+                  <Table>
+                    <thead>
+                      <tr>
+                        <Th>Run time</Th>
+                        <Th>Outcome</Th>
+                        <Th>Summary</Th>
+                        <Th>Duration</Th>
+                        <Th>Exit code</Th>
+                        <Th>Artifacts</Th>
                       </tr>
-                    ))}
-                  </tbody>
-                </Table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                    </thead>
+                    <tbody>
+                      {detail.reproRuns.map((run) => (
+                        <tr key={run.id}>
+                          <Td>{formatDate(run.startedAt)}</Td>
+                          <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator />}</Td>
+                          <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
+                          <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
+                          <Td>{run.exitCode ?? "N/A"}</Td>
+                          <Td>{run.artifacts?.length || 0}</Td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
       </div>
       <FalsePositiveDialog
         finding={falsePositiveMode ? detail : null}
