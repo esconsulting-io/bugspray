@@ -161,6 +161,9 @@ try {
     const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
     assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /reproScript/);
     assert.doesNotMatch(JSON.stringify(fixVerificationTool?.inputSchema), /reproScriptPath/);
+    assert.ok(!fixVerificationTool?.inputSchema.required?.includes("targetUrl"));
+    assert.ok(!fixVerificationTool?.inputSchema.required?.includes("reproScript"));
+    assert.match(fixVerificationTool?.description || "", /without requiring a deployment/i);
     const reportingGuide = await mcpClient.callTool({ name: "get_reporting_guide", arguments: {} });
     assert.match(JSON.stringify(reportingGuide.content), /https:\/\/www\.bugspray\.io/);
     const feedback = await mcpClient.callTool({

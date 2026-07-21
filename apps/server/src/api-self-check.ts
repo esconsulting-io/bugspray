@@ -738,7 +738,55 @@ test("wait for cancellation", async () => {
   assert.equal(stoppedRun.outcome, "cancelled");
   assert.ok(stoppedRun.artifacts?.some((artifact) => artifact.kind === "stderr"), "the cancelled process should exit and record its signal");
 
-  const findingBeforeFix = await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`);
+  const findingBeforeFix = await json<{
+    status: string;
+    lastReproRunId: string | null;
+    artifacts: Array<{ id: string; kind: string }>;
+  }>(`${baseUrl}/api/findings/${created.id}`);
+  const canonicalScriptArtifactId = findingBeforeFix.artifacts.find((artifact) => artifact.kind === "repro_script")?.id;
+  assert.ok(canonicalScriptArtifactId);
+  const linkedFix = await json<{ reproRunId: string; status: string }>(
+    `${baseUrl}/api/findings/${created.id}/fix-verifications`,
+    jsonRequest("POST", {
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/122",
+      commitSha: "1123456789abcdef0123456789abcdef01234567"
+    }),
+    202
+  );
+  assert.equal(linkedFix.status, "not_run");
+  const linkedFixRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${linkedFix.reproRunId}`);
+  assert.equal(linkedFixRun.outcome, "not_run");
+  assert.ok(linkedFixRun.finishedAt);
+  assert.equal(linkedFixRun.summary, "PR submitted without verification.");
+  assert.equal(linkedFixRun.verificationPullRequestUrl, "https://github.com/SynclyUS/bugspray/pull/122");
+  assert.equal(linkedFixRun.verificationCommitSha, "1123456789abcdef0123456789abcdef01234567");
+  assert.equal(linkedFixRun.verificationTargetUrl, null);
+  assert.deepEqual(linkedFixRun.artifacts, []);
+  const findingAfterLink = await json<{
+    status: string;
+    lastReproRunId: string | null;
+    latestReproRun: { id: string } | null;
+  }>(
+    `${baseUrl}/api/findings/${created.id}`
+  );
+  assert.equal(findingAfterLink.status, findingBeforeFix.status);
+  assert.equal(findingAfterLink.lastReproRunId, findingBeforeFix.lastReproRunId);
+  assert.equal(findingAfterLink.latestReproRun?.id, findingBeforeFix.lastReproRunId);
+
+  const canonicalFix = await json<{ reproRunId: string; status: string }>(
+    `${baseUrl}/api/findings/${created.id}/fix-verifications`,
+    jsonRequest("POST", {
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/124",
+      commitSha: "2123456789abcdef0123456789abcdef01234567",
+      targetUrl: baseUrl
+    }),
+    202
+  );
+  assert.equal(canonicalFix.status, "queued");
+  const canonicalFixRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${canonicalFix.reproRunId}`);
+  assert.equal(canonicalFixRun.reproScriptArtifactId, canonicalScriptArtifactId);
+  assert.deepEqual(await json(`${baseUrl}/api/repro-runs/${canonicalFix.reproRunId}`, { method: "DELETE" }), { cancelled: true });
+
   const fixScript = `import { test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 

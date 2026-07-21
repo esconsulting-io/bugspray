@@ -1491,6 +1491,7 @@ function FindingPage() {
                       <tr>
                         <Th>Run time</Th>
                         <Th>Outcome</Th>
+                        <Th>Fix</Th>
                         <Th>Summary</Th>
                         <Th>Duration</Th>
                         <Th>Exit code</Th>
@@ -1502,6 +1503,22 @@ function FindingPage() {
                         <tr key={run.id}>
                           <Td>{formatDate(run.startedAt)}</Td>
                           <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator />}</Td>
+                          <Td className="whitespace-nowrap">
+                            {run.verificationPullRequestUrl ? (
+                              <>
+                                <a
+                                  className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
+                                  href={run.verificationPullRequestUrl}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  {pullRequestLabel(run.verificationPullRequestUrl)}
+                                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                                </a>
+                                {run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
+                              </>
+                            ) : "—"}
+                          </Td>
                           <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
                           <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
@@ -3790,7 +3807,7 @@ function OutcomeBadge({
   outcome,
   className
 }: {
-  outcome: ReproOutcome | "not_run" | "no_test";
+  outcome: ReproOutcome | "no_test";
   className?: string;
 }) {
   const color = {
@@ -3839,7 +3856,7 @@ function statusLabel(status: FindingStatus) {
   }[status];
 }
 
-function outcomeLabel(outcome: ReproOutcome | "not_run" | "no_test") {
+function outcomeLabel(outcome: ReproOutcome | "no_test") {
   return {
     reproduced: "Still failing",
     not_reproduced: "Passing",

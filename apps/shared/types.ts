@@ -7,7 +7,7 @@ export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "du
 
 export type ReproValidationStatus = "not_required" | "pending" | "passed" | "action_required" | "platform_error";
 
-export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled";
+export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled" | "not_run";
 
 export type AuthProfileStatus = "not_authenticated" | "authenticating" | "ready" | "expired" | "invalid";
 
