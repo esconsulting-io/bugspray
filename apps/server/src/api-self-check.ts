@@ -168,8 +168,6 @@ const testServer = startTestServer(rootDir, {
   BUGSPRAY_ADMIN_PASSWORD: "",
   HOST: "127.0.0.1",
   NODE_ENV: "test",
-  LINEAR_API_KEY: "lin_api_ignored",
-  LINEAR_TEAM_ID: "team_ignored",
   PORT: String(port),
   QA_SUITE_DATA_DIR: dataDir,
   QA_SUITE_TOKEN: "",
@@ -200,7 +198,6 @@ try {
     reproTimeoutSeconds: 90,
     linearAppAvailable: false,
     linearConnected: false,
-    linearApiKeyConfigured: false,
     linearWorkspaceName: "",
     linearTeamId: "",
     linearTeamName: "",
@@ -340,18 +337,14 @@ try {
     { id: "CGENERAL", name: "general" }
   ]);
 
-  const configuredSettings = await json<Settings & { linearApiKey?: string }>(`${baseUrl}/api/settings`, {
+  const configuredSettings = await json<Settings>(`${baseUrl}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      linearApiKey: "lin_api_test-secret",
-      linearTeamId: "team_test",
       githubRepositoryId: 456,
       slackChannelId: "CBUGS"
     })
   });
-  assert.equal(configuredSettings.linearApiKeyConfigured, true);
-  assert.equal(configuredSettings.linearTeamId, "team_test");
   assert.equal(configuredSettings.githubConnected, true);
   assert.equal(configuredSettings.githubAccount, "acme");
   assert.equal(configuredSettings.githubRepositoryId, 456);
@@ -360,11 +353,11 @@ try {
   assert.equal(configuredSettings.slackTeamName, "Test Workspace");
   assert.equal(configuredSettings.slackChannelId, "CBUGS");
   assert.equal(configuredSettings.slackChannelName, "bugs");
-  assert.equal("linearApiKey" in configuredSettings, false);
   assert.equal("slackAccessToken" in configuredSettings, false);
 
   for (const invalidSettings of [
-    { linearApiKey: " " },
+    { linearApiKey: "lin_api_test-secret" },
+    { linearTeamId: "team_test" },
     { linearTeamId: 123 },
     { githubRepositoryId: "456" },
     { githubRepositoryId: 999 },
@@ -383,17 +376,15 @@ try {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ appBaseUrl: "http://localhost:3000" })
   });
-  assert.equal(resavedSettings.linearApiKeyConfigured, true);
   assert.equal(resavedSettings.githubConnected, true);
   assert.equal(resavedSettings.githubRepositoryId, 456);
   assert.equal(resavedSettings.githubRepository, "acme/widgets");
   assert.equal(resavedSettings.slackChannelId, "CBUGS");
   assert.equal(resavedSettings.slackChannelName, "bugs");
-  assert.equal("linearApiKey" in resavedSettings, false);
 
   const settingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const storedSettings = settingsDb.prepare(
-    `SELECT linear_api_key, linear_team_id, github_token, github_installation_id, github_repository_id,
+    `SELECT linear_api_key, github_token, github_installation_id, github_repository_id,
             github_repository, slack_access_token, slack_team_id, slack_team_name, slack_channel_id,
             slack_channel_name
      FROM settings WHERE id = 1`
@@ -404,8 +395,7 @@ try {
             'data/artifacts/original.webm', '2026-01-01T00:00:00.000Z')
   `);
   settingsDb.close();
-  assert.equal(storedSettings.linear_api_key, "lin_api_test-secret");
-  assert.equal(storedSettings.linear_team_id, "team_test");
+  assert.equal(storedSettings.linear_api_key, null);
   assert.equal(storedSettings.github_token, null);
   assert.equal(storedSettings.github_installation_id, 123);
   assert.equal(storedSettings.github_repository_id, 456);
@@ -546,19 +536,6 @@ try {
   authDb.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = ?").run(authProfile.id);
   authDb.close();
 
-  const clearedSettings = await json<typeof configuredSettings>(`${baseUrl}/api/settings`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ linearApiKey: null })
-  });
-  assert.equal(clearedSettings.linearApiKeyConfigured, false);
-  assert.equal(clearedSettings.githubConnected, true);
-  assert.equal("linearApiKey" in clearedSettings, false);
-  assert.equal(clearedSettings.appBaseUrl, "http://localhost:3000");
-  assert.equal(clearedSettings.trustedReproExecution, false);
-  assert.equal(clearedSettings.reproTimeoutSeconds, 90);
-  assert.equal(clearedSettings.linearTeamId, "team_test");
-  assert.equal(clearedSettings.githubRepository, "acme/widgets");
   const disconnectedSettings = await json<Settings>(`${baseUrl}/api/integrations/github`, { method: "DELETE" });
   assert.equal(disconnectedSettings.githubConnected, false);
   assert.equal(disconnectedSettings.githubAccount, "");
@@ -566,10 +543,9 @@ try {
   assert.equal(disconnectedSettings.githubRepository, "");
   const clearedDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const clearedKey = clearedDb.prepare(
-    "SELECT linear_api_key, github_token, github_installation_id FROM settings WHERE id = 1"
+    "SELECT github_token, github_installation_id FROM settings WHERE id = 1"
   ).get() as Record<string, unknown>;
   clearedDb.close();
-  assert.equal(clearedKey.linear_api_key, null);
   assert.equal(clearedKey.github_token, null);
   assert.equal(clearedKey.github_installation_id, null);
 
@@ -1361,12 +1337,13 @@ function seedLegacyDatabase(dbPath: string) {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       app_base_url TEXT NOT NULL DEFAULT '',
       trusted_repro_execution INTEGER NOT NULL DEFAULT 1,
-      repro_timeout_seconds INTEGER NOT NULL DEFAULT 120
+      repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
+      linear_api_key TEXT
     );
     INSERT INTO settings
-      (id, app_base_url, trusted_repro_execution, repro_timeout_seconds)
+      (id, app_base_url, trusted_repro_execution, repro_timeout_seconds, linear_api_key)
     VALUES
-      (1, 'http://legacy.local', 0, 90);
+      (1, 'http://legacy.local', 0, 90, 'lin_api_legacy-secret');
   `);
   db.close();
 }

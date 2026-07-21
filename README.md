@@ -127,7 +127,7 @@ The original uploaded video is always retained. Local development can use `ffmpe
 
 ## Linear
 
-Connect the Bugspray Linear app on the **Settings** page, then select an available team. The workspace-level OAuth installation uses `actor=app`, while each created issue records the authenticated Bugspray user who initiated it. Bugspray stores the rotating OAuth token set encrypted in the tenant data plane; personal API keys remain only as a local migration fallback.
+Connect the Bugspray Linear app on the **Settings** page, then select an available team. The workspace-level OAuth installation uses `actor=app`, while each created issue records the authenticated Bugspray user who initiated it. Bugspray stores the rotating OAuth token set encrypted in the tenant data plane; personal API keys are not supported.
 
 Bugspray engineering registers the distributed Linear OAuth app once with callback URL `https://integrations.bugspray.io/oauth/linear/callback`. Each tenant administrator installs it into that tenant's workspace through Settings. See [the deployment guide](docs/deployment.md#one-time-integration-broker-setup).
 

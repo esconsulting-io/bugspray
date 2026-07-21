@@ -506,6 +506,7 @@ ensureColumn("settings", "linear_app_user_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "linear_team_name", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "linear_setup_state_hash", "TEXT");
 ensureColumn("settings", "linear_setup_state_expires_at", "INTEGER");
+db.prepare("UPDATE settings SET linear_api_key = NULL WHERE linear_api_key IS NOT NULL").run();
 ensureColumn("settings", "github_token", "TEXT");
 ensureColumn("settings", "github_repository", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "github_installation_id", "INTEGER");
@@ -862,18 +863,17 @@ async function createLinearIssue(
   bugsprayUrl: string,
   createdBy?: string
 ): Promise<LinearIssueLink> {
-  const row = db.prepare("SELECT linear_api_key, linear_oauth_tokens, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
-  const apiKey = String(row.linear_api_key || "").trim();
+  const row = db.prepare("SELECT linear_oauth_tokens, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
   const teamId = String(row.linear_team_id || "").trim();
   const oauthConnected = Boolean(row.linear_oauth_tokens);
-  if ((!oauthConnected && !apiKey) || !teamId) {
+  if (!oauthConnected || !teamId) {
     throw badRequest("Linear is not configured. Connect Linear and select a team in Settings.");
   }
-  return createLinearAppIssue(LINEAR_API_URL, oauthConnected ? `Bearer ${await linearAccessToken()}` : apiKey, {
+  return createLinearAppIssue(LINEAR_API_URL, `Bearer ${await linearAccessToken()}`, {
     teamId,
     title: finding.title,
     description: issueDescription(finding, bugsprayUrl, createdBy),
-    ...(oauthConnected && createdBy ? { createdBy } : {})
+    ...(createdBy ? { createdBy } : {})
   });
 }
 
@@ -916,7 +916,6 @@ function getSettings(): Settings {
     reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearAppAvailable: Boolean(LINEAR_CONFIG),
     linearConnected: Boolean(row.linear_oauth_tokens),
-    linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearWorkspaceName: String(row.linear_workspace_name || ""),
     linearTeamId: String(row.linear_team_id || ""),
     linearTeamName: String(row.linear_team_name || ""),
@@ -1589,7 +1588,7 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
     db.prepare(
       `UPDATE settings
        SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
-           linear_team_id = '', linear_team_name = '', linear_api_key = NULL
+           linear_team_id = '', linear_team_name = ''
        WHERE id = 1`
     ).run(
       JSON.stringify(connection.tokens),
@@ -1842,7 +1841,7 @@ app.delete("/api/integrations/linear", async (_req, res, next) => {
     db.prepare(
       `UPDATE settings
        SET linear_oauth_tokens = NULL, linear_workspace_id = '', linear_workspace_name = '', linear_app_user_id = '',
-           linear_team_id = '', linear_team_name = '', linear_api_key = NULL,
+           linear_team_id = '', linear_team_name = '',
            linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
        WHERE id = 1`
     ).run();
@@ -1869,18 +1868,8 @@ app.patch("/api/settings", async (req, res, next) => {
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
-    let linearApiKey: string | null | undefined;
     if (req.body.linearApiKey !== undefined) {
-      if (req.body.linearApiKey === null) {
-        linearApiKey = null;
-      } else if (typeof req.body.linearApiKey === "string" && req.body.linearApiKey.trim()) {
-        linearApiKey = req.body.linearApiKey.trim();
-      } else {
-        throw badRequest("linearApiKey must be a non-empty string or null when provided.");
-      }
-    }
-    if (linearApiKey && current.linearConnected) {
-      throw new HttpError(409, "Disconnect the Linear OAuth app before configuring a legacy API key.");
+      throw badRequest("linearApiKey is not supported. Connect Linear with OAuth.");
     }
     let linearTeamId = current.linearTeamId;
     let linearTeamName = current.linearTeamName;
@@ -1888,6 +1877,7 @@ app.patch("/api/settings", async (req, res, next) => {
       if (typeof req.body.linearTeamId !== "string") throw badRequest("linearTeamId must be a string.");
       const requestedId = req.body.linearTeamId.trim();
       if (!current.linearConnected) {
+        if (requestedId) throw badRequest("Connect Linear before selecting a team.");
         linearTeamId = requestedId;
         linearTeamName = "";
       } else if (!requestedId) {
@@ -1951,7 +1941,7 @@ app.patch("/api/settings", async (req, res, next) => {
     db.prepare(
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
-           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?, linear_team_name = ?,
+           linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?
        WHERE id = 1`
@@ -1959,8 +1949,6 @@ app.patch("/api/settings", async (req, res, next) => {
       appBaseUrl,
       trustedReproExecution ? 1 : 0,
       Math.floor(timeout),
-      linearApiKey === undefined ? 0 : 1,
-      linearApiKey ?? null,
       linearTeamId,
       linearTeamName,
       githubRepositoryId,

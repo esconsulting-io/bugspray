@@ -854,7 +854,7 @@ function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings)
       env.DB,
       `UPDATE settings
        SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
-           linear_team_id = '', linear_team_name = '', linear_api_key = NULL
+           linear_team_id = '', linear_team_name = ''
        WHERE id = 1`,
       [
         await encryptJson(env.BUGSPRAY_DATA_KEY, connection.tokens),
@@ -950,7 +950,7 @@ function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings)
       env.DB,
       `UPDATE settings
        SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
-           linear_team_id = '', linear_team_name = '', linear_api_key = NULL,
+           linear_team_id = '', linear_team_name = '',
            linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
        WHERE id = 1 AND linear_setup_state_hash = ? AND linear_setup_state_expires_at >= ?`,
       [
@@ -1103,7 +1103,6 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     reproTimeoutSeconds: Number(row.repro_timeout_seconds),
     linearAppAvailable: Boolean(broker || linearConfig(env)),
     linearConnected: Boolean(row.linear_oauth_tokens),
-    linearApiKeyConfigured: Boolean(row.linear_api_key),
     linearWorkspaceName: String(row.linear_workspace_name || ""),
     linearTeamId: String(row.linear_team_id || ""),
     linearTeamName: String(row.linear_team_name || ""),
@@ -2444,7 +2443,7 @@ function registerApplicationRoutes(
       env.DB,
       `UPDATE settings
        SET linear_oauth_tokens = NULL, linear_workspace_id = '', linear_workspace_name = '', linear_app_user_id = '',
-           linear_team_id = '', linear_team_name = '', linear_api_key = NULL,
+           linear_team_id = '', linear_team_name = '',
            linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
        WHERE id = 1`
     );
@@ -2465,12 +2464,16 @@ function registerApplicationRoutes(
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
+    if (req.body.linearApiKey !== undefined) {
+      throw badRequest("linearApiKey is not supported. Connect Linear with OAuth.");
+    }
     let linearTeamId = current.linearTeamId;
     let linearTeamName = current.linearTeamName;
     if (req.body.linearTeamId !== undefined) {
       if (typeof req.body.linearTeamId !== "string") invalidString("linearTeamId");
       const requestedId = req.body.linearTeamId.trim();
       if (!current.linearConnected) {
+        if (requestedId) throw badRequest("Connect Linear before selecting a team.");
         linearTeamId = requestedId;
         linearTeamName = "";
       } else if (!requestedId) {
@@ -2483,10 +2486,6 @@ function registerApplicationRoutes(
         linearTeamId = selected.id;
         linearTeamName = selected.name;
       }
-    }
-    const linearApiKey = await optionalEncryptedSetting(env, req.body.linearApiKey, "linearApiKey");
-    if (linearApiKey.provided && linearApiKey.value && current.linearConnected) {
-      throw new HttpError(409, "Disconnect the Linear OAuth app before configuring a legacy API key.");
     }
     let githubRepositoryId = current.githubRepositoryId;
     let githubRepository = current.githubRepository;
@@ -2550,7 +2549,7 @@ function registerApplicationRoutes(
       env.DB,
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
-           linear_api_key = CASE WHEN ? = 1 THEN ? ELSE linear_api_key END, linear_team_id = ?, linear_team_name = ?,
+           linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?
        WHERE id = 1`,
@@ -2558,8 +2557,6 @@ function registerApplicationRoutes(
         appBaseUrl,
         trustedReproExecution ? 1 : 0,
         Math.floor(timeout),
-        linearApiKey.provided ? 1 : 0,
-        linearApiKey.value,
         linearTeamId,
         linearTeamName,
         githubRepositoryId,
@@ -2741,13 +2738,6 @@ function auditStatement(
     "INSERT INTO audit_events (id, actor, action, target, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
     [makeId("audit"), actor.slice(0, 320), action, target.slice(0, 1000), status, nowIso()]
   );
-}
-
-async function optionalEncryptedSetting(env: BugsprayBindings, value: unknown, field: string) {
-  if (value === undefined) return { provided: false, value: null };
-  if (value === null) return { provided: true, value: null };
-  if (typeof value !== "string" || !value.trim()) throw badRequest(`${field} must be a non-empty string or null.`);
-  return { provided: true, value: await encryptJson(env.BUGSPRAY_DATA_KEY, value.trim()) };
 }
 
 function validateStorageState(value: unknown): asserts value is { cookies: unknown[]; origins: unknown[] } {
@@ -4198,21 +4188,17 @@ async function createLinearIssue(
   bugsprayUrl: string,
   createdBy?: string
 ): Promise<LinearIssueLink> {
-  const settings = await first(env.DB, "SELECT linear_api_key, linear_oauth_tokens, linear_team_id FROM settings WHERE id = 1");
-  const encryptedKey = String(settings?.linear_api_key || "");
+  const settings = await first(env.DB, "SELECT linear_oauth_tokens, linear_team_id FROM settings WHERE id = 1");
   const teamId = String(settings?.linear_team_id || "");
   const oauthConnected = Boolean(settings?.linear_oauth_tokens);
-  if ((!oauthConnected && !encryptedKey) || !teamId) {
+  if (!oauthConnected || !teamId) {
     throw badRequest("Linear is not configured. Connect Linear and select a team in Settings.");
   }
-  const authorization = oauthConnected
-    ? `Bearer ${await linearAccessToken(env)}`
-    : await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedKey);
-  return createLinearAppIssue(linearApiUrl(env), authorization, {
+  return createLinearAppIssue(linearApiUrl(env), `Bearer ${await linearAccessToken(env)}`, {
     teamId,
     title: finding.title,
     description: issueDescription(finding, bugsprayUrl, createdBy),
-    ...(oauthConnected && createdBy ? { createdBy } : {})
+    ...(createdBy ? { createdBy } : {})
   });
 }
 

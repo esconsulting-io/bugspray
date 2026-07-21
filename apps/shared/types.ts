@@ -233,7 +233,6 @@ export type Settings = {
   reproTimeoutSeconds: number;
   linearAppAvailable: boolean;
   linearConnected: boolean;
-  linearApiKeyConfigured: boolean;
   linearWorkspaceName: string;
   linearTeamId: string;
   linearTeamName: string;
