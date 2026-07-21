@@ -83,25 +83,6 @@ main {
   mix-blend-mode: normal;
 }
 
-.theater-transition-panel {
-  view-transition-name: theater-video-panel;
-}
-
-::view-transition-group(theater-video-panel) {
-  animation-duration: 180ms;
-  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-::view-transition-old(theater-video-panel) {
-  animation: theater-panel-out 70ms ease-in both;
-  mix-blend-mode: normal;
-}
-
-::view-transition-new(theater-video-panel) {
-  animation: theater-panel-in 110ms 70ms ease-out both;
-  mix-blend-mode: normal;
-}
-
 html.finding-switch main,
 html.finding-switch .finding-transition-target {
   view-transition-name: none;
@@ -147,18 +128,6 @@ html.finding-switch .finding-detail-panel {
 }
 
 @keyframes finding-title-in {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes theater-panel-out {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes theater-panel-in {
   from {
     opacity: 0;
   }
@@ -379,9 +348,6 @@ pre {
   ::view-transition-group(selected-finding-title),
   ::view-transition-old(selected-finding-title),
   ::view-transition-new(selected-finding-title),
-  ::view-transition-group(theater-video-panel),
-  ::view-transition-old(theater-video-panel),
-  ::view-transition-new(theater-video-panel),
   ::view-transition-group(finding-detail-panel),
   ::view-transition-old(finding-detail-panel),
   ::view-transition-new(finding-detail-panel),

@@ -340,6 +340,10 @@ function prepareFindingTransition(id: string) {
   document.getElementById(`finding-title-${id}`)?.classList.add("finding-transition-source");
 }
 
+export function theaterPanelTransform(from: DOMRect, to: DOMRect) {
+  return `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`;
+}
+
 function AppNavigation() {
   const settingsActive = useLocation().pathname === "/settings";
 
@@ -810,7 +814,7 @@ function FindingPage() {
   const [error, setError] = useState("");
   const [findingsError, setFindingsError] = useState("");
   const [theaterMode, setTheaterMode] = useState(true);
-  const theaterTransitionVersion = useRef(0);
+  const theaterAnimation = useRef<Animation | null>(null);
   const detailRequestVersion = useRef(0);
   const detailTransitionVersion = useRef(0);
   const findingsRequestVersion = useRef(0);
@@ -1074,21 +1078,22 @@ function FindingPage() {
   }
 
   function toggleTheaterMode() {
-    if (!document.startViewTransition || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const panel = document.getElementById("finding-video-panel");
+    if (!panel || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      theaterAnimation.current?.cancel();
+      theaterAnimation.current = null;
       setTheaterMode((enabled) => !enabled);
       return;
     }
 
-    const panel = document.getElementById("finding-video-panel");
-    const transitionVersion = ++theaterTransitionVersion.current;
-    panel?.classList.add("theater-transition-panel");
-    const transition = document.startViewTransition(() => {
-      flushSync(() => setTheaterMode((enabled) => !enabled));
-    });
-    void transition.finished.finally(() => {
-      if (transitionVersion !== theaterTransitionVersion.current) return;
-      panel?.classList.remove("theater-transition-panel");
-    });
+    const from = panel.getBoundingClientRect();
+    theaterAnimation.current?.cancel();
+    flushSync(() => setTheaterMode((enabled) => !enabled));
+    const to = panel.getBoundingClientRect();
+    theaterAnimation.current = panel.animate([
+      { transform: theaterPanelTransform(from, to), transformOrigin: "top left" },
+      { transform: "none", transformOrigin: "top left" }
+    ], { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
   }
 
   return (
