@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { readFindingsQuery } from "./App.js";
+import { readFindingsQuery, sideFindingsParams } from "./App.js";
+
+assert.equal(sideFindingsParams("newest", 1).toString(), "sort=createdAt&direction=desc&page=1");
+assert.equal(sideFindingsParams("oldest", 2).toString(), "sort=createdAt&direction=asc&page=2");
+assert.equal(sideFindingsParams("severity_desc", 3).toString(), "sort=severity&direction=desc&page=3");
+assert.equal(sideFindingsParams("unknown", 1).toString(), "sort=createdAt&direction=desc&page=1");
 
 const query = readFindingsQuery(new URLSearchParams({
   sort: "severity",
