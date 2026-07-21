@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chownSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chownSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -8,7 +8,8 @@ import {
   prepareReproScript,
   runChildProcess,
   startReproRecording,
-  trimRecordedVideoStarts
+  trimRecordedVideos,
+  videoTrimDuration
 } from "./index.js";
 
 const captureRoot = process.env.QA_REPRO_RECORDING_SELF_CHECK_DIR || tmpdir();
@@ -26,6 +27,12 @@ const RIPPLE_VIDEO_SAMPLE = {
   maximumOtherChannel: 140,
   minimumChannelDifference: 60,
   minimumFirstRippleMs: 1_600
+} as const;
+const FINAL_FRAME_SAMPLE = {
+  width: 16,
+  height: 9,
+  seekWindowSeconds: 1,
+  minimumAverageLuma: 32
 } as const;
 const recordingTest = `
 import { expect, test } from "@playwright/test";
@@ -134,9 +141,11 @@ try {
   } finally {
     await recording.stop(outputDir);
   }
-  await trimRecordedVideoStarts(outputDir, timingPath, recording.readyAt);
+  assert.deepEqual(await trimRecordedVideos(outputDir, timingPath, recording.readyAt), []);
 
   const videoPath = path.join(outputDir, REPRO_VIDEO_CONFIG.captureFilename);
+  const timing = JSON.parse(readFileSync(timingPath, "utf8")) as { firstActionAt?: number; videoEndedAt?: number };
+  assert.ok(Number.isFinite(timing.videoEndedAt), "recording timing should include the last visible frame timestamp");
   assert.ok(statSync(videoPath).size > 0, "display capture should produce a non-empty MP4");
   const probe = JSON.parse(execFileSync("ffprobe", [
     "-v", "error",
@@ -154,6 +163,22 @@ try {
   const [rateNumerator, rateDenominator] = String(stream?.avg_frame_rate).split("/").map(Number);
   assert.equal(rateNumerator / rateDenominator, REPRO_VIDEO_CONFIG.framesPerSecond);
   assert.ok(Number(probe.format?.duration) > 0, "display capture should have a positive duration");
+
+  const finalFrame = execFileSync("ffmpeg", [
+    "-v", "error", "-sseof", String(-FINAL_FRAME_SAMPLE.seekWindowSeconds), "-i", videoPath,
+    "-vf", `scale=${FINAL_FRAME_SAMPLE.width}:${FINAL_FRAME_SAMPLE.height},format=gray`,
+    "-f", "rawvideo", "-"
+  ]);
+  const bytesPerFinalFrame = FINAL_FRAME_SAMPLE.width * FINAL_FRAME_SAMPLE.height;
+  assert.ok(finalFrame.length >= bytesPerFinalFrame, "captured MP4 should expose a final frame");
+  const finalFrameBytes = finalFrame.subarray(finalFrame.length - bytesPerFinalFrame);
+  const averageFinalFrameLuma = finalFrameBytes.reduce((total, value) => total + value, 0) / finalFrameBytes.length;
+  assert.ok(
+    averageFinalFrameLuma >= FINAL_FRAME_SAMPLE.minimumAverageLuma,
+    `captured MP4 should end on the visible page instead of a black frame; ` +
+      `average luma=${averageFinalFrameLuma}, duration=${probe.format?.duration}, ` +
+      `expected duration=${videoTrimDuration(recording.readyAt, timing) / 1000}`
+  );
 
   const sampledFrames = execFileSync("ffmpeg", [
     "-v", "error", "-i", videoPath,

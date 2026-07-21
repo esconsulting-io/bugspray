@@ -15,15 +15,18 @@ import {
   isMissingCaptureExecutableError,
   parseBundle,
   prepareReproScript,
+  recordVideoEnd,
   reproCaptureArguments,
   runChildProcess,
   validateAuthInChild,
+  videoTrimDuration,
   videoStartOffset
 } from "./index.js";
 
 const CHILD_PROCESS_TIMEOUT_MS = 500;
 const CHILD_PROCESS_MAX_BUFFER_BYTES = 1024 * 1024;
 const CHILD_PROCESS_MAX_ELAPSED_MS = 5_000;
+const EXPECTED_FINAL_HOLD_DURATION_MS = 3_000;
 
 const repro = parseBundle({
   findingId: "finding-1",
@@ -111,6 +114,9 @@ assert.throws(
 assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, or discovery/);
 assert.equal(videoStartOffset(10_000, { firstActionAt: 15_000 }), 5_000);
 assert.equal(videoStartOffset(20_000, { firstActionAt: 15_000 }), 0);
+assert.equal(videoTrimDuration(10_000, { firstActionAt: 15_000, videoEndedAt: 30_000 }), 15_000);
+assert.equal(videoTrimDuration(10_000, { videoEndedAt: 30_000 }), 20_000);
+assert.equal(videoTrimDuration(10_000, { firstActionAt: 15_000 }), 0);
 assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("missing"), { code: "ENOENT" })), true);
 assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("denied"), { code: "EACCES" })), false);
 assert.deepEqual(
@@ -166,6 +172,7 @@ try {
   assert.match(preparedCursorSource, /overlay\.textContent = previousText/);
   assert.match(preparedCursorSource, /scrollIntoView\(\{ behavior: "smooth"/);
   assert.match(preparedCursorSource, /visualActions\.then\(\(\) => scrollFinished\)/);
+  assert.match(preparedCursorSource, /activateCursor\(\);\s+clearTimeout\(idleTimer\);\s+host\.dataset\.bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, config\.ripple\.durationMs\)/);
   assert.match(preparedCursorSource, /return runAction\(\)/);
   assert.match(preparedCursorSource, /return new Promise\(\(resolve\) => setTimeout\(resolve, config\.ripple\.durationMs\)\)/);
@@ -203,7 +210,11 @@ try {
   assert.match(preparedCursorSource, /page\.reload = async/);
   const afterEachSource = preparedCursorSource.slice(preparedCursorSource.lastIndexOf("test.afterEach"));
   const finalHoldIndex = afterEachSource.indexOf("VIDEO_CURSOR_CONFIG.finalHoldDurationMs");
+  const markVideoEndIndex = afterEachSource.indexOf("maskState?.markVideoEnd()");
   const maskErrorIndex = afterEachSource.indexOf("if (maskState?.error) throw maskState.error");
+  const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
+  assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
+  assert.ok(finalHoldIndex < markVideoEndIndex, "video end must be marked after the final hold");
   assert.ok(finalHoldIndex < maskErrorIndex, "final hold must complete before annotation errors are reported");
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
@@ -226,8 +237,9 @@ try {
   assert.doesNotMatch(preparedCursorSource, /fakeClickTimer|scheduleFakeClick/);
   assert.match(preparedCursorSource, /bugspray-video-action-click/);
   assert.match(preparedCursorSource, /QA_REPRO_VIDEO_START_PATH/);
-  assert.match(preparedCursorSource, /JSON\.stringify\(\{ firstActionAt: Date\.now\(\) \}\)/);
-  assert.doesNotMatch(preparedCursorSource, /videoEndedAt/);
+  assert.match(preparedCursorSource, /videoTiming\.firstActionAt = Date\.now\(\)/);
+  assert.match(preparedCursorSource, /videoTiming\.videoEndedAt = Date\.now\(\)/);
+  assert.match(preparedCursorSource, /context\.pages\(\)\.some\(\(candidate\) => !candidate\.isClosed\(\)\)/);
   assert.match(preparedCursorSource, /document\.readyState === "loading"/);
   assert.match(preparedCursorSource, /\[role="menuitem"\]/);
   assert.match(preparedCursorSource, /if \(interactive\) markVideoStart\(\)/);
@@ -238,11 +250,19 @@ try {
   writeFileSync(screenshot, "screenshot");
   assert.equal(artifactForFile(frame), null);
   assert.equal(artifactForFile(screenshot)?.kind, "screenshot");
+
+  const timingPath = path.join(outputDir, "video-timing.json");
+  writeFileSync(timingPath, JSON.stringify({ firstActionAt: 15_000 }));
+  recordVideoEnd(timingPath, 30_000);
+  assert.deepEqual(JSON.parse(readFileSync(timingPath, "utf8")), { firstActionAt: 15_000, videoEndedAt: 30_000 });
+  recordVideoEnd(timingPath, 40_000);
+  assert.equal(JSON.parse(readFileSync(timingPath, "utf8")).videoEndedAt, 30_000);
 } finally {
   rmSync(outputDir, { recursive: true, force: true });
 }
 
 const childProcessStartedAt = Date.now();
+let beforeForceStopCalls = 0;
 await assert.rejects(
   runChildProcess(
     [
@@ -253,11 +273,16 @@ await assert.rejects(
     {
       timeoutMs: CHILD_PROCESS_TIMEOUT_MS,
       maxBufferBytes: CHILD_PROCESS_MAX_BUFFER_BYTES,
-      label: "Process tree self-check"
+      label: "Process tree self-check",
+      beforeForceStop: () => {
+        beforeForceStopCalls += 1;
+        throw new Error("marker failed");
+      }
     }
   ),
-  /Process tree self-check timed out\./
+  /Process tree self-check timed out.*could not prepare for forced shutdown: marker failed/
 );
+assert.equal(beforeForceStopCalls, 1);
 assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 
 const authServer = createServer((request, response) => {

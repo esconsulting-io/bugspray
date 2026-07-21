@@ -59,7 +59,7 @@ const VIDEO_CURSOR_CONFIG = {
   focus: { syntheticClickDelayMs: NEXT_TASK_DELAY_MS },
   scrollSettleDelayMs: 500,
   openingHoldDurationMs: 900,
-  finalHoldDurationMs: 1800
+  finalHoldDurationMs: 3000
 };
 
 const smoothScrollIntoView = (target) => target.evaluate(async (element, settleDelayMs) => {
@@ -272,6 +272,7 @@ const installVideoCursor = (config) => {
     };
     const showRipple = (x, y) => {
       activateCursor();
+      clearTimeout(idleTimer);
       host.dataset.bugsprayVideoRipple = String(++rippleCount);
       ripple.style.left = x + "px";
       ripple.style.top = y + "px";
@@ -503,15 +504,31 @@ test.beforeEach(async ({ context, page }) => {
   const annotationNodeIds = new Set();
   let actionTargetSent = false;
   let videoStartMarked = false;
+  const videoTiming = {};
   let preScrolling = false;
+  const writeVideoTiming = () => {
+    if (process.env.QA_REPRO_VIDEO_START_PATH) {
+      writeFileSync(process.env.QA_REPRO_VIDEO_START_PATH, JSON.stringify(videoTiming));
+    }
+  };
   const markVideoStart = () => {
     if (videoStartMarked || !process.env.QA_REPRO_VIDEO_START_PATH) return;
     videoStartMarked = true;
-    writeFileSync(process.env.QA_REPRO_VIDEO_START_PATH, JSON.stringify({ firstActionAt: Date.now() }));
+    videoTiming.firstActionAt = Date.now();
+    writeVideoTiming();
   };
+  const markVideoEnd = () => {
+    if (videoTiming.videoEndedAt || !process.env.QA_REPRO_VIDEO_START_PATH) return;
+    videoTiming.videoEndedAt = Date.now();
+    writeVideoTiming();
+  };
+  page.once("close", () => {
+    if (!context.pages().some((candidate) => !candidate.isClosed())) markVideoEnd();
+  });
   const maskState = {
     pending: Promise.resolve(),
     error: undefined,
+    markVideoEnd,
     beforePointerAction: async (target) => {
       if (firstAction && !openingHoldUsed) {
         openingHoldUsed = true;
@@ -734,10 +751,13 @@ test.beforeEach(async ({ context, page }) => {
   observeDocument();
 });
 
-test.afterEach(async ({ page }) => {
+test.afterEach(async ({ context, page }) => {
   const maskState = NATIVE_ANNOTATION_MASK_STATES.get(page);
   await maskState?.pending;
-  if (!page.isClosed()) await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
+  if (context.pages().some((candidate) => !candidate.isClosed())) {
+    await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
+  }
+  maskState?.markVideoEnd();
   NATIVE_ANNOTATION_MASK_STATES.delete(page);
   if (maskState?.error) throw maskState.error;
 });
