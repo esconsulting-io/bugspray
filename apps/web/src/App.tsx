@@ -3535,7 +3535,7 @@ function TagFilter({
   }
 
   return (
-    <div className="menu-select-root">
+    <div className="menu-select-root relative">
       <button
         ref={triggerRef}
         type="button"
@@ -3546,9 +3546,20 @@ function TagFilter({
         aria-haspopup="dialog"
       >
         <span>{label}</span>
-        {selected.length > 0 && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{selected.length}</Badge>}
         <ChevronDown className="ml-auto h-4 w-4 text-slate-400" aria-hidden="true" />
       </button>
+      {selected.length > 0 && (
+        <button
+          type="button"
+          className="group absolute right-9 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-200"
+          onClick={() => onChange([])}
+          aria-label={`Clear ${label.toLowerCase()}`}
+          title="Clear selected tags"
+        >
+          <span className="group-hover:hidden group-focus-visible:hidden">{selected.length}</span>
+          <X className="hidden h-3 w-3 group-hover:block group-focus-visible:block" aria-hidden="true" />
+        </button>
+      )}
       <div
         ref={menuRef}
         id={menuId}
