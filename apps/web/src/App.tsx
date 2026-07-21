@@ -127,9 +127,9 @@ const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenu
 const lastReproFilterOptions = [
   { value: "", label: "All last repro" },
   { value: "reproduced", label: "Still failing" },
-  { value: "not_reproduced", label: "Passing" },
+  { value: "not_reproduced", label: "Passed" },
   { value: "inconclusive", label: "Inconclusive" },
-  { value: "failed_to_run", label: "Runner failed" },
+  { value: "failed_to_run", label: "Failed to run" },
   { value: "cancelled", label: "Cancelled" },
   { value: "queued", label: "Queued" },
   { value: "running", label: "Running" },
@@ -3891,9 +3891,9 @@ function statusLabel(status: FindingStatus) {
 function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" | "no_test") {
   return {
     reproduced: "Still failing",
-    not_reproduced: "Passing",
+    not_reproduced: "Passed",
     inconclusive: "Inconclusive",
-    failed_to_run: "Runner failed",
+    failed_to_run: "Failed to run",
     cancelled: "Cancelled",
     queued: "Queued",
     running: "Running",
