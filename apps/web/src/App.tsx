@@ -54,16 +54,21 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, In
 import { formatVideoTime, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
-const sideSortOptions = [
-  { value: "newest", label: "Newest" },
-  { value: "oldest", label: "Oldest" },
-  { value: "severity_desc", label: "Severity high to low" },
-  { value: "severity_asc", label: "Severity low to high" },
-  { value: "status", label: "Status" }
-];
 type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "agent" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
+const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortField; direction: SortDirection }> = [
+  { value: "newest", label: "Newest", sort: "createdAt", direction: "desc" },
+  { value: "oldest", label: "Oldest", sort: "createdAt", direction: "asc" },
+  { value: "severity_desc", label: "Severity high to low", sort: "severity", direction: "desc" },
+  { value: "severity_asc", label: "Severity low to high", sort: "severity", direction: "asc" },
+  { value: "status", label: "Status", sort: "status", direction: "asc" }
+];
 const findingSortFields: FindingSortField[] = ["status", "severity", "title", "url", "createdAt", "agent", "lastResult", "lastRepro"];
+
+export function sideFindingsParams(sortMode: string, page: number) {
+  const option = sideSortOptions.find(({ value }) => value === sortMode) || sideSortOptions[0];
+  return new URLSearchParams({ sort: option.sort, direction: option.direction, page: String(page) });
+}
 
 function readUrlTags(params: URLSearchParams, name: string) {
   const seen = new Set<string>();
@@ -799,12 +804,16 @@ function FindingPage() {
   const transitionTitle = (location.state as { findingTitle?: string } | null)?.findingTitle;
   const [detail, setDetail] = useState<FindingDetail | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
+  const [findingsPagination, setFindingsPagination] = useState<NonNullable<FindingListResponse["pagination"]>>({ page: 1, pageSize: 0, total: 0, totalPages: 1 });
+  const [findingsLoading, setFindingsLoading] = useState(false);
+  const [sideSortMode, setSideSortMode] = useState("newest");
   const [error, setError] = useState("");
   const [findingsError, setFindingsError] = useState("");
   const [theaterMode, setTheaterMode] = useState(true);
   const theaterTransitionVersion = useRef(0);
   const detailRequestVersion = useRef(0);
   const detailTransitionVersion = useRef(0);
+  const findingsRequestVersion = useRef(0);
   const [linearBusy, setLinearBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
@@ -850,13 +859,22 @@ function FindingPage() {
     }
   }
 
-  async function loadFindings() {
+  async function loadFindings(page = 1, append = false) {
+    const requestVersion = ++findingsRequestVersion.current;
+    setFindingsLoading(true);
     try {
-      const data = await api<{ findings: Finding[] }>("/api/findings?sort=createdAt&direction=desc");
-      setFindings(data.findings);
+      const data = await api<FindingListResponse>(`/api/findings?${sideFindingsParams(sideSortMode, page).toString()}`);
+      if (requestVersion !== findingsRequestVersion.current) return;
+      if (!data.pagination) throw new Error("Findings pagination is unavailable.");
+      setFindings((current) => append
+        ? [...new Map([...current, ...data.findings].map((finding) => [finding.id, finding])).values()]
+        : data.findings);
+      setFindingsPagination(data.pagination);
       setFindingsError("");
     } catch (err) {
-      setFindingsError(err instanceof Error ? err.message : String(err));
+      if (requestVersion === findingsRequestVersion.current) setFindingsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (requestVersion === findingsRequestVersion.current) setFindingsLoading(false);
     }
   }
 
@@ -881,7 +899,12 @@ function FindingPage() {
   }, [id]);
 
   useEffect(() => {
+    setFindings([]);
+    setFindingsPagination({ page: 1, pageSize: 0, total: 0, totalPages: 1 });
     void loadFindings();
+  }, [sideSortMode]);
+
+  useEffect(() => {
     void loadIntegrationSettings();
     const refreshIntegrations = () => void loadIntegrationSettings();
     window.addEventListener("focus", refreshIntegrations);
@@ -1070,7 +1093,16 @@ function FindingPage() {
 
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
-      <FindingsSideNav findings={findings} currentId={id || detail.id} error={findingsError} />
+      <FindingsSideNav
+        findings={findings}
+        currentFinding={detail}
+        error={findingsError}
+        loading={findingsLoading}
+        pagination={findingsPagination}
+        sortMode={sideSortMode}
+        onSortChange={setSideSortMode}
+        onShowMore={() => void loadFindings(findingsPagination.page + 1, true)}
+      />
       <div className="finding-detail-panel content-reveal min-w-0 space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="space-y-2">
@@ -1889,15 +1921,25 @@ function FindingVideo({
 
 function FindingsSideNav({
   findings,
-  currentId,
-  error
+  currentFinding,
+  error,
+  loading,
+  pagination,
+  sortMode,
+  onSortChange,
+  onShowMore
 }: {
   findings: Finding[];
-  currentId: string;
+  currentFinding: Finding;
   error: string;
+  loading: boolean;
+  pagination: NonNullable<FindingListResponse["pagination"]>;
+  sortMode: string;
+  onSortChange: (value: string) => void;
+  onShowMore: () => void;
 }) {
-  const [sideSortMode, setSideSortMode] = useState("newest");
-  const sortedFindings = [...findings].sort((a, b) => sortSideFinding(a, b, sideSortMode));
+  const visibleFindings = findings.some(({ id }) => id === currentFinding.id) ? findings : [currentFinding, ...findings];
+  const remaining = pagination.total - findings.length;
 
   return (
     <aside className="xl:sticky xl:top-6 xl:self-start">
@@ -1905,53 +1947,52 @@ function FindingsSideNav({
         <CardHeader>
           <MenuSelect
             className="w-full"
-            value={sideSortMode}
+            value={sortMode}
             options={sideSortOptions}
-            onValueChange={setSideSortMode}
+            onValueChange={onSortChange}
             aria-label="Sort side panel findings"
           />
         </CardHeader>
         <CardContent className="max-h-[calc(100vh-9rem)] space-y-2 overflow-auto p-2">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-          {findings.length === 0 && !error ? (
-            <EmptyState>No findings yet.</EmptyState>
-          ) : (
-            sortedFindings.map((finding) => (
-              <Link
-                key={finding.id}
-                to={`/findings/${finding.id}`}
-                state={{ findingTitle: finding.title, preserveScroll: true }}
-                onClick={(event) => {
-                  if (finding.id === currentId) event.preventDefault();
-                }}
-                className={cn(
-                  "block rounded-md border p-3 text-sm transition hover:border-slate-300 hover:bg-slate-50",
-                  finding.id === currentId ? "border-slate-900 bg-slate-50" : "border-transparent"
-                )}
-              >
-                <div className="line-clamp-2 font-medium text-slate-950">{finding.title}</div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <StatusBadge status={finding.status} />
-                  <SeverityBadge severity={finding.severity} />
-                  {finding.latestOutcome && <OutcomeBadge outcome={finding.latestOutcome} />}
-                </div>
-                <FindingTags tags={finding.tags} limit={2} className="mt-2" />
-                <div className="mt-2 truncate text-xs text-slate-500">{finding.url || "No URL"}</div>
-              </Link>
-            ))
+          {visibleFindings.map((finding) => (
+            <Link
+              key={finding.id}
+              to={`/findings/${finding.id}`}
+              state={{ findingTitle: finding.title, preserveScroll: true }}
+              onClick={(event) => {
+                if (finding.id === currentFinding.id) event.preventDefault();
+              }}
+              className={cn(
+                "block rounded-md border p-3 text-sm transition hover:border-slate-300 hover:bg-slate-50",
+                finding.id === currentFinding.id ? "border-slate-900 bg-slate-50" : "border-transparent"
+              )}
+            >
+              <div className="line-clamp-2 font-medium text-slate-950">{finding.title}</div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                <StatusBadge status={finding.status} />
+                <SeverityBadge severity={finding.severity} />
+                {finding.latestOutcome && <OutcomeBadge outcome={finding.latestOutcome} />}
+              </div>
+              <FindingTags tags={finding.tags} limit={2} className="mt-2" />
+              <div className="mt-2 truncate text-xs text-slate-500">{finding.url || "No URL"}</div>
+            </Link>
+          ))}
+          {loading && pagination.pageSize === 0 && <div role="status" className="p-2 text-center text-xs text-slate-500">Loading findings…</div>}
+          {pagination.total > 0 && (
+            <div className="space-y-2 p-1 pt-2 text-center">
+              <div aria-live="polite" className="text-xs text-slate-500">{Math.min(findings.length, pagination.total)} loaded of {pagination.total}</div>
+              {pagination.page < pagination.totalPages && (
+                <Button className="w-full" variant="secondary" disabled={loading} onClick={onShowMore}>
+                  {loading ? "Loading…" : `Show ${Math.min(pagination.pageSize, remaining)} more`}
+                </Button>
+              )}
+            </div>
           )}
         </CardContent>
       </Card>
     </aside>
   );
-}
-
-function sortSideFinding(a: Finding, b: Finding, sortMode: string) {
-  if (sortMode === "oldest") return Date.parse(a.createdAt) - Date.parse(b.createdAt);
-  if (sortMode === "severity_desc") return b.severity - a.severity;
-  if (sortMode === "severity_asc") return a.severity - b.severity;
-  if (sortMode === "status") return statuses.indexOf(a.status) - statuses.indexOf(b.status);
-  return Date.parse(b.createdAt) - Date.parse(a.createdAt);
 }
 
 function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup[]; selectedId: string; onSelect: (group: EvidenceGroup) => void }) {
