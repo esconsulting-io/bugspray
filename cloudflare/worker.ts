@@ -15,8 +15,11 @@ import {
 } from "../apps/server/src/worker-app.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
+  deferRunnerForCapacity,
   first,
   hashToken,
+  RUNNER_CAPACITY_RETRY_DELAY_SECONDS,
+  runnerCapacityAvailable,
   run,
   statement,
   type BugsprayBindings,
@@ -125,6 +128,18 @@ export default {
       if (await hashToken(token) !== job.token_hash) {
         console.error(`Rejected a runner queue token that did not match job ${jobId} for ${tenant.id}.`);
         message.ack();
+        continue;
+      }
+
+      // max_concurrency: 1 serializes this admission check across queue batches.
+      if (!(await runnerCapacityAvailable(requestBindings.DB, jobId))) {
+        try {
+          await deferRunnerForCapacity(requestBindings, message.body, discovery);
+          message.ack();
+        } catch (error) {
+          console.error(`Could not defer runner job ${jobId} while capacity was full:`, error);
+          message.retry({ delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
+        }
         continue;
       }
 

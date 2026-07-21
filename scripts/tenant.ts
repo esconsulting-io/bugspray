@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { RUNNER_TOKEN_TTL_SECONDS } from "../apps/shared/types.js";
+import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../apps/shared/types.js";
 import { decryptBackupBytes, encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -440,7 +440,7 @@ function renderConfig(manifest: TenantManifest) {
       image: "../../Dockerfile.repro",
       instance_type: "standard-2",
       rollout_active_grace_period: RUNNER_TOKEN_TTL_SECONDS,
-      max_instances: 5
+      max_instances: RUNNER_ACTIVE_LIMIT + 1
     }],
     durable_objects: { bindings: [{ name: "REPRO_CONTAINER", class_name: "BugsprayContainer" }] },
     ...(manifest.integrationBroker.mode === "broker" ? {
@@ -455,7 +455,13 @@ function renderConfig(manifest: TenantManifest) {
     r2_buckets: [{ binding: "ARTIFACTS", bucket_name: manifest.artifactsBucket }],
     queues: {
       producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }],
-      consumers: [{ queue: manifest.reproQueue, max_batch_size: 5, max_batch_timeout: 5, max_retries: 2 }]
+      consumers: [{
+        queue: manifest.reproQueue,
+        max_batch_size: 5,
+        max_batch_timeout: 5,
+        max_retries: 2,
+        max_concurrency: 1
+      }]
     },
     triggers: { crons: ["*/5 * * * *"] },
     migrations: [{ tag: "v1", new_sqlite_classes: ["BugsprayContainer"] }],
