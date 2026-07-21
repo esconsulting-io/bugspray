@@ -7,6 +7,8 @@ const FIRST_CAPTURE_GROUP_INDEX = 1;
 const NEXT_TASK_DELAY_MS = 0;
 const NATIVE_ANNOTATION_OVERLAY_HTML = "<span></span>";
 const NATIVE_ANNOTATION_MASK_CSS = "x-pw-title,x-pw-highlight,x-pw-action-point,x-pw-action-cursor{display:none!important}";
+const SMOOTH_SCROLL_ACTIONS = ["check", "click", "dblclick", "hover", "setChecked", "tap", "uncheck"];
+const SMOOTH_SCROLL_PATCH = Symbol("bugspraySmoothScroll");
 const USE_NATIVE_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
 const NATIVE_ANNOTATION_MASK_STATES = new WeakMap();
 const VIDEO_CURSOR_CONFIG = {
@@ -58,6 +60,66 @@ const VIDEO_CURSOR_CONFIG = {
   scrollSettleDelayMs: 500,
   openingHoldDurationMs: 900,
   finalHoldDurationMs: 1800
+};
+
+const smoothScrollIntoView = (target) => target.evaluate(async (element, settleDelayMs) => {
+  await element.ownerDocument.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
+  const rect = element.getBoundingClientRect();
+  const view = element.ownerDocument.defaultView;
+  if (!view || rect.top >= 0 && rect.left >= 0 && rect.bottom <= view.innerHeight && rect.right <= view.innerWidth) return;
+
+  return new Promise((resolve) => {
+    let settleTimer;
+    const finish = () => {
+      clearTimeout(settleTimer);
+      element.ownerDocument.removeEventListener("scroll", onScroll, true);
+      resolve();
+    };
+    const onScroll = () => {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(finish, settleDelayMs);
+    };
+    element.ownerDocument.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    element.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+    settleTimer = setTimeout(finish, settleDelayMs);
+  });
+}, VIDEO_CURSOR_CONFIG.scrollSettleDelayMs);
+
+const installSmoothScrollActions = async (page) => {
+  const patch = (prototype, targetForAction, pageForAction) => {
+    if (prototype[SMOOTH_SCROLL_PATCH]) return;
+    Object.defineProperty(prototype, SMOOTH_SCROLL_PATCH, { value: true });
+    for (const method of SMOOTH_SCROLL_ACTIONS) {
+      const action = prototype[method];
+      if (typeof action !== "function") continue;
+      prototype[method] = async function(...args) {
+        try {
+          const target = targetForAction(this, args);
+          if (typeof target.count === "function" && await target.count() === 0) return action.apply(this, args);
+          const state = NATIVE_ANNOTATION_MASK_STATES.get(await pageForAction(this));
+          if (state?.beforePointerAction) await state.beforePointerAction(target);
+          else await smoothScrollIntoView(target);
+        } catch {
+          // Styling must never change whether the underlying Playwright action runs.
+        }
+        return action.apply(this, args);
+      };
+    }
+  };
+
+  patch(
+    Object.getPrototypeOf(page.mainFrame()),
+    (frame, [selector]) => frame.locator(selector).first(),
+    (frame) => frame.page()
+  );
+  const rootHandle = await page.locator("html").elementHandle();
+  if (!rootHandle) return;
+  patch(
+    Object.getPrototypeOf(rootHandle),
+    (handle) => handle,
+    async (handle) => (await handle.ownerFrame())?.page()
+  );
+  await rootHandle.dispose();
 };
 
 const installVideoCursor = (config) => {
@@ -161,6 +223,7 @@ const installVideoCursor = (config) => {
     let syntheticClickTimer;
     let rippleCount = 0;
     let typingCount = 0;
+    const textBeforeInput = new WeakMap();
     const queueVisualAction = (action, pauseBefore = 0, pauseAfter = 0) => {
       visualActions = visualActions.then(() => scrollFinished).then(() => {
         const runAction = () => action();
@@ -170,6 +233,7 @@ const installVideoCursor = (config) => {
         if (pauseAfter) return new Promise((resolve) => setTimeout(resolve, pauseAfter));
       });
     };
+    host.bugsprayVideoActionsFinished = () => visualActions;
     const activateCursor = () => {
       cursor.classList.add("active");
       clearTimeout(idleTimer);
@@ -216,7 +280,7 @@ const installVideoCursor = (config) => {
       ripple.classList.add("active");
       return new Promise((resolve) => setTimeout(resolve, config.ripple.durationMs));
     };
-    const prepareTyping = (target, text) => {
+    const prepareTyping = (target, text, previousText) => {
       const style = getComputedStyle(target);
       const rect = target.getBoundingClientRect();
       const borderLeft = parseFloat(style.borderLeftWidth) || 0;
@@ -248,6 +312,7 @@ const installVideoCursor = (config) => {
         direction: style.direction,
         whiteSpace: target instanceof HTMLTextAreaElement || target.isContentEditable ? "pre-wrap" : "pre"
       });
+      overlay.textContent = previousText;
       shadow.appendChild(overlay);
 
       const characters = Array.from(text);
@@ -380,9 +445,16 @@ const installVideoCursor = (config) => {
         finish();
       }, config.scrollSettleDelayMs);
     }, { capture: true, passive: true });
+    document.addEventListener("beforeinput", (event) => {
+      const target = event.target;
+      if (!isTextControl(target)) return;
+      textBeforeInput.set(target, "value" in target ? target.value : target.innerText);
+    }, { capture: true, passive: true });
     document.addEventListener("input", (event) => {
       const target = event.target;
       if (!isTextControl(target)) return;
+      const previousText = textBeforeInput.get(target) ?? "";
+      textBeforeInput.delete(target);
       const isCurrentAction = Boolean(currentActionTarget && sharesFocus(currentActionTarget, target));
       const typedWithKeyboard = keyboardInput;
       keyboardInput = false;
@@ -398,7 +470,7 @@ const installVideoCursor = (config) => {
       }
       const text = "value" in target ? target.value : target.innerText;
       if (text) {
-        const startTyping = prepareTyping(target, text);
+        const startTyping = prepareTyping(target, text, previousText);
         queueVisualAction(startTyping, undefined, config.typing.endDelayMs);
       }
     }, { capture: true, passive: true });
@@ -431,8 +503,31 @@ test.beforeEach(async ({ context, page }) => {
   const annotationNodeIds = new Set();
   let actionTargetSent = false;
   let videoStartMarked = false;
-  const maskState = { pending: Promise.resolve(), error: undefined };
+  let preScrolling = false;
+  const markVideoStart = () => {
+    if (videoStartMarked || !process.env.QA_REPRO_VIDEO_START_PATH) return;
+    videoStartMarked = true;
+    writeFileSync(process.env.QA_REPRO_VIDEO_START_PATH, JSON.stringify({ firstActionAt: Date.now() }));
+  };
+  const maskState = {
+    pending: Promise.resolve(),
+    error: undefined,
+    beforePointerAction: async (target) => {
+      if (firstAction && !openingHoldUsed) {
+        openingHoldUsed = true;
+        markVideoStart();
+        await page.waitForTimeout(VIDEO_CURSOR_CONFIG.openingHoldDurationMs);
+      }
+      preScrolling = true;
+      try {
+        await smoothScrollIntoView(target);
+      } finally {
+        preScrolling = false;
+      }
+    }
+  };
   NATIVE_ANNOTATION_MASK_STATES.set(page, maskState);
+  await installSmoothScrollActions(page);
 
   const annotationShadowRoots = (node, roots = []) => {
     if (node.nodeName === "X-PW-GLASS") roots.push(...(node.shadowRoots || []));
@@ -506,6 +601,7 @@ test.beforeEach(async ({ context, page }) => {
     void page.screencast.showActions({ cursor: "none", duration: VIDEO_CURSOR_CONFIG.cursor.glideDurationMs }).catch(() => {});
   };
   const sendActionTarget = async (style = "", center = false) => {
+    if (preScrolling) return;
     const pixel = (name) => Number(style.match(new RegExp(`${name}:\\s*(-?[\\d.]+)px`))?.[FIRST_CAPTURE_GROUP_INDEX]);
     const left = pixel("left");
     const top = pixel("top");
@@ -532,10 +628,7 @@ test.beforeEach(async ({ context, page }) => {
     }
     const interactive = result.value === "interactive";
     openingHoldUsed = openingHoldUsed || interactive && Boolean(openingHold);
-    if (interactive && !videoStartMarked && process.env.QA_REPRO_VIDEO_START_PATH) {
-      videoStartMarked = true;
-      writeFileSync(process.env.QA_REPRO_VIDEO_START_PATH, JSON.stringify({ firstActionAt: Date.now() }));
-    }
+    if (interactive) markVideoStart();
     return { x, y, interactive };
   };
   const queueFakeClick = async ({ x, y }) => {

@@ -162,6 +162,9 @@ try {
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
   assert.match(preparedCursorSource, /bugsprayVideoTyping/);
   assert.match(preparedCursorSource, /host\.dataset\.bugsprayVideoTyping = String\(\+\+typingCount\)/);
+  assert.match(preparedCursorSource, /document\.addEventListener\("beforeinput"/);
+  assert.match(preparedCursorSource, /overlay\.textContent = previousText/);
+  assert.match(preparedCursorSource, /scrollIntoView\(\{ behavior: "smooth"/);
   assert.match(preparedCursorSource, /visualActions\.then\(\(\) => scrollFinished\)/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, config\.ripple\.durationMs\)/);
   assert.match(preparedCursorSource, /return runAction\(\)/);
@@ -171,7 +174,7 @@ try {
   assert.match(preparedCursorSource, /scale\(\$\{config\.ripple\.startSizePx \/ config\.ripple\.endSizePx\}\)/);
   assert.doesNotMatch(preparedCursorSource, /to \{ width: \$\{config\.ripple\.endSizePx\}px/);
   assert.match(preparedCursorSource, /}, config\.typing\.startDelayMs\)/);
-  assert.match(preparedCursorSource, /const startTyping = prepareTyping\(target, text\)/);
+  assert.match(preparedCursorSource, /const startTyping = prepareTyping\(target, text, previousText\)/);
   assert.match(preparedCursorSource, /queueVisualAction\(startTyping, undefined, config\.typing\.endDelayMs\)/);
   assert.match(preparedCursorSource, /}, config\.scrollSettleDelayMs\)/);
   assert.match(preparedCursorSource, /transition: transform \$\{config\.cursor\.glideDurationMs\}ms/);
@@ -227,7 +230,7 @@ try {
   assert.doesNotMatch(preparedCursorSource, /videoEndedAt/);
   assert.match(preparedCursorSource, /document\.readyState === "loading"/);
   assert.match(preparedCursorSource, /\[role="menuitem"\]/);
-  assert.match(preparedCursorSource, /interactive && !videoStartMarked/);
+  assert.match(preparedCursorSource, /if \(interactive\) markVideoStart\(\)/);
 
   const frame = path.join(outputDir, "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg");
   const screenshot = path.join(outputDir, "final-state.jpeg");
