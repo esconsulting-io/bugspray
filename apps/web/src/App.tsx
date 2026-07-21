@@ -386,8 +386,6 @@ function Dashboard() {
   const [falsePositiveFinding, setFalsePositiveFinding] = useState<Finding | null>(null);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
-  const [runAllBusy, setRunAllBusy] = useState(false);
-  const [runAllStatus, setRunAllStatus] = useState("");
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedFindingIds, setSelectedFindingIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -493,34 +491,6 @@ function Dashboard() {
     await api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" });
     prepareFindingTransition(finding.id);
     navigate(`/findings/${finding.id}`, { viewTransition: true, state: { findingTitle: finding.title } });
-  }
-
-  async function runAllTests() {
-    setRunAllBusy(true);
-    setRunAllStatus("");
-    setError("");
-    try {
-      // ponytail: the dashboard API caps active findings at 500; paginate here if that ceiling is raised.
-      const data = await api<{ findings: Finding[] }>("/api/findings?sort=createdAt&direction=desc");
-      const tests = data.findings.filter((finding) => finding.hasReproScript);
-      if (tests.length === 0) throw new Error("No Playwright tests are attached to active findings.");
-      const results = await Promise.allSettled(tests.map((finding) =>
-        api<{ reproRunId: string }>(`/api/findings/${finding.id}/repro`, { method: "POST" })
-      ));
-      const started = results.filter((result) => result.status === "fulfilled").length;
-      const failures = results.length - started;
-      await load();
-      if (started) setRunAllStatus(`${started} Playwright ${started === 1 ? "test" : "tests"} started.`);
-      if (failures) {
-        const firstFailure = results.find((result) => result.status === "rejected");
-        const reason = firstFailure?.status === "rejected" && firstFailure.reason instanceof Error ? ` ${firstFailure.reason.message}` : "";
-        setError(`${failures} Playwright ${failures === 1 ? "test" : "tests"} could not be started.${reason}`);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRunAllBusy(false);
-    }
   }
 
   async function archiveFinding(finding: Finding) {
@@ -706,7 +676,6 @@ function Dashboard() {
   }
 
   const tags = [...new Set([...availableTags, ...includedTags, ...excludedTags])].sort();
-  const runAllUnavailableReason = reproExecutionUnavailableReason(integrationSettings);
   const selectedSeverityFilter = severityOptions.find((option) => option.value === severityFilter);
   const selectedFindings = findings.filter((finding) => selectedFindingIds.has(finding.id));
   const allPageFindingsSelected = findings.length > 0 && selectedFindings.length === findings.length;
@@ -772,15 +741,6 @@ function Dashboard() {
           >
             {selectionMode ? "Done" : "Select"}
           </Button>
-          <Button
-            disabled={runAllBusy || Boolean(runAllUnavailableReason)}
-            title={runAllUnavailableReason || undefined}
-            aria-label={runAllUnavailableReason ? `Run all tests unavailable: ${runAllUnavailableReason}` : runAllBusy ? "Starting all tests" : "Run all tests"}
-            onClick={() => void runAllTests()}
-          >
-            {runAllBusy ? <span className="repro-running-dot" aria-hidden="true" /> : <Play className="h-4 w-4" />}
-            {runAllBusy ? "Starting tests…" : "Run all tests"}
-          </Button>
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <Input
@@ -833,7 +793,6 @@ function Dashboard() {
       )}
 
       {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-      {runAllStatus && <div role="status" className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{runAllStatus}</div>}
       {bulkResult && (
         <div
           role={bulkResult.failed.length ? "alert" : "status"}
