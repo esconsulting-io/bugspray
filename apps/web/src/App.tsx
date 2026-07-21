@@ -1454,7 +1454,7 @@ function FindingPage() {
             <Card>
               <CardContent>
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
-                <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700">
+                <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700 marker:font-bold">
                   {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
                 </ol>
                 {(detail.url || reproScript) && (
