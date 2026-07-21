@@ -70,6 +70,8 @@ export type MenuSelectOption = {
   value: string;
   label: string;
   className?: string;
+  disabled?: boolean;
+  title?: string;
 };
 
 export function MenuSelect({
@@ -79,6 +81,7 @@ export function MenuSelect({
   align = "left",
   className,
   menuClassName,
+  disabled = false,
   "aria-label": ariaLabel
 }: {
   value: string;
@@ -87,6 +90,7 @@ export function MenuSelect({
   align?: "left" | "right";
   className?: string;
   menuClassName?: string;
+  disabled?: boolean;
   "aria-label": string;
 }) {
   const menuId = `select-menu-${useId().replaceAll(":", "")}`;
@@ -123,9 +127,10 @@ export function MenuSelect({
         type="button"
         popoverTarget={menuId}
         className={cn(
-          "menu-select-trigger inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200",
+          "menu-select-trigger inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200 disabled:cursor-not-allowed disabled:opacity-50",
           className
         )}
+        disabled={disabled}
         onClick={positionMenu}
         aria-label={ariaLabel}
         aria-haspopup="menu"
@@ -145,11 +150,12 @@ export function MenuSelect({
           <button
             key={option.value}
             type="button"
-            title={option.label}
             role="menuitemradio"
             aria-checked={option.value === value}
+            disabled={option.disabled}
+            title={option.title || option.label}
             className={cn(
-              "mb-1 flex h-9 w-full items-center gap-2 rounded-md border border-transparent px-2.5 text-left text-sm font-medium text-slate-700 outline-none transition last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-300",
+              "mb-1 flex h-9 w-full items-center gap-2 rounded-md border border-transparent px-2.5 text-left text-sm font-medium text-slate-700 outline-none transition last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-300 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent",
               option.className
             )}
             onClick={() => {
