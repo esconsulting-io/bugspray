@@ -610,18 +610,19 @@ test("wait for cancellation", async () => {
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_older' WHERE id = 'finding_sort_older'").run();
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_newer' WHERE id = ?").run(created.id);
   sortDb.close();
-  const newestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=desc`);
+  const newestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null; latestRunnerStatus: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=desc`);
   const oldestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=asc`);
   assert.deepEqual(newestRepros.findings.slice(0, 2).map(({ id }) => id), [created.id, "finding_sort_older"]);
   assert.deepEqual(oldestRepros.findings.slice(0, 2).map(({ id }) => id), ["finding_sort_older", created.id]);
   assert.equal(newestRepros.findings[0].latestReproAt, "2026-03-01");
+  assert.equal(newestRepros.findings[0].latestRunnerStatus, "running");
   assert.ok(oldestRepros.findings.findIndex(({ id }) => id === "finding_legacy") > 1, "findings without repros stay last");
   const filteredPage = await json<{ findings: Array<{ id: string }>; pagination: { total: number } }>(
     `${baseUrl}/api/findings?${new URLSearchParams({
       page: "1",
       severityLevel: "Medium",
       includeTag: "settings",
-      lastRepro: "not_run"
+      lastRepro: "running"
     })}`
   );
   assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);

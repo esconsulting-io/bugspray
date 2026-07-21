@@ -16,6 +16,7 @@ import type {
   McpActivityResponse,
   ReproRun,
   ReproOutcome,
+  ReproRunStatus,
   SlackChannel,
   Settings,
   TenantRole
@@ -126,10 +127,12 @@ const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenu
 const lastReproFilterOptions = [
   { value: "", label: "All last repro" },
   { value: "reproduced", label: "Still failing" },
-  { value: "not_reproduced", label: "Passing" },
+  { value: "not_reproduced", label: "Passed" },
   { value: "inconclusive", label: "Inconclusive" },
-  { value: "failed_to_run", label: "Runner failed" },
+  { value: "failed_to_run", label: "Failed to run" },
   { value: "cancelled", label: "Cancelled" },
+  { value: "queued", label: "Queued" },
+  { value: "running", label: "Running" },
   { value: "not_run", label: "Not run" },
   { value: "no_test", label: "No test attached" }
 ];
@@ -935,7 +938,7 @@ function Dashboard() {
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td>
                       <OutcomeBadge
-                        outcome={finding.latestOutcome || (finding.hasReproScript ? "not_run" : "no_test")}
+                        outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
                         className="whitespace-nowrap !text-sm"
                       />
                     </Td>
@@ -1376,7 +1379,7 @@ function FindingPage() {
             >
               {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
                 : activeReproRun ? <>
-                  <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> Running repro</span>
+                  <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
                   <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
                 </>
                 : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
@@ -1478,7 +1481,7 @@ function FindingPage() {
               <CardTitle>Repro History</CardTitle>
               {detail.latestReproRun && (
                 <div className="pt-2">
-                  {reproRunning ? <RunningIndicator /> : detail.latestReproRun.outcome && <OutcomeBadge outcome={detail.latestReproRun.outcome} />}
+                  {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} /> : detail.latestReproRun.outcome && <OutcomeBadge outcome={detail.latestReproRun.outcome} />}
                 </div>
               )}
             </CardHeader>
@@ -1503,13 +1506,13 @@ function FindingPage() {
                       {detail.reproRuns.map((run) => (
                         <tr key={run.id}>
                           <Td>{formatDate(run.startedAt)}</Td>
-                          <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator />}</Td>
+                          <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} />}</Td>
                           <Td className="whitespace-nowrap">
                             {run.verificationPullRequestUrl ? (
                               <PullRequestLink run={run} />
                             ) : "—"}
                           </Td>
-                          <Td className="max-w-xl">{run.summary || run.error || "Running"}</Td>
+                          <Td className="max-w-xl">{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</Td>
                           <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
                           <Td>{run.artifacts?.length || 0}</Td>
@@ -2261,8 +2264,8 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
         </EvidenceDetail>
       )}
       <EvidenceDetail label="Run time">{formatDate(run?.startedAt || group.timestamp)}</EvidenceDetail>
-      <EvidenceDetail label="Outcome">{run?.outcome ? <OutcomeBadge outcome={run.outcome} /> : "Original upload"}</EvidenceDetail>
-      <EvidenceDetail label="Summary">{run?.summary || run?.error || (run ? "Running" : "Evidence submitted with the finding.")}</EvidenceDetail>
+      <EvidenceDetail label="Outcome">{run ? (run.outcome ? <OutcomeBadge outcome={run.outcome} /> : pendingReproLabel(run.runnerStatus)) : "Original upload"}</EvidenceDetail>
+      <EvidenceDetail label="Summary">{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</EvidenceDetail>
       <EvidenceDetail label="Duration">{run ? duration(run.startedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
       <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
     </dl>
@@ -2273,7 +2276,7 @@ export function evidenceGroupLabel(group: EvidenceGroup) {
   if (group.run?.verificationPullRequestUrl) {
     return `Fix verification for ${pullRequestLabel(group.run.verificationPullRequestUrl)}`;
   }
-  return group.run ? (group.run.outcome ? outcomeLabel(group.run.outcome) : "Running") : "Original";
+  return group.run ? (group.run.outcome ? outcomeLabel(group.run.outcome) : pendingReproLabel(group.run.runnerStatus)) : "Original";
 }
 
 function pullRequestLabel(url: string) {
@@ -3834,7 +3837,7 @@ function OutcomeBadge({
   outcome,
   className
 }: {
-  outcome: ReproOutcome | "no_test";
+  outcome: ReproOutcome | "queued" | "running" | "not_run" | "no_test";
   className?: string;
 }) {
   const color = {
@@ -3843,17 +3846,19 @@ function OutcomeBadge({
     inconclusive: "border-amber-200 bg-amber-50 text-amber-800",
     failed_to_run: "border-orange-200 bg-orange-50 text-orange-800",
     cancelled: "border-slate-200 bg-slate-50 text-slate-700",
+    queued: "border-blue-200 bg-blue-50 text-blue-800",
+    running: "border-cyan-200 bg-cyan-50 text-cyan-800",
     not_run: "border-sky-200 bg-sky-50 text-sky-800",
     no_test: "border-violet-200 bg-violet-50 text-violet-800"
   }[outcome];
   return <Badge className={cn(color, className)}>{outcomeLabel(outcome)}</Badge>;
 }
 
-function RunningIndicator() {
+function RunningIndicator({ status }: { status?: ReproRunStatus }) {
   return (
     <span className="inline-flex items-center gap-2 text-sm text-slate-600" role="status">
       <span className="repro-running-dot" aria-hidden="true" />
-      Running
+      {pendingReproLabel(status)}
     </span>
   );
 }
@@ -3883,16 +3888,28 @@ function statusLabel(status: FindingStatus) {
   }[status];
 }
 
-function outcomeLabel(outcome: ReproOutcome | "no_test") {
+function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" | "no_test") {
   return {
     reproduced: "Still failing",
-    not_reproduced: "Passing",
+    not_reproduced: "Passed",
     inconclusive: "Inconclusive",
-    failed_to_run: "Runner failed",
+    failed_to_run: "Failed to run",
     cancelled: "Cancelled",
+    queued: "Queued",
+    running: "Running",
     not_run: "Not run",
     no_test: "No test attached"
   }[outcome];
+}
+
+function reproState(outcome?: ReproOutcome | null, status?: ReproRunStatus | null) {
+  if (status === "queued" || status === "starting") return "queued" as const;
+  if (status === "running") return "running" as const;
+  return outcome;
+}
+
+function pendingReproLabel(status?: ReproRunStatus) {
+  return status === "queued" || status === "starting" ? "Queued" : "Running";
 }
 
 function ingestionOutcomeLabel(outcome: IngestionOutcome) {
