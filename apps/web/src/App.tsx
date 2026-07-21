@@ -1073,7 +1073,6 @@ function FindingPage() {
   const [reproStopping, setReproStopping] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
-  const [selectedArtifactId, setSelectedArtifactId] = useState("");
 
   async function load() {
     if (!id) return;
@@ -1143,7 +1142,6 @@ function FindingPage() {
   useEffect(() => {
     setReproStarting(false);
     setSelectedEvidenceId("");
-    setSelectedArtifactId("");
     void load();
   }, [id]);
 
@@ -1189,7 +1187,7 @@ function FindingPage() {
 
   const evidence = evidenceGroups(detail);
   const selectedEvidence = evidence.find((group) => group.id === selectedEvidenceId) || evidence[evidence.length - 1];
-  const selectedArtifact = selectedEvidence?.artifacts.find((artifact) => artifact.id === selectedArtifactId) || primaryEvidenceArtifact(selectedEvidence);
+  const selectedArtifact = primaryEvidenceArtifact(selectedEvidence);
   const downloadVideo = selectedArtifact?.kind === "video"
     ? selectedEvidence?.run
       ? selectedArtifact
@@ -1474,10 +1472,7 @@ function FindingPage() {
                   <EvidenceStrip
                     groups={evidence}
                     selectedId={selectedEvidence.id}
-                    onSelect={(group) => {
-                      setSelectedEvidenceId(group.id);
-                      setSelectedArtifactId("");
-                    }}
+                    onSelect={(group) => setSelectedEvidenceId(group.id)}
                   />
                   {selectedArtifact.kind === "video" ? (
                     <FindingVideo key={selectedArtifact.id} artifact={selectedArtifact} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
@@ -1486,7 +1481,6 @@ function FindingPage() {
                       <img className="h-full w-full object-contain" src={selectedArtifact.url} alt={selectedArtifact.filename} />
                     </a>
                   )}
-                  <EvidenceMediaNavigation group={selectedEvidence} selectedId={selectedArtifact.id} onSelect={setSelectedArtifactId} />
                   <EvidenceDetails group={selectedEvidence} now={durationNow} />
                 </div>
               )}
@@ -2280,23 +2274,6 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
           </button>
         );
       })}
-    </div>
-  );
-}
-
-function EvidenceMediaNavigation({ group, selectedId, onSelect }: { group: EvidenceGroup; selectedId: string; onSelect: (id: string) => void }) {
-  if (group.artifacts.length < 2) return null;
-  const index = Math.max(0, group.artifacts.findIndex((artifact) => artifact.id === selectedId));
-  const selected = group.artifacts[index];
-  return (
-    <div className="flex items-center justify-between gap-3 text-sm text-slate-600">
-      <Button variant="secondary" className="!h-10 !w-10 !px-0" disabled={index === 0} onClick={() => onSelect(group.artifacts[index - 1].id)} aria-label="Previous evidence file">
-        <ChevronLeft className="h-4 w-4" />
-      </Button>
-      <span className="min-w-0 truncate" title={selected.filename}>{selected.filename} · {index + 1} of {group.artifacts.length}</span>
-      <Button variant="secondary" className="!h-10 !w-10 !px-0" disabled={index === group.artifacts.length - 1} onClick={() => onSelect(group.artifacts[index + 1].id)} aria-label="Next evidence file">
-        <ChevronRight className="h-4 w-4" />
-      </Button>
     </div>
   );
 }
