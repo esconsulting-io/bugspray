@@ -35,14 +35,27 @@ export function classifyRolloutStatus(status: string) {
   throw new Error(`Cloudflare returned an unknown container rollout status: ${status}`);
 }
 
+export function deployArguments(values: string[]) {
+  return values[0] === "--" ? values.slice(1) : values;
+}
+
+export function wranglerConfigPath(args: string[]) {
+  const configFlag = args.indexOf("--config");
+  if (configFlag < 0) return path.join(root, "wrangler.jsonc");
+  const configPath = args[configFlag + 1];
+  if (!configPath || configPath.startsWith("-")) throw new Error("--config requires a Wrangler config path.");
+  return path.resolve(root, configPath);
+}
+
 async function main() {
-  const config = JSON.parse(readFileSync(path.join(root, "wrangler.jsonc"), "utf8")) as WranglerConfig;
+  const args = deployArguments(process.argv.slice(2));
+  const config = JSON.parse(readFileSync(wranglerConfigPath(args), "utf8")) as WranglerConfig;
   const token = process.env.CLOUDFLARE_API_TOKEN?.trim() || process.env.CF_API_TOKEN?.trim();
   if (!token) throw new Error("CLOUDFLARE_API_TOKEN is required to verify the Container rollout.");
 
   const applicationName = containerApplicationName(config);
   const before = await latestRollout(config.account_id, applicationName, token);
-  run("pnpm", ["exec", "wrangler", "deploy"]);
+  run("pnpm", ["exec", "wrangler", "deploy", ...args]);
   const after = await latestRollout(config.account_id, applicationName, token);
   if (!after || after.rollout.id === before?.rollout.id) {
     console.log("No Container rollout was created; deployment is complete.");
