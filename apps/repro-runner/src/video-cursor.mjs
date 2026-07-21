@@ -25,7 +25,7 @@ const VIDEO_CURSOR_CONFIG = {
     inactiveOpacity: 0.5,
     activeOpacity: 1,
     fadeDurationMs: 160,
-    glideDurationMs: 900,
+    glideDurationMs: 1200,
     glideEasing: "cubic-bezier(.22,.8,.32,1)",
     idleDelayMs: 2500,
     shadow: "drop-shadow(0 2px 2px rgb(0 0 0 / .45))",
