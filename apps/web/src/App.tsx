@@ -179,7 +179,8 @@ function App() {
 }
 
 function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut: (() => void) | null }) {
-  const findingDetailPage = useLocation().pathname.startsWith("/findings/");
+  const pathname = useLocation().pathname;
+  const fullWidthPage = pathname === "/" || pathname.startsWith("/findings/");
 
   async function signOut() {
     const response = await fetch("/api/session", { method: "DELETE" });
@@ -195,7 +196,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
     <div className="min-h-screen">
       <RouteScrollManager />
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-14 max-w-[1800px] items-center justify-between px-4">
+        <div className="flex h-14 items-center justify-between px-4">
           <Link viewTransition to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
             <BugOff className="h-6 w-6 text-red-600" />
             bugspray
@@ -210,7 +211,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           </div>
         </div>
       </header>
-      <main className={cn("mx-auto px-4 py-6", findingDetailPage ? "max-w-none" : "max-w-[1800px]")}>
+      <main className={cn("mx-auto px-4 py-6", fullWidthPage ? "max-w-none" : "max-w-[1800px]")}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage />} />
