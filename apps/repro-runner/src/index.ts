@@ -21,6 +21,7 @@ const REPRO_SHUTDOWN_GRACE_SECONDS = 30;
 const REPRO_CHILD_MAX_BUFFER_BYTES = 25 * 1024 * 1024;
 const AUTH_CHILD_MAX_BUFFER_BYTES = 1024 * 1024;
 const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
+const APPLICATION_UNAVAILABLE_ERROR_PREFIX = "Application unavailable during authentication validation: ";
 export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
 const RUN_ROOT = path.resolve("run");
@@ -835,6 +836,31 @@ async function settleAuthPage(page: Page) {
   await page.waitForTimeout(AUTH_REDIRECT_SETTLE_MS);
 }
 
+function observeAuthApplicationFailure(page: Page) {
+  let failure: string | null = null;
+  const record = (url: string, detail: string) => {
+    if (failure) return;
+    let origin = "the application API";
+    try {
+      origin = new URL(url).origin;
+    } catch {}
+    failure = `${APPLICATION_UNAVAILABLE_ERROR_PREFIX}request to ${origin} ${detail}.`;
+  };
+  page.on("requestfailed", (request) => {
+    const error = request.failure()?.errorText || "network error";
+    if ((request.resourceType() === "fetch" || request.resourceType() === "xhr") && error !== "net::ERR_ABORTED") {
+      record(request.url(), `failed (${error})`);
+    }
+  });
+  page.on("response", (response) => {
+    const resourceType = response.request().resourceType();
+    if ((resourceType === "fetch" || resourceType === "xhr") && response.status() >= 500) {
+      record(response.url(), `returned HTTP ${response.status()}`);
+    }
+  });
+  return () => failure;
+}
+
 async function automaticReauthenticatePage(
   page: Page,
   input: Pick<AuthChildInput, "loginUrl" | "verifyUrl" | "automaticReauth">,
@@ -859,11 +885,6 @@ async function automaticReauthenticatePage(
     }
 
     const continueWithEmail = page.getByRole("button", { name: /continue with email/i }).first();
-    if (await continueWithEmail.isVisible().catch(() => false)) {
-      await continueWithEmail.click();
-      await settleAuthPage(page);
-    }
-
     const username = page.locator([
       'input[type="email"]:visible',
       'input[name="email"]:visible',
@@ -875,10 +896,21 @@ async function automaticReauthenticatePage(
       'input[name="password"]:visible',
       'input[autocomplete="current-password"]:visible'
     ].join(", ")).first();
+    const fields = username.or(password).first();
+    await continueWithEmail.or(fields).first().waitFor({ state: "visible", timeout: navigationTimeoutMs }).catch(() => {
+      throw new Error("The sign-in page did not expose a supported email/password form.");
+    });
+    if (await continueWithEmail.isVisible().catch(() => false)) {
+      await continueWithEmail.click();
+      await fields.waitFor({ state: "visible", timeout: navigationTimeoutMs }).catch(() => {
+        throw new Error("The sign-in page did not expose a supported email/password form.");
+      });
+    }
+
     const hasUsername = await username.isVisible().catch(() => false);
     const hasPassword = await password.isVisible().catch(() => false);
     if (!hasUsername && !hasPassword) {
-      throw new Error("The sign-in page requires unsupported interaction such as MFA or CAPTCHA.");
+      throw new Error("The sign-in page did not expose a supported email/password form.");
     }
     if (hasUsername) await username.fill(credentials.username);
     if (hasPassword) await password.fill(credentials.password);
@@ -919,11 +951,14 @@ export async function validateAuthInChild(input: AuthChildInput): Promise<AuthCh
       await route.continue();
     });
     const page = await context.newPage();
+    const applicationFailure = observeAuthApplicationFailure(page);
     const response = await page.goto(input.verifyUrl, {
       waitUntil: "domcontentloaded",
       timeout: input.timeoutSeconds * 1000
     });
     await settleAuthPage(page);
+    const initialApplicationFailure = applicationFailure();
+    if (initialApplicationFailure) return { valid: false, error: initialApplicationFailure };
     let reauthenticated = false;
     if (!authenticatedPage(page, input.loginUrl, input.verifyUrl)) {
       if (!input.automaticReauth) {
@@ -938,10 +973,13 @@ export async function validateAuthInChild(input: AuthChildInput): Promise<AuthCh
       } catch (error) {
         return {
           valid: false,
-          error: `${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`
+          error: applicationFailure() ||
+            `${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`
         };
       }
     }
+    const finalApplicationFailure = applicationFailure();
+    if (finalApplicationFailure) return { valid: false, error: finalApplicationFailure };
     if (!reauthenticated && (!response || response.status() < 200 || response.status() >= 300)) {
       return { valid: false, error: `Authentication validation returned ${response?.status() ?? "no HTTP response"}.` };
     }
