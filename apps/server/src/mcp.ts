@@ -425,7 +425,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         status: z.enum(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]).optional(),
         minSeverity: z.number().min(1).max(10).optional(),
         maxSeverity: z.number().min(1).max(10).optional(),
-        sort: z.enum(["createdAt", "severity", "status"]).default("createdAt"),
+        sort: z.enum(["createdAt", "updatedAt", "severity", "status"]).default("createdAt"),
         direction: z.enum(["asc", "desc"]).default("desc")
       }),
       annotations: readOnlyAnnotations

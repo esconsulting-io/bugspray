@@ -2014,6 +2014,7 @@ app.get("/api/findings", (req, res, next) => {
   try {
     const sortMap = {
       createdAt: "f.created_at",
+      updatedAt: "f.updated_at",
       severity: "f.severity",
       status: "f.status",
       title: "f.title COLLATE NOCASE",

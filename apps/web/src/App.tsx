@@ -59,7 +59,7 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, In
 import { formatVideoTime, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
-type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "agent" | "lastResult" | "lastRepro";
+type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "updatedAt" | "agent" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
 const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortField; direction: SortDirection }> = [
   { value: "newest", label: "Newest", sort: "createdAt", direction: "desc" },
@@ -68,7 +68,7 @@ const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortFi
   { value: "severity_asc", label: "Severity low to high", sort: "severity", direction: "asc" },
   { value: "status", label: "Status", sort: "status", direction: "asc" }
 ];
-const findingSortFields: FindingSortField[] = ["status", "severity", "title", "url", "createdAt", "agent", "lastResult", "lastRepro"];
+const findingSortFields: FindingSortField[] = ["status", "severity", "title", "url", "createdAt", "updatedAt", "agent", "lastResult", "lastRepro"];
 
 export function sideFindingsParams(sortMode: string, page: number) {
   const option = sideSortOptions.find(({ value }) => value === sortMode) || sideSortOptions[0];
@@ -623,9 +623,7 @@ function Dashboard() {
       } else {
         window.open(result.issue.url, "_blank", "noopener");
       }
-      setFindings((current) => current.map((item) => item.id === finding.id
-        ? { ...item, ...(provider === "github" ? { githubIssueUrl: result.issue.url } : { linearIssueUrl: result.issue.url }) }
-        : item));
+      await load();
     } catch (err) {
       popup?.close();
       setError(err instanceof Error ? err.message : String(err));
@@ -646,7 +644,7 @@ function Dashboard() {
   function changeSort(field: FindingSortField) {
     const direction = field === sortField
       ? sortDirection === "asc" ? "desc" : "asc"
-      : field === "createdAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc";
+      : field === "createdAt" || field === "updatedAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc";
     updateUrl((params) => {
       params.set("sort", field);
       params.set("direction", direction);
@@ -844,6 +842,7 @@ function Dashboard() {
                   {sortHeader("title", "Title")}
                   {sortHeader("url", "Page")}
                   {sortHeader("createdAt", "Found at")}
+                  {sortHeader("updatedAt", "Updated")}
                   {sortHeader("lastResult", "Last repro result")}
                   {sortHeader("lastRepro", "Last repro run")}
                   <Th aria-label="Finding actions" />
@@ -935,6 +934,7 @@ function Dashboard() {
                       ) : "No URL"}
                     </Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
+                    <Td className="whitespace-nowrap">{formatDate(finding.updatedAt)}</Td>
                     <Td>
                       <OutcomeBadge
                         outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
