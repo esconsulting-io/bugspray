@@ -219,7 +219,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
       <main className={cn("mx-auto px-4 py-6", fullWidthPage ? "max-w-none" : "max-w-[1800px]")}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingPage canReplaceRepro={session.user?.role !== "read_only"} />} />
+          <Route path="/findings/:id" element={<FindingPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/settings" element={<SettingsPage session={session} />} />
         </Routes>
@@ -1007,7 +1007,7 @@ function Dashboard() {
   );
 }
 
-function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
+function FindingPage() {
   const { id } = useParams();
   const location = useLocation();
   const transitionTitle = (location.state as { findingTitle?: string } | null)?.findingTitle;
@@ -1031,8 +1031,6 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
   const [reproStarting, setReproStarting] = useState(false);
   const [reproStopping, setReproStopping] = useState(false);
-  const [reproReplacing, setReproReplacing] = useState(false);
-  const reproReplacementInput = useRef<HTMLInputElement>(null);
   const [durationNow, setDurationNow] = useState(() => Date.now());
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
 
@@ -1169,13 +1167,6 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
     integrationSettings.githubRepository
   );
   const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
-  const replacementUnavailableReason = !reproScript
-    ? "No active Playwright test to replace"
-    : detail.reproReplacementStatus === "pending"
-      ? "A replacement is already being validated"
-      : ["dismissed", "duplicate"].includes(detail.status)
-        ? "Dismissed and duplicate findings cannot replace their Playwright test"
-        : null;
   const authenticationValue = !detail.requiresAuth
     ? "none"
     : detail.authProfileId
@@ -1223,34 +1214,6 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setReproStopping(false);
-    }
-  }
-
-  async function replaceReproScript(file: File) {
-    if (!detail) return;
-    if (!/\.(?:ts|js|mjs)$/i.test(file.name)) {
-      setActionError("Playwright tests must use a .ts, .js, or .mjs filename.");
-      return;
-    }
-    if (!file.size || file.size > 2 * 1024 * 1024) {
-      setActionError("Playwright tests must be between 1 byte and 2 MB.");
-      return;
-    }
-    setReproReplacing(true);
-    setActionError("");
-    try {
-      await api(`/api/findings/${detail.id}/repro-script`, {
-        method: "POST",
-        body: JSON.stringify({
-          reproScript: { filename: file.name, dataBase64: await blobToBase64(file) }
-        })
-      });
-      await load();
-      await loadFindings();
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setReproReplacing(false);
     }
   }
 
@@ -1510,31 +1473,6 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
                       </Button>
                     )}
                     {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
-                    {canReplaceRepro && reproScript && (
-                      <>
-                        <input
-                          ref={reproReplacementInput}
-                          className="sr-only"
-                          type="file"
-                          accept=".ts,.js,.mjs"
-                          aria-label="Choose replacement Playwright test"
-                          onChange={(event) => {
-                            const file = event.currentTarget.files?.[0];
-                            event.currentTarget.value = "";
-                            if (file) void replaceReproScript(file);
-                          }}
-                        />
-                        <Button
-                          variant="secondary"
-                          disabled={reproReplacing || Boolean(replacementUnavailableReason)}
-                          title={replacementUnavailableReason || undefined}
-                          onClick={() => reproReplacementInput.current?.click()}
-                        >
-                          <RotateCcw className="h-4 w-4" />
-                          {reproReplacing ? "Uploading test…" : "Replace Playwright test"}
-                        </Button>
-                      </>
-                    )}
                   </div>
                 )}
                 {detail.reproReplacementStatus !== "not_requested" && (
@@ -2420,15 +2358,6 @@ export function isVisibleReproRun(run: ReproRun) {
 
 export function activeReproScript(detail: FindingDetail) {
   return detail.artifacts.find((artifact) => artifact.id === detail.activeReproScriptArtifactId) || null;
-}
-
-export async function blobToBase64(blob: Blob) {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 32_768) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
-  }
-  return btoa(binary);
 }
 
 function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
