@@ -22,6 +22,7 @@ import {
 
 const rootDir = typeof import.meta.dirname === "string" ? path.resolve(import.meta.dirname, "../../..") : "/";
 const localAuthProcesses = new Map<string, ChildProcess>();
+const MAX_REPRO_SCRIPT_BYTES = 2 * 1024 * 1024;
 const MAX_INLINE_ARTIFACT_BYTES = 25 * 1024 * 1024;
 const MAX_INLINE_ARTIFACT_BASE64_LENGTH = Math.ceil(MAX_INLINE_ARTIFACT_BYTES / 3) * 4;
 const API_REQUEST_TIMEOUT_MS = 120_000;
@@ -194,10 +195,17 @@ const inlineArtifactSchema = z.object({
     "Base64-encoded file contents. Each inline artifact may be at most 25 MB before encoding."
   )
 }).strict();
+const inlineReproScriptSchema = z.object({
+  filename: z.string().trim().min(1).max(255).describe("Filename with a supported .ts, .js, or .mjs extension; directory paths are not allowed."),
+  source: z.string().min(1).max(MAX_REPRO_SCRIPT_BYTES).refine(
+    (source) => Buffer.byteLength(source, "utf8") <= MAX_REPRO_SCRIPT_BYTES,
+    "Playwright source must be at most 2 MB when encoded as UTF-8."
+  ).describe("Plain UTF-8 Playwright source. Do not base64-encode it. At most 2 MB.")
+}).strict();
 const inlineAutomationSchema = z.object({
   status: z.literal("attached"),
-  reproScript: inlineArtifactSchema.describe(
-    `A deterministic, self-contained Playwright .ts, .js, or .mjs file encoded inline and no larger than 2 MB. ${rerunnableReproContract}`
+  reproScript: inlineReproScriptSchema.describe(
+    `A deterministic, self-contained Playwright .ts, .js, or .mjs file provided as plain source and no larger than 2 MB. ${rerunnableReproContract}`
   )
 }).strict().describe("Required deterministic Playwright repro. Bugspray records its validation run as visual evidence.");
 const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
@@ -289,14 +297,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const retrySchema = artifactMode === "inline"
     ? z.object({
         findingId: z.string().trim().min(1),
-        reproScript: inlineArtifactSchema.describe(rerunnableReproContract)
+        reproScript: inlineReproScriptSchema.describe(rerunnableReproContract)
       }).strict()
     : z.object({
         findingId: z.string().trim().min(1),
         reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract)
       }).strict();
   const reproPreflightSchema = artifactMode === "inline"
-    ? z.object({ reproScript: inlineArtifactSchema.describe(rerunnableReproContract) }).strict()
+    ? z.object({ reproScript: inlineReproScriptSchema.describe(rerunnableReproContract) }).strict()
     : z.object({ reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract) }).strict();
   const fixVerificationBaseSchema = {
     findingId: z.string().trim().min(1),
@@ -310,7 +318,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const fixVerificationSchema = artifactMode === "inline"
     ? z.object({
         ...fixVerificationBaseSchema,
-        reproScript: inlineArtifactSchema.optional().describe(`Optional replacement Playwright script for this fix verification. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${rerunnableReproContract}`)
+        reproScript: inlineReproScriptSchema.optional().describe(`Optional replacement Playwright script for this fix verification. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${rerunnableReproContract}`)
       }).strict().refine((input) => input.reproScript === undefined || input.targetUrl !== undefined, {
         message: "targetUrl is required when reproScript is provided."
       })
@@ -519,7 +527,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
       const reproScript = artifactMode === "inline"
-        ? input.reproScript
+        ? input.reproScript === undefined
+          ? undefined
+          : encodeInlineReproScript(input.reproScript as InlineReproScript)
         : input.reproScriptPath === undefined
           ? undefined
           : await readReproScript(String(input.reproScriptPath));
@@ -951,7 +961,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const preflight = await preflightMcpReproScript(input, artifactMode);
       if (!preflight.accepted) return preflightToolResult(preflight);
       const reproScript = artifactMode === "inline"
-        ? (input as { reproScript: { filename: string; dataBase64: string } }).reproScript
+        ? encodeInlineReproScript((input as { reproScript: InlineReproScript }).reproScript)
         : await readReproScript((input as { reproScriptPath: string }).reproScriptPath);
       const result = await api(`/findings/${encodeURIComponent(findingId)}/repro-script`, {
         method: "POST",
@@ -984,7 +994,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const preflight = await preflightMcpReproScript(input, artifactMode);
       if (!preflight.accepted) return preflightToolResult(preflight);
       const reproScript = artifactMode === "inline"
-        ? (input as { reproScript: { filename: string; dataBase64: string } }).reproScript
+        ? encodeInlineReproScript((input as { reproScript: InlineReproScript }).reproScript)
         : await readReproScript((input as { reproScriptPath: string }).reproScriptPath);
       return toolResult(withReproPreflight(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
         method: "POST",
@@ -1118,11 +1128,13 @@ function validationIssues(value: unknown) {
 async function reproScriptSha256(input: Record<string, unknown>) {
   try {
     const automation = objectRecord(input.automation);
-    const inlineArtifact = objectRecord(input.reproScript).dataBase64
+    const inlineArtifact = objectRecord(input.reproScript).source
       ? objectRecord(input.reproScript)
       : objectRecord(automation.reproScript);
-    const inlineData = stringValue(inlineArtifact.dataBase64);
-    if (inlineData) return createHash("sha256").update(Buffer.from(inlineData, "base64")).digest("hex");
+    const inlineSource = inlineArtifact.source;
+    if (typeof inlineSource === "string" && inlineSource.length > 0) {
+      return createHash("sha256").update(inlineSource, "utf8").digest("hex");
+    }
     const reproScriptPath = stringValue(input.reproScriptPath) || stringValue(automation.reproScriptPath);
     if (!reproScriptPath) return undefined;
     return createHash("sha256").update(await readFile(reproScriptPath)).digest("hex");
@@ -1133,15 +1145,15 @@ async function reproScriptSha256(input: Record<string, unknown>) {
 
 async function readReproScript(reproScriptPath: string) {
   const file = await readFile(reproScriptPath);
-  if (file.byteLength > 2 * 1024 * 1024) throw new Error("reproScriptPath must be at most 2 MB.");
+  if (file.byteLength > MAX_REPRO_SCRIPT_BYTES) throw new Error("reproScriptPath must be at most 2 MB.");
   return { filename: path.basename(reproScriptPath), dataBase64: file.toString("base64") };
 }
 
 async function preflightMcpReproScript(input: Record<string, unknown>, artifactMode: ArtifactMode) {
-  const artifact = artifactMode === "inline"
-    ? input.reproScript as InlineArtifact
-    : await readReproScript(String(input.reproScriptPath));
-  return validateReproScript(inlineArtifactBytes("reproScript", artifact).toString("utf8"));
+  const source = artifactMode === "inline"
+    ? inlineReproScriptBytes(input.reproScript as InlineReproScript).toString("utf8")
+    : inlineArtifactBytes("reproScript", await readReproScript(String(input.reproScriptPath))).toString("utf8");
+  return validateReproScript(source);
 }
 
 function parseMcpBaseUrl(value: string, name: string) {
@@ -1294,13 +1306,13 @@ async function appendFiles(form: FormData, field: string, paths: string[]) {
 type LocalSubmission = z.infer<typeof localSubmitSchema>;
 type InlineSubmission = z.infer<typeof inlineSubmitSchema>;
 type InlineArtifact = z.infer<typeof inlineArtifactSchema>;
+type InlineReproScript = z.infer<typeof inlineReproScriptSchema>;
 
 function remoteSubmissionArtifacts(submission: InlineSubmission): Array<readonly [UploadField, InlineArtifact]> {
   return [
     ...(submission.trace ? [["trace", submission.trace] as const] : []),
     ...(submission.consoleLog ? [["consoleLog", submission.consoleLog] as const] : []),
-    ...(submission.networkLog ? [["networkLog", submission.networkLog] as const] : []),
-    ["reproScript", submission.automation.reproScript] as const
+    ...(submission.networkLog ? [["networkLog", submission.networkLog] as const] : [])
   ];
 }
 
@@ -1327,7 +1339,12 @@ async function appendSubmissionFiles(
     await appendInlineFiles(form, "trace", submission.trace ? [submission.trace] : []);
     await appendInlineFiles(form, "consoleLog", submission.consoleLog ? [submission.consoleLog] : []);
     await appendInlineFiles(form, "networkLog", submission.networkLog ? [submission.networkLog] : []);
-    await appendInlineFiles(form, "reproScript", [submission.automation.reproScript]);
+    const reproScript = submission.automation.reproScript;
+    form.append(
+      "reproScript",
+      new Blob([new Uint8Array(inlineReproScriptBytes(reproScript))], { type: mimeType("reproScript", reproScript.filename) }),
+      reproScript.filename
+    );
     return;
   }
 
@@ -1350,25 +1367,47 @@ async function appendInlineFiles(form: FormData, field: string, artifacts: Inlin
 }
 
 function inlineArtifactBytes(field: string, artifact: InlineArtifact) {
-  if (/[\\/\u0000-\u001f\u007f]/.test(artifact.filename)) {
-    throw new Error(`${field} filename must not contain a path or control characters: ${artifact.filename}`);
-  }
-  mimeType(field, artifact.filename);
+  validateInlineFilename(field, artifact.filename);
   if (artifact.dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(artifact.dataBase64)) {
     throw new Error(`${field} dataBase64 must be valid padded base64.`);
   }
   const bytes = Buffer.from(artifact.dataBase64, "base64");
   if (bytes.length === 0) throw new Error(`${field} file is empty: ${artifact.filename}`);
-  const maxBytes = field === "reproScript" ? 2 * 1024 * 1024 : MAX_INLINE_ARTIFACT_BYTES;
+  const maxBytes = field === "reproScript" ? MAX_REPRO_SCRIPT_BYTES : MAX_INLINE_ARTIFACT_BYTES;
   if (bytes.length > maxBytes) {
     throw new Error(`${field} file exceeds the remote MCP limit of ${maxBytes / 1024 / 1024} MB: ${artifact.filename}`);
   }
   return bytes;
 }
 
+function inlineReproScriptBytes(reproScript: InlineReproScript) {
+  validateInlineFilename("reproScript", reproScript.filename);
+  const bytes = Buffer.from(reproScript.source, "utf8");
+  if (bytes.length > MAX_REPRO_SCRIPT_BYTES) {
+    throw new Error("reproScript source exceeds the remote MCP limit of 2 MB.");
+  }
+  return bytes;
+}
+
+function encodeInlineReproScript(reproScript: InlineReproScript) {
+  return {
+    filename: reproScript.filename,
+    dataBase64: inlineReproScriptBytes(reproScript).toString("base64")
+  };
+}
+
 function inlineSubmissionFiles(submission: InlineSubmission) {
-  return remoteSubmissionArtifacts(submission)
-    .map(([field, artifact]) => ({ field, ...artifact }));
+  return [
+    ...remoteSubmissionArtifacts(submission).map(([field, artifact]) => ({ field, ...artifact })),
+    { field: "reproScript", ...encodeInlineReproScript(submission.automation.reproScript) }
+  ];
+}
+
+function validateInlineFilename(field: string, filename: string) {
+  if (/[\\/\u0000-\u001f\u007f]/.test(filename)) {
+    throw new Error(`${field} filename must not contain a path or control characters: ${filename}`);
+  }
+  mimeType(field, filename);
 }
 
 function mimeType(field: string, filePath: string) {

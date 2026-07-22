@@ -594,9 +594,13 @@ try {
   await rm(tempDir, { recursive: true, force: true });
 }
 
+const inlineApiRequests: Array<{ pathname: string; init?: RequestInit }> = [];
 const [discoveryClientTransport, discoveryServerTransport] = linkedTransports();
 const discoveryServer = createBugsprayMcpServer({
-  apiRequest: async () => ({}),
+  apiRequest: async (pathname, init) => {
+    inlineApiRequests.push({ pathname, init });
+    return pathname === "/findings" ? { id: "finding_inline", reproValidationStatus: "pending" } : {};
+  },
   artifactMode: "inline",
   localAuthentication: false,
   authenticatedDiscovery: true,
@@ -619,6 +623,26 @@ try {
   ]) assert.ok(discoveryTools.tools.some((candidate) => candidate.name === tool), `${tool} is missing`);
   const hostedSubmit = discoveryTools.tools.find((tool) => tool.name === "submit_finding");
   assert.doesNotMatch(JSON.stringify(hostedSubmit?.inputSchema), /uploadId|visualEvidence/);
+  const inlineSubmission = await discoveryClient.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({
+      authentication: { mode: "none" },
+      automation: {
+        status: "attached",
+        reproScript: { filename: "repro.spec.ts", source: validReproScript }
+      }
+    })
+  });
+  assert.match(JSON.stringify(inlineSubmission.content), /finding_inline/);
+  const inlineRequest = inlineApiRequests.find(({ pathname }) => pathname === "/findings");
+  const inlineBody = JSON.parse(String(inlineRequest?.init?.body)) as {
+    inlineFiles: Array<Record<string, unknown>>;
+  };
+  assert.deepEqual(inlineBody.inlineFiles.find(({ field }) => field === "reproScript"), {
+    field: "reproScript",
+    filename: "repro.spec.ts",
+    dataBase64: Buffer.from(validReproScript).toString("base64")
+  });
 } finally {
   await discoveryClient.close();
   await discoveryServer.close();

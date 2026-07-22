@@ -158,11 +158,22 @@ try {
     ]);
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
     const submitSchema = JSON.stringify(submitTool?.inputSchema);
-    assert.match(submitSchema, /dataBase64/);
+    assert.match(submitSchema, /source/);
     assert.doesNotMatch(submitSchema, /screenshots|visualEvidence|screenshotPaths|reproScriptPath|not_automatable/);
+    const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
+    const preflightSchema = JSON.stringify(preflightTool?.inputSchema);
+    assert.match(preflightSchema, /source/);
+    assert.doesNotMatch(preflightSchema, /dataBase64/);
     const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
-    assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /reproScript/);
-    assert.doesNotMatch(JSON.stringify(fixVerificationTool?.inputSchema), /reproScriptPath/);
+    const fixVerificationSchema = JSON.stringify(fixVerificationTool?.inputSchema);
+    assert.match(fixVerificationSchema, /reproScript/);
+    assert.match(fixVerificationSchema, /source/);
+    assert.doesNotMatch(fixVerificationSchema, /dataBase64|reproScriptPath/);
+    for (const toolName of ["replace_repro_script", "retry_repro_validation"]) {
+      const schema = JSON.stringify(tools.tools.find((tool) => tool.name === toolName)?.inputSchema);
+      assert.match(schema, /source/);
+      assert.doesNotMatch(schema, /dataBase64/);
+    }
     assert.ok(!fixVerificationTool?.inputSchema.required?.includes("targetUrl"));
     assert.ok(!fixVerificationTool?.inputSchema.required?.includes("reproScript"));
     assert.match(fixVerificationTool?.description || "", /without requiring a deployment/i);
@@ -177,17 +188,20 @@ try {
     });
     assert.match(JSON.stringify(feedback.content), /feedback_/);
 
-    const invalidInlineArtifact = await mcpClient.callTool({
+    const legacyBase64Script = await mcpClient.callTool({
       name: "submit_finding",
       arguments: remoteSubmission({
         automation: {
           status: "attached",
-          reproScript: { filename: "remote-repro.spec.ts", dataBase64: "not base64" }
+          reproScript: {
+            filename: "remote-repro.spec.ts",
+            dataBase64: Buffer.from("// deterministic remote repro").toString("base64")
+          }
         }
       })
     });
-    assert.equal(invalidInlineArtifact.isError, true);
-    assert.match(JSON.stringify(invalidInlineArtifact.content), /valid padded base64/);
+    assert.equal(legacyBase64Script.isError, true);
+    assert.match(JSON.stringify(legacyBase64Script.content), /source/);
 
     const pathLikeFilename = await mcpClient.callTool({
       name: "submit_finding",
@@ -196,7 +210,7 @@ try {
           status: "attached",
           reproScript: {
             filename: "../remote-repro.spec.ts",
-            dataBase64: Buffer.from("// deterministic remote repro").toString("base64")
+            source: "// deterministic remote repro"
           }
         }
       })
@@ -277,13 +291,13 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
       status: "attached",
       reproScript: {
         filename: "remote-repro.spec.ts",
-        dataBase64: Buffer.from(`import { test } from "@playwright/test";
+        source: `import { test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async () => {
   const reproduced = true;
   writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
-});`).toString("base64")
+});`
       }
     },
     authentication: { mode: "none" },
