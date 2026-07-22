@@ -1021,6 +1021,17 @@ database.prepare(`INSERT INTO runner_jobs
   new Date(Date.now() + 60_000).toISOString(),
   new Date().toISOString()
 );
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id)
+  VALUES ('repro_auth_outage', 'finding_auth_repro', ?, '[]', 'queued', 'artifact_auth_repro')`).run(new Date().toISOString());
+const outageRunnerToken = "outage-runner-token";
+database.prepare(`INSERT INTO runner_jobs
+  (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+  VALUES ('runner_auth_outage', 'repro', 'repro_auth_outage', 'running', ?, ?, ?)`).run(
+  await hashToken(outageRunnerToken),
+  new Date(Date.now() + 60_000).toISOString(),
+  new Date().toISOString()
+);
 const authWorkerApp = createWorkerApp(bindings, async () => {});
 const authWorkerServer = authWorkerApp.listen(0, "127.0.0.1");
 await once(authWorkerServer, "listening");
@@ -1063,6 +1074,35 @@ try {
     await decryptJson(bindings.BUGSPRAY_DATA_KEY, new TextDecoder().decode(objects.get(refreshedKey))),
     refreshedState
   );
+  const outageFailure = "Application unavailable during authentication validation: request to https://api.example.com failed (net::ERR_FAILED).";
+  const outageCompletionResponse = await fetch(
+    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_outage/complete`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${outageRunnerToken}`,
+        "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        outcome: "failed_to_run",
+        summary: "Authentication validation could not reach the application.",
+        error: outageFailure,
+        exitCode: null,
+        artifactIds: []
+      })
+    }
+  );
+  assert.equal(outageCompletionResponse.status, 200, await outageCompletionResponse.text());
+  assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM repro_runs
+    WHERE finding_id = 'finding_auth_repro' AND platform_retry = 1`).get()?.count, 1);
+  assert.equal(queuedJobDelays.at(-1), 120);
+  assert.deepEqual({ ...database.prepare(`SELECT status, error, reauth_failure_count
+    FROM auth_profiles WHERE id = 'profile_discovery'`).get() }, {
+    status: "ready",
+    error: null,
+    reauth_failure_count: 0
+  });
   const authFailure = "Automatic reauthentication failed: Invalid credentials.";
   const authCompletionResponse = await fetch(
     `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_refresh/complete`,

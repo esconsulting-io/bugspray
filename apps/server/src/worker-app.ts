@@ -101,6 +101,8 @@ const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
 const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
 const STORAGE_STATE_BODY_LIMIT = "6mb";
 export const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
+const APPLICATION_UNAVAILABLE_ERROR_PREFIX = "Application unavailable during authentication validation: ";
+const APPLICATION_UNAVAILABLE_RETRY_DELAY_SECONDS = 120;
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
@@ -3930,6 +3932,9 @@ function registerInternalRunnerRoutes(
       await env.DB.batch(updates);
       if (runRow.validation_purpose) {
         await completeWorkerReproValidation(env, runRow, completedOutcome, completedError);
+      } else if (completedOutcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
+        completedError?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX)) {
+        await queueWorkerPlatformRetry(env, runRow, platformRetryDelay(completedError));
       }
       res.json({ completed: true });
     })
@@ -3946,7 +3951,7 @@ export async function completeWorkerReproValidation(
   if (runRow.validation_purpose === "replacement") {
     if (outcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
       !error?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
-      await queueWorkerPlatformRetry(env, runRow);
+      await queueWorkerPlatformRetry(env, runRow, platformRetryDelay(error));
       return;
     }
     if (outcome !== runRow.validation_expected_outcome) return;
@@ -4010,7 +4015,7 @@ export async function completeWorkerReproValidation(
   }
   if (outcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
     !error?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
-    await queueWorkerPlatformRetry(env, runRow);
+    await queueWorkerPlatformRetry(env, runRow, platformRetryDelay(error));
     return;
   }
   await run(
@@ -4020,7 +4025,15 @@ export async function completeWorkerReproValidation(
   );
 }
 
-async function queueWorkerPlatformRetry(env: BugsprayBindings, previousRun: Record<string, unknown>) {
+function platformRetryDelay(error: string | null | undefined) {
+  return error?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX) ? APPLICATION_UNAVAILABLE_RETRY_DELAY_SECONDS : 0;
+}
+
+async function queueWorkerPlatformRetry(
+  env: BugsprayBindings,
+  previousRun: Record<string, unknown>,
+  delaySeconds = 0
+) {
   const reproRunId = makeId("repro");
   const timestamp = nowIso();
   const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
@@ -4047,7 +4060,7 @@ async function queueWorkerPlatformRetry(env: BugsprayBindings, previousRun: Reco
     ])
   ]);
   try {
-    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job), delaySeconds ? { delaySeconds } : undefined);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     await env.DB.batch([

@@ -297,6 +297,35 @@ assert.equal(beforeForceStopCalls, 1);
 assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 
 const authServer = createServer((request, response) => {
+  if (request.url === "/unavailable-api") {
+    request.socket.destroy();
+    return;
+  }
+  if (request.url === "/outage-settings") {
+    response.setHeader("Content-Type", "text/html");
+    response.end('<script>fetch("/unavailable-api").catch(() => location.href = "/login")</script>');
+    return;
+  }
+  if (request.url === "/delayed-settings") {
+    response.setHeader("Content-Type", "text/html");
+    response.end(request.headers.cookie?.includes("session=valid")
+      ? "<h1>Settings</h1>"
+      : '<script>setTimeout(() => location.href = "/delayed-login", 700)</script>');
+    return;
+  }
+  if (request.url === "/delayed-login" && request.method !== "POST") {
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<script>
+      setTimeout(() => {
+        const button = document.body.appendChild(document.createElement("button"));
+        button.textContent = "Continue with Email";
+        button.onclick = () => setTimeout(() => {
+          document.body.innerHTML = '<form method="post"><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button></form>';
+        }, 1500);
+      }, 1500);
+    </script>`);
+    return;
+  }
   if (request.url === "/hanging-settings") {
     response.setHeader("Content-Type", "text/html");
     response.end('<script>setTimeout(() => location.href = "/hanging-login", 700)</script>');
@@ -315,7 +344,7 @@ const authServer = createServer((request, response) => {
       : '<script>setTimeout(() => location.href = "/login", 700)</script>');
     return;
   }
-  if (request.url === "/login" && request.method === "POST") {
+  if ((request.url === "/login" || request.url === "/delayed-login") && request.method === "POST") {
     const chunks: Buffer[] = [];
     request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     request.on("end", () => {
@@ -324,7 +353,10 @@ const authServer = createServer((request, response) => {
         response.writeHead(401).end("Invalid credentials");
         return;
       }
-      response.writeHead(302, { "Set-Cookie": "session=valid; Path=/; HttpOnly", Location: "/settings" }).end();
+      response.writeHead(302, {
+        "Set-Cookie": "session=valid; Path=/; HttpOnly",
+        Location: request.url === "/delayed-login" ? "/delayed-settings" : "/settings"
+      }).end();
     });
     return;
   }
@@ -361,6 +393,31 @@ try {
     (result.storageState?.cookies as Array<{ name: string }> | undefined)?.some(({ name }) => name === "session"),
     true
   );
+  const delayedResult = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/delayed-login`,
+    verifyUrl: `${baseUrl}/delayed-settings`,
+    timeoutSeconds: 10,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "test-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(delayedResult.valid, true, delayedResult.error || undefined);
+  const outageResult = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/login`,
+    verifyUrl: `${baseUrl}/outage-settings`,
+    timeoutSeconds: 10,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "test-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(outageResult.valid, false);
+  assert.match(outageResult.error || "", /^Application unavailable during authentication validation:/);
   const failedResult = await validateAuthInChild({
     statePath: authStatePath,
     loginUrl: `${baseUrl}/login`,
