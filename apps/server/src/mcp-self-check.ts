@@ -228,6 +228,8 @@ try {
   await client.connect(transport);
   assert.match(client.getInstructions() || "", /never report a transient loading state/i);
   assert.match(client.getInstructions() || "", /minor accessibility or keyboard-navigation gaps/i);
+  assert.match(client.getInstructions() || "", /every required precondition must be reachable/i);
+  assert.match(client.getInstructions() || "", /raw internal GraphQL or API calls/i);
   assert.match(client.getInstructions() || "", /before investigating or collecting evidence/i);
   assert.match(client.getInstructions() || "", /handle its validationDrafts before new discovery/i);
   assert.match(client.getInstructions() || "", /not a submitted finding/i);
@@ -255,6 +257,8 @@ try {
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
+  assert.match(submitTool?.description || "", /every required precondition must be reachable/i);
+  assert.match(submitTool?.description || "", /hidden fixture, database, DevTools, or raw internal API state/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(!submitTool?.inputSchema.required?.includes("visualEvidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
@@ -301,6 +305,8 @@ try {
   const guideText = JSON.stringify(guide.contents);
   for (const expected of [
     /Finding bar/,
+    /every required precondition must be reachable/,
+    /raw internal GraphQL or API calls/,
     /Do not spend time collecting evidence for them/,
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /Never use waitForTimeout/,
