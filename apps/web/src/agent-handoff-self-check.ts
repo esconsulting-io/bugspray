@@ -21,6 +21,12 @@ assert.equal(codex.hostname, "new");
 assert.equal(codex.searchParams.get("prompt"), handoff.prompt);
 assert.equal(codex.searchParams.get("originUrl"), "https://github.com/acme/web.git");
 
+const cursor = new URL(handoff.cursorUrl);
+assert.equal(cursor.protocol, "cursor:");
+assert.equal(cursor.hostname, "anysphere.cursor-deeplink");
+assert.equal(cursor.pathname, "/prompt");
+assert.equal(cursor.searchParams.get("text"), handoff.prompt);
+
 const claudeCode = new URL(handoff.claudeCodeUrl);
 assert.equal(claudeCode.protocol, "claude-cli:");
 assert.equal(claudeCode.hostname, "open");

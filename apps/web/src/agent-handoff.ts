@@ -21,6 +21,9 @@ export function buildAgentHandoff({ findingId, bugsprayOrigin, repository = "" }
   codex.searchParams.set("prompt", prompt);
   if (repo) codex.searchParams.set("originUrl", `https://github.com/${repo}.git`);
 
+  const cursor = new URL("cursor://anysphere.cursor-deeplink/prompt");
+  cursor.searchParams.set("text", prompt);
+
   const claudeCode = new URL("claude-cli://open");
   claudeCode.searchParams.set("q", prompt);
   if (repo) claudeCode.searchParams.set("repo", repo);
@@ -32,6 +35,7 @@ export function buildAgentHandoff({ findingId, bugsprayOrigin, repository = "" }
   return {
     prompt,
     codexUrl: codex.href,
+    cursorUrl: cursor.href,
     claudeCodeUrl: claudeCode.href,
     claudeWebUrl: claudeWeb.href
   };

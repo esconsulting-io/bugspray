@@ -16,6 +16,7 @@ export function AgentHandoffMenu({
   const menuRef = useRef<HTMLDivElement>(null);
   const actions: Array<{ label: string; href?: string; external?: boolean; onClick?: () => void }> = [
     { label: "Open in Codex", href: handoff.codexUrl },
+    { label: "Open in Cursor", href: handoff.cursorUrl },
     { label: "Open in Claude Code", href: handoff.claudeCodeUrl },
     { label: "Open in Claude on the web", href: handoff.claudeWebUrl, external: true },
     { label: "Copy for Cursor or other agents", onClick: copyPrompt }
