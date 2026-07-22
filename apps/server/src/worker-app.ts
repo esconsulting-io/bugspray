@@ -78,6 +78,7 @@ import {
   slackAuthorizationUrl
 } from "./slack.js";
 import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
+import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 import {
   authenticateManagedServiceToken,
@@ -102,7 +103,6 @@ const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
 const STORAGE_STATE_BODY_LIMIT = "6mb";
 export const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 const APPLICATION_UNAVAILABLE_ERROR_PREFIX = "Application unavailable during authentication validation: ";
-const APPLICATION_UNAVAILABLE_RETRY_DELAY_SECONDS = 120;
 const LINEAR_API_URL = "https://api.linear.app/graphql";
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
@@ -943,14 +943,24 @@ async function getWorkerIngestionStats(env: BugsprayBindings): Promise<Ingestion
   const total = Object.values(byOutcome).reduce((sum, count) => sum + count, 0);
   const successes = byOutcome.success;
   const errors = total - successes;
-  const validation = await first<Record<string, number>>(env.DB, `SELECT
+  const validation = await first<Record<string, number>>(env.DB, `WITH effective_validation_runs AS (
+    SELECT current.* FROM repro_runs current
+    WHERE current.validation_purpose = 'submission'
+      AND NOT EXISTS (
+        SELECT 1 FROM repro_runs retry
+        WHERE retry.finding_id = current.finding_id
+          AND retry.validation_purpose = current.validation_purpose
+          AND retry.validation_attempt = current.validation_attempt
+          AND retry.platform_retry > current.platform_retry
+      )
+  ) SELECT
     COUNT(DISTINCT finding_id) AS findings,
     COUNT(DISTINCT CASE WHEN validation_attempt = 1 AND outcome = 'reproduced' THEN finding_id END) AS first_attempt_reproduced,
     COUNT(DISTINCT CASE WHEN validation_attempt = 1 AND outcome IN ('not_reproduced', 'inconclusive', 'cancelled') THEN finding_id END) AS first_attempt_action_required,
     COUNT(DISTINCT CASE WHEN validation_attempt > 1 THEN finding_id END) AS agent_retries,
     COUNT(DISTINCT CASE WHEN validation_attempt = 2 AND outcome = 'reproduced' THEN finding_id END) AS second_attempt_reproduced,
     SUM(CASE WHEN platform_retry = 1 THEN 1 ELSE 0 END) AS platform_retries
-    FROM repro_runs WHERE validation_purpose = 'submission'`);
+    FROM effective_validation_runs`);
   const platformErrors = await first<{ count: number }>(
     env.DB,
     "SELECT COUNT(*) AS count FROM findings WHERE repro_validation_status = 'platform_error'"
@@ -3885,11 +3895,6 @@ function registerInternalRunnerRoutes(
             JSON.stringify(artifactRows.map((row) => String(row.id))),
             String(job.repro_run_id)
           ]
-        ),
-        statement(
-          env.DB,
-          "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
-          [nowIso(), completedError, job.id]
         )
       ];
       if (completedOutcome === "failed_to_run" && completedError?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
@@ -3903,13 +3908,15 @@ function registerInternalRunnerRoutes(
                  reauth_blocked_until = CASE
                    WHEN COALESCE(reauth_failure_count, 0) + 1 >= ? THEN ? ELSE NULL END,
                  updated_at = ?
-             WHERE id = ?`,
+             WHERE id = ?
+               AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')`,
             [
               completedError.slice(0, 2_000),
               AUTOMATIC_REAUTH_FAILURE_LIMIT,
               new Date(Date.now() + AUTOMATIC_REAUTH_BLOCK_MS).toISOString(),
               nowIso(),
-              finding.authProfileId
+              finding.authProfileId,
+              job.id
             ]
           ));
         }
@@ -3921,19 +3928,30 @@ function registerInternalRunnerRoutes(
         (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")
       ) {
         updates.push(statement(env.DB, `UPDATE findings SET status = ?, updated_at = ?
-          WHERE id = ? AND EXISTS (SELECT 1 FROM repro_runs WHERE id = ? AND outcome = ?)`, [
+          WHERE id = ? AND last_repro_run_id = ? AND archived_at IS NULL
+            AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
+            AND EXISTS (SELECT 1 FROM repro_runs WHERE id = ? AND outcome = ?)`, [
           completedOutcome === "reproduced" ? "open" : "fixed",
           nowIso(),
           String(runRow.finding_id),
           String(job.repro_run_id),
+          job.id,
+          String(job.repro_run_id),
           completedOutcome
         ]));
       }
-      await env.DB.batch(updates);
+      updates.push(statement(
+        env.DB,
+        "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
+        [nowIso(), completedError, job.id]
+      ));
+      const [completed] = await env.DB.batch(updates);
+      if (!Number(completed.meta.changes || 0)) return res.json({ completed: true });
       if (runRow.validation_purpose) {
         await completeWorkerReproValidation(env, runRow, completedOutcome, completedError);
-      } else if (completedOutcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
-        completedError?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX)) {
+      } else if (Number(runRow.platform_retry || 0) === 0 &&
+        ((completedOutcome === "failed_to_run" && completedError?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX)) ||
+          (completedOutcome === "inconclusive" && isPlaywrightReadinessTimeout(completedError)))) {
         await queueWorkerPlatformRetry(env, runRow, platformRetryDelay(completedError));
       }
       res.json({ completed: true });
@@ -3949,7 +3967,8 @@ export async function completeWorkerReproValidation(
 ) {
   const findingId = String(runRow.finding_id);
   if (runRow.validation_purpose === "replacement") {
-    if (outcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
+    if ((outcome === "failed_to_run" || (outcome === "inconclusive" && isPlaywrightReadinessTimeout(error))) &&
+      Number(runRow.platform_retry || 0) === 0 &&
       !error?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
       await queueWorkerPlatformRetry(env, runRow, platformRetryDelay(error));
       return;
@@ -4013,7 +4032,8 @@ export async function completeWorkerReproValidation(
     }
     return;
   }
-  if (outcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
+  if ((outcome === "failed_to_run" || (outcome === "inconclusive" && isPlaywrightReadinessTimeout(error))) &&
+    Number(runRow.platform_retry || 0) === 0 &&
     !error?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
     await queueWorkerPlatformRetry(env, runRow, platformRetryDelay(error));
     return;
@@ -4026,7 +4046,9 @@ export async function completeWorkerReproValidation(
 }
 
 function platformRetryDelay(error: string | null | undefined) {
-  return error?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX) ? APPLICATION_UNAVAILABLE_RETRY_DELAY_SECONDS : 0;
+  return error?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX) || isPlaywrightReadinessTimeout(error)
+    ? TRANSIENT_REPRO_RETRY_DELAY_SECONDS
+    : 0;
 }
 
 async function queueWorkerPlatformRetry(
@@ -4040,8 +4062,9 @@ async function queueWorkerPlatformRetry(
   await env.DB.batch([
     statement(env.DB, `INSERT INTO repro_runs
       (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
-       validation_attempt, platform_retry, validation_purpose, validation_expected_outcome)
-      VALUES (?, ?, ?, '[]', 'queued', ?, ?, 1, ?, ?)`, [
+       validation_attempt, platform_retry, validation_purpose, validation_expected_outcome,
+       verification_pull_request_url, verification_commit_sha, verification_target_url)
+      VALUES (?, ?, ?, '[]', 'queued', ?, ?, 1, ?, ?, ?, ?, ?)`, [
       reproRunId,
       String(previousRun.finding_id),
       timestamp,
@@ -4050,7 +4073,10 @@ async function queueWorkerPlatformRetry(
         ? null
         : Number(previousRun.validation_attempt),
       previousRun.validation_purpose ? String(previousRun.validation_purpose) : null,
-      previousRun.validation_expected_outcome ? String(previousRun.validation_expected_outcome) : null
+      previousRun.validation_expected_outcome ? String(previousRun.validation_expected_outcome) : null,
+      previousRun.verification_pull_request_url ? String(previousRun.verification_pull_request_url) : null,
+      previousRun.verification_commit_sha ? String(previousRun.verification_commit_sha) : null,
+      previousRun.verification_target_url ? String(previousRun.verification_target_url) : null
     ]),
     statement(env.DB, `INSERT INTO runner_jobs
       (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)

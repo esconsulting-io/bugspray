@@ -14,6 +14,7 @@ import {
   type SqlValue
 } from "./cloudflare-storage.js";
 import { authenticateManagedServiceToken } from "./service-tokens.js";
+import { isPlaywrightReadinessTimeout } from "./repro-retry.js";
 import {
   cancelWorkerRepro,
   completeWorkerReproValidation,
@@ -22,6 +23,15 @@ import {
   createWorkerMcpApiRequest,
   resolveTenantMember
 } from "./worker-app.js";
+
+for (const error of [
+  "page.reload: Timeout 30000ms exceeded.",
+  "Timed out 30000ms waiting for expect(page).toHaveURL()",
+  "expect.poll: Timeout: 30000ms"
+]) {
+  assert.equal(isPlaywrightReadinessTimeout(error), true, error);
+}
+assert.equal(isPlaywrightReadinessTimeout("Database operation timed out 30000ms"), false);
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
@@ -610,16 +620,50 @@ assert.equal(retriedRun.repro_script_artifact_id, failedFirstRun.repro_script_ar
 database.prepare("UPDATE repro_runs SET outcome = 'failed_to_run' WHERE id = ?").run(String(retriedRun.id));
 await completeWorkerReproValidation(bindings, retriedRun, "failed_to_run");
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(platformDraft.id)?.repro_validation_status, "platform_error");
+
+const readinessDraft = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: { ...validationMetadata, title: "Readiness retry worker finding" },
+    inlineFiles: validationFiles
+  })
+}) as { id: string; reproRunId: string };
+const readinessFirstRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
+  .get(readinessDraft.reproRunId) as Record<string, unknown>;
+const readinessError = "page.reload: Timeout 30000ms exceeded.";
+database.prepare("UPDATE repro_runs SET outcome = 'inconclusive', error = ? WHERE id = ?")
+  .run(readinessError, readinessDraft.reproRunId);
+await completeWorkerReproValidation(bindings, readinessFirstRun, "inconclusive", readinessError);
+const readinessRetriedRun = database.prepare(
+  "SELECT * FROM repro_runs WHERE finding_id = ? AND platform_retry = 1"
+).get(readinessDraft.id) as Record<string, unknown>;
+assert.equal(readinessRetriedRun.validation_attempt, 1);
+assert.equal(queuedJobDelays.at(-1), 120);
+database.prepare(`INSERT INTO artifacts
+  (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_readiness_retry_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/readiness/video.webm', ?)`
+).run(String(readinessRetriedRun.id), new Date().toISOString());
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(String(readinessRetriedRun.id));
+globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, channel: "CWORKER", ts: "567.890" }), {
+  headers: { "Content-Type": "application/json" }
+});
+try {
+  await completeWorkerReproValidation(bindings, readinessRetriedRun, "reproduced");
+} finally {
+  globalThis.fetch = originalFetch;
+}
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+  .get(readinessDraft.id)?.repro_validation_status, "passed");
 const validationStats = await api("/ingestion-stats") as {
   reproValidation: { findings: number; agentRetries: number; secondAttemptReproduced: number; platformRetries: number; platformErrors: number };
 };
 assert.deepEqual(validationStats.reproValidation, {
-  findings: 2,
-  firstAttemptReproduced: 0,
+  findings: 3,
+  firstAttemptReproduced: 1,
   firstAttemptActionRequired: 1,
   agentRetries: 1,
   secondAttemptReproduced: 1,
-  platformRetries: 1,
+  platformRetries: 2,
   platformErrors: 1
 });
 assert.deepEqual(await api(`/findings/${platformDraft.id}/validation-draft`, { method: "DELETE" }), {
@@ -856,6 +900,7 @@ const canonicalFixVerification = await api(`/findings/${validationDraft.id}/fix-
 assert.equal(canonicalFixVerification.status, "queued");
 assert.equal(database.prepare("SELECT repro_script_artifact_id FROM repro_runs WHERE id = ?")
   .get(canonicalFixVerification.reproRunId)?.repro_script_artifact_id, canonicalScriptId);
+const canonicalFixRunnerMessage = queuedJobs.at(-1)!;
 
 const fixVerification = await api(`/findings/${validationDraft.id}/fix-verifications`, {
   method: "POST",
@@ -894,6 +939,31 @@ const workerServer = workerApp.listen(0, "127.0.0.1");
 await once(workerServer, "listening");
 const workerAddress = workerServer.address();
 assert.ok(workerAddress && typeof workerAddress === "object");
+const canonicalFixTimeoutResponse = await fetch(
+  `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${canonicalFixRunnerMessage.jobId}/complete`,
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${canonicalFixRunnerMessage.token}`,
+      "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      outcome: "inconclusive",
+      summary: "Could not verify the settled final state.",
+      error: "locator.waitFor: Timeout 5000ms exceeded.",
+      exitCode: 0
+    })
+  }
+);
+assert.equal(canonicalFixTimeoutResponse.status, 200, await canonicalFixTimeoutResponse.text());
+assert.deepEqual({ ...database.prepare(`SELECT verification_pull_request_url, verification_commit_sha,
+  verification_target_url FROM repro_runs WHERE finding_id = ? AND platform_retry = 1
+  ORDER BY rowid DESC LIMIT 1`).get(validationDraft.id) }, {
+  verification_pull_request_url: "https://github.com/SynclyUS/bugspray/pull/124",
+  verification_commit_sha: "2123456789abcdef0123456789abcdef01234567",
+  verification_target_url: "https://pr-124.example.com"
+});
 const runnerHeaders = {
   Authorization: `Bearer ${fixRunnerMessage.token}`,
   "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID
@@ -1032,6 +1102,17 @@ database.prepare(`INSERT INTO runner_jobs
   new Date(Date.now() + 60_000).toISOString(),
   new Date().toISOString()
 );
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id)
+  VALUES ('repro_loading_timeout', 'finding_auth_repro', ?, '[]', 'queued', 'artifact_auth_repro')`).run(new Date().toISOString());
+const loadingTimeoutRunnerToken = "loading-timeout-runner-token";
+database.prepare(`INSERT INTO runner_jobs
+  (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+  VALUES ('runner_loading_timeout', 'repro', 'repro_loading_timeout', 'running', ?, ?, ?)`).run(
+  await hashToken(loadingTimeoutRunnerToken),
+  new Date(Date.now() + 60_000).toISOString(),
+  new Date().toISOString()
+);
 const authWorkerApp = createWorkerApp(bindings, async () => {});
 const authWorkerServer = authWorkerApp.listen(0, "127.0.0.1");
 await once(authWorkerServer, "listening");
@@ -1103,22 +1184,84 @@ try {
     error: null,
     reauth_failure_count: 0
   });
-  const authFailure = "Automatic reauthentication failed: Invalid credentials.";
-  const authCompletionResponse = await fetch(
-    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_refresh/complete`,
+  const loadingTimeoutCompletionUrl =
+    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_loading_timeout/complete`;
+  const loadingTimeoutCompletionInit = {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${loadingTimeoutRunnerToken}`,
+      "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      outcome: "inconclusive",
+      summary: "Could not verify the settled final state.",
+      error: "expect(locator).toBeVisible() failed\n\nLocator: getByRole('button', { name: 'Segments' })\nTimeout: 5000ms",
+      exitCode: 0,
+      artifactIds: []
+    })
+  };
+  const loadingTimeoutCompletionResponses = await Promise.all([
+    fetch(loadingTimeoutCompletionUrl, loadingTimeoutCompletionInit),
+    fetch(loadingTimeoutCompletionUrl, loadingTimeoutCompletionInit)
+  ]);
+  for (const response of loadingTimeoutCompletionResponses) {
+    assert.equal(response.status, 200, await response.text());
+  }
+  assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM repro_runs
+    WHERE finding_id = 'finding_auth_repro' AND platform_retry = 1`).get()?.count, 2);
+  assert.equal(queuedJobDelays.at(-1), 120);
+  const loadingRetryMessage = queuedJobs.at(-1)!;
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, finished_at, outcome, created_artifacts, runner_status, repro_script_artifact_id)
+    VALUES ('repro_newer_canonical', 'finding_auth_repro', ?, ?, 'not_reproduced', '[]', 'finished', 'artifact_auth_repro')`).run(
+    new Date().toISOString(),
+    new Date().toISOString()
+  );
+  database.prepare(`UPDATE findings SET status = 'fixed', last_repro_run_id = 'repro_newer_canonical'
+    WHERE id = 'finding_auth_repro'`).run();
+  const staleRetryCompletionResponse = await fetch(
+    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/${loadingRetryMessage.jobId}/complete`,
     {
       method: "POST",
-      headers: authRunnerHeaders,
+      headers: {
+        Authorization: `Bearer ${loadingRetryMessage.token}`,
+        "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+        "Content-Type": "application/json"
+      },
       body: JSON.stringify({
-        outcome: "failed_to_run",
-        summary: "Authentication state is invalid.",
-        error: authFailure,
-        exitCode: null,
+        outcome: "reproduced",
+        summary: "The delayed retry reproduced the older state.",
+        error: null,
+        exitCode: 0,
         artifactIds: []
       })
     }
   );
-  assert.equal(authCompletionResponse.status, 200, await authCompletionResponse.text());
+  assert.equal(staleRetryCompletionResponse.status, 200, await staleRetryCompletionResponse.text());
+  assert.deepEqual({ ...database.prepare("SELECT status, last_repro_run_id FROM findings WHERE id = 'finding_auth_repro'")
+    .get() }, { status: "fixed", last_repro_run_id: "repro_newer_canonical" });
+  const authFailure = "Automatic reauthentication failed: Invalid credentials.";
+  const authCompletionUrl =
+    `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_refresh/complete`;
+  const authCompletionInit = {
+    method: "POST",
+    headers: authRunnerHeaders,
+    body: JSON.stringify({
+      outcome: "failed_to_run",
+      summary: "Authentication state is invalid.",
+      error: authFailure,
+      exitCode: null,
+      artifactIds: []
+    })
+  };
+  const authCompletionResponses = await Promise.all([
+    fetch(authCompletionUrl, authCompletionInit),
+    fetch(authCompletionUrl, authCompletionInit)
+  ]);
+  for (const response of authCompletionResponses) {
+    assert.equal(response.status, 200, await response.text());
+  }
   assert.deepEqual({ ...database.prepare(`SELECT status, error, reauth_failure_count
     FROM auth_profiles WHERE id = 'profile_discovery'`).get() }, {
     status: "expired",
