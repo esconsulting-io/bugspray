@@ -195,6 +195,61 @@ try {
   const hiddenMcpActivity = await fetch(`${baseUrl}/api/mcp-activity`);
   assert.equal(hiddenMcpActivity.status, 404);
 
+  const submittedFeedback = await json<{ id: string; received: true }>(`${baseUrl}/api/agent-feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      feedback: "The validation environment rejected an authenticated mutation.",
+      agentName: "codex-cli",
+      sourceRunId: "feedback-resolution-check"
+    })
+  }, 201);
+  const feedbackList = await json<{
+    feedback: Array<{ id: string; status: string; resolution: string | null; pullRequestUrl: string | null }>;
+  }>(`${baseUrl}/api/agent-feedback`);
+  assert.deepEqual({
+    id: feedbackList.feedback[0]?.id,
+    status: feedbackList.feedback[0]?.status,
+    resolution: feedbackList.feedback[0]?.resolution,
+    pullRequestUrl: feedbackList.feedback[0]?.pullRequestUrl
+  }, {
+    id: submittedFeedback.id,
+    status: "open",
+    resolution: null,
+    pullRequestUrl: null
+  });
+  const addressedFeedback = await json<{
+    id: string;
+    status: string;
+    resolution: string | null;
+    pullRequestUrl: string | null;
+  }>(`${baseUrl}/api/agent-feedback/${submittedFeedback.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      status: "addressed",
+      resolution: "Preserved authenticated discovery state in validation.",
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/127"
+    })
+  });
+  assert.equal(addressedFeedback.status, "addressed");
+  assert.equal(addressedFeedback.resolution, "Preserved authenticated discovery state in validation.");
+  assert.equal(addressedFeedback.pullRequestUrl, "https://github.com/SynclyUS/bugspray/pull/127");
+  assert.deepEqual(
+    await json(`${baseUrl}/api/agent-feedback/${submittedFeedback.id}`),
+    addressedFeedback
+  );
+  await json(`${baseUrl}/api/agent-feedback/${submittedFeedback.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "verified", resolution: "", pullRequestUrl: "not-a-url" })
+  }, 400);
+  await json(`${baseUrl}/api/agent-feedback/${submittedFeedback.id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status: "open", pullRequestUrl: "javascript:alert(1)" })
+  }, 400);
+
   await json(`${baseUrl}/api/settings/submission-skill`, undefined, 404);
   const unconfiguredLinear = await json<{ error: string }>(`${baseUrl}/api/findings/finding_legacy/linear`, {
     method: "POST"

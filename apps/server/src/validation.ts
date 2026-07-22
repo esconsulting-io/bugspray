@@ -50,6 +50,22 @@ export const agentFeedbackSchema = z.object({
   sourceRunId: z.string().trim().min(1).max(200).optional()
 }).strict();
 
+export const agentFeedbackUpdateSchema = z.object({
+  status: z.enum(["open", "addressed", "verified"]),
+  resolution: z.string().trim().max(5000, "resolution must be 5000 characters or fewer.").nullable().optional(),
+  pullRequestUrl: z.string().trim().max(2000, "pullRequestUrl must be 2000 characters or fewer.").nullable().optional()
+}).strict().superRefine((value, context) => {
+  if (value.status !== "open" && !value.resolution) {
+    context.addIssue({ code: "custom", path: ["resolution"], message: "resolution is required." });
+  }
+  const pullRequestUrl = value.pullRequestUrl;
+  if (value.status !== "open" && !pullRequestUrl) {
+    context.addIssue({ code: "custom", path: ["pullRequestUrl"], message: "pullRequestUrl is required." });
+  } else if (pullRequestUrl && (!URL.canParse(pullRequestUrl) || !["http:", "https:"].includes(new URL(pullRequestUrl).protocol))) {
+    context.addIssue({ code: "custom", path: ["pullRequestUrl"], message: "pullRequestUrl must be an absolute http or https URL." });
+  }
+});
+
 const mcpValidationIssueSchema = z.object({
   ruleId: z.string().trim().min(1).max(MCP_ACTIVITY_NAME_MAX_LENGTH),
   line: z.number().int().min(1).max(MCP_ACTIVITY_MAX_SCRIPT_LINES),
@@ -102,6 +118,15 @@ export function parseAgentFeedback(raw: unknown) {
   throw badRequest(
     "feedback does not match the agent feedback schema.",
     result.error.issues.map((issue) => `${issue.path.join(".") || "feedback"}: ${issue.message}`)
+  );
+}
+
+export function parseAgentFeedbackUpdate(raw: unknown) {
+  const result = agentFeedbackUpdateSchema.safeParse(raw);
+  if (result.success) return result.data;
+  throw badRequest(
+    "update does not match the agent feedback schema.",
+    result.error.issues.map((issue) => `${issue.path.join(".") || "update"}: ${issue.message}`)
   );
 }
 

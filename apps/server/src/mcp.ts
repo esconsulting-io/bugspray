@@ -875,11 +875,22 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   );
 
   server.registerTool(
+    "get_feedback",
+    {
+      title: "Check bugspray feedback",
+      description: "Check whether a bugspray feedback receipt is open, addressed, or verified, including its resolution note and pull request link.",
+      inputSchema: z.object({ feedbackId: z.string().trim().min(1).max(200) }).strict(),
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+    },
+    async ({ feedbackId }) => toolResult(await api(`/agent-feedback/${encodeURIComponent(feedbackId)}`))
+  );
+
+  server.registerTool(
     "submit_feedback",
     {
       title: "Send feedback about bugspray",
       description:
-        "Send concise feedback about the bugspray MCP, its tools, guidance, authentication, errors, or submission experience. Do not include credentials, cookies, tokens, or other secrets.",
+        "Send concise feedback about the bugspray MCP, its tools, guidance, authentication, errors, or submission experience. Retain the returned feedback ID and call get_feedback later for resolution status. Do not include credentials, cookies, tokens, or other secrets.",
       inputSchema: agentFeedbackSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },

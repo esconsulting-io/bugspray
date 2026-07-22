@@ -48,6 +48,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0009_automatic_profi
 database.exec(await readFile(path.join(rootDir, "migrations/0011_fix_verification.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0013_repro_script_replacement.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -293,11 +294,13 @@ const feedback = await api("/agent-feedback", {
 assert.match(feedback.id, /^feedback_/);
 assert.equal(feedback.received, true);
 const storedFeedback = database.prepare(
-  "SELECT feedback, agent_name, source_run_id FROM agent_feedback WHERE id = ?"
+  "SELECT feedback, agent_name, source_run_id, status FROM agent_feedback WHERE id = ?"
 ).get(feedback.id);
 assert.equal(storedFeedback?.feedback, "The submission error did not identify the rejected field.");
 assert.equal(storedFeedback?.agent_name, "worker-self-check");
 assert.equal(storedFeedback?.source_run_id, "run_feedback");
+assert.equal(storedFeedback?.status, "open");
+assert.equal((await api(`/agent-feedback/${feedback.id}`) as { id: string }).id, feedback.id);
 const mcpActivity = await api("/mcp-activity", {
   method: "POST",
   body: JSON.stringify({
@@ -1013,6 +1016,29 @@ try {
     Cookie: (loginResponse.headers.get("set-cookie") || "").split(";", 1)[0],
     Origin: String(bindings.QA_SUITE_PUBLIC_URL)
   };
+  const feedbackListResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/agent-feedback`,
+    { headers: applicationHeaders }
+  );
+  const feedbackListText = await feedbackListResponse.text();
+  assert.equal(feedbackListResponse.status, 200, feedbackListText);
+  assert.ok((JSON.parse(feedbackListText) as { feedback: Array<{ id: string }> }).feedback
+    .some((item) => item.id === feedback.id));
+  const feedbackUpdateResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/agent-feedback/${feedback.id}`,
+    {
+      method: "PATCH",
+      headers: { ...applicationHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        status: "addressed",
+        resolution: "Improved schema diagnostics.",
+        pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/118"
+      })
+    }
+  );
+  const feedbackUpdateText = await feedbackUpdateResponse.text();
+  assert.equal(feedbackUpdateResponse.status, 200, feedbackUpdateText);
+  assert.equal((JSON.parse(feedbackUpdateText) as { status: string }).status, "addressed");
   const validationDraftUrl = `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}`;
   const archiveResponse = await fetch(validationDraftUrl, { method: "DELETE", headers: applicationHeaders });
   const archiveText = await archiveResponse.text();

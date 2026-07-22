@@ -1,4 +1,6 @@
 import type {
+  AgentFeedback,
+  AgentFeedbackStatus,
   Artifact,
   AuthProfile,
   Finding,
@@ -2387,6 +2389,8 @@ function SettingsPage({ session }: { session: Session }) {
   const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
   const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
   const [mcpActivity, setMcpActivity] = useState<McpActivity[] | null>(null);
+  const [agentFeedback, setAgentFeedback] = useState<AgentFeedback[] | null>(null);
+  const [feedbackError, setFeedbackError] = useState("");
   const [error, setError] = useState("");
   const authNameInputRef = useRef<HTMLInputElement>(null);
   const [success, setSuccess] = useState(
@@ -2402,6 +2406,9 @@ function SettingsPage({ session }: { session: Session }) {
   }, []);
 
   useEffect(() => {
+    void api<{ feedback: AgentFeedback[] }>("/api/agent-feedback")
+      .then((response) => setAgentFeedback(response.feedback))
+      .catch((err) => setFeedbackError(err instanceof Error ? err.message : String(err)));
     void Promise.all([
       api<Settings>("/api/settings"),
       api<IngestionStats>("/api/ingestion-stats"),
@@ -3135,6 +3142,11 @@ function SettingsPage({ session }: { session: Session }) {
       </Card>
 
       {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+      <AgentFeedbackCard
+        feedback={agentFeedback}
+        error={feedbackError}
+        onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
+      />
       {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
     </div>
   );
@@ -3191,6 +3203,105 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+function AgentFeedbackCard({
+  feedback,
+  error,
+  onSaved
+}: {
+  feedback: AgentFeedback[] | null;
+  error: string;
+  onSaved: (feedback: AgentFeedback) => void;
+}) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Agent feedback</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-sm text-slate-600">Close the loop on MCP feedback with a resolution note and the pull request that addressed it.</p>
+        {error ? (
+          <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
+        ) : feedback === null ? (
+          <Skeleton className="h-24" />
+        ) : feedback.length === 0 ? (
+          <EmptyState>No agent feedback has been submitted yet.</EmptyState>
+        ) : (
+          <div className="space-y-3">
+            {feedback.map((item) => <AgentFeedbackEditor key={item.id} feedback={item} onSaved={onSaved} />)}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function AgentFeedbackEditor({ feedback, onSaved }: { feedback: AgentFeedback; onSaved: (feedback: AgentFeedback) => void }) {
+  const [status, setStatus] = useState<AgentFeedbackStatus>(feedback.status);
+  const [resolution, setResolution] = useState(feedback.resolution || "");
+  const [pullRequestUrl, setPullRequestUrl] = useState(feedback.pullRequestUrl || "");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setMessage("");
+    try {
+      const updated = await api<AgentFeedback>(`/api/agent-feedback/${feedback.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, resolution, pullRequestUrl })
+      });
+      onSaved(updated);
+      setMessage("Saved.");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form data-testid={`agent-feedback-${feedback.id}`} onSubmit={(event) => void save(event)} className="space-y-3 rounded-lg border border-slate-200 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="text-xs text-slate-500">{formatDate(feedback.createdAt)} · {feedback.agentName || "Unknown agent"}</div>
+          {feedback.sourceRunId && <div className="mt-1 font-mono text-xs text-slate-500">{feedback.sourceRunId}</div>}
+        </div>
+        <Badge>{feedback.status}</Badge>
+      </div>
+      <p className="whitespace-pre-wrap text-sm text-slate-800">{feedback.feedback}</p>
+      <div className="grid gap-3 lg:grid-cols-[10rem_1fr_1fr_auto] lg:items-end">
+        <label className="space-y-1 text-sm font-medium text-slate-700">
+          <span className="block">Status</span>
+          <select
+            aria-label={`Status for ${feedback.id}`}
+            className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+            value={status}
+            onChange={(event) => setStatus(event.target.value as AgentFeedbackStatus)}
+          >
+            <option value="open">Open</option>
+            <option value="addressed">Addressed</option>
+            <option value="verified">Verified</option>
+          </select>
+        </label>
+        <label className="space-y-1 text-sm font-medium text-slate-700">
+          <span className="block">Resolution</span>
+          <Input className="w-full" value={resolution} required={status !== "open"} onChange={(event) => setResolution(event.target.value)} />
+        </label>
+        <label className="space-y-1 text-sm font-medium text-slate-700">
+          <span className="block">Pull request URL</span>
+          <Input className="w-full" type="url" value={pullRequestUrl} required={status !== "open"} onChange={(event) => setPullRequestUrl(event.target.value)} />
+        </label>
+        <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save"}</Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-xs">
+        {feedback.pullRequestUrl && <a className="text-blue-700 hover:underline" href={feedback.pullRequestUrl} target="_blank" rel="noreferrer">View pull request</a>}
+        {message && <span role="status" className={message === "Saved." ? "text-emerald-700" : "text-red-700"}>{message}</span>}
+      </div>
+    </form>
   );
 }
 
