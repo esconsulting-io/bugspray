@@ -461,6 +461,12 @@ database.prepare(`INSERT INTO findings
 database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
   VALUES ('finding_sort_never', 'Never reproduced', '', 5, 'open', '[]', '2026-01-03', '2026-01-03')`).run();
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_updated_older', 'Updated sort sample', '', 5, 'open', '[]', '2026-01-05', '2026-02-01')`).run();
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_updated_newer', 'Updated sort sample', '', 5, 'open', '[]', '2026-01-04', '2026-03-01')`).run();
 database.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
   VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
 database.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
@@ -474,6 +480,10 @@ assert.deepEqual(oldestRepros.findings.slice(0, 2).map(({ id }) => id), ["findin
 assert.equal(newestRepros.findings[0].latestReproAt, "2026-03-01");
 assert.equal(newestRepros.findings[0].latestRunnerStatus, "queued");
 assert.ok(oldestRepros.findings.findIndex(({ id }) => id === "finding_sort_never") > 1, "findings without repros stay last");
+const recentlyUpdated = await api("/findings?q=Updated%20sort%20sample&sort=updatedAt&direction=desc") as {
+  findings: Array<{ id: string }>;
+};
+assert.deepEqual(recentlyUpdated.findings.map(({ id }) => id), ["finding_updated_newer", "finding_updated_older"]);
 const filteredPage = await api("/findings?page=1&severityLevel=Medium&includeTag=worker&lastRepro=queued") as {
   findings: Array<{ id: string }>;
   pagination: { total: number };

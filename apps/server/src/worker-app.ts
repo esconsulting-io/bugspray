@@ -2697,6 +2697,7 @@ async function logIngestionEvent(
 async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearchParams) {
   const sortMap = {
     createdAt: "f.created_at",
+    updatedAt: "f.updated_at",
     severity: "f.severity",
     status: "f.status",
     title: "f.title COLLATE NOCASE",

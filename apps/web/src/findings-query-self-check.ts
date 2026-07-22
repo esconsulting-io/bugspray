@@ -49,6 +49,7 @@ assert.equal(
 const defaults = readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=1"));
 assert.equal(defaults.canonicalParams.toString(), "");
 assert.equal(readFindingsQuery(new URLSearchParams("sort=severity&direction=desc&page=1")).canonicalParams.toString(), "sort=severity");
+assert.equal(readFindingsQuery(new URLSearchParams("sort=updatedAt&direction=desc&page=1")).canonicalParams.toString(), "sort=updatedAt");
 assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=asc&page=1")).canonicalParams.toString(), "direction=asc");
 assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=2")).canonicalParams.toString(), "page=2");
 

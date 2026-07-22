@@ -42,6 +42,7 @@ const updatedFindingBodies: string[] = [];
 const withdrawnFindingIds: string[] = [];
 const activityBodies: string[] = [];
 const searchedStatuses: Array<string | null> = [];
+const searchedSorts: Array<string | null> = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
@@ -59,6 +60,7 @@ const apiServer = createServer((request, response) => {
   }
   if (request.method === "GET" && url.pathname === "/api/findings") {
     searchedStatuses.push(url.searchParams.get("status"));
+    searchedSorts.push(url.searchParams.get("sort"));
     response.end(JSON.stringify({ findings: [
       { id: "finding_1", title: "Existing modal bug", reproValidationStatus: "action_required" },
       { id: "finding_published", title: "Published bug", reproValidationStatus: "passed" }
@@ -359,11 +361,12 @@ try {
   const prompt = await client.getPrompt({ name: "report_verified_bug", arguments: { candidate: "Save opens an empty modal." } });
   assert.match(JSON.stringify(prompt.messages), /settled final state/);
 
-  const search = await client.callTool({ name: "search_findings", arguments: { query: "modal", status: "fixed" } });
+  const search = await client.callTool({ name: "search_findings", arguments: { query: "modal", status: "fixed", sort: "updatedAt" } });
   assert.match(JSON.stringify(search.content), /finding_1/);
   assert.match(JSON.stringify(search.content), /retry_repro_validation/);
   assert.match(JSON.stringify(search.content), /withdraw_validation_draft/);
   assert.equal(searchedStatuses.at(-1), "fixed");
+  assert.equal(searchedSorts.at(-1), "updatedAt");
   const finding = await client.callTool({ name: "get_finding", arguments: { id: "finding_1" } });
   assert.match(JSON.stringify(finding.content), /Existing modal bug/);
   assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
