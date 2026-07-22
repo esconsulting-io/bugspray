@@ -177,6 +177,7 @@ database.prepare(
 ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");
 let stoppedDiscoverySession = "";
 let discoveryUnavailable = false;
+let discoveryStorageState: Record<string, unknown> = { cookies: [], origins: [] };
 const api = createWorkerMcpApiRequest(bindings, {
   async request(_sessionId, pathname) {
     if (discoveryUnavailable) throw new Error("The container is not running, consider calling start().");
@@ -188,6 +189,11 @@ const api = createWorkerMcpApiRequest(bindings, {
     if (pathname === "/screenshot") {
       return new Response(Uint8Array.from([137, 80, 78, 71]), {
         headers: { "Content-Type": "image/png", "Content-Length": "4" }
+      });
+    }
+    if (pathname === "/storage-state") {
+      return new Response(JSON.stringify(discoveryStorageState), {
+        headers: { "Content-Type": "application/json" }
       });
     }
     return new Response(JSON.stringify({ url: "https://app.example.com/settings", title: "Settings", snapshot: "- heading Settings" }), {
@@ -1350,6 +1356,47 @@ assert.ok(cancelledRun.finished_at);
 assert.equal((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get("job_worker_cancel") as Record<string, unknown>).status, "finished");
 assert.equal(await runnerCapacityAvailable(bindings.DB, "queued_job"), true);
 assert.deepEqual(await cancelWorkerRepro(bindings, "repro_worker_cancel", async () => assert.fail("finished jobs must not stop twice")), { cancelled: true });
+
+const staleParityKey = "auth/profile_discovery/parity-stale.json.enc";
+await artifacts.put(staleParityKey, await encryptJson(bindings.BUGSPRAY_DATA_KEY, { cookies: [], origins: [] }));
+database.prepare(`UPDATE auth_profiles
+  SET status = 'ready', storage_state_object_key = ?, reauth_failure_count = 0, reauth_blocked_until = NULL
+  WHERE id = 'profile_discovery'`).run(staleParityKey);
+const parityDiscovery = await api("/discovery-sessions", {
+  method: "POST",
+  body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_auth_parity" })
+}) as { id: string };
+database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
+  .run(new Date().toISOString(), parityDiscovery.id);
+discoveryStorageState = {
+  cookies: [{ name: "session", value: "fresh", domain: "app.example.com", path: "/" }],
+  origins: [{
+    origin: "https://app.example.com",
+    localStorage: [{ name: "access-token", value: "mutation-enabled" }]
+  }]
+};
+await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: {
+      ...validationMetadata,
+      title: "Authenticated discovery parity",
+      sourceRunId: "run_auth_parity",
+      requiresAuth: true,
+      authProfileId: "profile_discovery"
+    },
+    inlineFiles: validationFiles
+  })
+});
+const parityKey = String(database.prepare(
+  "SELECT storage_state_object_key FROM auth_profiles WHERE id = 'profile_discovery'"
+).get()?.storage_state_object_key);
+assert.notEqual(parityKey, staleParityKey);
+assert.equal(objects.has(staleParityKey), false);
+assert.deepEqual(
+  await decryptJson(bindings.BUGSPRAY_DATA_KEY, new TextDecoder().decode(objects.get(parityKey))),
+  discoveryStorageState
+);
 
 database.close();
 console.log("Worker MCP adapter self-check passed");

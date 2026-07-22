@@ -1229,6 +1229,29 @@ export async function persistWorkerDiscoveryState(
   await persistWorkerAuthState(env, String(row.auth_profile_id), state);
 }
 
+async function persistActiveDiscoveryState(
+  env: BugsprayBindings,
+  control: DiscoveryContainerControl,
+  metadata: ReturnType<typeof parseFindingMetadata>
+) {
+  if (!metadata.reproValidationRequired || !metadata.authProfileId) return;
+  const timestamp = nowIso();
+  const session = await first(
+    env.DB,
+    `SELECT id FROM discovery_sessions
+     WHERE auth_profile_id = ? AND status = 'running'
+       AND idle_expires_at > ? AND hard_expires_at > ?
+     ORDER BY created_at DESC LIMIT 1`,
+    [metadata.authProfileId, timestamp, timestamp]
+  );
+  if (!session) return;
+  await persistWorkerDiscoveryState(
+    env,
+    String(session.id),
+    await requestDiscoveryContainer(env, control, String(session.id), "/storage-state")
+  );
+}
+
 export async function recordAutomaticReauthFailure(
   env: BugsprayBindings,
   profileId: string,
@@ -1480,7 +1503,10 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
         loadUploads: (uploadedObjectKeys) =>
           mcpFindingUploads(env, body.inlineFiles, body.uploadIds, uploadedObjectKeys),
         validateAuthSelection: (requiresAuth, authProfileId) =>
-          validateWorkerAuthSelection(env, requiresAuth, authProfileId)
+          validateWorkerAuthSelection(env, requiresAuth, authProfileId),
+        ...(discoveryControl ? {
+          prepareAuthState: (metadata) => persistActiveDiscoveryState(env, discoveryControl, metadata)
+        } : {})
       });
     }
     const reproMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/repro$/);
@@ -2445,13 +2471,14 @@ async function submitFinding(
   dependencies: {
     loadUploads: (uploadedObjectKeys: string[]) => Promise<StoredUpload[]>;
     validateAuthSelection: AppDependencies["validateAuthSelection"];
+    prepareAuthState?: (metadata: ReturnType<typeof parseFindingMetadata>) => Promise<void>;
   }
 ) {
   const hint = metadataHint(rawMetadata);
   const uploadedObjectKeys: string[] = [];
   try {
     const uploads = await dependencies.loadUploads(uploadedObjectKeys);
-    return await createFinding(env, rawMetadata, uploads, dependencies.validateAuthSelection);
+    return await createFinding(env, rawMetadata, uploads, dependencies);
   } catch (error) {
     if (uploadedObjectKeys.length) {
       await env.ARTIFACTS.delete(uploadedObjectKeys)
@@ -2475,11 +2502,15 @@ async function createFinding(
   env: BugsprayBindings,
   rawMetadata: unknown,
   uploads: StoredUpload[],
-  validateAuthSelection: AppDependencies["validateAuthSelection"]
+  dependencies: {
+    validateAuthSelection: AppDependencies["validateAuthSelection"];
+    prepareAuthState?: (metadata: ReturnType<typeof parseFindingMetadata>) => Promise<void>;
+  }
 ) {
   const metadataText = typeof rawMetadata === "string" ? rawMetadata : JSON.stringify(rawMetadata);
   const metadata = parseFindingMetadata(metadataText);
-  await validateAuthSelection(metadata.requiresAuth, metadata.authProfileId);
+  await dependencies.prepareAuthState?.(metadata);
+  await dependencies.validateAuthSelection(metadata.requiresAuth, metadata.authProfileId);
   const hasVisualUpload = uploads.some((upload) => upload.field === "video" || upload.field === "screenshot");
   if (metadata.reproValidationRequired && hasVisualUpload) {
     throw badRequest(
