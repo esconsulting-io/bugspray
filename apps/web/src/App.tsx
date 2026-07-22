@@ -1160,6 +1160,7 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const reproRunning = reproStarting || Boolean(activeReproRun);
+  const showFixVerifications = hasFixVerifications(detail.reproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
     integrationSettings?.githubAppAvailable &&
@@ -1564,7 +1565,7 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
                       <tr>
                         <Th>Run time</Th>
                         <Th>Outcome</Th>
-                        <Th>Fix</Th>
+                        {showFixVerifications && <Th>Fix</Th>}
                         <Th>Summary</Th>
                         <Th>Duration</Th>
                         <Th>Exit code</Th>
@@ -1576,11 +1577,11 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
                         <tr key={run.id}>
                           <Td>{formatDate(run.startedAt)}</Td>
                           <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} />}</Td>
-                          <Td className="whitespace-nowrap">
+                          {showFixVerifications && <Td className="whitespace-nowrap">
                             {run.verificationPullRequestUrl ? (
                               <PullRequestLink run={run} />
                             ) : "—"}
-                          </Td>
+                          </Td>}
                           <Td className="max-w-xl">{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</Td>
                           <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
@@ -2346,6 +2347,10 @@ export function evidenceGroupLabel(group: EvidenceGroup) {
     return `Fix verification for ${pullRequestLabel(group.run.verificationPullRequestUrl)}`;
   }
   return group.run ? (group.run.outcome ? outcomeLabel(group.run.outcome) : pendingReproLabel(group.run.runnerStatus)) : "Original";
+}
+
+export function hasFixVerifications(runs: ReproRun[]) {
+  return runs.some((run) => Boolean(run.verificationPullRequestUrl));
 }
 
 function pullRequestLabel(url: string) {

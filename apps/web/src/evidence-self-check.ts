@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, blobToBase64, evidenceGroupLabel, evidenceGroups } from "./App.js";
+import { activeReproScript, blobToBase64, evidenceGroupLabel, evidenceGroups, hasFixVerifications } from "./App.js";
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -44,6 +44,7 @@ const emptyRun = run("empty", "2026-07-14T13:00:00.000Z", artifact("unused", "vi
 emptyRun.artifacts = [];
 const detail = { id: "finding_1", createdAt: "2026-07-14T10:00:00.000Z", artifacts: [secondScreenshot, firstScreenshot], reproRuns: [emptyRun, newerRun, olderRun] } as FindingDetail;
 
+assert.equal(hasFixVerifications(detail.reproRuns), false);
 const groups = evidenceGroups(detail);
 assert.deepEqual(groups.map((group) => group.id), ["original:finding_1", "run:older", "run:newer"]);
 assert.deepEqual(groups[0].artifacts.map((item) => item.id), ["first-screenshot", "second-screenshot"]);
@@ -52,6 +53,7 @@ assert.equal(groups.at(-1)?.run?.id, "newer");
 newerRun.verificationPullRequestUrl = "https://github.com/SynclyUS/bugspray/pull/123";
 newerRun.verificationCommitSha = "0123456789abcdef0123456789abcdef01234567";
 newerRun.verificationTargetUrl = "https://pr-123.example.com";
+assert.equal(hasFixVerifications(detail.reproRuns), true);
 assert.equal(evidenceGroupLabel(groups.at(-1)!), "Fix verification for PR #123");
 
 const frame = artifact("frame", "screenshot", "2026-07-14T13:00:00.000Z");
