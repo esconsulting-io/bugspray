@@ -49,6 +49,7 @@ type ObservableToolHandler = (
 ) => CallToolResult | Promise<CallToolResult>;
 const findingBar = `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
+- Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visibly demonstrated in the repro. Do not submit when the condition can only be created or proved with raw internal GraphQL or API calls, database edits, DevTools, or hidden fixture state; those shortcuts may only set up an equivalent user-reachable state that the recording shows.
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
 - Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
 const severityRubric = `Severity rubric:
@@ -865,7 +866,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
