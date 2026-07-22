@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, blobToBase64, evidenceGroupLabel, evidenceGroups, hasFixVerifications } from "./App.js";
+import { activeReproScript, blobToBase64, evidenceGroupLabel, evidenceGroups, hasFixVerifications, isVisibleReproRun } from "./App.js";
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -61,6 +61,22 @@ frame.filename = "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg";
 const screenshot = artifact("final-state", "screenshot", "2026-07-14T13:00:01.000Z");
 assert.deepEqual(evidenceGroups({ id: "finding_2", createdAt: frame.createdAt, artifacts: [frame, screenshot], reproRuns: [] } as unknown as FindingDetail)[0].artifacts.map((item) => item.id), ["final-state"]);
 assert.deepEqual(evidenceGroups({ id: "finding_3", createdAt: frame.createdAt, artifacts: [frame], reproRuns: [emptyRun] } as unknown as FindingDetail), []);
+
+const failedValidation = run("failed-validation", "2026-07-14T14:00:00.000Z", artifact("failed-validation-video", "video", "2026-07-14T14:00:00.000Z"));
+failedValidation.outcome = "inconclusive";
+failedValidation.validationAttempt = 1;
+failedValidation.validationPurpose = "submission";
+failedValidation.validationExpectedOutcome = "reproduced";
+const manualInconclusive = run("manual-inconclusive", "2026-07-14T15:00:00.000Z", artifact("manual-inconclusive-video", "video", "2026-07-14T15:00:00.000Z"));
+manualInconclusive.outcome = "inconclusive";
+assert.equal(isVisibleReproRun(failedValidation), false);
+assert.equal(isVisibleReproRun(manualInconclusive), true);
+assert.deepEqual(evidenceGroups({
+  id: "finding_4",
+  createdAt: failedValidation.startedAt,
+  artifacts: [],
+  reproRuns: [manualInconclusive, failedValidation]
+} as unknown as FindingDetail).map((group) => group.id), ["run:manual-inconclusive"]);
 
 const originalScript = { ...screenshot, id: "script-original", kind: "repro_script" as const };
 const candidateScript = { ...screenshot, id: "script-candidate", kind: "repro_script" as const };

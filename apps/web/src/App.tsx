@@ -1149,6 +1149,7 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
     );
   }
 
+  const visibleReproRuns = detail.reproRuns.filter(isVisibleReproRun);
   const evidence = evidenceGroups(detail);
   const selectedEvidence = evidence.find((group) => group.id === selectedEvidenceId) || evidence[evidence.length - 1];
   const selectedArtifact = primaryEvidenceArtifact(selectedEvidence);
@@ -1549,14 +1550,14 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
           <Card>
             <CardHeader>
               <CardTitle>Repro History</CardTitle>
-              {detail.latestReproRun && (
+              {visibleReproRuns[0] && (
                 <div className="pt-2">
-                  {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} /> : detail.latestReproRun.outcome && <OutcomeBadge outcome={detail.latestReproRun.outcome} />}
+                  {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} /> : visibleReproRuns[0].outcome && <OutcomeBadge outcome={visibleReproRuns[0].outcome} />}
                 </div>
               )}
             </CardHeader>
             <CardContent>
-              {detail.reproRuns.length === 0 ? (
+              {visibleReproRuns.length === 0 ? (
                 <EmptyState>No repro runs yet.</EmptyState>
               ) : (
                 <div className="overflow-x-auto">
@@ -1573,7 +1574,7 @@ function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
                       </tr>
                     </thead>
                     <tbody>
-                      {detail.reproRuns.map((run) => (
+                      {visibleReproRuns.map((run) => (
                         <tr key={run.id}>
                           <Td>{formatDate(run.startedAt)}</Td>
                           <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} />}</Td>
@@ -2404,13 +2405,17 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
     .filter((artifact) => (artifact.kind === "video" || artifact.kind === "screenshot") && !isInternalVideoFrame(artifact))
     .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
   const original = visibleArtifacts(detail.artifacts);
-  const runs = detail.reproRuns.flatMap((run) => {
+  const runs = detail.reproRuns.filter(isVisibleReproRun).flatMap((run) => {
     const artifacts = visibleArtifacts(run.artifacts || []);
     return artifacts.length ? [{ id: `run:${run.id}`, artifacts, run, timestamp: run.startedAt }] : [];
   }).sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
   return original.length
     ? [{ id: `original:${detail.id}`, artifacts: original, run: null, timestamp: detail.createdAt }, ...runs]
     : runs;
+}
+
+export function isVisibleReproRun(run: ReproRun) {
+  return run.validationPurpose !== "submission" || !run.finishedAt || run.outcome === run.validationExpectedOutcome;
 }
 
 export function activeReproScript(detail: FindingDetail) {
