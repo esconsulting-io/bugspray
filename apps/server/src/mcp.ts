@@ -80,7 +80,7 @@ Use this sequence:
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
-The repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry.
+The repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -108,6 +108,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. Wait for the real ready state and the specific final-state signal for each action.
+- Give initial readiness and terminal-state assertions an explicit timeout that tolerates cold starts and deployments; 30 seconds is the default example below.
 - Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
 - Every reproduced branch must prove the exact symptom named by the finding. If only a related invariant or ambiguous fallback state fails, return inconclusive or report it as a separately titled finding; never use reproduced as a catch-all.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
@@ -136,12 +137,12 @@ const finish = (outcome: Outcome, summary: string, error: string | null = null) 
 test("bug remains after the page settles", async ({ page }, testInfo) => {
   try {
     await page.goto(new URL("/replace-with-bug-route", baseUrl).href);
-    await expect(page.getByTestId("replace-with-ready-marker")).toBeVisible();
-    await expect(page.getByTestId("replace-with-loading-indicator")).toBeHidden();
+    await expect(page.getByTestId("replace-with-ready-marker")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("replace-with-loading-indicator")).toBeHidden({ timeout: 30_000 });
     // Perform the repro actions, then wait for either terminal state.
     const bug = page.getByTestId("replace-with-bug-symptom");
     const healthy = page.getByTestId("replace-with-healthy-result");
-    await expect(bug.or(healthy).first()).toBeVisible();
+    await expect(bug.or(healthy).first()).toBeVisible({ timeout: 30_000 });
     const reproduced = await bug.isVisible();
     await page.screenshot({ path: testInfo.outputPath("final-state.png"), fullPage: true });
     finish(reproduced ? "reproduced" : "not_reproduced", reproduced ? "The settled state shows the symptom." : "The settled state does not show the symptom.");

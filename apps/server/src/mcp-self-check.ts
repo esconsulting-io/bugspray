@@ -337,6 +337,8 @@ try {
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
     /replace-with-healthy-result/,
+    /readiness timeout/,
+    /30_000/,
     /links the PR as not verified without requiring a deployment/,
     /reuses the finding's canonical attached script/,
     /replace_repro_script/,

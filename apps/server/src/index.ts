@@ -1789,14 +1789,24 @@ app.get("/api/ingestion-stats", (_req, res, next) => {
     const total = Object.values(byOutcome).reduce((sum, count) => sum + count, 0);
     const successes = byOutcome.success;
     const errors = total - successes;
-    const validation = db.prepare(`SELECT
+    const validation = db.prepare(`WITH effective_validation_runs AS (
+      SELECT current.* FROM repro_runs current
+      WHERE current.validation_purpose = 'submission'
+        AND NOT EXISTS (
+          SELECT 1 FROM repro_runs retry
+          WHERE retry.finding_id = current.finding_id
+            AND retry.validation_purpose = current.validation_purpose
+            AND retry.validation_attempt = current.validation_attempt
+            AND retry.platform_retry > current.platform_retry
+        )
+    ) SELECT
       COUNT(DISTINCT finding_id) AS findings,
       COUNT(DISTINCT CASE WHEN validation_attempt = 1 AND outcome = 'reproduced' THEN finding_id END) AS first_attempt_reproduced,
       COUNT(DISTINCT CASE WHEN validation_attempt = 1 AND outcome IN ('not_reproduced', 'inconclusive', 'cancelled') THEN finding_id END) AS first_attempt_action_required,
       COUNT(DISTINCT CASE WHEN validation_attempt > 1 THEN finding_id END) AS agent_retries,
       COUNT(DISTINCT CASE WHEN validation_attempt = 2 AND outcome = 'reproduced' THEN finding_id END) AS second_attempt_reproduced,
       SUM(CASE WHEN platform_retry = 1 THEN 1 ELSE 0 END) AS platform_retries
-      FROM repro_runs WHERE validation_purpose = 'submission'`).get() as Record<string, unknown>;
+      FROM effective_validation_runs`).get() as Record<string, unknown>;
     const platformErrors = db.prepare(
       "SELECT COUNT(*) AS count FROM findings WHERE repro_validation_status = 'platform_error'"
     ).get() as { count: number };
