@@ -67,6 +67,14 @@ const immediateSample = validateReproScript(valid.replace(
 ));
 assert.ok(immediateSample.errors.some(({ ruleId }) => ruleId === "nonwaiting-state-query-before-ready"));
 
+const malformed = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const bug = page.getByText("Bug")\\n  .first();'
+));
+assert.ok(malformed.errors.some(({ ruleId, message }) =>
+  ruleId === "syntax-error" && /Invalid character/.test(message)
+));
+
 const invalid = validateReproScript(`import helper from "./target-repo-helper";
 test("bad", async ({ page }) => {
   await page.waitForTimeout(2_000);

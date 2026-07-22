@@ -30,6 +30,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
   if (
     (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(pathname)) ||
     (method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro-validation|repro-script)$/.test(pathname)) ||
+    (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) ||
     (method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) ||
     (["PATCH", "DELETE"].includes(method) && /^\/api\/findings\/[^/]+$/.test(pathname)) ||
     (method === "POST" && /^\/api\/findings\/[^/]+\/(?:linear|github)$/.test(pathname))

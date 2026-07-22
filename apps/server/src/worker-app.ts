@@ -1019,14 +1019,14 @@ async function submitMcpActivity(env: BugsprayBindings, raw: unknown) {
   return { id, received: true };
 }
 
-function asDiscoverySession(row: Record<string, unknown>) {
+function asDiscoverySession(row: Record<string, unknown>, containerReady = true) {
   const now = nowIso();
   return {
     id: String(row.id),
     profileId: String(row.auth_profile_id),
     sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
     status: String(row.status),
-    ready: row.status === "running" && String(row.idle_expires_at) > now && String(row.hard_expires_at) > now,
+    ready: containerReady && row.status === "running" && String(row.idle_expires_at) > now && String(row.hard_expires_at) > now,
     createdAt: String(row.created_at),
     startedAt: row.started_at ? String(row.started_at) : null,
     lastActiveAt: String(row.last_active_at),
@@ -1041,6 +1041,54 @@ async function getDiscoverySession(env: BugsprayBindings, sessionId: string) {
   const row = await first(env.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [sessionId]);
   if (!row) throw new HttpError(404, "Discovery session not found.");
   return row;
+}
+
+async function finishUnavailableDiscoverySession(env: BugsprayBindings, sessionId: string, error: unknown) {
+  const detail = error instanceof Error ? error.message : String(error);
+  const message = `Discovery browser is unavailable: ${detail}`.slice(0, 2_000);
+  const timestamp = nowIso();
+  await run(
+    env.DB,
+    "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
+    [timestamp, message, sessionId]
+  );
+  return message;
+}
+
+async function discoverySessionStatus(
+  env: BugsprayBindings,
+  control: DiscoveryContainerControl,
+  sessionId: string
+) {
+  let row = await getDiscoverySession(env, sessionId);
+  if (!asDiscoverySession(row).ready) return asDiscoverySession(row);
+  try {
+    const health = await discoveryResponse(await control.request(sessionId, "/health")) as {
+      ok?: boolean;
+      ready?: boolean;
+    };
+    if (health.ok === true && health.ready === true) return asDiscoverySession(row);
+    if (health.ready === false && health.ok !== false) return asDiscoverySession(row, false);
+    await finishUnavailableDiscoverySession(env, sessionId, "Container health check failed.");
+  } catch (error) {
+    await finishUnavailableDiscoverySession(env, sessionId, error);
+  }
+  row = await getDiscoverySession(env, sessionId);
+  return asDiscoverySession(row);
+}
+
+async function requestDiscoveryContainer(
+  env: BugsprayBindings,
+  control: DiscoveryContainerControl,
+  sessionId: string,
+  pathname: string,
+  init?: RequestInit
+) {
+  try {
+    return await control.request(sessionId, pathname, init);
+  } catch (error) {
+    throw new HttpError(503, await finishUnavailableDiscoverySession(env, sessionId, error));
+  }
 }
 
 async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, unknown>) {
@@ -1333,7 +1381,7 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
       if (!discoveryControl) throw new HttpError(501, "Authenticated discovery is unavailable in this deployment.");
       const sessionId = decodeRouteSegment(discoveryMatch[1]);
       const operation = discoveryMatch[2] || "";
-      if (method === "GET" && !operation) return asDiscoverySession(await getDiscoverySession(env, sessionId));
+      if (method === "GET" && !operation) return discoverySessionStatus(env, discoveryControl, sessionId);
       if (method === "DELETE" && !operation) {
         const row = await getDiscoverySession(env, sessionId);
         if (row.status !== "finished") {
@@ -1355,13 +1403,19 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
         const row = await requireActiveDiscoverySession(env, sessionId);
         let result: unknown;
         if (operation === "action") {
-          result = await discoveryResponse(await discoveryControl.request(sessionId, "/action", {
+          result = await discoveryResponse(await requestDiscoveryContainer(env, discoveryControl, sessionId, "/action", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(parseMcpJsonBody(init?.body))
           }));
         } else if (operation === "recording/start") {
-          result = await discoveryResponse(await discoveryControl.request(sessionId, "/recording/start", { method: "POST" }));
+          result = await discoveryResponse(await requestDiscoveryContainer(
+            env,
+            discoveryControl,
+            sessionId,
+            "/recording/start",
+            { method: "POST" }
+          ));
         } else {
           const endpoint = operation === "screenshot" ? "/screenshot" : "/recording/stop";
           const field = operation === "screenshot" ? "screenshot" : "video";
@@ -1369,7 +1423,7 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
             env,
             sessionId,
             field,
-            await discoveryControl.request(sessionId, endpoint, { method: "POST" })
+            await requestDiscoveryContainer(env, discoveryControl, sessionId, endpoint, { method: "POST" })
           );
         }
         await touchDiscoverySession(env, row);
@@ -1398,6 +1452,13 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
       );
       if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
       return getWorkerFinding(env, findingId);
+    }
+    const draftWithdrawalMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/validation-draft$/);
+    if (method === "DELETE" && draftWithdrawalMatch) {
+      const findingId = decodeRouteSegment(draftWithdrawalMatch[1]);
+      const result = await withdrawWorkerValidationDraft(env, findingId);
+      await writeAuditEvent(env, "mcp-agent", "WITHDRAW_VALIDATION_DRAFT", `/api/findings/${findingId}`, 200);
+      return result;
     }
     if (method === "POST" && url.pathname === "/api/findings") {
       const body = parseMcpJsonBody(init?.body);
@@ -2944,6 +3005,10 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     res.json({ archived: true });
   }));
 
+  app.delete("/api/findings/:id/validation-draft", asyncRoute(async (req, res) => {
+    res.json(await withdrawWorkerValidationDraft(env, routeParam(req.params.id)));
+  }));
+
   app.post("/api/findings/:id/linear", asyncRoute(async (req, res) => {
     const finding = await getFinding(routeParam(req.params.id));
     if (!finding) return res.status(404).json({ error: "Finding not found." });
@@ -3350,6 +3415,21 @@ async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string
     }
     throw error;
   }
+}
+
+async function withdrawWorkerValidationDraft(env: BugsprayBindings, findingId: string) {
+  const finding = await first(env.DB, "SELECT repro_validation_status FROM findings WHERE id = ? AND archived_at IS NULL", [findingId]);
+  if (!finding) throw new HttpError(404, "Finding not found.");
+  if (!["action_required", "platform_error"].includes(String(finding.repro_validation_status))) {
+    throw new HttpError(409, "Only an action_required or platform_error validation draft can be withdrawn.");
+  }
+  const timestamp = nowIso();
+  await run(
+    env.DB,
+    "UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+    [timestamp, timestamp, findingId]
+  );
+  return { id: findingId, withdrawn: true };
 }
 
 async function retryWorkerReproValidation(env: BugsprayBindings, findingId: string, reproScript: unknown) {

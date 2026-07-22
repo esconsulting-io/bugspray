@@ -9,6 +9,7 @@ const tenantB = bindingsWithToken("tenant-b", await hashToken(tenantBToken));
 
 assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/repro-validation"), "submit");
 assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/repro-script"), "submit");
+assert.equal(requiredServiceTokenScope("DELETE", "/api/findings/finding_1/validation-draft"), "submit");
 assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/repro"), "submit");
 assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/fix-verifications"), "submit");
 

@@ -1,3 +1,5 @@
+import ts from "typescript";
+
 export type ReproScriptIssue = {
   severity: "error" | "warning";
   ruleId: string;
@@ -23,6 +25,20 @@ export function validateReproScript(source: string): ReproScriptPreflight {
     index: number,
     message: string
   ) => issues.push({ severity, ruleId, line: lineAt(source, index), message });
+
+  for (const diagnostic of ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    fileName: "repro.spec.ts",
+    reportDiagnostics: true
+  }).diagnostics || []) {
+    if (diagnostic.category !== ts.DiagnosticCategory.Error) continue;
+    add(
+      "error",
+      "syntax-error",
+      diagnostic.start || 0,
+      ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")
+    );
+  }
 
   if (!/\bQA_REPRO_RESULT_PATH\b/.test(scannable)) {
     add("error", "missing-result-path", 0, "Read QA_REPRO_RESULT_PATH and write the final JSON outcome there.");

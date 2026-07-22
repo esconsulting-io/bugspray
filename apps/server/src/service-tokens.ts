@@ -27,6 +27,7 @@ export function requiredServiceTokenScope(method: string, pathname: string): Ser
   if (method === "POST" && pathname === "/mcp") return "mcp";
   if (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(pathname)) return "submit";
   if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro-validation|repro-script)$/.test(pathname)) return "submit";
+  if (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) return "submit";
   if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro|fix-verifications)$/.test(pathname)) return "submit";
   if (method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) return "submit";
   if (method === "PUT" && /^\/api\/uploads\/[^/]+\/parts\/\d+$/.test(pathname)) return "submit";

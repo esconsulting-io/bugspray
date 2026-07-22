@@ -70,7 +70,7 @@ ${findingBar}
 
 Use this sequence:
 
-1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, replace its script with retry_repro_validation, and poll it to a terminal state before pursuing new findings. Poll pending drafts; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. Report platform_error as infrastructure failure without changing the script. A validation draft is not a submitted finding.
+1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. Poll pending drafts; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. Report platform_error as infrastructure failure without changing the script, or withdraw it if the claimed bug is invalid. A validation draft is not a submitted finding.
 2. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
@@ -80,7 +80,7 @@ Use this sequence:
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
-The repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script, call retry_repro_validation, and poll again; do not start new discovery instead. For platform_error, report the infrastructure failure without changing the script. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry.
+The repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Bugspray automatically retries one failed-to-run validation, and that infrastructure retry does not count as an agent retry.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -160,6 +160,7 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 ## Existing findings and fix verification
 
 - Call run_finding_repro to rerun the finding's canonical attached script. Poll get_finding for the new repro run.
+- Call withdraw_validation_draft when an action_required or platform_error draft is no longer a valid bug. This archives the draft and retains its evidence; it cannot withdraw published findings or running validation.
 - If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate while keeping the current script active. Poll get_finding until reproReplacementStatus is terminal. The candidate becomes active only when it produces the expected decisive outcome with video: reproduced for a non-fixed finding, and not_reproduced for a fixed finding. Inconclusive, failed, cancelled, or mismatched results leave the current script active.
 - Call submit_fix_verification with a pull request URL and its full commit SHA as soon as the proposed fix is ready. This links the PR as not verified without requiring a deployment.
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
@@ -334,7 +335,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. Run validate_repro_script on the final script, fix errors, and review warnings before submission, retry, or replacement. A pending or action_required validation draft is not a submitted finding. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Use replace_repro_script to repair a drifted published repro without changing the finding's claim; the current script stays active until the candidate passes recorded validation. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. Run validate_repro_script on the final script, fix errors, and review warnings before submission, retry, or replacement. A pending or action_required validation draft is not a submitted finding; use withdraw_validation_draft when a terminal draft is no longer valid. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Use replace_repro_script to repair a drifted published repro without changing the finding's claim; the current script stays active until the candidate passes recorded validation. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
 
@@ -476,6 +477,20 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status })
     })))
+  );
+
+  server.registerTool(
+    "withdraw_validation_draft",
+    {
+      title: "Withdraw an invalid validation draft",
+      description:
+        "Archive an action_required or platform_error validation draft after evidence shows it is not a valid bug. Published findings and running validations cannot be withdrawn with this tool; retained evidence remains available by direct link.",
+      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+    },
+    async ({ findingId }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}/validation-draft`, {
+      method: "DELETE"
+    }))
   );
 
   server.registerTool(
@@ -1215,9 +1230,9 @@ function decorateValidationState(data: unknown) {
   const validationAction = finding.reproValidationStatus === "pending"
     ? "Validation draft only, not a submitted finding. Poll get_finding until validation reaches a terminal state."
     : finding.reproValidationStatus === "action_required"
-      ? "Unresolved validation draft, not a submitted finding. Inspect the repro history, replace the script with retry_repro_validation, and poll again before new discovery."
+      ? "Unresolved validation draft, not a submitted finding. Inspect the repro history, then call retry_repro_validation for a valid claim or withdraw_validation_draft if evidence shows the bug is invalid."
       : finding.reproValidationStatus === "platform_error"
-        ? "Unpublished validation draft. Report the infrastructure failure without changing the script or claiming a submitted finding."
+        ? "Unpublished validation draft. Report the infrastructure failure without changing the script, or call withdraw_validation_draft if the claimed bug is invalid."
         : null;
   if (validationAction) {
     return { ...finding, publicationStatus: "validation_draft", requiredAction: validationAction };

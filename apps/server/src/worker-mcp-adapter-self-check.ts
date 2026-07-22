@@ -166,8 +166,15 @@ database.prepare(
   "UPDATE settings SET slack_access_token = ?, slack_channel_id = ?, slack_channel_name = ? WHERE id = 1"
 ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");
 let stoppedDiscoverySession = "";
+let discoveryUnavailable = false;
 const api = createWorkerMcpApiRequest(bindings, {
   async request(_sessionId, pathname) {
+    if (discoveryUnavailable) throw new Error("The container is not running, consider calling start().");
+    if (pathname === "/health") {
+      return new Response(JSON.stringify({ ok: true, ready: true }), {
+        headers: { "Content-Type": "application/json" }
+      });
+    }
     if (pathname === "/screenshot") {
       return new Response(Uint8Array.from([137, 80, 78, 71]), {
         headers: { "Content-Type": "image/png", "Content-Length": "4" }
@@ -243,6 +250,22 @@ assert.deepEqual(await api(`/discovery-sessions/${discovery.id}`, { method: "DEL
   sessionId: discovery.id
 });
 assert.equal(stoppedDiscoverySession, discovery.id);
+const unavailableDiscovery = await api("/discovery-sessions", {
+  method: "POST",
+  body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_unavailable" })
+}) as { id: string };
+database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
+  .run("2026-01-01T00:00:02.000Z", unavailableDiscovery.id);
+discoveryUnavailable = true;
+const unavailableStatus = await api(`/discovery-sessions/${unavailableDiscovery.id}`) as {
+  status: string;
+  ready: boolean;
+  error: string;
+};
+discoveryUnavailable = false;
+assert.equal(unavailableStatus.status, "finished");
+assert.equal(unavailableStatus.ready, false);
+assert.match(unavailableStatus.error, /container is not running/i);
 const feedback = await api("/agent-feedback", {
   method: "POST",
   body: JSON.stringify({
@@ -599,6 +622,15 @@ assert.deepEqual(validationStats.reproValidation, {
   platformRetries: 1,
   platformErrors: 1
 });
+assert.deepEqual(await api(`/findings/${platformDraft.id}/validation-draft`, { method: "DELETE" }), {
+  id: platformDraft.id,
+  withdrawn: true
+});
+assert.ok(database.prepare("SELECT archived_at FROM findings WHERE id = ?").get(platformDraft.id)?.archived_at);
+await assert.rejects(
+  () => api(`/findings/${validationDraft.id}/validation-draft`, { method: "DELETE" }),
+  /Only an action_required or platform_error validation draft/
+);
 
 const missingVideoDraft = await api("/findings", {
   method: "POST",
