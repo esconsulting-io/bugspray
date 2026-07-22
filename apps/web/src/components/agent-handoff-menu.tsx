@@ -14,11 +14,10 @@ export function AgentHandoffMenu({
   const menuId = `agent-handoff-${useId().replaceAll(":", "")}`;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const actions: Array<{ label: string; href?: string; external?: boolean; onClick?: () => void }> = [
+  const actions: Array<{ label: string; href?: string; onClick?: () => void }> = [
     { label: "Open in Codex", href: handoff.codexUrl },
     { label: "Open in Cursor", href: handoff.cursorUrl },
     { label: "Open in Claude Code", href: handoff.claudeCodeUrl },
-    { label: "Open in Claude on the web", href: handoff.claudeWebUrl, external: true },
     { label: "Copy for Cursor or other agents", onClick: copyPrompt }
   ];
 
@@ -82,8 +81,6 @@ export function AgentHandoffMenu({
           <a
             key={action.label}
             href={action.href}
-            target={action.external ? "_blank" : undefined}
-            rel={action.external ? "noreferrer" : undefined}
             role="menuitem"
             className={actionClassName}
             onClick={() => menuRef.current?.hidePopover()}
