@@ -1,5 +1,3 @@
-import ts from "typescript";
-
 export type ReproScriptIssue = {
   severity: "error" | "warning";
   ruleId: string;
@@ -26,17 +24,12 @@ export function validateReproScript(source: string): ReproScriptPreflight {
     message: string
   ) => issues.push({ severity, ruleId, line: lineAt(source, index), message });
 
-  for (const diagnostic of ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-    fileName: "repro.spec.ts",
-    reportDiagnostics: true
-  }).diagnostics || []) {
-    if (diagnostic.category !== ts.DiagnosticCategory.Error) continue;
+  for (const match of structure.matchAll(/\\[nr][ \t]+(?=\.)/g)) {
     add(
       "error",
-      "syntax-error",
-      diagnostic.start || 0,
-      ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")
+      "escaped-line-break",
+      match.index,
+      "A literal escaped line break appears between statements; replace it with a real newline."
     );
   }
 

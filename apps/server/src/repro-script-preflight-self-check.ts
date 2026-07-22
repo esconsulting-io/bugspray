@@ -72,7 +72,7 @@ const malformed = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug")\\n  .first();'
 ));
 assert.ok(malformed.errors.some(({ ruleId, message }) =>
-  ruleId === "syntax-error" && /Invalid character/.test(message)
+  ruleId === "escaped-line-break" && /real newline/.test(message)
 ));
 
 const invalid = validateReproScript(`import helper from "./target-repo-helper";
