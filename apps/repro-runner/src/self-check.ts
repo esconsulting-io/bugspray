@@ -210,11 +210,13 @@ try {
   assert.match(preparedCursorSource, /NATIVE_ANNOTATION_MASK_STATES\.set\(page/);
   assert.match(preparedCursorSource, /page\.reload = async/);
   const afterEachSource = preparedCursorSource.slice(preparedCursorSource.lastIndexOf("test.afterEach"));
+  const markVideoStartIndex = afterEachSource.indexOf("maskState?.markVideoStart()");
   const finalHoldIndex = afterEachSource.indexOf("VIDEO_CURSOR_CONFIG.finalHoldDurationMs");
   const markVideoEndIndex = afterEachSource.indexOf("maskState?.markVideoEnd()");
   const maskErrorIndex = afterEachSource.indexOf("if (maskState?.error) throw maskState.error");
   const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
+  assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
   assert.ok(finalHoldIndex < markVideoEndIndex, "video end must be marked after the final hold");
   assert.ok(finalHoldIndex < maskErrorIndex, "final hold must complete before annotation errors are reported");
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
@@ -241,6 +243,7 @@ try {
   assert.match(preparedCursorSource, /QA_REPRO_VIDEO_START_PATH/);
   assert.match(preparedCursorSource, /videoTiming\.firstActionAt = Date\.now\(\)/);
   assert.match(preparedCursorSource, /videoTiming\.videoEndedAt = Date\.now\(\)/);
+  assert.match(preparedCursorSource, /markVideoStart,\s+markVideoEnd,/);
   assert.match(preparedCursorSource, /context\.pages\(\)\.some\(\(candidate\) => !candidate\.isClosed\(\)\)/);
   assert.match(preparedCursorSource, /document\.readyState === "loading"/);
   assert.match(preparedCursorSource, /\[role="menuitem"\]/);

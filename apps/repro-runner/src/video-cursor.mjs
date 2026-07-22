@@ -527,6 +527,7 @@ test.beforeEach(async ({ context, page }) => {
   const maskState = {
     pending: Promise.resolve(),
     error: undefined,
+    markVideoStart,
     markVideoEnd,
     beforePointerAction: async (target) => {
       if (firstAction && !openingHoldUsed) {
@@ -753,6 +754,7 @@ test.afterEach(async ({ context, page }) => {
   const maskState = NATIVE_ANNOTATION_MASK_STATES.get(page);
   await maskState?.pending;
   if (context.pages().some((candidate) => !candidate.isClosed())) {
+    maskState?.markVideoStart();
     await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
   }
   maskState?.markVideoEnd();
