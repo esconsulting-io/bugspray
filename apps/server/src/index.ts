@@ -1,5 +1,6 @@
-import { MCP_ACTIVITY_RECENT_LIMIT } from "../../shared/types.js";
+import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT } from "../../shared/types.js";
 import type {
+  AgentFeedback,
   Artifact,
   ArtifactKind,
   AuthProfile,
@@ -52,6 +53,7 @@ import {
   enforceReproScriptPreflight,
   HttpError,
   parseAgentFeedback,
+  parseAgentFeedbackUpdate,
   parseFindingMetadata,
   parseMcpActivity,
   validateTags
@@ -385,7 +387,11 @@ db.exec(`
     feedback TEXT NOT NULL,
     agent_name TEXT,
     source_run_id TEXT,
-    created_at TEXT NOT NULL
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'addressed', 'verified')),
+    resolution TEXT,
+    pull_request_url TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS mcp_activity (
@@ -428,6 +434,11 @@ function ensureColumn(table: string, column: string, definition: string) {
 }
 
 ensureColumn("findings", "linear_issue_id", "TEXT");
+ensureColumn("agent_feedback", "status", "TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'addressed', 'verified'))");
+ensureColumn("agent_feedback", "resolution", "TEXT");
+ensureColumn("agent_feedback", "pull_request_url", "TEXT");
+ensureColumn("agent_feedback", "updated_at", "TEXT NOT NULL DEFAULT ''");
+db.prepare("UPDATE agent_feedback SET updated_at = created_at WHERE updated_at = ''").run();
 ensureColumn("findings", "linear_issue_identifier", "TEXT");
 ensureColumn("findings", "linear_issue_url", "TEXT");
 ensureColumn("findings", "github_issue_number", "INTEGER");
@@ -624,6 +635,20 @@ function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
     metadataTitle: row.metadata_title ? String(row.metadata_title) : null,
     metadataFields: parseJson<string[]>(row.metadata_fields, []),
     artifactCount: Number(row.artifact_count || 0)
+  };
+}
+
+function asAgentFeedback(row: Record<string, unknown>): AgentFeedback {
+  return {
+    id: String(row.id),
+    feedback: String(row.feedback),
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    status: String(row.status || "open") as AgentFeedback["status"],
+    resolution: row.resolution ? String(row.resolution) : null,
+    pullRequestUrl: row.pull_request_url ? String(row.pull_request_url) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at || row.created_at)
   };
 }
 
@@ -1854,11 +1879,40 @@ app.post("/api/agent-feedback", (req, res, next) => {
   try {
     const feedback = parseAgentFeedback(req.body);
     const id = makeId("feedback");
+    const timestamp = nowIso();
     db.prepare(
-      `INSERT INTO agent_feedback (id, feedback, agent_name, source_run_id, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(id, feedback.feedback, feedback.agentName || null, feedback.sourceRunId || null, nowIso());
+      `INSERT INTO agent_feedback (id, feedback, agent_name, source_run_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(id, feedback.feedback, feedback.agentName || null, feedback.sourceRunId || null, timestamp, timestamp);
     res.status(201).json({ id, received: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/agent-feedback", (_req, res) => {
+  const feedback = (db.prepare(
+    "SELECT * FROM agent_feedback ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, created_at DESC LIMIT ?"
+  ).all(AGENT_FEEDBACK_RECENT_LIMIT) as Record<string, unknown>[])
+    .map(asAgentFeedback);
+  res.json({ feedback });
+});
+
+app.get("/api/agent-feedback/:id", (req, res) => {
+  const row = db.prepare("SELECT * FROM agent_feedback WHERE id = ?").get(req.params.id) as Record<string, unknown> | undefined;
+  if (!row) throw new HttpError(404, "Agent feedback not found.");
+  res.json(asAgentFeedback(row));
+});
+
+app.patch("/api/agent-feedback/:id", (req, res, next) => {
+  try {
+    const update = parseAgentFeedbackUpdate(req.body);
+    const result = db.prepare(
+      "UPDATE agent_feedback SET status = ?, resolution = ?, pull_request_url = ?, updated_at = ? WHERE id = ?"
+    ).run(update.status, update.resolution || null, update.pullRequestUrl || null, nowIso(), req.params.id);
+    if (!result.changes) throw new HttpError(404, "Agent feedback not found.");
+    const row = db.prepare("SELECT * FROM agent_feedback WHERE id = ?").get(req.params.id) as Record<string, unknown>;
+    res.json(asAgentFeedback(row));
   } catch (error) {
     next(error);
   }

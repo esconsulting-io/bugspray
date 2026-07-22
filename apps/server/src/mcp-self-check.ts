@@ -129,6 +129,16 @@ const apiServer = createServer((request, response) => {
     });
     return;
   }
+  if (request.method === "GET" && url.pathname === "/api/agent-feedback/feedback_1") {
+    response.writeHead(200).end(JSON.stringify({
+      id: "feedback_1",
+      feedback: "The schema error did not identify the rejected field.",
+      status: "addressed",
+      resolution: "Improved schema diagnostics.",
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/118"
+    }));
+    return;
+  }
   if (request.method === "POST" && url.pathname === "/api/findings") {
     let submittedBody = "";
     request.setEncoding("utf8");
@@ -247,6 +257,7 @@ try {
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
     "authenticate_profile",
+    "get_feedback",
     "get_finding",
     "get_ingestion_stats",
     "get_reporting_guide",
@@ -483,6 +494,9 @@ try {
     agentName: "mcp-self-check",
     sourceRunId: "run_feedback"
   });
+  const feedbackStatus = await client.callTool({ name: "get_feedback", arguments: { feedbackId: "feedback_1" } });
+  assert.match(JSON.stringify(feedbackStatus.content), /addressed/);
+  assert.match(JSON.stringify(feedbackStatus.content), /pull\/118/);
 
   const withdrawn = await client.callTool({
     name: "withdraw_validation_draft",

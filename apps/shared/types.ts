@@ -2,6 +2,7 @@ export const RUNNER_TOKEN_TTL_SECONDS = 15 * 60;
 // Keep one of the five container slots free for teardown and deployment overlap.
 export const RUNNER_ACTIVE_LIMIT = 4;
 export const MCP_ACTIVITY_RECENT_LIMIT = 100;
+export const AGENT_FEEDBACK_RECENT_LIMIT = 100;
 
 export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "duplicate" | "needs_review";
 
@@ -260,6 +261,20 @@ export type IngestionStats = {
     platformErrors: number;
   };
   recentEvents: IngestionEvent[];
+};
+
+export type AgentFeedbackStatus = "open" | "addressed" | "verified";
+
+export type AgentFeedback = {
+  id: string;
+  feedback: string;
+  agentName: string | null;
+  sourceRunId: string | null;
+  status: AgentFeedbackStatus;
+  resolution: string | null;
+  pullRequestUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type McpActivityStatus = "success" | "error";

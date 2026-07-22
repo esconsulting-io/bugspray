@@ -34,6 +34,7 @@ export function requiredServiceTokenScope(method: string, pathname: string): Ser
   if (method === "PUT" && /^\/api\/auth-profiles\/[^/]+\/storage-state$/.test(pathname)) return "auth_state";
   if (method !== "GET" && method !== "HEAD") return null;
   if (pathname === "/api/ingestion-stats") return "read";
+  if (/^\/api\/agent-feedback\/[^/]+$/.test(pathname)) return "read";
   if (/^\/api\/(?:findings|auth-profiles|artifacts|repro-runs)(?:\/[^/]+)?$/.test(pathname)) return "read";
   return null;
 }

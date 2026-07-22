@@ -1,5 +1,6 @@
-import { MCP_ACTIVITY_RECENT_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
+import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
 import type {
+  AgentFeedback,
   Artifact,
   ArtifactKind,
   AuthProfile,
@@ -56,6 +57,7 @@ import {
   enforceReproScriptPreflight,
   HttpError,
   parseAgentFeedback,
+  parseAgentFeedbackUpdate,
   parseFindingMetadata,
   parseMcpActivity,
   validateTags
@@ -359,6 +361,20 @@ function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
     metadataTitle: row.metadata_title ? String(row.metadata_title) : null,
     metadataFields: parseJson<string[]>(row.metadata_fields, []),
     artifactCount: Number(row.artifact_count || 0)
+  };
+}
+
+function asAgentFeedback(row: Record<string, unknown>): AgentFeedback {
+  return {
+    id: String(row.id),
+    feedback: String(row.feedback),
+    agentName: row.agent_name ? String(row.agent_name) : null,
+    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    status: String(row.status || "open") as AgentFeedback["status"],
+    resolution: row.resolution ? String(row.resolution) : null,
+    pullRequestUrl: row.pull_request_url ? String(row.pull_request_url) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at || row.created_at)
   };
 }
 
@@ -989,13 +1005,20 @@ async function getWorkerIngestionStats(env: BugsprayBindings): Promise<Ingestion
 async function submitAgentFeedback(env: BugsprayBindings, raw: unknown) {
   const feedback = parseAgentFeedback(raw);
   const id = makeId("feedback");
+  const timestamp = nowIso();
   await run(
     env.DB,
-    `INSERT INTO agent_feedback (id, feedback, agent_name, source_run_id, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
-    [id, feedback.feedback, feedback.agentName || null, feedback.sourceRunId || null, nowIso()]
+    `INSERT INTO agent_feedback (id, feedback, agent_name, source_run_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [id, feedback.feedback, feedback.agentName || null, feedback.sourceRunId || null, timestamp, timestamp]
   );
   return { id, received: true };
+}
+
+async function getAgentFeedback(env: BugsprayBindings, id: string) {
+  const row = await first(env.DB, "SELECT * FROM agent_feedback WHERE id = ?", [id]);
+  if (!row) throw new HttpError(404, "Agent feedback not found.");
+  return asAgentFeedback(row);
 }
 
 async function submitMcpActivity(env: BugsprayBindings, raw: unknown) {
@@ -1386,6 +1409,9 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
     if (method === "GET" && url.pathname === "/api/ingestion-stats") return getWorkerIngestionStats(env);
     if (method === "POST" && url.pathname === "/api/agent-feedback") {
       return submitAgentFeedback(env, parseMcpJsonBody(init?.body));
+    }
+    if (method === "GET" && url.pathname.startsWith("/api/agent-feedback/")) {
+      return getAgentFeedback(env, decodeRouteSegment(url.pathname.slice("/api/agent-feedback/".length)));
     }
     if (method === "POST" && url.pathname === "/api/mcp-activity") {
       return submitMcpActivity(env, parseMcpJsonBody(init?.body));
@@ -2159,6 +2185,32 @@ function registerApplicationRoutes(
 
   app.post("/api/agent-feedback", asyncRoute(async (req, res) => {
     res.status(201).json(await submitAgentFeedback(env, req.body));
+  }));
+
+  app.get("/api/agent-feedback", asyncRoute(async (_req, res) => {
+    res.json({
+      feedback: (await all(
+        env.DB,
+        "SELECT * FROM agent_feedback ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, created_at DESC LIMIT ?",
+        [AGENT_FEEDBACK_RECENT_LIMIT]
+      )).map(asAgentFeedback)
+    });
+  }));
+
+  app.get("/api/agent-feedback/:id", asyncRoute(async (req, res) => {
+    res.json(await getAgentFeedback(env, routeParam(req.params.id)));
+  }));
+
+  app.patch("/api/agent-feedback/:id", asyncRoute(async (req, res) => {
+    const update = parseAgentFeedbackUpdate(req.body);
+    const id = routeParam(req.params.id);
+    const result = await run(
+      env.DB,
+      "UPDATE agent_feedback SET status = ?, resolution = ?, pull_request_url = ?, updated_at = ? WHERE id = ?",
+      [update.status, update.resolution || null, update.pullRequestUrl || null, nowIso(), id]
+    );
+    if (!Number(result.meta.changes || 0)) throw new HttpError(404, "Agent feedback not found.");
+    res.json(await getAgentFeedback(env, id));
   }));
 
   app.get("/api/findings/schema", (_req, res) => res.json(ingestionGuide()));

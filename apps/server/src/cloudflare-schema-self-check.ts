@@ -23,6 +23,10 @@ const reproScriptReplacementMigration = await readFile(
   path.join(rootDir, "migrations/0013_repro_script_replacement.sql"),
   "utf8"
 );
+const agentFeedbackResolutionMigration = await readFile(
+  path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -30,6 +34,18 @@ database.prepare("UPDATE settings SET github_token = ? WHERE id = 1").run("legac
 database.exec(githubMigration);
 database.exec(slackMigration);
 database.exec(agentFeedbackMigration);
+for (const id of [
+  "feedback_73c5859143c445b2",
+  "feedback_ab250751f3044d0a",
+  "feedback_b9fc1f8175314811",
+  "feedback_19f7cb2552a64431",
+  "feedback_0cb4cdd7659f4ac0",
+  "feedback_868e127b554e4be8",
+  "feedback_b79c00e9628f4bdf"
+]) {
+  database.prepare("INSERT INTO agent_feedback (id, feedback, created_at) VALUES (?, ?, ?)")
+    .run(id, "Legacy feedback.", "2026-01-01");
+}
 database.exec(reproValidationMigration);
 database.exec(discoveryMigration);
 database.exec(tenantMembershipMigration);
@@ -50,6 +66,7 @@ database.prepare(`INSERT INTO repro_runs
   VALUES ('run_legacy_validation', 'finding_addressed', '2026-01-01', 'reproduced', '[]',
           'artifact_legacy_repro', 1)`).run();
 database.exec(reproScriptReplacementMigration);
+database.exec(agentFeedbackResolutionMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -57,6 +74,21 @@ assert.equal(database.prepare(
 assert.deepEqual({ ...database.prepare(
   "SELECT validation_purpose, validation_expected_outcome FROM repro_runs WHERE id = 'run_legacy_validation'"
 ).get() }, { validation_purpose: "submission", validation_expected_outcome: "reproduced" });
+assert.deepEqual({ ...database.prepare(
+  "SELECT status, pull_request_url FROM agent_feedback WHERE id = 'feedback_b79c00e9628f4bdf'"
+).get() }, {
+  status: "addressed",
+  pull_request_url: "https://github.com/SynclyUS/bugspray/pull/127"
+});
+assert.deepEqual(database.prepare(
+  "SELECT pull_request_url, COUNT(*) AS count FROM agent_feedback GROUP BY pull_request_url ORDER BY pull_request_url"
+).all().map((row) => ({ ...row })), [
+  { pull_request_url: "https://github.com/SynclyUS/bugspray/pull/118", count: 5 },
+  { pull_request_url: "https://github.com/SynclyUS/bugspray/pull/127", count: 1 },
+  { pull_request_url: "https://github.com/SynclyUS/bugspray/pull/59", count: 1 }
+]);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM agent_feedback WHERE status != 'addressed'").get()?.count, 0);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM agent_feedback WHERE updated_at = ''").get()?.count, 0);
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));
@@ -97,6 +129,7 @@ assert.equal(settings?.slack_channel_name, "");
 const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map((row) => String(row.name));
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));
 const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").all().map((row) => String(row.name));
+const agentFeedbackColumns = database.prepare("PRAGMA table_info(agent_feedback)").all().map((row) => String(row.name));
 assert.ok(findingColumns.includes("repro_validation_status"));
 assert.ok(findingColumns.includes("active_repro_script_artifact_id"));
 assert.ok(reproColumns.includes("repro_script_artifact_id"));
@@ -107,6 +140,9 @@ assert.ok(reproColumns.includes("verification_commit_sha"));
 assert.ok(reproColumns.includes("verification_target_url"));
 assert.ok(reproColumns.includes("validation_purpose"));
 assert.ok(reproColumns.includes("validation_expected_outcome"));
+for (const column of ["status", "resolution", "pull_request_url", "updated_at"]) {
+  assert.ok(agentFeedbackColumns.includes(column), `${column} column is missing`);
+}
 for (const column of [
   "automatic_reauth_credentials",
   "automatic_reauth_origins",
