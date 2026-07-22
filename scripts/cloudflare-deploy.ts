@@ -80,13 +80,18 @@ async function latestRollout(accountId: string, applicationName: string, token: 
   return rollouts[0] ? { application, rollout: rollouts[0] } : null;
 }
 
-async function waitForRollout(accountId: string, applicationId: string, rolloutId: string, token: string) {
+export async function waitForRollout(accountId: string, applicationId: string, rolloutId: string, token: string) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < MAX_ROLLOUT_WAIT_MS) {
-    const rollout = await cloudflare<ContainerRollout>(
-      `${CLOUDFLARE_API_BASE}/accounts/${accountId}/containers/applications/${applicationId}/rollouts/${rolloutId}`,
+    const rollouts = await cloudflare<ContainerRollout[]>(
+      `${CLOUDFLARE_API_BASE}/accounts/${accountId}/containers/applications/${applicationId}/rollouts`,
       token
     );
+    const rollout = rollouts.find((candidate) => candidate.id === rolloutId);
+    if (!rollout) {
+      await wait(POLL_INTERVAL_MS);
+      continue;
+    }
     const state = classifyRolloutStatus(rollout.status);
     const progress = rollout.progress?.target_version_percentage;
     console.log(`Container rollout is ${rollout.status}${progress === undefined ? "" : ` (${progress}%)`}.`);
