@@ -282,6 +282,8 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Readiness and precondition proof \(required\)/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
@@ -290,6 +292,8 @@ try {
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
+  assert.match(JSON.stringify(retryTool?.inputSchema), /Readiness and precondition proof \(required\)/);
+  assert.match(JSON.stringify(retryTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const replacementTool = tools.tools.find((tool) => tool.name === "replace_repro_script");
   assert.match(replacementTool?.description || "", /current script stays active/i);
@@ -341,6 +345,8 @@ try {
     /replace-with-healthy-result/,
     /readiness timeout/,
     /30_000/,
+    /Readiness and precondition proof \(required\)/,
+    /Shared-state restoration \(required when mutating existing data\)/,
     /links the PR as not verified without requiring a deployment/,
     /reuses the finding's canonical attached script/,
     /replace_repro_script/,
