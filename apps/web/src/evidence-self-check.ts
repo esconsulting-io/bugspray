@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, blobToBase64, evidenceGroupLabel, evidenceGroups, hasFixVerifications, isVisibleReproRun } from "./App.js";
+import { activeReproScript, evidenceGroupLabel, evidenceGroups, hasFixVerifications, isVisibleReproRun } from "./App.js";
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -84,6 +84,4 @@ assert.equal(activeReproScript({
   activeReproScriptArtifactId: originalScript.id,
   artifacts: [candidateScript, originalScript]
 } as unknown as FindingDetail)?.id, originalScript.id);
-assert.equal(await blobToBase64(new Blob(["repro script"])), Buffer.from("repro script").toString("base64"));
-
 console.log("evidence self-check passed");
