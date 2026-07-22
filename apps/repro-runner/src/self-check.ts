@@ -13,6 +13,7 @@ import {
   discoveryNavigationAllowed,
   enforceOutputCaps,
   isMissingCaptureExecutableError,
+  missingReproResultError,
   parseBundle,
   prepareReproScript,
   recordVideoEnd,
@@ -119,6 +120,11 @@ assert.equal(videoTrimDuration(10_000, { videoEndedAt: 30_000 }), 20_000);
 assert.equal(videoTrimDuration(10_000, { firstActionAt: 15_000 }), 0);
 assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("missing"), { code: "ENOENT" })), true);
 assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("denied"), { code: "EACCES" })), false);
+assert.equal(missingReproResultError("", ""), "Missing structured result file.");
+assert.match(
+  missingReproResultError("SyntaxError: Invalid character.", "Playwright repro exited with 1."),
+  /Invalid character[\s\S]*exited with 1/
+);
 assert.deepEqual(
   reproCaptureArguments(":42", "/tmp/repro.mp4"),
   [

@@ -1021,6 +1021,8 @@ test("verify proposed fix", async ({ page }) => {
   replacementDb.close();
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: replacementProfile.id }));
 
+  await json(`${baseUrl}/api/findings/${created.id}/validation-draft`, { method: "DELETE" }, 409);
+
   const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" });
   assert.equal(archived.archived, true);
   const archivedDetail = await json<{ id: string; artifacts: Array<{ id: string }> }>(`${baseUrl}/api/findings/${created.id}`);

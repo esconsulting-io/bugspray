@@ -673,12 +673,19 @@ export async function trimRecordedVideos(outputDir: string, timingPath: string, 
   return diagnostics;
 }
 
-function readReproResult(resultPath: string): Pick<Completion, "outcome" | "summary" | "error"> {
+export function missingReproResultError(stdout: string, stderr: string) {
+  const diagnostics = [stdout, stderr].map((value) => value.trim()).filter(Boolean).join("\n\n");
+  return diagnostics
+    ? `Missing structured result file. Runner diagnostics:\n${diagnostics.slice(-8_000)}`
+    : "Missing structured result file.";
+}
+
+function readReproResult(resultPath: string, stdout = "", stderr = ""): Pick<Completion, "outcome" | "summary" | "error"> {
   if (!fs.existsSync(resultPath)) {
     return {
       outcome: "failed_to_run",
       summary: "Repro script did not write QA_REPRO_RESULT_PATH.",
-      error: "Missing structured result file."
+      error: missingReproResultError(stdout, stderr)
     };
   }
   if (fs.statSync(resultPath).size > 64 * 1024) {
@@ -787,7 +794,7 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   enforceOutputCaps(artifacts);
   const artifactIds: string[] = [];
   for (const artifact of artifacts) artifactIds.push(await upload(artifact));
-  return { ...readReproResult(resultPath), exitCode, artifactIds } satisfies Completion;
+  return { ...readReproResult(resultPath, stdout, stderr), exitCode, artifactIds } satisfies Completion;
 }
 
 type AuthChildInput = {

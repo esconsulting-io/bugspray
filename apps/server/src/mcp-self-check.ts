@@ -39,6 +39,7 @@ const replacementBodies: string[] = [];
 const fixVerificationBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
 const updatedFindingBodies: string[] = [];
+const withdrawnFindingIds: string[] = [];
 const activityBodies: string[] = [];
 const searchedStatuses: Array<string | null> = [];
 const apiServer = createServer((request, response) => {
@@ -72,6 +73,11 @@ const apiServer = createServer((request, response) => {
       artifacts: [],
       reproRuns: [{ outcome: "inconclusive", summary: "The expected locator was missing." }]
     }));
+    return;
+  }
+  if (request.method === "DELETE" && url.pathname === "/api/findings/finding_1/validation-draft") {
+    withdrawnFindingIds.push("finding_1");
+    response.end(JSON.stringify({ id: "finding_1", withdrawn: true }));
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/findings/replacement_action") {
@@ -234,6 +240,7 @@ try {
   assert.match(client.getInstructions() || "", /handle its validationDrafts before new discovery/i);
   assert.match(client.getInstructions() || "", /not a submitted finding/i);
   assert.match(client.getInstructions() || "", /current script stays active/i);
+  assert.match(client.getInstructions() || "", /withdraw_validation_draft/i);
 
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
@@ -250,7 +257,8 @@ try {
     "submit_finding",
     "submit_fix_verification",
     "update_finding_status",
-    "validate_repro_script"
+    "validate_repro_script",
+    "withdraw_validation_draft"
   ]);
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
@@ -352,10 +360,12 @@ try {
   const search = await client.callTool({ name: "search_findings", arguments: { query: "modal", status: "fixed" } });
   assert.match(JSON.stringify(search.content), /finding_1/);
   assert.match(JSON.stringify(search.content), /retry_repro_validation/);
+  assert.match(JSON.stringify(search.content), /withdraw_validation_draft/);
   assert.equal(searchedStatuses.at(-1), "fixed");
   const finding = await client.callTool({ name: "get_finding", arguments: { id: "finding_1" } });
   assert.match(JSON.stringify(finding.content), /Existing modal bug/);
   assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
+  assert.match(JSON.stringify(finding.content), /withdraw_validation_draft/);
   assert.match(JSON.stringify(finding.content), /not a submitted finding/);
   const invalidStatusUpdate = await client.callTool({
     name: "update_finding_status",
@@ -462,6 +472,13 @@ try {
     agentName: "mcp-self-check",
     sourceRunId: "run_feedback"
   });
+
+  const withdrawn = await client.callTool({
+    name: "withdraw_validation_draft",
+    arguments: { findingId: "finding_1" }
+  });
+  assert.match(JSON.stringify(withdrawn.content), /withdrawn/);
+  assert.deepEqual(withdrawnFindingIds, ["finding_1"]);
 
   const missingDescriptionSections = await client.callTool({
     name: "submit_finding",

@@ -24,6 +24,15 @@ export function validateReproScript(source: string): ReproScriptPreflight {
     message: string
   ) => issues.push({ severity, ruleId, line: lineAt(source, index), message });
 
+  for (const match of structure.matchAll(/\\[nr][ \t]+(?=\.)/g)) {
+    add(
+      "error",
+      "escaped-line-break",
+      match.index,
+      "A literal escaped line break appears between statements; replace it with a real newline."
+    );
+  }
+
   if (!/\bQA_REPRO_RESULT_PATH\b/.test(scannable)) {
     add("error", "missing-result-path", 0, "Read QA_REPRO_RESULT_PATH and write the final JSON outcome there.");
   }

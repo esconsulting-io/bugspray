@@ -2285,6 +2285,24 @@ app.delete("/api/findings/:id", (req, res, next) => {
   }
 });
 
+app.delete("/api/findings/:id/validation-draft", (req, res, next) => {
+  try {
+    const finding = db.prepare(
+      "SELECT repro_validation_status FROM findings WHERE id = ? AND archived_at IS NULL"
+    ).get(req.params.id) as { repro_validation_status?: string } | undefined;
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (!["action_required", "platform_error"].includes(String(finding.repro_validation_status))) {
+      return res.status(409).json({ error: "Only an action_required or platform_error validation draft can be withdrawn." });
+    }
+    const timestamp = nowIso();
+    db.prepare("UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ?")
+      .run(timestamp, timestamp, req.params.id);
+    res.json({ id: req.params.id, withdrawn: true });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post("/api/findings/:id/linear", async (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
@@ -3080,7 +3098,7 @@ async function runRepro(reproRunId: string) {
     }
     artifactIds.push(...collectRunArtifacts(reproRunId, outputDir));
 
-    let result = readReproResult(resultPath);
+    let result = readReproResult(resultPath, stdout, stderr);
     if (
       run.verificationPullRequestUrl &&
       (result.outcome === "reproduced" || result.outcome === "not_reproduced") &&
@@ -3128,12 +3146,19 @@ async function runRepro(reproRunId: string) {
   }
 }
 
-function readReproResult(resultPath: string): { outcome: ReproOutcome; summary: string; error: string | null } {
+function missingReproResultError(stdout: string, stderr: string) {
+  const diagnostics = [stdout, stderr].map((value) => value.trim()).filter(Boolean).join("\n\n");
+  return diagnostics
+    ? `Missing structured result file. Runner diagnostics:\n${diagnostics.slice(-8_000)}`
+    : "Missing structured result file.";
+}
+
+function readReproResult(resultPath: string, stdout = "", stderr = ""): { outcome: ReproOutcome; summary: string; error: string | null } {
   if (!fs.existsSync(resultPath)) {
     return {
       outcome: "failed_to_run",
       summary: "Repro script did not write QA_REPRO_RESULT_PATH.",
-      error: "Missing structured result file."
+      error: missingReproResultError(stdout, stderr)
     };
   }
   try {
