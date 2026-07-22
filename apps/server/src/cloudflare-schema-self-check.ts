@@ -19,6 +19,10 @@ const automaticReauthMigration = await readFile(
 const fixedStatusMigration = await readFile(path.join(rootDir, "migrations/0010_rename_addressed_status.sql"), "utf8");
 const fixVerificationMigration = await readFile(path.join(rootDir, "migrations/0011_fix_verification.sql"), "utf8");
 const mcpActivityMigration = await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sql"), "utf8");
+const reproScriptReplacementMigration = await readFile(
+  path.join(rootDir, "migrations/0013_repro_script_replacement.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -37,7 +41,22 @@ database.prepare(`INSERT INTO findings
 database.exec(fixedStatusMigration);
 database.exec(fixVerificationMigration);
 database.exec(mcpActivityMigration);
+database.prepare(`INSERT INTO artifacts
+  (id, finding_id, kind, filename, size_bytes, object_key, created_at)
+  VALUES ('artifact_legacy_repro', 'finding_addressed', 'repro_script', 'repro.spec.ts', 1,
+          'findings/legacy/repro.spec.ts', '2026-01-01')`).run();
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, outcome, created_artifacts, repro_script_artifact_id, validation_attempt)
+  VALUES ('run_legacy_validation', 'finding_addressed', '2026-01-01', 'reproduced', '[]',
+          'artifact_legacy_repro', 1)`).run();
+database.exec(reproScriptReplacementMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
+assert.equal(database.prepare(
+  "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
+).get()?.active_repro_script_artifact_id, "artifact_legacy_repro");
+assert.deepEqual({ ...database.prepare(
+  "SELECT validation_purpose, validation_expected_outcome FROM repro_runs WHERE id = 'run_legacy_validation'"
+).get() }, { validation_purpose: "submission", validation_expected_outcome: "reproduced" });
 
 const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all()
   .map((row) => String(row.name));
@@ -79,12 +98,15 @@ const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));
 const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").all().map((row) => String(row.name));
 assert.ok(findingColumns.includes("repro_validation_status"));
+assert.ok(findingColumns.includes("active_repro_script_artifact_id"));
 assert.ok(reproColumns.includes("repro_script_artifact_id"));
 assert.ok(reproColumns.includes("validation_attempt"));
 assert.ok(reproColumns.includes("platform_retry"));
 assert.ok(reproColumns.includes("verification_pull_request_url"));
 assert.ok(reproColumns.includes("verification_commit_sha"));
 assert.ok(reproColumns.includes("verification_target_url"));
+assert.ok(reproColumns.includes("validation_purpose"));
+assert.ok(reproColumns.includes("validation_expected_outcome"));
 for (const column of [
   "automatic_reauth_credentials",
   "automatic_reauth_origins",
@@ -97,6 +119,12 @@ database.prepare(`INSERT INTO findings
 assert.equal(database.prepare(
   "SELECT repro_validation_status FROM findings WHERE id = 'finding_default'"
 ).get()?.repro_validation_status, "not_required");
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, created_artifacts, validation_purpose, validation_expected_outcome)
+  VALUES ('replacement_pending', 'finding_default', '2026-01-01', '[]', 'replacement', 'reproduced')`).run();
+assert.throws(() => database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, created_artifacts, validation_purpose, validation_expected_outcome)
+  VALUES ('replacement_concurrent', 'finding_default', '2026-01-02', '[]', 'replacement', 'reproduced')`).run(), /UNIQUE constraint failed/);
 assert.throws(() => database.prepare(
   "INSERT INTO artifacts (id, kind, filename, size_bytes, created_at) VALUES (?, ?, ?, ?, ?)"
 ).run("artifact_invalid", "video", "video.webm", 1, new Date().toISOString()), /CHECK constraint failed/);

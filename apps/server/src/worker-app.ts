@@ -248,6 +248,9 @@ function asFinding(row: Record<string, unknown>): Finding {
     severity: Number(row.severity),
     status: String(row.status) as FindingStatus,
     reproValidationStatus: String(row.repro_validation_status || "not_required") as Finding["reproValidationStatus"],
+    activeReproScriptArtifactId: row.active_repro_script_artifact_id
+      ? String(row.active_repro_script_artifact_id)
+      : null,
     falsePositiveFeedback: row.false_positive_feedback ? String(row.false_positive_feedback) : null,
     reproSteps: parseJson<string[]>(row.repro_steps, []),
     tags: parseJson<string[]>(row.tags, []),
@@ -326,6 +329,12 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     validationAttempt: row.validation_attempt === null || row.validation_attempt === undefined
       ? null
       : Number(row.validation_attempt),
+    validationPurpose: row.validation_purpose
+      ? String(row.validation_purpose) as ReproRun["validationPurpose"]
+      : null,
+    validationExpectedOutcome: row.validation_expected_outcome
+      ? String(row.validation_expected_outcome) as ReproRun["validationExpectedOutcome"]
+      : null,
     platformRetry: Number(row.platform_retry || 0),
     verificationPullRequestUrl: row.verification_pull_request_url
       ? String(row.verification_pull_request_url)
@@ -939,7 +948,7 @@ async function getWorkerIngestionStats(env: BugsprayBindings): Promise<Ingestion
     COUNT(DISTINCT CASE WHEN validation_attempt > 1 THEN finding_id END) AS agent_retries,
     COUNT(DISTINCT CASE WHEN validation_attempt = 2 AND outcome = 'reproduced' THEN finding_id END) AS second_attempt_reproduced,
     SUM(CASE WHEN platform_retry = 1 THEN 1 ELSE 0 END) AS platform_retries
-    FROM repro_runs WHERE validation_attempt IS NOT NULL`);
+    FROM repro_runs WHERE validation_purpose = 'submission'`);
   const platformErrors = await first<{ count: number }>(
     env.DB,
     "SELECT COUNT(*) AS count FROM findings WHERE repro_validation_status = 'platform_error'"
@@ -1412,6 +1421,14 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
         decodeRouteSegment(fixVerificationMatch[1]),
         parseMcpJsonBody(init?.body)
       );
+    }
+    const replacementMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/repro-script$/);
+    if (method === "POST" && replacementMatch) {
+      const findingId = decodeRouteSegment(replacementMatch[1]);
+      const body = parseMcpJsonBody(init?.body);
+      const result = await replaceWorkerReproScript(env, findingId, body.reproScript);
+      await writeAuditEvent(env, "mcp-agent", "REPLACE_REPRO_SCRIPT", `/api/findings/${findingId}`, 202);
+      return result;
     }
     const validationMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/repro-validation$/);
     if (method === "POST" && validationMatch) {
@@ -2470,14 +2487,21 @@ async function createFinding(
       ));
     }
   }
+  if (scriptArtifactId && !metadata.reproValidationRequired) {
+    statements.push(statement(
+      env.DB,
+      "UPDATE findings SET active_repro_script_artifact_id = ? WHERE id = ?",
+      [scriptArtifactId, findingId]
+    ));
+  }
   if (reproRunId && runnerJob && scriptArtifactId) {
     statements.push(
       statement(
         env.DB,
         `INSERT INTO repro_runs
           (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
-           validation_attempt, platform_retry)
-         VALUES (?, ?, ?, '[]', 'queued', ?, 1, 0)`,
+           validation_attempt, platform_retry, validation_purpose, validation_expected_outcome)
+         VALUES (?, ?, ?, '[]', 'queued', ?, 1, 0, 'submission', 'reproduced')`,
         [reproRunId, findingId, timestamp, scriptArtifactId]
       ),
       statement(
@@ -2671,9 +2695,9 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
     } else if (lastRepro === "running") {
       where.push("latest.runner_status = 'running'");
     } else if (lastRepro === "not_run") {
-      where.push("latest.id IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+      where.push("latest.id IS NULL AND f.active_repro_script_artifact_id IS NOT NULL");
     } else if (lastRepro === "no_test") {
-      where.push("latest.id IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+      where.push("latest.id IS NULL AND f.active_repro_script_artifact_id IS NULL");
     } else {
       throw badRequest("Unsupported last repro result.");
     }
@@ -2707,7 +2731,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
       latest.runner_status AS latest_runner_status,
       latest.started_at AS latest_repro_at,
       (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
-      EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script
+      (f.active_repro_script_artifact_id IS NOT NULL) AS has_repro_script
      ${from}
      ORDER BY ${nullsLast ? `${sortMap[sort]} IS NULL, ` : ""}${sortMap[sort]} ${direction}, f.created_at DESC
      ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`,
@@ -2732,7 +2756,7 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
   const finding = await getWorkerFinding(env, id);
   if (!finding) return null;
   const artifacts = await listWorkerArtifacts(env, "finding_id = ?", [finding.id]);
-  const runRows = await all(env.DB, "SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC", [finding.id]);
+  const runRows = await all(env.DB, "SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC, rowid DESC", [finding.id]);
   const reproRuns = await Promise.all(runRows.map(async (row) => {
     const reproRun = asReproRun(row);
     reproRun.artifacts = await listWorkerArtifacts(env, "repro_run_id = ?", [reproRun.id]);
@@ -2744,11 +2768,24 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
   const networkEntries = (await Promise.all(artifacts
     .filter((artifact) => artifact.kind === "network_log")
     .map((artifact) => readJsonArtifact<NetworkLogEntry>(env, artifact)))).flat();
+  const latestReproReplacementRun = reproRuns.find((run) => run.validationPurpose === "replacement") || null;
+  const reproReplacementStatus = !latestReproReplacementRun
+    ? "not_requested"
+    : !latestReproReplacementRun.finishedAt
+      ? "pending"
+      : latestReproReplacementRun.outcome === latestReproReplacementRun.validationExpectedOutcome &&
+          latestReproReplacementRun.reproScriptArtifactId === finding.activeReproScriptArtifactId
+        ? "passed"
+        : latestReproReplacementRun.outcome === "failed_to_run"
+          ? "platform_error"
+          : "action_required";
   return {
     ...finding,
     artifacts,
     reproRuns,
     latestReproRun: reproRuns.find((run) => run.id === finding.lastReproRunId) || null,
+    reproReplacementStatus,
+    latestReproReplacementRun,
     consoleEntries,
     networkEntries
   };
@@ -2796,7 +2833,7 @@ export async function cancelWorkerRepro(
       console.error(`Could not stop runner job ${String(job.id)}:`, error);
     }
   }
-  if (reproRun.validationAttempt !== null) {
+  if (reproRun.validationPurpose) {
     await completeWorkerReproValidation(env, runRow, "cancelled");
   }
   return { cancelled: true };
@@ -2948,6 +2985,13 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     res.status(202).json(await startWorkerFixVerification(env, routeParam(req.params.id), req.body));
   }));
 
+  app.post("/api/findings/:id/repro-script", asyncRoute(async (req, res) => {
+    const findingId = routeParam(req.params.id);
+    const result = await replaceWorkerReproScript(env, findingId, req.body.reproScript);
+    await writeAuditEvent(env, responseActor(res), "REPLACE_REPRO_SCRIPT", `/api/findings/${findingId}`, 202);
+    res.status(202).json(result);
+  }));
+
   app.post("/api/findings/:id/repro-validation", asyncRoute(async (req, res) => {
     res.status(202).json(await retryWorkerReproValidation(env, routeParam(req.params.id), req.body.reproScript));
   }));
@@ -3000,10 +3044,10 @@ async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string)
   if (!(await getWorkerSettings(env)).trustedReproExecution) {
     throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
   }
-  const script = await first(
+  const script = finding.activeReproScriptArtifactId && await first(
     env.DB,
-    "SELECT id FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1",
-    [finding.id]
+    "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'",
+    [finding.activeReproScriptArtifactId, finding.id]
   );
   if (!script) throw new HttpError(409, "No repro script is attached to this finding.");
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
@@ -3122,10 +3166,10 @@ async function startWorkerFixVerification(env: BugsprayBindings, findingId: stri
         timestamp
       ]);
     } else {
-      const canonicalScript = await first(
+      const canonicalScript = finding.activeReproScriptArtifactId && await first(
         env.DB,
-        "SELECT id FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1",
-        [finding.id]
+        "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'",
+        [finding.activeReproScriptArtifactId, finding.id]
       );
       if (!canonicalScript) throw new HttpError(409, "No canonical repro script is attached to this finding.");
       scriptArtifactId = String(canonicalScript.id);
@@ -3201,6 +3245,113 @@ async function startWorkerFixVerification(env: BugsprayBindings, findingId: stri
   }
 }
 
+async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string, reproScript: unknown) {
+  const findingRow = await first(env.DB, "SELECT * FROM findings WHERE id = ? AND archived_at IS NULL", [findingId]);
+  if (!findingRow) throw new HttpError(404, "Finding not found.");
+  const finding = asFinding(findingRow);
+  if (!finding.activeReproScriptArtifactId || !["not_required", "passed"].includes(finding.reproValidationStatus)) {
+    throw new HttpError(409, "Only a published finding with an active repro script can replace that script.");
+  }
+  if (["dismissed", "duplicate"].includes(finding.status)) {
+    throw new HttpError(409, "Dismissed and duplicate findings cannot replace their repro scripts.");
+  }
+  if (await first(env.DB, `SELECT id FROM repro_runs
+    WHERE finding_id = ? AND validation_purpose = 'replacement' AND finished_at IS NULL LIMIT 1`, [finding.id])) {
+    throw new HttpError(409, "Another repro script replacement is already pending.");
+  }
+  if (!(await getWorkerSettings(env)).trustedReproExecution) {
+    throw new HttpError(409, "Enable trusted repro execution in Settings before replacing an uploaded script.");
+  }
+  await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
+  if (!reproScript || typeof reproScript !== "object" || Array.isArray(reproScript)) {
+    throw badRequest("reproScript must be an object.");
+  }
+
+  const uploadedObjectKeys: string[] = [];
+  let persisted = false;
+  try {
+    const [upload] = await putInlineUploads(
+      env,
+      [{ field: "reproScript", ...(reproScript as Record<string, unknown>) }],
+      uploadedObjectKeys
+    );
+    await enforceStoredReproScriptPreflight(env, upload);
+    const artifactId = makeId("artifact");
+    const reproRunId = makeId("repro");
+    const timestamp = nowIso();
+    const expectedOutcome = finding.status === "fixed" ? "not_reproduced" : "reproduced";
+    const attemptRow = await first<{ attempt: number }>(
+      env.DB,
+      `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
+       WHERE finding_id = ? AND validation_purpose = 'replacement'`,
+      [finding.id]
+    );
+    const attempt = Number(attemptRow?.attempt || 1);
+    const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
+    await env.DB.batch([
+      statement(env.DB, `INSERT INTO artifacts
+        (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+        VALUES (?, ?, NULL, 'repro_script', ?, ?, ?, ?, ?)`, [
+        artifactId, finding.id, upload.filename, upload.mimeType, upload.sizeBytes, upload.objectKey, timestamp
+      ]),
+      statement(env.DB, `INSERT INTO repro_runs
+        (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
+         validation_attempt, validation_purpose, validation_expected_outcome, platform_retry)
+        VALUES (?, ?, ?, '[]', 'queued', ?, ?, 'replacement', ?, 0)`, [
+        reproRunId, finding.id, timestamp, artifactId, attempt, expectedOutcome
+      ]),
+      statement(env.DB, `INSERT INTO runner_jobs
+        (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
+        VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [
+        job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp
+      ]),
+      statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
+        reproRunId, timestamp, finding.id
+      ])
+    ]);
+    persisted = true;
+    try {
+      await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      await env.DB.batch([
+        statement(env.DB, `UPDATE repro_runs SET runner_status = 'finished', finished_at = ?,
+          outcome = 'failed_to_run', summary = ?, error = ? WHERE id = ?`, [
+          nowIso(), "The repro script replacement could not be queued.", detail, reproRunId
+        ]),
+        statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?", [
+          nowIso(), detail, job.jobId
+        ])
+      ]);
+      return {
+        id: finding.id,
+        reproRunId,
+        candidateReproScriptArtifactId: artifactId,
+        activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
+        expectedOutcome,
+        validationAttempt: attempt,
+        reproReplacementStatus: "platform_error"
+      };
+    }
+    return {
+      id: finding.id,
+      reproRunId,
+      candidateReproScriptArtifactId: artifactId,
+      activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
+      expectedOutcome,
+      validationAttempt: attempt,
+      reproReplacementStatus: "pending"
+    };
+  } catch (error) {
+    if (!persisted && uploadedObjectKeys.length) await env.ARTIFACTS.delete(uploadedObjectKeys).catch(() => {});
+    if (!persisted && await first(env.DB, `SELECT id FROM repro_runs
+      WHERE finding_id = ? AND validation_purpose = 'replacement' AND finished_at IS NULL LIMIT 1`, [finding.id])) {
+      throw new HttpError(409, "Another repro script replacement is already pending.");
+    }
+    throw error;
+  }
+}
+
 async function retryWorkerReproValidation(env: BugsprayBindings, findingId: string, reproScript: unknown) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
@@ -3226,7 +3377,8 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
     await enforceStoredReproScriptPreflight(env, upload);
     const attemptRow = await first<{ attempt: number }>(
       env.DB,
-      "SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs WHERE finding_id = ?",
+      `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
+       WHERE finding_id = ? AND validation_purpose = 'submission'`,
       [finding.id]
     );
     const attempt = Number(attemptRow?.attempt || 1);
@@ -3242,8 +3394,10 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
       ]),
       statement(env.DB, `INSERT INTO repro_runs
         (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
-         validation_attempt, platform_retry)
-        VALUES (?, ?, ?, '[]', 'queued', ?, ?, 0)`, [reproRunId, finding.id, timestamp, artifactId, attempt]),
+         validation_attempt, platform_retry, validation_purpose, validation_expected_outcome)
+        VALUES (?, ?, ?, '[]', 'queued', ?, ?, 0, 'submission', 'reproduced')`, [
+        reproRunId, finding.id, timestamp, artifactId, attempt
+      ]),
       statement(env.DB, `INSERT INTO runner_jobs
         (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
         VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [
@@ -3487,13 +3641,11 @@ function registerInternalRunnerRoutes(
     const scriptRow = await first(
       env.DB,
       `SELECT * FROM artifacts
-       WHERE kind = 'repro_script' AND ((? IS NOT NULL AND id = ?) OR (? IS NULL AND finding_id = ?))
-       ORDER BY created_at DESC LIMIT 1`,
+       WHERE kind = 'repro_script' AND id = COALESCE(?, ?)
+       LIMIT 1`,
       [
         runRow.repro_script_artifact_id ? String(runRow.repro_script_artifact_id) : null,
-        runRow.repro_script_artifact_id ? String(runRow.repro_script_artifact_id) : null,
-        runRow.repro_script_artifact_id ? String(runRow.repro_script_artifact_id) : null,
-        finding.id
+        finding.activeReproScriptArtifactId
       ]
     );
     if (!scriptRow?.object_key) throw new HttpError(404, "Repro script is missing.");
@@ -3622,16 +3774,18 @@ function registerInternalRunnerRoutes(
       let completedOutcome = outcome;
       let completedSummary = summary;
       let completedError = error;
-      if (
-        runRow.verification_pull_request_url &&
-        (outcome === "reproduced" || outcome === "not_reproduced")
-      ) {
+      if ((runRow.verification_pull_request_url || runRow.validation_purpose === "replacement") &&
+        (outcome === "reproduced" || outcome === "not_reproduced")) {
         const video = await first(env.DB, `SELECT id FROM artifacts
           WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(job.repro_run_id)]);
         if (!video) {
           completedOutcome = "inconclusive";
-          completedSummary = "Fix verification did not produce a video.";
-          completedError = "A conclusive fix verification must include a non-empty runner video.";
+          completedSummary = runRow.validation_purpose === "replacement"
+            ? "Repro script replacement validation did not produce a video."
+            : "Fix verification did not produce a video.";
+          completedError = runRow.validation_purpose === "replacement"
+            ? "A conclusive repro script replacement validation must include a non-empty runner video."
+            : "A conclusive fix verification must include a non-empty runner video.";
         }
       }
       const updates = [
@@ -3680,6 +3834,7 @@ function registerInternalRunnerRoutes(
       }
       if (
         runRow.validation_attempt === null &&
+        !runRow.validation_purpose &&
         !runRow.verification_pull_request_url &&
         (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")
       ) {
@@ -3693,7 +3848,7 @@ function registerInternalRunnerRoutes(
         ]));
       }
       await env.DB.batch(updates);
-      if (runRow.validation_attempt !== null) {
+      if (runRow.validation_purpose) {
         await completeWorkerReproValidation(env, runRow, completedOutcome, completedError);
       }
       res.json({ completed: true });
@@ -3708,7 +3863,44 @@ export async function completeWorkerReproValidation(
   error: string | null = null
 ) {
   const findingId = String(runRow.finding_id);
-  if (outcome === "reproduced") {
+  if (runRow.validation_purpose === "replacement") {
+    if (outcome === "failed_to_run" && Number(runRow.platform_retry || 0) === 0 &&
+      !error?.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)) {
+      await queueWorkerPlatformRetry(env, runRow);
+      return;
+    }
+    if (outcome !== runRow.validation_expected_outcome) return;
+    const video = await first(env.DB, `SELECT id FROM artifacts
+      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]);
+    if (!video) {
+      await run(env.DB, `UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`, [
+        "Repro script replacement validation did not produce a video.",
+        "A conclusive repro script replacement validation must include a non-empty runner video.",
+        String(runRow.id)
+      ]);
+      return;
+    }
+    await run(
+      env.DB,
+      `UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ?
+       WHERE id = ? AND archived_at IS NULL AND repro_validation_status IN ('not_required', 'passed')
+         AND ((? = 'not_reproduced' AND status = 'fixed')
+           OR (? = 'reproduced' AND status IN ('needs_review', 'open', 'in_progress')))
+         AND EXISTS (SELECT 1 FROM artifacts
+           WHERE id = ? AND finding_id = ? AND kind = 'repro_script')`,
+      [
+        String(runRow.repro_script_artifact_id),
+        nowIso(),
+        findingId,
+        String(runRow.validation_expected_outcome),
+        String(runRow.validation_expected_outcome),
+        String(runRow.repro_script_artifact_id),
+        findingId
+      ]
+    );
+    return;
+  }
+  if (outcome === runRow.validation_expected_outcome) {
     const video = await first(env.DB, `SELECT id FROM artifacts
       WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]);
     if (!video) {
@@ -3725,9 +3917,10 @@ export async function completeWorkerReproValidation(
     }
     const published = await run(
       env.DB,
-      `UPDATE findings SET repro_validation_status = 'passed', status = 'open', updated_at = ?
+      `UPDATE findings SET repro_validation_status = 'passed', status = 'open',
+       active_repro_script_artifact_id = ?, updated_at = ?
        WHERE id = ? AND repro_validation_status = 'pending'`,
-      [nowIso(), findingId]
+      [String(runRow.repro_script_artifact_id), nowIso(), findingId]
     );
     if (Number(published.meta.changes || 0)) {
       const finding = await getWorkerFinding(env, findingId);
@@ -3754,13 +3947,17 @@ async function queueWorkerPlatformRetry(env: BugsprayBindings, previousRun: Reco
   await env.DB.batch([
     statement(env.DB, `INSERT INTO repro_runs
       (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
-       validation_attempt, platform_retry)
-      VALUES (?, ?, ?, '[]', 'queued', ?, ?, 1)`, [
+       validation_attempt, platform_retry, validation_purpose, validation_expected_outcome)
+      VALUES (?, ?, ?, '[]', 'queued', ?, ?, 1, ?, ?)`, [
       reproRunId,
       String(previousRun.finding_id),
       timestamp,
       String(previousRun.repro_script_artifact_id),
-      Number(previousRun.validation_attempt)
+      previousRun.validation_attempt === null || previousRun.validation_attempt === undefined
+        ? null
+        : Number(previousRun.validation_attempt),
+      previousRun.validation_purpose ? String(previousRun.validation_purpose) : null,
+      previousRun.validation_expected_outcome ? String(previousRun.validation_expected_outcome) : null
     ]),
     statement(env.DB, `INSERT INTO runner_jobs
       (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
@@ -3774,9 +3971,11 @@ async function queueWorkerPlatformRetry(env: BugsprayBindings, previousRun: Reco
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     await env.DB.batch([
-      statement(env.DB, "UPDATE findings SET repro_validation_status = 'platform_error', updated_at = ? WHERE id = ?", [
-        nowIso(), String(previousRun.finding_id)
-      ]),
+      ...(previousRun.validation_purpose === "submission" ? [statement(
+        env.DB,
+        "UPDATE findings SET repro_validation_status = 'platform_error', updated_at = ? WHERE id = ?",
+        [nowIso(), String(previousRun.finding_id)]
+      )] : []),
       statement(env.DB, `UPDATE repro_runs SET runner_status = 'finished', finished_at = ?, outcome = 'failed_to_run',
         summary = ?, error = ? WHERE id = ?`, [nowIso(), "The automatic validation retry could not be queued.", detail, reproRunId]),
       statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?", [

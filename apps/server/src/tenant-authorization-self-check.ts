@@ -6,6 +6,8 @@ assert.equal(tenantRoleAllowsRequest("read_only", "PATCH", "/api/findings/findin
 assert.equal(tenantRoleAllowsRequest("reviewer", "PATCH", "/api/findings/finding_1"), true);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/github"), true);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro-validation"), true);
+assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro-script"), true);
+assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/findings/finding_1/repro-script"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/fix-verifications"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/findings/finding_1/fix-verifications"), true);

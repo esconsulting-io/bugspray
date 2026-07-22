@@ -26,6 +26,19 @@ assert.deepEqual(risky.warnings.map(({ ruleId, line }) => ({ ruleId, line })), [
   { ruleId: "hardcoded-displayed-value", line: 5 }
 ]);
 
+const brittle = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `await page.goto("/workflows/adc8eadd-926c-4983-b5cc-7d699e779795", { waitUntil: "domcontentloaded" });
+  const field = page.getByPlaceholder("https://example.com/webhook");
+  const bug = page.getByRole("button", { name: /^Drag Exit to reorder Exit Exit completed goal Open node actions$/ });`
+));
+assert.deepEqual(brittle.warnings.map(({ ruleId }) => ruleId), [
+  "placeholder-locator",
+  "generated-accessible-name",
+  "domcontentloaded-readiness",
+  "shared-workflow-fixture"
+]);
+
 const guardedLiteralOutcome = validateReproScript(valid.replace(
   'writeFileSync(resultPath, JSON.stringify({ outcome: await bug.isVisible() ? "reproduced" : "not_reproduced" }));',
   `await expect(bug.or(healthy).first()).toBeVisible();

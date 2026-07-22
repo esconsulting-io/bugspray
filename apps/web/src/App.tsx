@@ -219,7 +219,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
       <main className={cn("mx-auto px-4 py-6", fullWidthPage ? "max-w-none" : "max-w-[1800px]")}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingPage />} />
+          <Route path="/findings/:id" element={<FindingPage canReplaceRepro={session.user?.role !== "read_only"} />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/settings" element={<SettingsPage session={session} />} />
         </Routes>
@@ -1007,7 +1007,7 @@ function Dashboard() {
   );
 }
 
-function FindingPage() {
+function FindingPage({ canReplaceRepro }: { canReplaceRepro: boolean }) {
   const { id } = useParams();
   const location = useLocation();
   const transitionTitle = (location.state as { findingTitle?: string } | null)?.findingTitle;
@@ -1031,6 +1031,8 @@ function FindingPage() {
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
   const [reproStarting, setReproStarting] = useState(false);
   const [reproStopping, setReproStopping] = useState(false);
+  const [reproReplacing, setReproReplacing] = useState(false);
+  const reproReplacementInput = useRef<HTMLInputElement>(null);
   const [durationNow, setDurationNow] = useState(() => Date.now());
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
 
@@ -1119,10 +1121,12 @@ function FindingPage() {
   }, []);
 
   useEffect(() => {
-    if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
+    const latestRunPending = detail?.latestReproRun && !detail.latestReproRun.finishedAt;
+    const replacementPending = detail?.latestReproReplacementRun && !detail.latestReproReplacementRun.finishedAt;
+    if (!latestRunPending && !replacementPending) return;
     const timer = window.setInterval(() => void load(), 2000);
     return () => window.clearInterval(timer);
-  }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
+  }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt, detail?.latestReproReplacementRun?.id, detail?.latestReproReplacementRun?.finishedAt]);
 
   useEffect(() => {
     if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
@@ -1153,7 +1157,7 @@ function FindingPage() {
       ? selectedArtifact
       : detail.artifacts.find((artifact) => artifact.kind === "download_video") || selectedArtifact
     : null;
-  const reproScript = detail.artifacts.find((artifact) => artifact.kind === "repro_script");
+  const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const reproRunning = reproStarting || Boolean(activeReproRun);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
@@ -1163,6 +1167,13 @@ function FindingPage() {
     integrationSettings.githubRepository
   );
   const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
+  const replacementUnavailableReason = !reproScript
+    ? "No active Playwright test to replace"
+    : detail.reproReplacementStatus === "pending"
+      ? "A replacement is already being validated"
+      : ["dismissed", "duplicate"].includes(detail.status)
+        ? "Dismissed and duplicate findings cannot replace their Playwright test"
+        : null;
   const authenticationValue = !detail.requiresAuth
     ? "none"
     : detail.authProfileId
@@ -1210,6 +1221,34 @@ function FindingPage() {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setReproStopping(false);
+    }
+  }
+
+  async function replaceReproScript(file: File) {
+    if (!detail) return;
+    if (!/\.(?:ts|js|mjs)$/i.test(file.name)) {
+      setActionError("Playwright tests must use a .ts, .js, or .mjs filename.");
+      return;
+    }
+    if (!file.size || file.size > 2 * 1024 * 1024) {
+      setActionError("Playwright tests must be between 1 byte and 2 MB.");
+      return;
+    }
+    setReproReplacing(true);
+    setActionError("");
+    try {
+      await api(`/api/findings/${detail.id}/repro-script`, {
+        method: "POST",
+        body: JSON.stringify({
+          reproScript: { filename: file.name, dataBase64: await blobToBase64(file) }
+        })
+      });
+      await load();
+      await loadFindings();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReproReplacing(false);
     }
   }
 
@@ -1469,7 +1508,38 @@ function FindingPage() {
                       </Button>
                     )}
                     {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
+                    {canReplaceRepro && reproScript && (
+                      <>
+                        <input
+                          ref={reproReplacementInput}
+                          className="sr-only"
+                          type="file"
+                          accept=".ts,.js,.mjs"
+                          aria-label="Choose replacement Playwright test"
+                          onChange={(event) => {
+                            const file = event.currentTarget.files?.[0];
+                            event.currentTarget.value = "";
+                            if (file) void replaceReproScript(file);
+                          }}
+                        />
+                        <Button
+                          variant="secondary"
+                          disabled={reproReplacing || Boolean(replacementUnavailableReason)}
+                          title={replacementUnavailableReason || undefined}
+                          onClick={() => reproReplacementInput.current?.click()}
+                        >
+                          <RotateCcw className="h-4 w-4" />
+                          {reproReplacing ? "Uploading test…" : "Replace Playwright test"}
+                        </Button>
+                      </>
+                    )}
                   </div>
+                )}
+                {detail.reproReplacementStatus !== "not_requested" && (
+                  <ReproReplacementStatus
+                    status={detail.reproReplacementStatus}
+                    run={detail.latestReproReplacementRun}
+                  />
                 )}
               </CardContent>
             </Card>
@@ -2336,6 +2406,19 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
   return original.length
     ? [{ id: `original:${detail.id}`, artifacts: original, run: null, timestamp: detail.createdAt }, ...runs]
     : runs;
+}
+
+export function activeReproScript(detail: FindingDetail) {
+  return detail.artifacts.find((artifact) => artifact.id === detail.activeReproScriptArtifactId) || null;
+}
+
+export async function blobToBase64(blob: Blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 32_768) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+  }
+  return btoa(binary);
 }
 
 function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
@@ -3285,7 +3368,7 @@ function McpActivityStatusBadge({ status }: { status: McpActivity["status"] }) {
 }
 
 function McpActivityContext({ event, validationMatched }: { event: McpActivity; validationMatched: boolean }) {
-  const submitsScript = event.toolName === "submit_finding" || event.toolName === "retry_repro_validation";
+  const submitsScript = ["submit_finding", "retry_repro_validation", "replace_repro_script"].includes(event.toolName);
   return (
     <div className="space-y-1 text-xs">
       {event.findingId && <Link className="block text-slate-800 hover:underline" to={`/findings/${event.findingId}`}>{event.findingId}</Link>}
@@ -3859,6 +3942,47 @@ function RunningIndicator({ status }: { status?: ReproRunStatus }) {
       <span className="repro-running-dot" aria-hidden="true" />
       {pendingReproLabel(status)}
     </span>
+  );
+}
+
+function ReproReplacementStatus({
+  status,
+  run
+}: {
+  status: FindingDetail["reproReplacementStatus"];
+  run: ReproRun | null;
+}) {
+  const expected = run?.validationExpectedOutcome ? outcomeLabel(run.validationExpectedOutcome) : null;
+  const result = run?.outcome ? outcomeLabel(run.outcome) : null;
+  const content = {
+    not_requested: null,
+    pending: {
+      badge: "Validating replacement",
+      color: "border-blue-200 bg-blue-50 text-blue-800",
+      message: `The current Playwright test remains active while the candidate runs${expected ? `; expected result: ${expected}` : ""}.`
+    },
+    passed: {
+      badge: "Replacement active",
+      color: "border-emerald-200 bg-emerald-50 text-emerald-800",
+      message: `The candidate became the active Playwright test${result ? ` after validation returned ${result}` : ""}.`
+    },
+    action_required: {
+      badge: "Replacement not active",
+      color: "border-amber-200 bg-amber-50 text-amber-800",
+      message: `The candidate was not activated${result ? ` after validation returned ${result}` : ""}. The current Playwright test remains active.`
+    },
+    platform_error: {
+      badge: "Replacement could not run",
+      color: "border-orange-200 bg-orange-50 text-orange-800",
+      message: "The candidate was not activated because validation could not run. The current Playwright test remains active."
+    }
+  }[status];
+  if (!content) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700" role="status">
+      <Badge className={content.color}>{content.badge}</Badge>
+      <span>{content.message}</span>
+    </div>
   );
 }
 

@@ -35,6 +35,7 @@ test("invalid", async ({ page }) => {
 
 const submittedBodies: string[] = [];
 const retriedBodies: string[] = [];
+const replacementBodies: string[] = [];
 const fixVerificationBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
 const updatedFindingBodies: string[] = [];
@@ -70,6 +71,15 @@ const apiServer = createServer((request, response) => {
       reproValidationStatus: "action_required",
       artifacts: [],
       reproRuns: [{ outcome: "inconclusive", summary: "The expected locator was missing." }]
+    }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/findings/replacement_action") {
+    response.end(JSON.stringify({
+      id: "replacement_action",
+      title: "Published bug with a rejected candidate",
+      reproValidationStatus: "passed",
+      reproReplacementStatus: "action_required"
     }));
     return;
   }
@@ -157,6 +167,24 @@ const apiServer = createServer((request, response) => {
     });
     return;
   }
+  if (request.method === "POST" && url.pathname === "/api/findings/finding_published/repro-script") {
+    let submittedBody = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => {
+      replacementBodies.push(submittedBody);
+      response.writeHead(202).end(JSON.stringify({
+        id: "finding_published",
+        reproRunId: "repro_replacement",
+        reproReplacementStatus: "pending",
+        validationAttempt: 1,
+        expectedOutcome: "reproduced",
+        candidateReproScriptArtifactId: "artifact_candidate",
+        activeReproScriptArtifactId: "artifact_active"
+      }));
+    });
+    return;
+  }
   if (request.method === "POST" && url.pathname === "/api/findings/finding_1/repro") {
     response.writeHead(202).end(JSON.stringify({ reproRunId: "repro_canonical", status: "queued" }));
     return;
@@ -203,6 +231,7 @@ try {
   assert.match(client.getInstructions() || "", /before investigating or collecting evidence/i);
   assert.match(client.getInstructions() || "", /handle its validationDrafts before new discovery/i);
   assert.match(client.getInstructions() || "", /not a submitted finding/i);
+  assert.match(client.getInstructions() || "", /current script stays active/i);
 
   const tools = await client.listTools();
   assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
@@ -211,6 +240,7 @@ try {
     "get_ingestion_stats",
     "get_reporting_guide",
     "list_auth_profiles",
+    "replace_repro_script",
     "retry_repro_validation",
     "run_finding_repro",
     "search_findings",
@@ -247,6 +277,10 @@ try {
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
+  const replacementTool = tools.tools.find((tool) => tool.name === "replace_repro_script");
+  assert.match(replacementTool?.description || "", /current script stays active/i);
+  assert.match(replacementTool?.description || "", /not_reproduced for a fixed finding/i);
+  assert.match(JSON.stringify(replacementTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
@@ -291,6 +325,8 @@ try {
     /replace-with-healthy-result/,
     /links the PR as not verified without requiring a deployment/,
     /reuses the finding's canonical attached script/,
+    /replace_repro_script/,
+    /current script active/,
     /no deterministic final-state signal/,
     /catastrophic system-wide loss or compromise/,
     /at most 2 MB/,
@@ -480,6 +516,24 @@ try {
   assert.match(retriedBodies[0] || "", /repro\.spec\.ts/);
   assert.ok((retriedBodies[0] || "").includes(Buffer.from(validReproScript).toString("base64")));
 
+  const replacement = await client.callTool({
+    name: "replace_repro_script",
+    arguments: { findingId: "finding_published", reproScriptPath }
+  });
+  assert.match(JSON.stringify(replacement.content), /repro_replacement/);
+  assert.match(JSON.stringify(replacement.content), /current canonical script remains active/i);
+  assert.match(JSON.stringify(replacement.content), /returns reproduced with a non-empty video/i);
+  assert.deepEqual(JSON.parse(replacementBodies[0]), {
+    reproScript: {
+      filename: "repro.spec.ts",
+      dataBase64: Buffer.from(validReproScript).toString("base64")
+    }
+  });
+
+  const replacementAction = await client.callTool({ name: "get_finding", arguments: { id: "replacement_action" } });
+  assert.match(JSON.stringify(replacementAction.content), /candidate repro replacement was not activated/i);
+  assert.match(JSON.stringify(replacementAction.content), /replace_repro_script again/i);
+
   const apiRejection = await client.callTool({
     name: "submit_finding",
     arguments: validSubmission({ title: "MCP API rejection" })
@@ -506,6 +560,9 @@ try {
   assert.ok(activity.some((event) => event.toolName === "submit_feedback" && event.status === "error"));
   assert.ok(activity.some((event) => event.toolName === "run_finding_repro" &&
     event.findingId === "finding_1" && event.reproRunId === "repro_canonical"));
+  assert.ok(activity.some((event) => event.toolName === "replace_repro_script" &&
+    event.findingId === "finding_published" && event.reproRunId === "repro_replacement" &&
+    event.scriptSha256 === scriptSha256));
   assert.ok(activity.some((event) => event.clientName === "bugspray-mcp-self-check" && event.clientVersion === "1.0.0"));
   assert.doesNotMatch(JSON.stringify(activity), /test-password|dataBase64|The schema error did not identify/);
 } finally {
