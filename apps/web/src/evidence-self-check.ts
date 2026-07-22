@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { evidenceGroupLabel, evidenceGroups } from "./App.js";
+import { activeReproScript, blobToBase64, evidenceGroupLabel, evidenceGroups } from "./App.js";
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -26,6 +26,8 @@ const run = (id: string, startedAt: string, item: Artifact): ReproRun => ({
   createdArtifacts: [item.id],
   reproScriptArtifactId: null,
   validationAttempt: null,
+  validationPurpose: null,
+  validationExpectedOutcome: null,
   platformRetry: 0,
   verificationPullRequestUrl: null,
   verificationCommitSha: null,
@@ -57,5 +59,13 @@ frame.filename = "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg";
 const screenshot = artifact("final-state", "screenshot", "2026-07-14T13:00:01.000Z");
 assert.deepEqual(evidenceGroups({ id: "finding_2", createdAt: frame.createdAt, artifacts: [frame, screenshot], reproRuns: [] } as unknown as FindingDetail)[0].artifacts.map((item) => item.id), ["final-state"]);
 assert.deepEqual(evidenceGroups({ id: "finding_3", createdAt: frame.createdAt, artifacts: [frame], reproRuns: [emptyRun] } as unknown as FindingDetail), []);
+
+const originalScript = { ...screenshot, id: "script-original", kind: "repro_script" as const };
+const candidateScript = { ...screenshot, id: "script-candidate", kind: "repro_script" as const };
+assert.equal(activeReproScript({
+  activeReproScriptArtifactId: originalScript.id,
+  artifacts: [candidateScript, originalScript]
+} as unknown as FindingDetail)?.id, originalScript.id);
+assert.equal(await blobToBase64(new Blob(["repro script"])), Buffer.from("repro script").toString("base64"));
 
 console.log("evidence self-check passed");

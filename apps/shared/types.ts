@@ -7,6 +7,10 @@ export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "du
 
 export type ReproValidationStatus = "not_required" | "pending" | "passed" | "action_required" | "platform_error";
 
+export type ReproValidationPurpose = "submission" | "replacement";
+
+export type ReproScriptReplacementStatus = "not_requested" | "pending" | "passed" | "action_required" | "platform_error";
+
 export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled" | "not_run";
 
 export type ReproRunStatus = "queued" | "starting" | "running" | "finished";
@@ -49,6 +53,7 @@ export type Finding = {
   severity: number;
   status: FindingStatus;
   reproValidationStatus: ReproValidationStatus;
+  activeReproScriptArtifactId: string | null;
   falsePositiveFeedback: string | null;
   reproSteps: string[];
   tags: string[];
@@ -155,6 +160,8 @@ export type ReproRun = {
   createdArtifacts: string[];
   reproScriptArtifactId: string | null;
   validationAttempt: number | null;
+  validationPurpose: ReproValidationPurpose | null;
+  validationExpectedOutcome: "reproduced" | "not_reproduced" | null;
   platformRetry: number;
   verificationPullRequestUrl: string | null;
   verificationCommitSha: string | null;
@@ -192,6 +199,8 @@ export type FindingDetail = Finding & {
   artifacts: Artifact[];
   reproRuns: ReproRun[];
   latestReproRun: ReproRun | null;
+  reproReplacementStatus: ReproScriptReplacementStatus;
+  latestReproReplacementRun: ReproRun | null;
   consoleEntries: ConsoleLogEntry[];
   networkEntries: NetworkLogEntry[];
 };

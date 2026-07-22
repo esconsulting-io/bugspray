@@ -145,6 +145,7 @@ try {
       "get_ingestion_stats",
       "get_reporting_guide",
       "list_auth_profiles",
+      "replace_repro_script",
       "retry_repro_validation",
       "run_finding_repro",
       "search_findings",
@@ -335,6 +336,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.put("/api/uploads/upload_1/parts/1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/uploads/upload_1/complete", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/findings/finding_1/repro-validation", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.post("/api/findings/finding_1/repro-script", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.patch("/api/findings/finding_1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.patch("/api/settings", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.get("/access/session", cloudflareAccess.sessionStatus);
@@ -356,7 +358,8 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
       ["POST", "/api/uploads"],
       ["PUT", "/api/uploads/upload_1/parts/1"],
       ["POST", "/api/uploads/upload_1/complete"],
-      ["POST", "/api/findings/finding_1/repro-validation"]
+      ["POST", "/api/findings/finding_1/repro-validation"],
+      ["POST", "/api/findings/finding_1/repro-script"]
     ]) {
       assert.equal((await fetch(`http://127.0.0.1:${address.port}${pathname}`, {
         method,

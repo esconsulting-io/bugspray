@@ -304,6 +304,7 @@ db.exec(`
     severity REAL NOT NULL CHECK (severity >= 1.0 AND severity <= 10.0),
     status TEXT NOT NULL,
     repro_validation_status TEXT NOT NULL DEFAULT 'not_required',
+    active_repro_script_artifact_id TEXT,
     false_positive_feedback TEXT,
     repro_steps TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '[]',
@@ -345,6 +346,8 @@ db.exec(`
     created_artifacts TEXT NOT NULL DEFAULT '[]',
     repro_script_artifact_id TEXT,
     validation_attempt INTEGER,
+    validation_purpose TEXT,
+    validation_expected_outcome TEXT,
     platform_retry INTEGER NOT NULL DEFAULT 0,
     verification_pull_request_url TEXT,
     verification_commit_sha TEXT,
@@ -435,9 +438,12 @@ ensureColumn("findings", "archived_at", "TEXT");
 ensureColumn("findings", "requires_auth", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("findings", "auth_profile_id", "TEXT REFERENCES auth_profiles(id)");
 ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_required'");
+ensureColumn("findings", "active_repro_script_artifact_id", "TEXT");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
 ensureColumn("repro_runs", "validation_attempt", "INTEGER");
+ensureColumn("repro_runs", "validation_purpose", "TEXT");
+ensureColumn("repro_runs", "validation_expected_outcome", "TEXT");
 ensureColumn("repro_runs", "platform_retry", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("repro_runs", "verification_pull_request_url", "TEXT");
 ensureColumn("repro_runs", "verification_commit_sha", "TEXT");
@@ -458,6 +464,22 @@ ensureColumn("settings", "slack_channel_id", "TEXT");
 ensureColumn("settings", "slack_channel_name", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "slack_setup_state_hash", "TEXT");
 ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
+db.prepare(`UPDATE repro_runs
+  SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
+  WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();
+db.prepare(`UPDATE findings
+  SET active_repro_script_artifact_id = (
+    SELECT a.id FROM artifacts a
+    WHERE a.finding_id = findings.id AND a.kind = 'repro_script'
+    ORDER BY a.created_at DESC, a.id DESC LIMIT 1
+  )
+  WHERE active_repro_script_artifact_id IS NULL
+    AND repro_validation_status IN ('not_required', 'passed')
+    AND EXISTS (SELECT 1 FROM artifacts a
+      WHERE a.finding_id = findings.id AND a.kind = 'repro_script')`).run();
+db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS repro_runs_pending_replacement_idx
+  ON repro_runs(finding_id)
+  WHERE validation_purpose = 'replacement' AND finished_at IS NULL`);
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
 db.prepare("UPDATE settings SET github_token = NULL WHERE github_token IS NOT NULL").run();
 db.prepare(
@@ -495,6 +517,9 @@ function asFinding(row: Record<string, unknown>): Finding {
     severity: Number(row.severity),
     status: String(row.status) as FindingStatus,
     reproValidationStatus: String(row.repro_validation_status || "not_required") as Finding["reproValidationStatus"],
+    activeReproScriptArtifactId: row.active_repro_script_artifact_id
+      ? String(row.active_repro_script_artifact_id)
+      : null,
     falsePositiveFeedback: row.false_positive_feedback ? String(row.false_positive_feedback) : null,
     reproSteps: parseJson<string[]>(row.repro_steps, []),
     tags: parseJson<string[]>(row.tags, []),
@@ -571,6 +596,12 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     validationAttempt: row.validation_attempt === null || row.validation_attempt === undefined
       ? null
       : Number(row.validation_attempt),
+    validationPurpose: row.validation_purpose
+      ? String(row.validation_purpose) as ReproRun["validationPurpose"]
+      : null,
+    validationExpectedOutcome: row.validation_expected_outcome
+      ? String(row.validation_expected_outcome) as ReproRun["validationExpectedOutcome"]
+      : null,
     platformRetry: Number(row.platform_retry || 0),
     verificationPullRequestUrl: row.verification_pull_request_url
       ? String(row.verification_pull_request_url)
@@ -1765,7 +1796,7 @@ app.get("/api/ingestion-stats", (_req, res, next) => {
       COUNT(DISTINCT CASE WHEN validation_attempt > 1 THEN finding_id END) AS agent_retries,
       COUNT(DISTINCT CASE WHEN validation_attempt = 2 AND outcome = 'reproduced' THEN finding_id END) AS second_attempt_reproduced,
       SUM(CASE WHEN platform_retry = 1 THEN 1 ELSE 0 END) AS platform_retries
-      FROM repro_runs WHERE validation_attempt IS NOT NULL`).get() as Record<string, unknown>;
+      FROM repro_runs WHERE validation_purpose = 'submission'`).get() as Record<string, unknown>;
     const platformErrors = db.prepare(
       "SELECT COUNT(*) AS count FROM findings WHERE repro_validation_status = 'platform_error'"
     ).get() as { count: number };
@@ -1928,8 +1959,19 @@ app.post(
       });
       let reproRunId: string | null = null;
       if (metadata.reproValidationRequired && scriptArtifactId) {
-        reproRunId = queueLocalValidationRun(findingId, scriptArtifactId, 1, 0);
+        reproRunId = queueLocalValidationRun(
+          findingId,
+          scriptArtifactId,
+          1,
+          "submission",
+          "reproduced",
+          0
+        );
       } else {
+        if (scriptArtifactId) {
+          db.prepare("UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ? WHERE id = ?")
+            .run(scriptArtifactId, nowIso(), findingId);
+        }
         await tryNotifySlackFinding(findingId, metadata, findingPublicUrl(req, findingId));
       }
       res.status(201).json({
@@ -2031,9 +2073,9 @@ app.get("/api/findings", (req, res, next) => {
       } else if (req.query.lastRepro === "running") {
         where.push("latest.id IS NOT NULL AND latest.finished_at IS NULL");
       } else if (req.query.lastRepro === "not_run") {
-        where.push("latest.id IS NULL AND EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+        where.push("latest.id IS NULL AND f.active_repro_script_artifact_id IS NOT NULL");
       } else if (req.query.lastRepro === "no_test") {
-        where.push("latest.id IS NULL AND NOT EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script')");
+        where.push("latest.id IS NULL AND f.active_repro_script_artifact_id IS NULL");
       } else {
         throw badRequest("Unsupported last repro result.");
       }
@@ -2070,7 +2112,7 @@ app.get("/api/findings", (req, res, next) => {
           CASE WHEN latest.id IS NULL THEN NULL WHEN latest.finished_at IS NULL THEN 'running' ELSE 'finished' END AS latest_runner_status,
           latest.started_at AS latest_repro_at,
           (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
-          EXISTS (SELECT 1 FROM artifacts a WHERE a.finding_id = f.id AND a.kind = 'repro_script') AS has_repro_script
+          (f.active_repro_script_artifact_id IS NOT NULL) AS has_repro_script
          ${from}
          ORDER BY ${nullsLast ? `${sortMap[sortKey]} IS NULL, ` : ""}${sortMap[sortKey]} ${direction}, f.created_at DESC
          ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`
@@ -2110,11 +2152,17 @@ app.get("/api/findings/:id", (req, res, next) => {
     const networkEntries = artifacts
       .filter((artifact) => artifact.kind === "network_log")
       .flatMap((artifact) => readJsonArtifact<NetworkLogEntry>(artifact));
+    const latestReproRun = reproRuns.find((run) => run.id === finding.lastReproRunId) || null;
+    const latestReproReplacementRun = latestReproRun?.validationPurpose === "replacement"
+      ? latestReproRun
+      : reproRuns.find((run) => run.validationPurpose === "replacement") || null;
     const detail: FindingDetail = {
       ...finding,
       artifacts,
       reproRuns,
-      latestReproRun: reproRuns.find((run) => run.id === finding.lastReproRunId) || null,
+      latestReproRun,
+      reproReplacementStatus: replacementStatus(finding, latestReproReplacementRun),
+      latestReproReplacementRun,
       consoleEntries,
       networkEntries
     };
@@ -2123,6 +2171,18 @@ app.get("/api/findings/:id", (req, res, next) => {
     next(error);
   }
 });
+
+function replacementStatus(
+  finding: Finding,
+  run: ReproRun | null
+): FindingDetail["reproReplacementStatus"] {
+  if (!run) return "not_requested";
+  if (!run.finishedAt) return "pending";
+  if (run.outcome === "failed_to_run") return "platform_error";
+  if (run.outcome === run.validationExpectedOutcome &&
+      run.reproScriptArtifactId === finding.activeReproScriptArtifactId) return "passed";
+  return "action_required";
+}
 
 app.patch("/api/findings/:id", (req, res, next) => {
   try {
@@ -2283,9 +2343,9 @@ app.post("/api/findings/:id/repro", (req, res, next) => {
     if (!getSettings().trustedReproExecution) {
       throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
     }
-    const script = db.prepare(
-      "SELECT id FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1"
-    ).get(finding.id) as { id: string } | undefined;
+    const script = finding.activeReproScriptArtifactId ? db.prepare(
+      "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'"
+    ).get(finding.activeReproScriptArtifactId, finding.id) as { id: string } | undefined : undefined;
     if (!script) throw new HttpError(409, "No repro script is attached to this finding.");
     const reproRunId = makeId("repro");
     db.prepare(
@@ -2350,9 +2410,9 @@ app.post("/api/findings/:id/fix-verifications", (req, res, next) => {
       throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
-    const canonicalScript = input.reproScript ? null : db.prepare(
-      "SELECT id FROM artifacts WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1"
-    ).get(finding.id) as { id: string } | undefined;
+    const canonicalScript = input.reproScript || !finding.activeReproScriptArtifactId ? null : db.prepare(
+      "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'"
+    ).get(finding.activeReproScriptArtifactId, finding.id) as { id: string } | undefined;
     if (!input.reproScript && !canonicalScript) {
       throw new HttpError(409, "No canonical repro script is attached to this finding.");
     }
@@ -2425,41 +2485,119 @@ app.post("/api/findings/:id/repro-validation", (req, res, next) => {
       throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
-    const script = parseInlineReproScript(req.body.reproScript);
-    enforceReproScriptPreflight(script.bytes.toString("utf8"));
-    const targetDir = path.join(FINDING_ARTIFACT_DIR, finding.id, "repro");
-    fs.mkdirSync(targetDir, { recursive: true });
-    const targetPath = uniquePath(targetDir, script.filename);
-    fs.writeFileSync(targetPath, script.bytes, { flag: "wx" });
-    let artifactId: string;
+    const candidate = storeFindingReproScript(finding.id, req.body.reproScript);
     try {
-      artifactId = insertArtifact({
-        findingId: finding.id,
+      const row = db.prepare(
+        `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
+         WHERE finding_id = ? AND validation_purpose = 'submission'`
+      ).get(finding.id) as { attempt: number };
+      const attempt = Number(row.attempt);
+      const reproRunId = queueLocalValidationRun(
+        finding.id,
+        candidate.artifactId,
+        attempt,
+        "submission",
+        "reproduced",
+        0
+      );
+      res.status(202).json({
+        id: finding.id,
+        reproValidationStatus: "pending",
+        reproRunId,
+        validationAttempt: attempt
+      });
+    } catch (error) {
+      removeStagedReproScript(candidate);
+      throw error;
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/findings/:id/repro-script", (req, res, next) => {
+  try {
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    if (!finding.activeReproScriptArtifactId ||
+        !["passed", "not_required"].includes(finding.reproValidationStatus)) {
+      throw new HttpError(409, "Only a published finding with an active repro script can replace it.");
+    }
+    if (["dismissed", "duplicate"].includes(finding.status)) {
+      throw new HttpError(409, "Dismissed and duplicate findings cannot replace their repro script.");
+    }
+    if (db.prepare(`SELECT 1 FROM repro_runs
+      WHERE finding_id = ? AND validation_purpose = 'replacement' AND finished_at IS NULL LIMIT 1`)
+      .get(finding.id)) {
+      throw new HttpError(409, "A repro script replacement is already being validated.");
+    }
+    if (!REPRO_EXECUTION_AVAILABLE || !getSettings().trustedReproExecution) {
+      throw new HttpError(409, "Repro script replacement is unavailable until trusted repro execution is enabled.");
+    }
+    validateAuthSelection(finding.requiresAuth, finding.authProfileId);
+    const expectedOutcome = finding.status === "fixed" ? "not_reproduced" : "reproduced";
+    const candidate = storeFindingReproScript(finding.id, req.body.reproScript);
+    try {
+      const row = db.prepare(
+        `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
+         WHERE finding_id = ? AND validation_purpose = 'replacement'`
+      ).get(finding.id) as { attempt: number };
+      const attempt = Number(row.attempt);
+      const reproRunId = queueLocalValidationRun(
+        finding.id,
+        candidate.artifactId,
+        attempt,
+        "replacement",
+        expectedOutcome,
+        0
+      );
+      res.status(202).json({
+        id: finding.id,
+        activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
+        candidateReproScriptArtifactId: candidate.artifactId,
+        reproReplacementStatus: "pending",
+        reproRunId,
+        validationAttempt: attempt,
+        expectedOutcome
+      });
+    } catch (error) {
+      removeStagedReproScript(candidate);
+      throw error;
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+function storeFindingReproScript(findingId: string, value: unknown) {
+  const script = parseInlineReproScript(value);
+  enforceReproScriptPreflight(script.bytes.toString("utf8"));
+  const targetDir = path.join(FINDING_ARTIFACT_DIR, findingId, "repro");
+  fs.mkdirSync(targetDir, { recursive: true });
+  const targetPath = uniquePath(targetDir, script.filename);
+  fs.writeFileSync(targetPath, script.bytes, { flag: "wx" });
+  try {
+    return {
+      artifactId: insertArtifact({
+        findingId,
         kind: "repro_script",
         filename: path.basename(targetPath),
         mimeType: "text/plain",
         sizeBytes: script.bytes.length,
         storagePath: toStoragePath(targetPath)
-      });
-    } catch (error) {
-      fs.rmSync(targetPath, { force: true });
-      throw error;
-    }
-    const row = db.prepare(
-      "SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs WHERE finding_id = ?"
-    ).get(finding.id) as { attempt: number };
-    const attempt = Number(row.attempt);
-    const reproRunId = queueLocalValidationRun(finding.id, artifactId, attempt, 0);
-    res.status(202).json({
-      id: finding.id,
-      reproValidationStatus: "pending",
-      reproRunId,
-      validationAttempt: attempt
-    });
+      }),
+      targetPath
+    };
   } catch (error) {
-    next(error);
+    fs.rmSync(targetPath, { force: true });
+    throw error;
   }
-});
+}
+
+function removeStagedReproScript(candidate: { artifactId: string; targetPath: string }) {
+  db.prepare("DELETE FROM artifacts WHERE id = ?").run(candidate.artifactId);
+  fs.rmSync(candidate.targetPath, { force: true });
+}
 
 function parseInlineReproScript(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw badRequest("reproScript must be an object.");
@@ -2506,17 +2644,29 @@ function queueLocalValidationRun(
   findingId: string,
   scriptArtifactId: string,
   validationAttempt: number,
+  validationPurpose: "submission" | "replacement",
+  validationExpectedOutcome: "reproduced" | "not_reproduced",
   platformRetry: 0 | 1
 ) {
   const reproRunId = makeId("repro");
   const timestamp = nowIso();
   db.prepare(`INSERT INTO repro_runs
-    (id, finding_id, started_at, created_artifacts, repro_script_artifact_id, validation_attempt, platform_retry)
-    VALUES (?, ?, ?, '[]', ?, ?, ?)`).run(
-    reproRunId, findingId, timestamp, scriptArtifactId, validationAttempt, platformRetry
+    (id, finding_id, started_at, created_artifacts, repro_script_artifact_id, validation_attempt,
+     validation_purpose, validation_expected_outcome, platform_retry)
+    VALUES (?, ?, ?, '[]', ?, ?, ?, ?, ?)`).run(
+    reproRunId,
+    findingId,
+    timestamp,
+    scriptArtifactId,
+    validationAttempt,
+    validationPurpose,
+    validationExpectedOutcome,
+    platformRetry
   );
-  db.prepare(`UPDATE findings SET repro_validation_status = 'pending', last_repro_run_id = ?, updated_at = ?
-    WHERE id = ?`).run(reproRunId, timestamp, findingId);
+  db.prepare(validationPurpose === "submission"
+    ? `UPDATE findings SET repro_validation_status = 'pending', last_repro_run_id = ?, updated_at = ? WHERE id = ?`
+    : `UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?`
+  ).run(reproRunId, timestamp, findingId);
   setImmediate(() => void runRepro(reproRunId));
   return reproRunId;
 }
@@ -2775,18 +2925,11 @@ async function runRepro(reproRunId: string) {
       });
       return;
     }
-    const script = (
-      db
-        .prepare(`SELECT * FROM artifacts
-          WHERE kind = 'repro_script' AND ((? IS NOT NULL AND id = ?) OR (? IS NULL AND finding_id = ?))
-          ORDER BY created_at DESC LIMIT 1`)
-        .get(
-          run.reproScriptArtifactId,
-          run.reproScriptArtifactId,
-          run.reproScriptArtifactId,
-          finding.id
-        ) as Record<string, unknown> | undefined
-    );
+    const selectedScriptArtifactId = run.reproScriptArtifactId || finding.activeReproScriptArtifactId;
+    const script = selectedScriptArtifactId
+      ? db.prepare("SELECT * FROM artifacts WHERE id = ? AND kind = 'repro_script'")
+        .get(selectedScriptArtifactId) as Record<string, unknown> | undefined
+      : undefined;
     if (!script) {
       finishRepro(reproRunId, {
         outcome: "failed_to_run",
@@ -2963,6 +3106,7 @@ async function runRepro(reproRunId: string) {
     if (
       finished &&
       run.validationAttempt === null &&
+      run.validationPurpose === null &&
       !run.verificationPullRequestUrl &&
       (result.outcome === "reproduced" || result.outcome === "not_reproduced")
     ) {
@@ -3097,24 +3241,42 @@ function finishRepro(
 
 function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome) {
   const run = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(reproRunId) as Record<string, unknown> | undefined;
-  if (!run || run.validation_attempt === null || run.validation_attempt === undefined) return;
+  if (!run || !["submission", "replacement"].includes(String(run.validation_purpose || ""))) return;
   const findingId = String(run.finding_id);
-  if (outcome === "reproduced") {
+  const validationPurpose = String(run.validation_purpose) as "submission" | "replacement";
+  const expectedOutcome = String(run.validation_expected_outcome) as "reproduced" | "not_reproduced";
+  if (outcome === expectedOutcome) {
     const video = db.prepare(`SELECT id FROM artifacts
       WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`).get(reproRunId);
     if (!video) {
       db.prepare(`UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`).run(
-        "Validation did not produce a video.",
-        "A reproduced validation must include a non-empty video artifact.",
+        validationPurpose === "submission"
+          ? "Validation did not produce a video."
+          : "Repro script replacement did not produce a video.",
+        "A passing repro script validation must include a non-empty video artifact.",
         reproRunId
       );
-      db.prepare(`UPDATE findings SET repro_validation_status = 'action_required', updated_at = ?
-        WHERE id = ? AND repro_validation_status = 'pending'`).run(nowIso(), findingId);
+      if (validationPurpose === "submission") {
+        db.prepare(`UPDATE findings SET repro_validation_status = 'action_required', updated_at = ?
+          WHERE id = ? AND repro_validation_status = 'pending'`).run(nowIso(), findingId);
+      }
+      return;
+    }
+    if (validationPurpose === "replacement") {
+      const statusGuard = expectedOutcome === "not_reproduced"
+        ? "status = 'fixed'"
+        : "status IN ('needs_review', 'open', 'in_progress')";
+      db.prepare(`UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ?
+        WHERE id = ? AND ${statusGuard}`).run(String(run.repro_script_artifact_id), nowIso(), findingId);
       return;
     }
     const published = db.prepare(`UPDATE findings
-      SET repro_validation_status = 'passed', status = 'open', updated_at = ?
-      WHERE id = ? AND repro_validation_status = 'pending'`).run(nowIso(), findingId);
+      SET repro_validation_status = 'passed', status = 'open', active_repro_script_artifact_id = ?, updated_at = ?
+      WHERE id = ? AND repro_validation_status = 'pending'`).run(
+        String(run.repro_script_artifact_id),
+        nowIso(),
+        findingId
+      );
     if (Number(published.changes)) {
       const finding = getFinding(findingId);
       if (finding) {
@@ -3132,10 +3294,13 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome)
       findingId,
       String(run.repro_script_artifact_id),
       Number(run.validation_attempt),
+      validationPurpose,
+      expectedOutcome,
       1
     );
     return;
   }
+  if (validationPurpose === "replacement") return;
   db.prepare(`UPDATE findings SET repro_validation_status = ?, updated_at = ?
     WHERE id = ? AND repro_validation_status = 'pending'`).run(
     outcome === "failed_to_run" ? "platform_error" : "action_required",

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:http";
 import { generateKeyPairSync, verify } from "node:crypto";
 import path from "node:path";
-import type { AuthProfile, ReproRun, Settings } from "../../shared/types.js";
+import type { AuthProfile, FindingDetail, ReproRun, Settings } from "../../shared/types.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -759,11 +759,40 @@ test("wait for cancellation", async () => {
 
   const findingBeforeFix = await json<{
     status: string;
+    reproValidationStatus: string;
+    activeReproScriptArtifactId: string | null;
     lastReproRunId: string | null;
     artifacts: Array<{ id: string; kind: string }>;
   }>(`${baseUrl}/api/findings/${created.id}`);
-  const canonicalScriptArtifactId = findingBeforeFix.artifacts.find((artifact) => artifact.kind === "repro_script")?.id;
+  const canonicalScriptArtifactId = findingBeforeFix.activeReproScriptArtifactId;
   assert.ok(canonicalScriptArtifactId);
+  assert.ok(findingBeforeFix.artifacts.some((artifact) => artifact.id === canonicalScriptArtifactId));
+
+  const failedReplacement = await json<{
+    reproRunId: string;
+    candidateReproScriptArtifactId: string;
+    expectedOutcome: string;
+  }>(
+    `${baseUrl}/api/findings/${created.id}/repro-script`,
+    jsonRequest("POST", {
+      reproScript: {
+        filename: "failed-replacement.spec.ts",
+        dataBase64: Buffer.from(replacementScript()).toString("base64")
+      }
+    }),
+    202
+  );
+  assert.equal(failedReplacement.expectedOutcome, "reproduced");
+  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "platform_error");
+  assert.equal(failedReplacementDetail.activeReproScriptArtifactId, canonicalScriptArtifactId);
+  assert.equal(failedReplacementDetail.reproValidationStatus, findingBeforeFix.reproValidationStatus);
+  const failedReplacementRuns = failedReplacementDetail.reproRuns.filter((run) =>
+    run.validationPurpose === "replacement" &&
+    run.reproScriptArtifactId === failedReplacement.candidateReproScriptArtifactId
+  );
+  assert.equal(failedReplacementRuns.length, 2);
+  assert.deepEqual(failedReplacementRuns.map((run) => run.platformRetry).sort(), [0, 1]);
+
   const linkedFix = await json<{ reproRunId: string; status: string }>(
     `${baseUrl}/api/findings/${created.id}/fix-verifications`,
     jsonRequest("POST", {
@@ -789,8 +818,8 @@ test("wait for cancellation", async () => {
     `${baseUrl}/api/findings/${created.id}`
   );
   assert.equal(findingAfterLink.status, findingBeforeFix.status);
-  assert.equal(findingAfterLink.lastReproRunId, findingBeforeFix.lastReproRunId);
-  assert.equal(findingAfterLink.latestReproRun?.id, findingBeforeFix.lastReproRunId);
+  assert.equal(findingAfterLink.lastReproRunId, failedReplacementDetail.lastReproRunId);
+  assert.equal(findingAfterLink.latestReproRun?.id, failedReplacementDetail.lastReproRunId);
 
   const canonicalFix = await json<{ reproRunId: string; status: string }>(
     `${baseUrl}/api/findings/${created.id}/fix-verifications`,
@@ -844,6 +873,63 @@ test("verify proposed fix", async ({ page }) => {
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "video" && artifact.sizeBytes > 0));
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_script" && artifact.findingId === null));
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, findingBeforeFix.status);
+
+  const reproducedReplacement = await json<{
+    candidateReproScriptArtifactId: string;
+    expectedOutcome: string;
+  }>(
+    `${baseUrl}/api/findings/${created.id}/repro-script`,
+    jsonRequest("POST", {
+      reproScript: {
+        filename: "reproduced-replacement.spec.ts",
+        dataBase64: Buffer.from(replacementScript("reproduced")).toString("base64")
+      }
+    }),
+    202
+  );
+  assert.equal(reproducedReplacement.expectedOutcome, "reproduced");
+  const reproducedReplacementDetail = await waitForReplacement(baseUrl, created.id, "passed");
+  assert.equal(
+    reproducedReplacementDetail.activeReproScriptArtifactId,
+    reproducedReplacement.candidateReproScriptArtifactId
+  );
+  assert.equal(reproducedReplacementDetail.status, findingBeforeFix.status);
+
+  const mismatchedReplacement = await json<{ expectedOutcome: string }>(
+    `${baseUrl}/api/findings/${created.id}/repro-script`,
+    jsonRequest("POST", {
+      reproScript: {
+        filename: "mismatched-replacement.spec.ts",
+        dataBase64: Buffer.from(replacementScript("not_reproduced")).toString("base64")
+      }
+    }),
+    202
+  );
+  assert.equal(mismatchedReplacement.expectedOutcome, "reproduced");
+  const mismatchedReplacementDetail = await waitForReplacement(baseUrl, created.id, "action_required");
+  assert.equal(
+    mismatchedReplacementDetail.activeReproScriptArtifactId,
+    reproducedReplacement.candidateReproScriptArtifactId
+  );
+
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "fixed" }));
+  const fixedReplacement = await json<{
+    candidateReproScriptArtifactId: string;
+    expectedOutcome: string;
+  }>(
+    `${baseUrl}/api/findings/${created.id}/repro-script`,
+    jsonRequest("POST", {
+      reproScript: {
+        filename: "fixed-replacement.spec.ts",
+        dataBase64: Buffer.from(replacementScript("not_reproduced")).toString("base64")
+      }
+    }),
+    202
+  );
+  assert.equal(fixedReplacement.expectedOutcome, "not_reproduced");
+  const fixedReplacementDetail = await waitForReplacement(baseUrl, created.id, "passed");
+  assert.equal(fixedReplacementDetail.activeReproScriptArtifactId, fixedReplacement.candidateReproScriptArtifactId);
+  assert.equal(fixedReplacementDetail.status, "fixed");
 
   failSlackPosts = true;
   const videoForm = new FormData();
@@ -939,7 +1025,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(archived.archived, true);
   const archivedDetail = await json<{ id: string; artifacts: Array<{ id: string }> }>(`${baseUrl}/api/findings/${created.id}`);
   assert.equal(archivedDetail.id, created.id);
-  assert.equal(archivedDetail.artifacts.length, 1);
+  assert.equal(archivedDetail.artifacts.length, 5);
   const updatedArchived = await json<{ severity: number }>(
     `${baseUrl}/api/findings/${created.id}`,
     jsonRequest("PATCH", { severity: 2 })
@@ -956,7 +1042,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(typeof archivedRow.archived_at, "string");
   assert.equal(archivedRow.requires_auth, 1);
   assert.equal(archivedRow.auth_profile_id, null);
-  assert.equal(archivedArtifactCount.count, 1);
+  assert.equal(archivedArtifactCount.count, 5);
 
   const disconnectedSlack = await json<Settings>(`${baseUrl}/api/integrations/slack`, { method: "DELETE" });
   assert.equal(disconnectedSlack.slackConnected, false);
@@ -977,6 +1063,40 @@ test("verify proposed fix", async ({ page }) => {
   await new Promise<void>((resolve, reject) => githubServer.close((error) => error ? reject(error) : resolve()));
   await new Promise<void>((resolve, reject) => slackServer.close((error) => error ? reject(error) : resolve()));
   await rm(dataDir, { recursive: true, force: true });
+}
+
+function replacementScript(outcome?: "reproduced" | "not_reproduced") {
+  const writeResult = outcome
+    ? `writeFileSync(resultPath, JSON.stringify({ outcome: ${JSON.stringify(outcome)}, summary: "Replacement settled." }));`
+    : "void resultPath;";
+  return `import { expect, test } from "@playwright/test";
+import { writeFileSync } from "node:fs";
+
+type Outcome = "reproduced" | "not_reproduced";
+const resultPath = process.env.QA_REPRO_RESULT_PATH!;
+const supportedOutcomes: Outcome[] = ["reproduced", "not_reproduced"];
+void supportedOutcomes;
+
+test("replacement validation", async ({ page }) => {
+  await page.setContent("<main data-testid='settled'>Settled state</main>");
+  await expect(page.getByTestId("settled")).toBeVisible();
+  ${writeResult}
+});
+`;
+}
+
+async function waitForReplacement(
+  baseUrl: string,
+  findingId: string,
+  expectedStatus: FindingDetail["reproReplacementStatus"]
+) {
+  let detail = await json<FindingDetail>(`${baseUrl}/api/findings/${findingId}`);
+  for (let attempt = 0; attempt < 400 && detail.reproReplacementStatus === "pending"; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    detail = await json<FindingDetail>(`${baseUrl}/api/findings/${findingId}`);
+  }
+  assert.equal(detail.reproReplacementStatus, expectedStatus);
+  return detail;
 }
 
 async function json<T>(url: string, init?: RequestInit, expectedStatus = 200) {

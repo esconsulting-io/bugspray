@@ -124,6 +124,41 @@ export function validateReproScript(source: string): ReproScriptPreflight {
     );
   }
 
+  for (const match of scannable.matchAll(/\.getByPlaceholder\s*\(/g)) {
+    add(
+      "warning",
+      "placeholder-locator",
+      match.index,
+      "Placeholder copy commonly changes during form redesigns; prefer a field label or stable data-testid."
+    );
+  }
+  for (const match of scannable.matchAll(/\bname\s*:\s*\/\^([^/\n]{48,})\$\/[a-z]*/g)) {
+    add(
+      "warning",
+      "generated-accessible-name",
+      match.index,
+      "A long exact accessible-name regex can couple the repro to generated card or row copy; scope stable roles and assert independent fields instead."
+    );
+  }
+  for (const match of scannable.matchAll(/\bwaitUntil\s*:\s*["']domcontentloaded["']/g)) {
+    add(
+      "warning",
+      "domcontentloaded-readiness",
+      match.index,
+      "domcontentloaded does not prove that a client-rendered workflow is ready; follow navigation with a functional ready-state assertion."
+    );
+  }
+  if (!/\bQA_REPRO_RUN_ID\b/.test(scannable)) {
+    for (const match of scannable.matchAll(/\/workflows\/[0-9a-f]{8}-[0-9a-f-]{27,}/gi)) {
+      add(
+        "warning",
+        "shared-workflow-fixture",
+        match.index,
+        "A hard-coded workflow can drift between runs; create isolated state with QA_REPRO_RUN_ID or explicitly establish and restore every mutable precondition."
+      );
+    }
+  }
+
   for (const match of scannable.matchAll(/[$€£]\s?\d[\d,]*(?:\.\d+)?/g)) {
     add(
       "warning",

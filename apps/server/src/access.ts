@@ -222,7 +222,7 @@ function serviceTokenRoute(req: express.Request) {
   const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
   if (req.method === "POST" && pathname === "/api/agent-feedback") return true;
   if (req.method === "POST" && pathname === "/api/findings") return true;
-  if (req.method === "POST" && /^\/api\/findings\/[^/]+\/repro-validation$/.test(pathname)) return true;
+  if (req.method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro-validation|repro-script)$/.test(pathname)) return true;
   if (req.method === "PATCH" && /^\/api\/findings\/[^/]+$/.test(pathname)) {
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
     return Object.keys(body).length === 1 && ["open", "in_progress", "fixed"].includes(String(body.status));

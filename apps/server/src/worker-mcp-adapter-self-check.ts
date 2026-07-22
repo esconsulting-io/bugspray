@@ -37,6 +37,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0008_service_tokens.
 database.exec(await readFile(path.join(rootDir, "migrations/0009_automatic_profile_reauthentication.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0011_fix_verification.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0013_repro_script_replacement.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -494,6 +495,23 @@ await assert.rejects(() => api("/findings", {
 }), /failed deterministic preflight/);
 assert.equal(queuedJobs.length, queuedBeforeValidation);
 assert.equal(objects.size, 1, "a static repro rejection should remove its uploaded R2 object");
+database.prepare("UPDATE settings SET slack_channel_id = NULL WHERE id = 1").run();
+const directScriptFinding = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: { ...metadata, title: "Direct finding with canonical repro" },
+    inlineFiles: [...inlineFiles, {
+      field: "reproScript",
+      filename: "direct-repro.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }]
+  })
+}) as { id: string };
+const directScriptArtifactId = database.prepare(`SELECT id FROM artifacts
+  WHERE finding_id = ? AND kind = 'repro_script'`).get(directScriptFinding.id)?.id;
+assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
+  .get(directScriptFinding.id)?.active_repro_script_artifact_id, directScriptArtifactId);
+database.prepare("UPDATE settings SET slack_channel_id = 'CWORKER' WHERE id = 1").run();
 const validationDraft = await api("/findings", {
   method: "POST",
   body: JSON.stringify({ metadata: validationMetadata, inlineFiles: validationFiles })
@@ -509,7 +527,11 @@ assert.deepEqual(searchableDrafts.findings.map(({ id }) => id), [validationDraft
 const firstRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(validationDraft.reproRunId) as Record<string, unknown>;
 assert.equal(firstRun.validation_attempt, 1);
 assert.equal(firstRun.platform_retry, 0);
+assert.equal(firstRun.validation_purpose, "submission");
+assert.equal(firstRun.validation_expected_outcome, "reproduced");
 assert.ok(firstRun.repro_script_artifact_id);
+assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
+  .get(validationDraft.id)?.active_repro_script_artifact_id, null);
 database.prepare("UPDATE repro_runs SET outcome = 'inconclusive' WHERE id = ?").run(validationDraft.reproRunId);
 await completeWorkerReproValidation(bindings, firstRun, "inconclusive");
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "action_required");
@@ -542,6 +564,8 @@ try {
   globalThis.fetch = originalFetch;
 }
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "passed");
+assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
+  .get(validationDraft.id)?.active_repro_script_artifact_id, secondRun.repro_script_artifact_id);
 const published = await api("/findings?q=validation-gated") as { findings: Array<{ id: string }> };
 assert.deepEqual(published.findings.map(({ id }) => id), [validationDraft.id]);
 
@@ -593,12 +617,172 @@ assert.deepEqual({ ...database.prepare("SELECT outcome, summary, error FROM repr
   error: "A reproduced validation must include a non-empty video artifact."
 });
 
+const originalActiveScriptId = String(database.prepare(
+  "SELECT active_repro_script_artifact_id FROM findings WHERE id = ?"
+).get(validationDraft.id)?.active_repro_script_artifact_id);
+const replacement = await api(`/findings/${validationDraft.id}/repro-script`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "replacement-inconclusive.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }
+  })
+}) as { reproRunId: string; candidateReproScriptArtifactId: string; expectedOutcome: string; reproReplacementStatus: string };
+assert.equal(replacement.expectedOutcome, "reproduced");
+assert.equal(replacement.reproReplacementStatus, "pending");
+assert.deepEqual({ ...database.prepare(`SELECT actor, action, target, status FROM audit_events
+  WHERE action = 'REPLACE_REPRO_SCRIPT' ORDER BY created_at DESC LIMIT 1`).get() }, {
+  actor: "mcp-agent",
+  action: "REPLACE_REPRO_SCRIPT",
+  target: `/api/findings/${validationDraft.id}`,
+  status: 202
+});
+assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
+  .get(validationDraft.id)?.active_repro_script_artifact_id, originalActiveScriptId);
+assert.deepEqual({ ...database.prepare(`SELECT validation_attempt, validation_purpose, validation_expected_outcome,
+  repro_script_artifact_id FROM repro_runs WHERE id = ?`).get(replacement.reproRunId) }, {
+  validation_attempt: 1,
+  validation_purpose: "replacement",
+  validation_expected_outcome: "reproduced",
+  repro_script_artifact_id: replacement.candidateReproScriptArtifactId
+});
+await assert.rejects(() => api(`/findings/${validationDraft.id}/repro-script`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "replacement-concurrent.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }
+  })
+}), /already pending/);
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'reproduced'
+  WHERE id = ?`).run(new Date().toISOString(), replacement.reproRunId);
+await completeWorkerReproValidation(
+  bindings,
+  database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(replacement.reproRunId) as Record<string, unknown>,
+  "reproduced"
+);
+assert.equal(database.prepare("SELECT outcome FROM repro_runs WHERE id = ?")
+  .get(replacement.reproRunId)?.outcome, "inconclusive");
+const inconclusiveReplacementDetail = await api(`/findings/${validationDraft.id}`) as {
+  activeReproScriptArtifactId: string;
+  reproReplacementStatus: string;
+};
+assert.equal(inconclusiveReplacementDetail.activeReproScriptArtifactId, originalActiveScriptId);
+assert.equal(inconclusiveReplacementDetail.reproReplacementStatus, "action_required");
+
+const promotedReplacement = await api(`/findings/${validationDraft.id}/repro-script`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "replacement-promoted.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }
+  })
+}) as { reproRunId: string; candidateReproScriptArtifactId: string };
+database.prepare(`INSERT INTO artifacts
+  (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_replacement_video', ?, 'video', 'video.webm', 'video/webm', 1,
+          'runs/replacement/video.webm', ?)`
+).run(promotedReplacement.reproRunId, new Date().toISOString());
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'reproduced'
+  WHERE id = ?`).run(new Date().toISOString(), promotedReplacement.reproRunId);
+const promotedRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
+  .get(promotedReplacement.reproRunId) as Record<string, unknown>;
+await completeWorkerReproValidation(bindings, promotedRun, "reproduced");
+const promotedDetail = await api(`/findings/${validationDraft.id}`) as {
+  activeReproScriptArtifactId: string;
+  reproReplacementStatus: string;
+  status: string;
+};
+assert.equal(promotedDetail.activeReproScriptArtifactId, promotedReplacement.candidateReproScriptArtifactId);
+assert.equal(promotedDetail.reproReplacementStatus, "passed");
+assert.equal(promotedDetail.status, "open");
+
+database.prepare("UPDATE findings SET status = 'fixed' WHERE id = ?").run(validationDraft.id);
+const fixedReplacement = await api(`/findings/${validationDraft.id}/repro-script`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "replacement-fixed.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }
+  })
+}) as { reproRunId: string; candidateReproScriptArtifactId: string; expectedOutcome: string };
+assert.equal(fixedReplacement.expectedOutcome, "not_reproduced");
+database.prepare(`INSERT INTO artifacts
+  (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_fixed_replacement_video', ?, 'video', 'video.webm', 'video/webm', 1,
+          'runs/replacement-fixed/video.webm', ?)`
+).run(fixedReplacement.reproRunId, new Date().toISOString());
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'not_reproduced'
+  WHERE id = ?`).run(new Date().toISOString(), fixedReplacement.reproRunId);
+await completeWorkerReproValidation(
+  bindings,
+  database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(fixedReplacement.reproRunId) as Record<string, unknown>,
+  "not_reproduced"
+);
+assert.deepEqual({ ...database.prepare(`SELECT active_repro_script_artifact_id, status, repro_validation_status
+  FROM findings WHERE id = ?`).get(validationDraft.id) }, {
+  active_repro_script_artifact_id: fixedReplacement.candidateReproScriptArtifactId,
+  status: "fixed",
+  repro_validation_status: "passed"
+});
+const platformReplacement = await api(`/findings/${validationDraft.id}/repro-script`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "replacement-platform-retry.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }
+  })
+}) as { reproRunId: string; candidateReproScriptArtifactId: string };
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'failed_to_run'
+  WHERE id = ?`).run(new Date().toISOString(), platformReplacement.reproRunId);
+const failedReplacementRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
+  .get(platformReplacement.reproRunId) as Record<string, unknown>;
+await completeWorkerReproValidation(bindings, failedReplacementRun, "failed_to_run");
+const replacementRetry = database.prepare(`SELECT * FROM repro_runs
+  WHERE finding_id = ? AND validation_purpose = 'replacement' AND platform_retry = 1
+  ORDER BY rowid DESC LIMIT 1`).get(validationDraft.id) as Record<string, unknown>;
+assert.equal(replacementRetry.repro_script_artifact_id, platformReplacement.candidateReproScriptArtifactId);
+assert.equal(replacementRetry.validation_attempt, failedReplacementRun.validation_attempt);
+assert.equal(replacementRetry.validation_expected_outcome, "not_reproduced");
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'failed_to_run'
+  WHERE id = ?`).run(new Date().toISOString(), String(replacementRetry.id));
+await completeWorkerReproValidation(
+  bindings,
+  database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(String(replacementRetry.id)) as Record<string, unknown>,
+  "failed_to_run"
+);
+const platformReplacementDetail = await api(`/findings/${validationDraft.id}`) as {
+  activeReproScriptArtifactId: string;
+  reproReplacementStatus: string;
+  reproValidationStatus: string;
+};
+assert.equal(platformReplacementDetail.activeReproScriptArtifactId, fixedReplacement.candidateReproScriptArtifactId);
+assert.equal(platformReplacementDetail.reproReplacementStatus, "platform_error");
+assert.equal(platformReplacementDetail.reproValidationStatus, "passed");
+database.prepare("UPDATE findings SET status = 'duplicate' WHERE id = ?").run(validationDraft.id);
+await assert.rejects(() => api(`/findings/${validationDraft.id}/repro-script`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "replacement-duplicate.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }
+  })
+}), /Dismissed and duplicate/);
+database.prepare("UPDATE findings SET status = 'fixed' WHERE id = ?").run(validationDraft.id);
+
 const canonicalRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
   reproRunId: string;
   status: string;
 };
 assert.equal(canonicalRun.status, "queued");
-assert.ok(database.prepare("SELECT repro_script_artifact_id FROM repro_runs WHERE id = ?").get(canonicalRun.reproRunId)?.repro_script_artifact_id);
+assert.equal(database.prepare("SELECT repro_script_artifact_id FROM repro_runs WHERE id = ?")
+  .get(canonicalRun.reproRunId)?.repro_script_artifact_id, fixedReplacement.candidateReproScriptArtifactId);
 
 const queuedJobsBeforeFixLink = queuedJobs.length;
 const linkedFix = await api(`/findings/${validationDraft.id}/fix-verifications`, {
@@ -628,8 +812,7 @@ assert.deepEqual({ ...database.prepare(`SELECT outcome, runner_status, verificat
   repro_script_artifact_id: null
 });
 
-const canonicalScriptId = String(database.prepare(`SELECT id FROM artifacts
-  WHERE finding_id = ? AND kind = 'repro_script' ORDER BY created_at DESC LIMIT 1`).get(validationDraft.id)?.id);
+const canonicalScriptId = fixedReplacement.candidateReproScriptArtifactId;
 const canonicalFixVerification = await api(`/findings/${validationDraft.id}/fix-verifications`, {
   method: "POST",
   body: JSON.stringify({
@@ -730,7 +913,11 @@ try {
   assert.equal(archivedDetail.id, validationDraft.id);
   assert.deepEqual(archivedDetail.artifacts.map(({ filename }) => filename), [
     "first-attempt.spec.ts",
-    "second-attempt.spec.ts"
+    "second-attempt.spec.ts",
+    "replacement-inconclusive.spec.ts",
+    "replacement-promoted.spec.ts",
+    "replacement-fixed.spec.ts",
+    "replacement-platform-retry.spec.ts"
   ]);
   const archivedUpdateResponse = await fetch(
     validationDraftUrl,
