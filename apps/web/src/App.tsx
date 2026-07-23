@@ -2028,7 +2028,10 @@ function FindingVideo({
               event.currentTarget.setPointerCapture(event.pointerId);
               startProgressSeek();
             }}
-            onPointerUp={finishProgressSeek}
+            onPointerUp={(event) => {
+              event.currentTarget.blur();
+              finishProgressSeek();
+            }}
             onPointerCancel={finishProgressSeek}
             onPointerMove={(event) => {
               const bounds = event.currentTarget.getBoundingClientRect();
