@@ -140,7 +140,7 @@ const lastReproFilterOptions = [
   { value: "not_run", label: "Not run" },
   { value: "no_test", label: "No test attached" }
 ];
-const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+const playbackRates = [0.5, 1, 1.5, 2, 2.5, 3] as const;
 const MILLISECONDS_PER_SECOND = 1000;
 const MCP_SCRIPT_HASH_PREVIEW_LENGTH = 10;
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
@@ -1879,7 +1879,7 @@ function FindingVideo({
   function changePlaybackRate(delta: number) {
     const video = videoRef.current;
     if (!video) return;
-    const nextRate = Math.min(2, Math.max(0.5, video.playbackRate + delta));
+    const nextRate = Math.min(3, Math.max(0.5, video.playbackRate + delta));
     video.playbackRate = nextRate;
     setPlaybackRate(nextRate);
     showVideoFeedback(`${nextRate}x`);
@@ -2103,7 +2103,7 @@ function FindingVideo({
                   className="h-4 w-full cursor-pointer accent-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70"
                   type="range"
                   min="0.5"
-                  max="2"
+                  max="3"
                   step="0.25"
                   value={playbackRate}
                   onChange={(event) => {
