@@ -60,7 +60,6 @@ export function AgentHandoffMenu({
         ref={triggerRef}
         type="button"
         variant="secondary"
-        className="w-14 px-0"
         popoverTarget={menuId}
         onClick={positionMenu}
         title={copied ? "Agent prompt copied" : "Fix with agent"}
