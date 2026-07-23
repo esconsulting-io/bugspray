@@ -60,13 +60,14 @@ export function AgentHandoffMenu({
         ref={triggerRef}
         type="button"
         variant="secondary"
+        className="w-14 px-0"
         popoverTarget={menuId}
         onClick={positionMenu}
-        aria-label="Fix this finding with an agent"
+        title={copied ? "Agent prompt copied" : "Fix with agent"}
+        aria-label={copied ? "Agent prompt copied" : "Fix this finding with an agent"}
         aria-haspopup="menu"
       >
         {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Bot className="h-4 w-4" aria-hidden="true" />}
-        {copied ? "Prompt copied" : "Fix with agent"}
         <ChevronDown className="h-4 w-4 opacity-60" aria-hidden="true" />
       </Button>
       <div
