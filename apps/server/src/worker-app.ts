@@ -1495,7 +1495,14 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
       return listWorkerFindings(env, url.searchParams);
     }
     if (method === "GET" && url.pathname.startsWith("/api/findings/")) {
-      const detail = await getWorkerFindingDetail(env, decodeRouteSegment(url.pathname.slice("/api/findings/".length)));
+      const view = url.searchParams.get("view");
+      if (view !== null && view !== "full" && view !== "status") {
+        throw badRequest('view must be "full" or "status".');
+      }
+      const findingId = decodeRouteSegment(url.pathname.slice("/api/findings/".length));
+      const detail = view === "status"
+        ? await getWorkerFindingStatus(env, findingId)
+        : await getWorkerFindingDetail(env, findingId);
       if (!detail) throw new HttpError(404, "Finding not found.");
       return detail;
     }
@@ -2926,26 +2933,59 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
     .filter((artifact) => artifact.kind === "network_log")
     .map((artifact) => readJsonArtifact<NetworkLogEntry>(env, artifact)))).flat();
   const latestReproReplacementRun = reproRuns.find((run) => run.validationPurpose === "replacement") || null;
-  const reproReplacementStatus = !latestReproReplacementRun
-    ? "not_requested"
-    : !latestReproReplacementRun.finishedAt
-      ? "pending"
-      : latestReproReplacementRun.outcome === latestReproReplacementRun.validationExpectedOutcome &&
-          latestReproReplacementRun.reproScriptArtifactId === finding.activeReproScriptArtifactId
-        ? "passed"
-        : latestReproReplacementRun.outcome === "failed_to_run"
-          ? "platform_error"
-          : "action_required";
   return {
     ...finding,
     artifacts,
     reproRuns,
     latestReproRun: reproRuns.find((run) => run.id === finding.lastReproRunId) || null,
-    reproReplacementStatus,
+    reproReplacementStatus: workerReplacementStatus(finding, latestReproReplacementRun),
     latestReproReplacementRun,
     consoleEntries,
     networkEntries
   };
+}
+
+async function getWorkerFindingStatus(env: BugsprayBindings, id: string) {
+  const finding = await getWorkerFinding(env, id);
+  if (!finding) return null;
+  const [latestRow, replacementRow] = await Promise.all([
+    finding.lastReproRunId
+      ? first(env.DB, "SELECT * FROM repro_runs WHERE id = ?", [finding.lastReproRunId])
+      : null,
+    first(
+      env.DB,
+      `SELECT * FROM repro_runs
+       WHERE finding_id = ? AND validation_purpose = 'replacement'
+       ORDER BY started_at DESC, rowid DESC
+       LIMIT 1`,
+      [finding.id]
+    )
+  ]);
+  const latestReproRun = latestRow ? asReproRun(latestRow) : null;
+  const latestReproReplacementRun = replacementRow ? asReproRun(replacementRow) : null;
+  return {
+    id: finding.id,
+    status: finding.status,
+    reproValidationStatus: finding.reproValidationStatus,
+    activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
+    lastReproRunId: finding.lastReproRunId,
+    latestReproRun,
+    reproReplacementStatus: workerReplacementStatus(finding, latestReproReplacementRun),
+    latestReproReplacementRun,
+    updatedAt: finding.updatedAt
+  };
+}
+
+function workerReplacementStatus(
+  finding: Finding,
+  run: ReproRun | null
+): FindingDetail["reproReplacementStatus"] {
+  if (!run) return "not_requested";
+  if (!run.finishedAt) return "pending";
+  if (run.outcome === "failed_to_run") return "platform_error";
+  if (run.outcome === run.validationExpectedOutcome &&
+      run.reproScriptArtifactId === finding.activeReproScriptArtifactId) return "passed";
+  return "action_required";
 }
 
 export async function cancelWorkerRepro(

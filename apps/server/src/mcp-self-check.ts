@@ -43,6 +43,7 @@ const withdrawnFindingIds: string[] = [];
 const activityBodies: string[] = [];
 const searchedStatuses: Array<string | null> = [];
 const searchedSorts: Array<string | null> = [];
+const findingViews: Array<string | null> = [];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
@@ -68,12 +69,22 @@ const apiServer = createServer((request, response) => {
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/findings/finding_1") {
+    findingViews.push(url.searchParams.get("view"));
     response.end(JSON.stringify({
       id: "finding_1",
       title: "Existing modal bug",
       reproValidationStatus: "action_required",
       artifacts: [],
-      reproRuns: [{ outcome: "inconclusive", summary: "The expected locator was missing." }]
+      reproRuns: [{ outcome: "inconclusive", summary: "The expected locator was missing." }],
+      latestReproRun: {
+        id: "repro_1",
+        runnerStatus: "finished",
+        outcome: "inconclusive",
+        summary: "The expected locator was missing.",
+        error: "x".repeat(1_000),
+        startedAt: "2026-07-22T00:00:00.000Z",
+        finishedAt: "2026-07-22T00:01:00.000Z"
+      }
     }));
     return;
   }
@@ -389,6 +400,16 @@ try {
   assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
   assert.match(JSON.stringify(finding.content), /withdraw_validation_draft/);
   assert.match(JSON.stringify(finding.content), /not a submitted finding/);
+  const findingStatus = await client.callTool({
+    name: "get_finding",
+    arguments: { id: "finding_1", view: "status" }
+  });
+  assert.equal(findingViews.at(-1), "status");
+  assert.match(JSON.stringify(findingStatus.content), /repro_1/);
+  assert.match(JSON.stringify(findingStatus.content), /action_required/);
+  assert.doesNotMatch(JSON.stringify(findingStatus.content), /Existing modal bug|artifacts|reproRuns/);
+  const statusContent = findingStatus.structuredContent as { latestReproRun?: { error?: unknown } };
+  assert.equal(String(statusContent.latestReproRun?.error).length, 500);
   const invalidStatusUpdate = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "dismissed" }

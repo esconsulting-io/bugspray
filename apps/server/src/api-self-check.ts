@@ -394,6 +394,13 @@ try {
   assert.equal(storedSettings.slack_channel_name, "bugs");
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
+  const legacyStatus = await json<Record<string, unknown>>(`${baseUrl}/api/findings/finding_legacy?view=status`);
+  assert.equal(legacyStatus.id, "finding_legacy");
+  assert.equal(legacyStatus.reproValidationStatus, "not_required");
+  assert.equal("artifacts" in legacyStatus, false);
+  assert.equal("reproRuns" in legacyStatus, false);
+  assert.equal("description" in legacyStatus, false);
+  assert.equal((await fetch(`${baseUrl}/api/findings/finding_legacy?view=history`)).status, 400);
 
   const createdGithub = await json<{ created: boolean; issue: { number: number; url: string } }>(
     `${baseUrl}/api/findings/finding_legacy/github`,
@@ -1157,13 +1164,15 @@ async function waitForReplacement(
   findingId: string,
   expectedStatus: FindingDetail["reproReplacementStatus"]
 ) {
-  let detail = await json<FindingDetail>(`${baseUrl}/api/findings/${findingId}`);
-  for (let attempt = 0; attempt < 400 && detail.reproReplacementStatus === "pending"; attempt += 1) {
+  let status = await json<Pick<FindingDetail, "reproReplacementStatus">>(
+    `${baseUrl}/api/findings/${findingId}?view=status`
+  );
+  for (let attempt = 0; attempt < 400 && status.reproReplacementStatus === "pending"; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    detail = await json<FindingDetail>(`${baseUrl}/api/findings/${findingId}`);
+    status = await json<typeof status>(`${baseUrl}/api/findings/${findingId}?view=status`);
   }
-  assert.equal(detail.reproReplacementStatus, expectedStatus);
-  return detail;
+  assert.equal(status.reproReplacementStatus, expectedStatus);
+  return json<FindingDetail>(`${baseUrl}/api/findings/${findingId}`);
 }
 
 async function json<T>(url: string, init?: RequestInit, expectedStatus = 200) {

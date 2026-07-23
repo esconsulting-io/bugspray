@@ -441,6 +441,13 @@ try {
 }
 const search = await api("/findings?q=worker") as { findings: Array<{ id: string }> };
 assert.deepEqual(search.findings.map((finding) => finding.id), [created.id]);
+const createdStatus = await api(`/findings/${created.id}?view=status`) as Record<string, unknown>;
+assert.equal(createdStatus.id, created.id);
+assert.equal(createdStatus.reproValidationStatus, "not_required");
+assert.equal("artifacts" in createdStatus, false);
+assert.equal("reproRuns" in createdStatus, false);
+assert.equal("description" in createdStatus, false);
+await assert.rejects(() => api(`/findings/${created.id}?view=history`), /view must be "full" or "status"/);
 const workerInitialList = await api("/findings") as { findings: Array<{ id: string }> };
 const insertPageFinding = database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
@@ -760,7 +767,7 @@ await completeWorkerReproValidation(
 );
 assert.equal(database.prepare("SELECT outcome FROM repro_runs WHERE id = ?")
   .get(replacement.reproRunId)?.outcome, "inconclusive");
-const inconclusiveReplacementDetail = await api(`/findings/${validationDraft.id}`) as {
+const inconclusiveReplacementDetail = await api(`/findings/${validationDraft.id}?view=status`) as {
   activeReproScriptArtifactId: string;
   reproReplacementStatus: string;
 };
