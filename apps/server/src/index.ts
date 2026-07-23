@@ -2209,6 +2209,11 @@ app.get("/api/findings/:id", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const view = req.query.view;
+    if (view !== undefined && view !== "full" && view !== "status") {
+      throw badRequest('view must be "full" or "status".');
+    }
+    if (view === "status") return res.json(findingStatusDetail(finding));
     const artifacts = listArtifacts("finding_id = ?", [finding.id]);
     const reproRuns = getReproRuns(finding.id);
     const consoleEntries = artifacts
@@ -2236,6 +2241,31 @@ app.get("/api/findings/:id", (req, res, next) => {
     next(error);
   }
 });
+
+function findingStatusDetail(finding: Finding) {
+  const latestRow = finding.lastReproRunId
+    ? db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(finding.lastReproRunId) as Record<string, unknown> | undefined
+    : undefined;
+  const replacementRow = db.prepare(
+    `SELECT * FROM repro_runs
+     WHERE finding_id = ? AND validation_purpose = 'replacement'
+     ORDER BY started_at DESC, rowid DESC
+     LIMIT 1`
+  ).get(finding.id) as Record<string, unknown> | undefined;
+  const latestReproRun = latestRow ? asReproRun(latestRow) : null;
+  const latestReproReplacementRun = replacementRow ? asReproRun(replacementRow) : null;
+  return {
+    id: finding.id,
+    status: finding.status,
+    reproValidationStatus: finding.reproValidationStatus,
+    activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
+    lastReproRunId: finding.lastReproRunId,
+    latestReproRun,
+    reproReplacementStatus: replacementStatus(finding, latestReproReplacementRun),
+    latestReproReplacementRun,
+    updatedAt: finding.updatedAt
+  };
+}
 
 function replacementStatus(
   finding: Finding,
