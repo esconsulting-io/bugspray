@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { descriptionSectionLabel, missingDescriptionSections } from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
-import { formatVideoTime, videoShortcut } from "../../shared/video.js";
+import { formatVideoTime, shouldRetainReproVideo, videoShortcut } from "../../shared/video.js";
 import { escapeLikePattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
@@ -44,6 +44,22 @@ assert.equal(videoShortcut("T"), "theater");
 assert.equal(videoShortcut("ArrowLeft"), -5);
 assert.equal(videoShortcut("ArrowRight"), 5);
 assert.equal(videoShortcut("x"), null);
+const repeatedRepro = {
+  outcome: "not_reproduced" as const,
+  summary: "The bug is absent.",
+  error: null,
+  reproScriptArtifactId: "artifact_script",
+  validationPurpose: null,
+  verificationPullRequestUrl: null,
+  verificationCommitSha: null,
+  verificationTargetUrl: null
+};
+assert.equal(shouldRetainReproVideo(repeatedRepro, repeatedRepro, repeatedRepro), false);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, outcome: "reproduced" }, repeatedRepro, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, summary: "A different result." }, repeatedRepro, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, reproScriptArtifactId: "artifact_new" }, repeatedRepro, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, validationPurpose: "replacement" }, repeatedRepro, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo(repeatedRepro, repeatedRepro, null), true);
 assert.equal(descriptionSectionLabel("  ACTUAL BEHAVIOR: The modal is empty."), "Actual behavior");
 
 const validDescription = [

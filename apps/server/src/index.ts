@@ -24,6 +24,7 @@ import type {
 import { chromium } from "@playwright/test";
 import { issueDescription } from "../../shared/issues.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
+import { shouldRetainReproVideo } from "../../shared/video.js";
 import express from "express";
 import multer from "multer";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -3182,6 +3183,22 @@ async function runRepro(reproRunId: string) {
       stderr = [stderr, ...trimDiagnostics].filter(Boolean).join("\n");
     }
 
+    let result = readReproResult(resultPath, stdout, stderr);
+    const previousRunRow = db.prepare(`SELECT previous.* FROM repro_runs previous
+      WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
+      ORDER BY previous.finished_at DESC, previous.started_at DESC
+      LIMIT 1`).get(finding.id, reproRunId) as Record<string, unknown> | undefined;
+    const previousVideoRunRow = db.prepare(`SELECT previous.* FROM repro_runs previous
+      WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM artifacts
+          WHERE repro_run_id = previous.id AND kind = 'video' AND size_bytes > 0)
+      ORDER BY previous.finished_at DESC, previous.started_at DESC
+      LIMIT 1`).get(finding.id, reproRunId) as Record<string, unknown> | undefined;
+    const retainVideo = shouldRetainReproVideo(
+      { ...run, outcome: result.outcome, summary: result.summary, error: result.error },
+      previousRunRow ? asReproRun(previousRunRow) : null,
+      previousVideoRunRow ? asReproRun(previousVideoRunRow) : null
+    );
     const artifactIds: string[] = [];
     if (stdout.trim()) {
       fs.writeFileSync(stdoutPath, stdout);
@@ -3191,9 +3208,7 @@ async function runRepro(reproRunId: string) {
       fs.writeFileSync(stderrPath, stderr);
       artifactIds.push(insertFileArtifact(reproRunId, "stderr", stderrPath, "text/plain"));
     }
-    artifactIds.push(...collectRunArtifacts(reproRunId, outputDir));
-
-    let result = readReproResult(resultPath, stdout, stderr);
+    artifactIds.push(...collectRunArtifacts(reproRunId, outputDir, retainVideo));
     if (
       run.verificationPullRequestUrl &&
       (result.outcome === "reproduced" || result.outcome === "not_reproduced") &&
@@ -3304,14 +3319,18 @@ function insertFileArtifact(reproRunId: string, kind: ArtifactKind, fullPath: st
   });
 }
 
-function collectRunArtifacts(reproRunId: string, dir: string) {
+function collectRunArtifacts(reproRunId: string, dir: string, retainVideo = true) {
   const artifactIds: string[] = [];
   if (!fs.existsSync(dir)) return artifactIds;
   for (const fullPath of walkFiles(dir)) {
     if (/^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(path.basename(fullPath))) continue;
     const ext = path.extname(fullPath).toLowerCase();
     if (ext === ".webm" || ext === ".mp4") {
-      artifactIds.push(insertFileArtifact(reproRunId, "video", fullPath, ext === ".mp4" ? "video/mp4" : "video/webm"));
+      if (retainVideo) {
+        artifactIds.push(insertFileArtifact(reproRunId, "video", fullPath, ext === ".mp4" ? "video/mp4" : "video/webm"));
+      } else {
+        fs.rmSync(fullPath, { force: true });
+      }
     } else if (ext === ".zip") {
       artifactIds.push(insertFileArtifact(reproRunId, "trace", fullPath, "application/zip"));
     } else if ([".png", ".jpg", ".jpeg", ".webp"].includes(ext)) {

@@ -1003,6 +1003,27 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(fixedReplacementDetail.activeReproScriptArtifactId, fixedReplacement.candidateReproScriptArtifactId);
   assert.equal(fixedReplacementDetail.status, "fixed");
 
+  const repeatedPasses: ReproRun[] = [];
+  for (let run = 0; run < 3; run += 1) {
+    const started = await json<{ reproRunId: string }>(
+      `${baseUrl}/api/findings/${created.id}/repro`,
+      { method: "POST" },
+      202
+    );
+    let completed = await json<ReproRun>(`${baseUrl}/api/repro-runs/${started.reproRunId}`);
+    for (let attempt = 0; attempt < 200 && !completed.finishedAt; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      completed = await json<ReproRun>(`${baseUrl}/api/repro-runs/${started.reproRunId}`);
+    }
+    repeatedPasses.push(completed);
+  }
+  assert.equal(repeatedPasses[0].outcome, "not_reproduced");
+  assert.ok(repeatedPasses[0].artifacts?.some((artifact) => artifact.kind === "video"));
+  assert.equal(repeatedPasses[1].outcome, "not_reproduced");
+  assert.equal(repeatedPasses[1].artifacts?.some((artifact) => artifact.kind === "video"), false);
+  assert.equal(repeatedPasses[2].outcome, "not_reproduced");
+  assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "video"), false);
+
   failSlackPosts = true;
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({

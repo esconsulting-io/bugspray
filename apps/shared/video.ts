@@ -1,3 +1,5 @@
+import type { ReproRun } from "./types.js";
+
 export function formatVideoTime(value: number) {
   const seconds = Math.max(0, Number.isFinite(value) ? Math.floor(value) : 0);
   const hours = Math.floor(seconds / 3600);
@@ -22,4 +24,40 @@ const videoShortcuts: Record<string, number | "toggle" | "theater" | "fullscreen
 
 export function videoShortcut(key: string) {
   return videoShortcuts[key.toLowerCase()] ?? null;
+}
+
+type ReproVideoResult = Pick<
+  ReproRun,
+  | "outcome"
+  | "summary"
+  | "error"
+  | "reproScriptArtifactId"
+  | "validationPurpose"
+  | "verificationPullRequestUrl"
+  | "verificationCommitSha"
+  | "verificationTargetUrl"
+>;
+
+const reproVideoIdentity = [
+  "outcome",
+  "summary",
+  "error",
+  "reproScriptArtifactId",
+  "validationPurpose",
+  "verificationPullRequestUrl",
+  "verificationCommitSha",
+  "verificationTargetUrl"
+] as const;
+
+export function shouldRetainReproVideo(
+  current: ReproVideoResult,
+  previous: ReproVideoResult | null,
+  previousVideo: ReproVideoResult | null
+) {
+  return !previous ||
+    !previousVideo ||
+    Boolean(current.validationPurpose || current.verificationPullRequestUrl) ||
+    reproVideoIdentity.some((field) =>
+      current[field] !== previous[field] || current[field] !== previousVideo[field]
+    );
 }
