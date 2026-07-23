@@ -54,7 +54,9 @@ import { flushSync } from "react-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
+import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
@@ -1181,6 +1183,11 @@ function FindingPage() {
       label: `${profile.name} — ${authStatusLabel(profile.status)}`
     }))
   ];
+  const agentHandoff = buildAgentHandoff({
+    findingId: detail.id,
+    bugsprayOrigin: window.location.origin,
+    repository: integrationSettings?.githubRepository
+  });
 
   async function patch(update: Partial<Finding>) {
     if (!detail) return;
@@ -1341,6 +1348,7 @@ function FindingPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
             <MenuSelect
               className="w-64"
               menuClassName="w-64"
