@@ -6,7 +6,8 @@ import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Settings } from "../../shared/types.js";
-import { createAccessControl, requestHasReadAccess } from "./access.js";
+import { createAccessControl, createArtifactDownloadUrl, requestHasReadAccess } from "./access.js";
+import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -140,23 +141,7 @@ try {
       requestInit: { headers: { Authorization: `Bearer ${apiToken}` } }
     }));
     const tools = await mcpClient.listTools();
-    assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
-      "get_feedback",
-      "get_finding",
-      "get_ingestion_stats",
-      "get_reporting_guide",
-      "list_auth_profiles",
-      "replace_repro_script",
-      "retry_repro_validation",
-      "run_finding_repro",
-      "search_findings",
-      "submit_feedback",
-      "submit_finding",
-      "submit_fix_verification",
-      "update_finding_status",
-      "validate_repro_script",
-      "withdraw_validation_draft"
-    ]);
+    assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), expectedRemoteMcpToolNames);
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
     const submitSchema = JSON.stringify(submitTool?.inputSchema);
     assert.match(submitSchema, /source/);
@@ -228,6 +213,31 @@ try {
 
     const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: seededFinding.id } });
     assert.match(JSON.stringify(stored.content), /final-state\.png/);
+    const artifactId = String((stored.structuredContent as {
+      artifacts: Array<{ id: string }>;
+    }).artifacts[0].id);
+    const signedDownload = createArtifactDownloadUrl(baseUrl, artifactId, apiToken);
+    const signedResponse = await fetch(signedDownload.downloadUrl);
+    assert.equal(signedResponse.status, 200);
+    assert.match(signedResponse.headers.get("content-disposition") || "", /attachment/);
+    const tamperedUrl = new URL(signedDownload.downloadUrl);
+    tamperedUrl.searchParams.set("signature", "tampered");
+    assert.equal((await fetch(tamperedUrl)).status, 401);
+    const reboundUrl = new URL(signedDownload.downloadUrl);
+    reboundUrl.pathname = "/api/artifacts/artifact_other";
+    assert.equal((await fetch(reboundUrl)).status, 401);
+    assert.equal(await requestHasReadAccess(
+      new Request(signedDownload.downloadUrl),
+      adminPassword,
+      "different-tenant-token"
+    ), false);
+    const expiredDownload = createArtifactDownloadUrl(
+      baseUrl,
+      artifactId,
+      apiToken,
+      Date.now() - 5 * 60 * 1000 - 1
+    );
+    assert.equal((await fetch(expiredDownload.downloadUrl)).status, 401);
     const inProgress = await mcpClient.callTool({
       name: "update_finding_status",
       arguments: { findingId: seededFinding.id, status: "in_progress" }

@@ -675,9 +675,18 @@ test("wait for cancellation", async () => {
     VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
   sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
     VALUES ('repro_sort_newer', ?, '2026-03-01')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+    VALUES ('repro_sort_tied_older', ?, '2026-04-01')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+    VALUES ('repro_sort_tied_newer', ?, '2026-04-01')`).run(created.id);
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_older' WHERE id = 'finding_sort_older'").run();
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_newer' WHERE id = ?").run(created.id);
   sortDb.close();
+  const tiedRunDetail = await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`);
+  assert.deepEqual(
+    tiedRunDetail.reproRuns.slice(0, 2).map(({ id }) => id),
+    ["repro_sort_tied_newer", "repro_sort_tied_older"]
+  );
   const newestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null; latestRunnerStatus: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=desc`);
   const oldestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=asc`);
   assert.deepEqual(newestRepros.findings.slice(0, 2).map(({ id }) => id), [created.id, "finding_sort_older"]);

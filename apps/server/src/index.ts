@@ -1276,7 +1276,7 @@ function readJsonArtifact<T>(artifact: Artifact): T[] {
 function getReproRuns(findingId: string) {
   return (
     db
-      .prepare("SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC")
+      .prepare("SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC, rowid DESC")
       .all(findingId) as Record<string, unknown>[]
   ).map((row) => {
     const run = asReproRun(row);

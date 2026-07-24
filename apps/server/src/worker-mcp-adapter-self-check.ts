@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { createArtifactDownloadUrl } from "./access.js";
 import {
   deferRunnerForCapacity,
   decryptJson,
@@ -416,6 +417,15 @@ const artifactUrl = `https://www.bugspray.io/api/artifacts/${detail.artifacts[0]
 const authorization = { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` };
 const unauthorizedResponse = await createWorkerArtifactResponse(new Request(artifactUrl), bindings);
 assert.equal(unauthorizedResponse.status, 401);
+const signedDownload = createArtifactDownloadUrl(
+  bindings.QA_SUITE_PUBLIC_URL,
+  detail.artifacts[0].id,
+  bindings.QA_SUITE_TOKEN
+);
+const signedResponse = await createWorkerArtifactResponse(new Request(signedDownload.downloadUrl), bindings);
+assert.equal(signedResponse.status, 200);
+assert.match(signedResponse.headers.get("Content-Disposition") || "", /attachment/);
+assert.deepEqual(new Uint8Array(await signedResponse.arrayBuffer()), artifactBytes);
 const fullResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
 assert.equal(fullResponse.status, 200);
 assert.deepEqual(new Uint8Array(await fullResponse.arrayBuffer()), artifactBytes);
