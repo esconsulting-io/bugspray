@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
 import type { AuthProfile } from "../../shared/types.js";
+import { createArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
@@ -336,9 +337,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
   const activityActor = options.activityActor || { name: "Local MCP client" };
+  const apiToken = options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "";
   const api = options.apiRequest || ((pathname: string, init?: RequestInit) => requestApi({
     bugsprayUrl,
-    apiToken: options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "",
+    apiToken,
     cfAccessClientId,
     cfAccessClientSecret
   }, pathname, init));
@@ -476,6 +478,43 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const suffix = view === "status" ? "?view=status" : "";
       const finding = decorateValidationState(await api(`/findings/${encodeURIComponent(id)}${suffix}`));
       return toolResult(view === "status" ? findingStatusView(finding) : finding);
+    }
+  );
+
+  server.registerTool(
+    "get_finding_video_download",
+    {
+      title: "Download a finding proof video",
+      description:
+        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes; tokenless localhost instances return their direct local URL. Prefer this pre-fix proof when preparing a fix PR. Download it immediately, then upload the file to GitHub; never paste a hosted temporary URL into a PR.",
+      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
+      annotations: readOnlyAnnotations
+    },
+    async ({ findingId }) => {
+      const finding = await api(`/findings/${encodeURIComponent(findingId)}`) as Record<string, unknown>;
+      const reproRuns = Array.isArray(finding.reproRuns) ? finding.reproRuns : [];
+      const run = reproRuns.find((candidate) => {
+        const value = candidate as Record<string, unknown>;
+        return value.outcome === "reproduced" && Array.isArray(value.artifacts) &&
+          value.artifacts.some((artifact) => ["download_video", "video"].includes(
+            String((artifact as Record<string, unknown>).kind)
+          ));
+      }) as Record<string, unknown> | undefined;
+      const artifacts = Array.isArray(run?.artifacts) ? run.artifacts as Record<string, unknown>[] : [];
+      const artifact = artifacts.find((candidate) => candidate.kind === "download_video") ||
+        artifacts.find((candidate) => candidate.kind === "video");
+      if (!run || !artifact) {
+        throw new Error(`Finding ${findingId} has no retained reproduced runner video.`);
+      }
+      return toolResult({
+        findingId,
+        reproRunId: run.id,
+        outcome: run.outcome,
+        filename: artifact.filename,
+        mimeType: artifact.mimeType,
+        sizeBytes: artifact.sizeBytes,
+        ...mcpArtifactDownloadUrl(publicBugsprayUrl, String(artifact.id), apiToken)
+      });
     }
   );
 
@@ -1239,6 +1278,16 @@ async function requestApi(
 function localChromeChannel() {
   return process.env.BUGSPRAY_PLAYWRIGHT_CHANNEL === "chrome" ||
     ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome"].some(existsSync);
+}
+
+function mcpArtifactDownloadUrl(publicBugsprayUrl: URL, artifactId: string, apiToken: string) {
+  if (apiToken) return createArtifactDownloadUrl(publicBugsprayUrl, artifactId, apiToken);
+  if (isRemoteBugsprayUrl(publicBugsprayUrl)) {
+    throw new Error("QA_SUITE_TOKEN is required to create remote artifact download URLs.");
+  }
+  const downloadUrl = new URL(`/api/artifacts/${encodeURIComponent(artifactId)}`, publicBugsprayUrl);
+  downloadUrl.searchParams.set("download", "1");
+  return { downloadUrl: downloadUrl.href, expiresAt: null };
 }
 
 function toolResult(data: unknown) {
