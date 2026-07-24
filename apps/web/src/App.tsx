@@ -60,7 +60,7 @@ import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
-import { formatVideoTime, videoShortcut } from "@shared/video";
+import { formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
 type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "updatedAt" | "agent" | "lastResult" | "lastRepro";
@@ -1879,7 +1879,7 @@ function FindingVideo({
   function changePlaybackRate(delta: number) {
     const video = videoRef.current;
     if (!video) return;
-    const nextRate = Math.min(3, Math.max(0.5, video.playbackRate + delta));
+    const nextRate = nextVideoPlaybackRate(video.playbackRate, delta);
     video.playbackRate = nextRate;
     setPlaybackRate(nextRate);
     showVideoFeedback(`${nextRate}x`);
