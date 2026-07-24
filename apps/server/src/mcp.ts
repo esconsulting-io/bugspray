@@ -167,7 +167,7 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 - Call run_finding_repro to rerun the finding's canonical attached script. Poll get_finding with view "status" for the new repro run.
 - Call withdraw_validation_draft when an action_required or platform_error draft is no longer a valid bug. This archives the draft and retains its evidence; it cannot withdraw published findings or running validation.
 - If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate while keeping the current script active. Poll get_finding with view "status" until reproReplacementStatus is terminal. The candidate becomes active only when it produces the expected decisive outcome with video: reproduced for a non-fixed finding, and not_reproduced for a fixed finding. Inconclusive, failed, cancelled, or mismatched results leave the current script active.
-- Call submit_fix_verification with a pull request URL and its full commit SHA as soon as the proposed fix is ready. This links the PR as not verified without requiring a deployment.
+- Remediation lifecycle: call update_finding_status with in_progress when work starts, call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready, then call update_finding_status with fixed only after deployed canonical repro verification returns not_reproduced. Submitting the fix links the PR as not verified without requiring a deployment.
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
 - Fix verification does not replace the canonical finding repro or change the finding status. not_reproduced means the fix passed; reproduced means the bug persists. A conclusive result is retained only when the runner produced a non-empty video.
 `;
@@ -531,7 +531,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit fix PR",
       description:
-        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied. The finding status is never changed automatically.",
+        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied. The finding status is never changed automatically; an open finding returns a structured recommendation to mark it in progress.",
       inputSchema: fixVerificationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -544,6 +544,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         : input.reproScriptPath === undefined
           ? undefined
           : await readReproScript(String(input.reproScriptPath));
+      const finding = await api(`/findings/${encodeURIComponent(findingId)}?view=status`);
+      const findingRecord = finding && typeof finding === "object" && !Array.isArray(finding)
+        ? finding as Record<string, unknown>
+        : {};
       const result = await api(`/findings/${encodeURIComponent(findingId)}/fix-verifications`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -559,6 +563,13 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         : { result };
       return toolResult({
         ...resultRecord,
+        ...(findingRecord.status === "open" ? {
+          recommendedNextAction: {
+            tool: "update_finding_status",
+            arguments: { findingId, status: "in_progress" },
+            reason: "This finding is still open. Mark it in progress now that implementation work has started."
+          }
+        } : {}),
         interpretation: resultRecord.status === "not_run"
           ? "The PR is linked but not verified. Add a reachable target URL later to run the canonical repro. Finding status is unchanged."
           : 'Poll get_finding with view "status". not_reproduced means the fix passed; reproduced means the bug persists. Finding status is unchanged.'
