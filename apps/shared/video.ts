@@ -23,3 +23,7 @@ const videoShortcuts: Record<string, number | "toggle" | "theater" | "fullscreen
 export function videoShortcut(key: string) {
   return videoShortcuts[key.toLowerCase()] ?? null;
 }
+
+export function nextVideoPlaybackRate(current: number, delta: number) {
+  return Math.min(3, Math.max(0.5, Math.round((current + delta) * 4) / 4));
+}
