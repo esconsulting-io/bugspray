@@ -73,6 +73,7 @@ const apiServer = createServer((request, response) => {
     response.end(JSON.stringify({
       id: "finding_1",
       title: "Existing modal bug",
+      status: "open",
       reproValidationStatus: "action_required",
       artifacts: [],
       reproRuns: [{ outcome: "inconclusive", summary: "The expected locator was missing." }],
@@ -324,6 +325,7 @@ try {
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
+  assert.match(fixVerificationTool?.description || "", /structured recommendation to mark it in progress/i);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /pullRequestUrl/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /commitSha/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /targetUrl/);
@@ -369,6 +371,7 @@ try {
     /30_000/,
     /Readiness and precondition proof \(required\)/,
     /Shared-state restoration \(required when mutating existing data\)/,
+    /in_progress when work starts.*submit_fix_verification.*fixed only after deployed canonical repro verification returns not_reproduced/is,
     /links the PR as not verified without requiring a deployment/,
     /reuses the finding's canonical attached script/,
     /replace_repro_script/,
@@ -437,6 +440,11 @@ try {
   });
   assert.match(JSON.stringify(linkedFix.content), /repro_link/);
   assert.match(JSON.stringify(linkedFix.content), /linked but not verified/);
+  assert.deepEqual((linkedFix.structuredContent as Record<string, unknown> | undefined)?.recommendedNextAction, {
+    tool: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "in_progress" },
+    reason: "This finding is still open. Mark it in progress now that implementation work has started."
+  });
   assert.deepEqual(JSON.parse(fixVerificationBodies[0]), {
     pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/122",
     commitSha: "1123456789abcdef0123456789abcdef01234567"
