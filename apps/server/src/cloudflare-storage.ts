@@ -72,14 +72,37 @@ export function runnerTokenExpiration(now = Date.now()) {
 }
 
 export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
-  const row = await first<{ count: number }>(
+  const row = await first<{ count: number; profile_count: number }>(
     db,
-    `SELECT
+    `WITH target_profile AS (
+      SELECT COALESCE(
+        (SELECT auth_profile_id FROM runner_jobs WHERE id = ?),
+        (SELECT findings.auth_profile_id
+           FROM runner_jobs
+           JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+           JOIN findings ON findings.id = repro_runs.finding_id
+          WHERE runner_jobs.id = ?),
+        (SELECT auth_profile_id FROM discovery_sessions WHERE id = ?)
+      ) AS id
+    )
+    SELECT
       (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running') AND id != ?) +
-      (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?) AS count`,
-    [jobId, jobId]
+      (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?) AS count,
+      (SELECT COUNT(*)
+         FROM runner_jobs
+         LEFT JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+         LEFT JOIN findings ON findings.id = repro_runs.finding_id
+        WHERE runner_jobs.status IN ('starting', 'running')
+          AND runner_jobs.id != ?
+          AND COALESCE(runner_jobs.auth_profile_id, findings.auth_profile_id) = (SELECT id FROM target_profile)) +
+      (SELECT COUNT(*)
+         FROM discovery_sessions
+        WHERE status IN ('starting', 'running')
+          AND id != ?
+          AND auth_profile_id = (SELECT id FROM target_profile)) AS profile_count`,
+    [jobId, jobId, jobId, jobId, jobId, jobId, jobId]
   );
-  return Number(row?.count || 0) < RUNNER_ACTIVE_LIMIT;
+  return Number(row?.count || 0) < RUNNER_ACTIVE_LIMIT && Number(row?.profile_count || 0) === 0;
 }
 
 export async function deferRunnerForCapacity(

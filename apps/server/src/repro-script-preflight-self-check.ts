@@ -43,6 +43,17 @@ assert.deepEqual(brittle.warnings.map(({ ruleId }) => ruleId), [
   "shared-workflow-fixture"
 ]);
 
+const superficiallyIsolated = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `const runId = process.env.QA_REPRO_RUN_ID;
+  await page.goto("/workflows/adc8eadd-926c-4983-b5cc-7d699e779795");
+  const bug = page.getByRole("button", { name: /Scheduled run · Jul 23, 2026, 8:27 PM/ });`
+));
+assert.deepEqual(superficiallyIsolated.warnings.map(({ ruleId }) => ruleId), [
+  "shared-workflow-fixture",
+  "hardcoded-date"
+]);
+
 const guardedLiteralOutcome = validateReproScript(valid.replace(
   'writeFileSync(resultPath, JSON.stringify({ outcome: await bug.isVisible() ? "reproduced" : "not_reproduced" }));',
   `await expect(bug.or(healthy).first()).toBeVisible();
