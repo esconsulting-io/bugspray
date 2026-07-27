@@ -41,6 +41,14 @@ export function validateReproScript(source: string): ReproScriptPreflight {
       add("error", `missing-${outcome.replace("_", "-")}`, 0, `Define the ${outcome} terminal outcome.`);
     }
   }
+  for (const match of scannable.matchAll(/\bfailed_to_run\b/g)) {
+    add(
+      "error",
+      "runner-owned-outcome",
+      match.index,
+      "failed_to_run is runner-owned; use inconclusive when the script cannot verify setup, final state, or cleanup."
+    );
+  }
 
   for (const match of scannable.matchAll(/^[ \t]*(?:import|export)\s+(?:[^'";]+?\s+from\s+)?["']([^"']+)["']/gm)) {
     const specifier = match[1];

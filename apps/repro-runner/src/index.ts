@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
 
 const execFileAsync = promisify(execFile);
-const outcomes = new Set(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"] as const);
+const scriptOutcomes = new Set(["reproduced", "not_reproduced", "inconclusive"]);
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024;
 const MAX_STORAGE_STATE_BYTES = 5 * 1024 * 1024;
 const AUTH_VALIDATION_TIMEOUT_SECONDS = 30;
@@ -719,7 +719,19 @@ export function readReproResult(resultPath: string, stdout = "", stderr = ""): P
         error: runnerDiagnostics(stdout, stderr).slice(-8_000) || "The repro did not replace its provisional result."
       };
     }
-    if (typeof parsed.outcome !== "string" || !outcomes.has(parsed.outcome as ReproOutcome)) {
+    if (parsed.outcome === "failed_to_run") {
+      return {
+        outcome: "inconclusive",
+        summary: typeof parsed.summary === "string" && parsed.summary
+          ? parsed.summary.slice(0, 10_000)
+          : "Repro script reported a runner-owned outcome.",
+        error: [
+          "Repro scripts cannot report failed_to_run; use inconclusive for script-level setup, result, or cleanup failures.",
+          typeof parsed.error === "string" ? parsed.error : ""
+        ].filter(Boolean).join("\n").slice(0, 20_000)
+      };
+    }
+    if (typeof parsed.outcome !== "string" || !scriptOutcomes.has(parsed.outcome)) {
       return {
         outcome: "failed_to_run",
         summary: "Repro result used an unsupported outcome.",
