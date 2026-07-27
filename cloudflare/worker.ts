@@ -196,8 +196,8 @@ export default {
         if (!discovery && job.repro_run_id) {
           await run(
             requestBindings.DB,
-            "UPDATE repro_runs SET runner_status = 'running' WHERE id = ? AND runner_status IN ('queued', 'starting')",
-            [String(job.repro_run_id)]
+            "UPDATE repro_runs SET runner_status = 'running', runner_started_at = ? WHERE id = ? AND runner_status IN ('queued', 'starting')",
+            [timestamp, String(job.repro_run_id)]
           );
         }
         message.ack();

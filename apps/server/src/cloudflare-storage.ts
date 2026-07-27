@@ -105,6 +105,40 @@ export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
   return Number(row?.count || 0) < RUNNER_ACTIVE_LIMIT && Number(row?.profile_count || 0) === 0;
 }
 
+export async function runnerQueueState(db: D1Database, reproRunId: string) {
+  const row = await first<{ queue_position: number | null; active_workers: number }>(
+    db,
+    `WITH target AS (
+       SELECT id, status, created_at
+       FROM runner_jobs
+       WHERE repro_run_id = ?
+       ORDER BY created_at DESC
+       LIMIT 1
+     ),
+     pending AS (
+       SELECT id, created_at FROM runner_jobs WHERE status IN ('queued', 'starting')
+       UNION ALL
+       SELECT id, created_at FROM discovery_sessions WHERE status IN ('queued', 'starting')
+     )
+     SELECT
+       CASE WHEN (SELECT status FROM target) IN ('queued', 'starting') THEN
+         1 + (SELECT COUNT(*) FROM pending
+              WHERE created_at < (SELECT created_at FROM target)
+                 OR (created_at = (SELECT created_at FROM target) AND id < (SELECT id FROM target)))
+       ELSE NULL END AS queue_position,
+       (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running')) +
+       (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running')) AS active_workers`,
+    [reproRunId]
+  );
+  return {
+    queuePosition: row?.queue_position === null || row?.queue_position === undefined
+      ? null
+      : Number(row.queue_position),
+    activeWorkers: Number(row?.active_workers || 0),
+    workerCapacity: RUNNER_ACTIVE_LIMIT
+  };
+}
+
 export async function deferRunnerForCapacity(
   env: Pick<BugsprayBindings, "DB" | "REPRO_QUEUE">,
   message: RunnerQueueMessage,

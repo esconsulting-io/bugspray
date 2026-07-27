@@ -27,6 +27,10 @@ const agentFeedbackResolutionMigration = await readFile(
   path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"),
   "utf8"
 );
+const reproQueueObservabilityMigration = await readFile(
+  path.join(rootDir, "migrations/0015_repro_queue_observability.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -67,6 +71,7 @@ database.prepare(`INSERT INTO repro_runs
           'artifact_legacy_repro', 1)`).run();
 database.exec(reproScriptReplacementMigration);
 database.exec(agentFeedbackResolutionMigration);
+database.exec(reproQueueObservabilityMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -140,6 +145,8 @@ assert.ok(reproColumns.includes("verification_commit_sha"));
 assert.ok(reproColumns.includes("verification_target_url"));
 assert.ok(reproColumns.includes("validation_purpose"));
 assert.ok(reproColumns.includes("validation_expected_outcome"));
+assert.ok(reproColumns.includes("queued_at"));
+assert.ok(reproColumns.includes("runner_started_at"));
 for (const column of ["status", "resolution", "pull_request_url", "updated_at"]) {
   assert.ok(agentFeedbackColumns.includes(column), `${column} column is missing`);
 }
@@ -158,6 +165,8 @@ assert.equal(database.prepare(
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, validation_purpose, validation_expected_outcome)
   VALUES ('replacement_pending', 'finding_default', '2026-01-01', '[]', 'replacement', 'reproduced')`).run();
+assert.equal(database.prepare("SELECT queued_at FROM repro_runs WHERE id = 'replacement_pending'").get()?.queued_at, "2026-01-01");
+assert.equal(database.prepare("SELECT runner_started_at FROM repro_runs WHERE id = 'replacement_pending'").get()?.runner_started_at, null);
 assert.throws(() => database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, validation_purpose, validation_expected_outcome)
   VALUES ('replacement_concurrent', 'finding_default', '2026-01-02', '[]', 'replacement', 'reproduced')`).run(), /UNIQUE constraint failed/);

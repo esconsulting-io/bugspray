@@ -1500,7 +1500,7 @@ function FindingPage() {
               <CardTitle>Repro History</CardTitle>
               {visibleReproRuns[0] && (
                 <div className="pt-2">
-                  {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} /> : visibleReproRuns[0].outcome && <OutcomeBadge outcome={visibleReproRuns[0].outcome} />}
+                  {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} run={activeReproRun} /> : visibleReproRuns[0].outcome && <OutcomeBadge outcome={visibleReproRuns[0].outcome} />}
                 </div>
               )}
             </CardHeader>
@@ -1512,7 +1512,7 @@ function FindingPage() {
                   <Table>
                     <thead>
                       <tr>
-                        <Th>Run time</Th>
+                        <Th>Queued / started</Th>
                         <Th>Outcome</Th>
                         {showFixVerifications && <Th>Fix</Th>}
                         <Th>Summary</Th>
@@ -1524,15 +1524,15 @@ function FindingPage() {
                     <tbody>
                       {visibleReproRuns.map((run) => (
                         <tr key={run.id}>
-                          <Td>{formatDate(run.startedAt)}</Td>
-                          <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} />}</Td>
+                          <Td>{run.startedAt ? "Started" : "Queued"} {formatDate(run.startedAt || run.queuedAt)}</Td>
+                          <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
                           {showFixVerifications && <Td className="whitespace-nowrap">
                             {run.verificationPullRequestUrl ? (
                               <PullRequestLink run={run} />
                             ) : "—"}
                           </Td>}
                           <Td className="max-w-xl">{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</Td>
-                          <Td>{duration(run.startedAt, run.finishedAt, durationNow)}</Td>
+                          <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
                           <Td>{run.artifacts?.length || 0}</Td>
                         </tr>
@@ -2285,10 +2285,10 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
           {run.verificationCommitSha && <code className="mt-1 block break-all text-xs">{run.verificationCommitSha}</code>}
         </EvidenceDetail>
       )}
-      <EvidenceDetail label="Run time">{formatDate(run?.startedAt || group.timestamp)}</EvidenceDetail>
+      <EvidenceDetail label="Queued / started">{formatDate(run?.startedAt || run?.queuedAt || group.timestamp)}</EvidenceDetail>
       <EvidenceDetail label="Outcome">{run ? (run.outcome ? <OutcomeBadge outcome={run.outcome} /> : pendingReproLabel(run.runnerStatus)) : "Original upload"}</EvidenceDetail>
       <EvidenceDetail label="Summary">{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</EvidenceDetail>
-      <EvidenceDetail label="Duration">{run ? duration(run.startedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
+      <EvidenceDetail label="Duration">{run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
       <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
     </dl>
   );
@@ -2358,7 +2358,7 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
   const original = visibleArtifacts(detail.artifacts);
   const runs = detail.reproRuns.filter(isVisibleReproRun).flatMap((run) => {
     const artifacts = visibleArtifacts(run.artifacts || []);
-    return artifacts.length ? [{ id: `run:${run.id}`, artifacts, run, timestamp: run.startedAt }] : [];
+    return artifacts.length ? [{ id: `run:${run.id}`, artifacts, run, timestamp: run.startedAt || run.queuedAt }] : [];
   }).sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
   return original.length
     ? [{ id: `original:${detail.id}`, artifacts: original, run: null, timestamp: detail.createdAt }, ...runs]
@@ -3997,11 +3997,12 @@ function OutcomeBadge({
   return <Badge className={cn(color, className)}>{outcomeLabel(outcome)}</Badge>;
 }
 
-function RunningIndicator({ status }: { status?: ReproRunStatus }) {
+function RunningIndicator({ status, run }: { status?: ReproRunStatus; run?: ReproRun | null }) {
+  const queueDetails = run ? queueStatusDetails(run) : null;
   return (
     <span className="inline-flex items-center gap-2 text-sm text-slate-600" role="status">
       <span className="repro-running-dot" aria-hidden="true" />
-      {pendingReproLabel(status)}
+      {pendingReproLabel(status)}{queueDetails ? ` · ${queueDetails}` : ""}
     </span>
   );
 }
@@ -4039,10 +4040,11 @@ function ReproReplacementStatus({
     }
   }[status];
   if (!content) return null;
+  const queueDetails = run ? queueStatusDetails(run) : null;
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700" role="status">
       <Badge className={content.color}>{content.badge}</Badge>
-      <span>{content.message}</span>
+      <span>{content.message}{queueDetails ? ` ${queueDetails}.` : ""}</span>
     </div>
   );
 }
@@ -4094,6 +4096,20 @@ function reproState(outcome?: ReproOutcome | null, status?: ReproRunStatus | nul
 
 function pendingReproLabel(status?: ReproRunStatus) {
   return status === "queued" || status === "starting" ? "Queued" : "Running";
+}
+
+function queueStatusDetails(run: ReproRun) {
+  if (run.runnerStatus !== "queued" && run.runnerStatus !== "starting") return null;
+  const details = [];
+  if (run.platformRetry) details.push("Retry returned to queue");
+  if (run.queuePosition !== null) {
+    const ahead = Math.max(0, run.queuePosition - 1);
+    details.push(`Approx. position ${run.queuePosition} (${ahead} ${ahead === 1 ? "job" : "jobs"} ahead)`);
+  }
+  if (run.activeWorkers !== null && run.workerCapacity !== null) {
+    details.push(`${run.activeWorkers}/${run.workerCapacity} workers active`);
+  }
+  return details.join(" · ") || null;
 }
 
 function ingestionOutcomeLabel(outcome: IngestionOutcome) {

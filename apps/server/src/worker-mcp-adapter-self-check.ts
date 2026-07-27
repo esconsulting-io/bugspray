@@ -10,6 +10,7 @@ import {
   encryptJson,
   hashToken,
   runnerCapacityAvailable,
+  runnerQueueState,
   runnerTokenExpiration,
   type BugsprayBindings,
   type RunnerQueueMessage,
@@ -51,6 +52,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0011_fix_verificatio
 database.exec(await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0013_repro_script_replacement.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0015_repro_queue_observability.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -1054,11 +1056,25 @@ assert.deepEqual({ ...database.prepare(`SELECT finding_id, repro_run_id, kind FR
   kind: "repro_script"
 });
 const fixDetail = await api(`/findings/${validationDraft.id}`) as {
-  reproRuns: Array<{ id: string; verificationPullRequestUrl: string | null; artifacts: Array<{ kind: string }> }>;
+  reproRuns: Array<{
+    id: string;
+    queuedAt: string;
+    startedAt: string | null;
+    queuePosition: number | null;
+    activeWorkers: number | null;
+    workerCapacity: number | null;
+    verificationPullRequestUrl: string | null;
+    artifacts: Array<{ kind: string }>;
+  }>;
 };
 const storedFixRun = fixDetail.reproRuns.find((run) => run.id === fixVerification.reproRunId);
 assert.equal(storedFixRun?.verificationPullRequestUrl, "https://github.com/SynclyUS/bugspray/pull/123");
 assert.deepEqual(storedFixRun?.artifacts.map((artifact) => artifact.kind), ["repro_script"]);
+assert.ok(storedFixRun?.queuedAt);
+assert.equal(storedFixRun?.startedAt, null);
+assert.ok(Number(storedFixRun?.queuePosition) >= 1);
+assert.ok(Number(storedFixRun?.activeWorkers) >= 0);
+assert.equal(storedFixRun?.workerCapacity, 4);
 const fixRunnerMessage = queuedJobs.at(-1)!;
 const workerApp = createWorkerApp(bindings, async () => {});
 const workerServer = workerApp.listen(0, "127.0.0.1");
@@ -1104,6 +1120,11 @@ try {
   const bundle = JSON.parse(bundleText) as { appBaseUrl: string; script: { filename: string } };
   assert.equal(bundle.appBaseUrl, "https://pr-123.example.com");
   assert.equal(bundle.script.filename, "fix-verification.spec.ts");
+  const startedFixRun = database.prepare(
+    "SELECT queued_at, runner_started_at, started_at FROM repro_runs WHERE id = ?"
+  ).get(fixVerification.reproRunId);
+  assert.equal(startedFixRun?.queued_at, startedFixRun?.started_at);
+  assert.ok(startedFixRun?.runner_started_at);
   const completionResponse = await fetch(
     `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${fixRunnerMessage.jobId}/complete`,
     {
@@ -1458,6 +1479,26 @@ for (const [id, status] of [["job_capacity_1", "running"], ["job_capacity_2", "s
 assert.equal(await runnerCapacityAvailable(bindings.DB, "queued_job"), false);
 assert.equal(await runnerCapacityAvailable(bindings.DB, "job_worker_cancel"), true);
 assert.equal(await runnerCapacityAvailable(bindings.DB, "job_capacity_2"), true);
+for (const [runId, jobId, createdAt] of [
+  ["repro_queue_ahead", "job_queue_ahead", "0000-01-01T00:00:00.000Z"],
+  ["repro_queue_target", "job_queue_target", "0001-01-01T00:00:00.000Z"]
+]) {
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, created_artifacts, runner_status)
+    VALUES (?, ?, ?, '[]', 'queued')`
+  ).run(runId, created.id, createdAt);
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, 'queued', ?, ?, ?)`
+  ).run(jobId, runId, "token-hash", "2026-01-02T01:00:00.000Z", createdAt);
+}
+assert.deepEqual(await runnerQueueState(bindings.DB, "repro_queue_target"), {
+  queuePosition: 2,
+  activeWorkers: 4,
+  workerCapacity: 4
+});
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id IN ('job_queue_ahead', 'job_queue_target')").run();
+database.prepare("UPDATE repro_runs SET runner_status = 'finished' WHERE id IN ('repro_queue_ahead', 'repro_queue_target')").run();
 assert.equal(runnerTokenExpiration(Date.parse("2026-01-02T00:00:00.000Z")), "2026-01-02T00:15:00.000Z");
 database.prepare(`INSERT INTO runner_jobs
   (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)

@@ -1371,8 +1371,13 @@ function compactReproRun(data: unknown) {
     outcome: run.outcome,
     summary: compactText(run.summary),
     error: compactText(run.error),
+    queuedAt: run.queuedAt,
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
+    queuePosition: run.queuePosition,
+    activeWorkers: run.activeWorkers,
+    workerCapacity: run.workerCapacity,
+    platformRetry: run.platformRetry,
     validationPurpose: run.validationPurpose,
     validationExpectedOutcome: run.validationExpectedOutcome
   };
