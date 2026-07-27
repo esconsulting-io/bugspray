@@ -883,15 +883,15 @@ test("wait for cancellation", async () => {
     202
   );
   assert.equal(failedReplacement.expectedOutcome, "reproduced");
-  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "platform_error");
+  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "action_required");
   assert.equal(failedReplacementDetail.activeReproScriptArtifactId, canonicalScriptArtifactId);
   assert.equal(failedReplacementDetail.reproValidationStatus, findingBeforeFix.reproValidationStatus);
   const failedReplacementRuns = failedReplacementDetail.reproRuns.filter((run) =>
     run.validationPurpose === "replacement" &&
     run.reproScriptArtifactId === failedReplacement.candidateReproScriptArtifactId
   );
-  assert.equal(failedReplacementRuns.length, 2);
-  assert.deepEqual(failedReplacementRuns.map((run) => run.platformRetry).sort(), [0, 1]);
+  assert.equal(failedReplacementRuns.length, 1);
+  assert.deepEqual(failedReplacementRuns.map((run) => run.platformRetry), [0]);
 
   const linkedFix = await json<{ reproRunId: string; status: string }>(
     `${baseUrl}/api/findings/${created.id}/fix-verifications`,

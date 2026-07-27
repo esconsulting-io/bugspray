@@ -47,6 +47,7 @@ import {
   hashToken,
   run,
   type RunnerQueueMessage,
+  runnerTokenExpiration,
   type SqlValue,
   statement,
   validateDataKey
@@ -4267,6 +4268,13 @@ async function verifyRunnerRequest(env: BugsprayBindings, req: express.Request) 
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   if (!token || await hashToken(token) !== String(job.token_hash)) throw new HttpError(401, "Invalid runner token.");
   if (String(job.token_expires_at) <= nowIso()) throw new HttpError(401, "Runner token has expired.");
+  await run(
+    env.DB,
+    job.kind === "discovery"
+      ? "UPDATE discovery_sessions SET token_expires_at = ? WHERE id = ? AND status != 'finished'"
+      : "UPDATE runner_jobs SET token_expires_at = ? WHERE id = ? AND status != 'finished'",
+    [runnerTokenExpiration(), id]
+  );
   return job;
 }
 
