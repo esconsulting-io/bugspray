@@ -625,7 +625,8 @@ database.prepare(`INSERT INTO artifacts
   VALUES ('artifact_validation_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/validation/video.webm', ?)`
 ).run(revised.reproRunId, new Date().toISOString());
 await artifacts.put("runs/validation/video.webm", Uint8Array.of(1));
-database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(revised.reproRunId);
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced', summary = ? WHERE id = ?")
+  .run("The agent chat reply completed successfully.", revised.reproRunId);
 const validationSlackRequests: Array<{ url: string; body: string }> = [];
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -651,6 +652,7 @@ try {
 assert.match(validationSlackRequests[0]?.body || "", /filename=video.webm&length=1/);
 assert.equal(validationSlackRequests[1]?.body, String.fromCharCode(1));
 assert.match(validationSlackRequests[2]?.body || "", /"channel_id":"CWORKER"/);
+assert.match(validationSlackRequests[2]?.body || "", /Repro summary: The agent chat reply completed successfully\./);
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "passed");
 assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
   .get(validationDraft.id)?.active_repro_script_artifact_id, secondRun.repro_script_artifact_id);

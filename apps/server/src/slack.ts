@@ -101,15 +101,18 @@ export async function postFindingToSlack(
     filename: string;
     sizeBytes: number;
     mimeType: string | null;
+    reproSummary?: string | null;
     body: () => BodyInit | Promise<BodyInit>;
   }
 ) {
+  const reproSummary = video?.reproSummary?.trim();
   const text = [
     ":beetle: *New Bugspray finding*",
     `*${escapeSlack(finding.title)}*`,
     `Severity: *${finding.severity.toFixed(1)}/10*${finding.agentName ? `  •  Agent: ${escapeSlack(finding.agentName)}` : ""}`,
     `<${bugsprayUrl}|Open finding>`,
-    finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null
+    finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null,
+    reproSummary ? `Repro summary: ${escapeSlack(reproSummary)}` : null
   ].filter(Boolean).join("\n");
   const postText = () =>
     slackFetch(apiUrl, "/chat.postMessage", {

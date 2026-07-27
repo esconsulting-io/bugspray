@@ -2739,7 +2739,7 @@ async function tryNotifyWorkerSlackFinding(
     const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
     const videoRow = await first(
       env.DB,
-      `SELECT a.* FROM artifacts a
+      `SELECT a.*, r.summary AS repro_summary FROM artifacts a
        LEFT JOIN repro_runs r ON r.id = a.repro_run_id
        WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
        ORDER BY a.created_at DESC LIMIT 1`,
@@ -2756,6 +2756,7 @@ async function tryNotifyWorkerSlackFinding(
             filename: String(videoRow.filename),
             sizeBytes: Number(videoRow.size_bytes),
             mimeType: videoRow.mime_type ? String(videoRow.mime_type) : null,
+            reproSummary: String(videoRow.repro_summary || ""),
             body: async () => {
               const videoObject = await env.ARTIFACTS.get(String(videoRow.object_key));
               if (!videoObject) throw new Error("The finding video is missing from artifact storage.");

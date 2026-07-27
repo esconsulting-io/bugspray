@@ -746,7 +746,7 @@ async function tryNotifySlackFinding(
     const channelId = String(row.slack_channel_id || "");
     if (!accessToken || !channelId) return;
     const videoRow = db.prepare(
-      `SELECT a.* FROM artifacts a
+      `SELECT a.*, r.summary AS repro_summary FROM artifacts a
        LEFT JOIN repro_runs r ON r.id = a.repro_run_id
        WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
        ORDER BY a.created_at DESC LIMIT 1`
@@ -763,6 +763,7 @@ async function tryNotifySlackFinding(
             filename: video.filename,
             sizeBytes: video.sizeBytes,
             mimeType: video.mimeType,
+            reproSummary: String(videoRow?.repro_summary || ""),
             body: () =>
               Readable.toWeb(fs.createReadStream(resolveStoragePath(video.storagePath))) as unknown as BodyInit
           }
