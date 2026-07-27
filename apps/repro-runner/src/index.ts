@@ -26,8 +26,18 @@ export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
 const RUN_ROOT = path.resolve("run");
 const RUNNER_SOURCE = fileURLToPath(import.meta.url);
+const PROVISIONAL_RESULT_FILENAME = "bugspray-provisional-result.mjs";
 const VIDEO_CURSOR_FILENAME = "bugspray-video-cursor.mjs";
 const VIDEO_CURSOR_SOURCE = fileURLToPath(new URL("./video-cursor.mjs", import.meta.url));
+const PROVISIONAL_RESULT_SOURCE = `import { writeFileSync } from "node:fs";
+const resultPath = process.env.QA_REPRO_RESULT_PATH;
+if (resultPath) writeFileSync(resultPath, ${JSON.stringify(JSON.stringify({
+  outcome: "inconclusive",
+  summary: "Repro started but did not reach a verified terminal state.",
+  error: null,
+  bugsprayProvisional: true
+}))});
+`;
 export const REPRO_VIDEO_CONFIG = {
   width: 2048,
   height: 1152,
@@ -596,11 +606,15 @@ export function enforceOutputCaps(artifacts: Pick<OutputArtifact, "filename" | "
 }
 
 export function decorateReproScript(content: Buffer) {
-  return Buffer.concat([Buffer.from(`import "./${VIDEO_CURSOR_FILENAME}";\n`), content]);
+  return Buffer.concat([
+    Buffer.from(`import "./${PROVISIONAL_RESULT_FILENAME}";\nimport "./${VIDEO_CURSOR_FILENAME}";\n`),
+    content
+  ]);
 }
 
 export function prepareReproScript(content: Buffer, filename: string, runDir: string) {
   const scriptPath = path.join(runDir, `repro.spec${path.extname(filename).toLowerCase()}`);
+  fs.writeFileSync(path.join(runDir, PROVISIONAL_RESULT_FILENAME), PROVISIONAL_RESULT_SOURCE, { mode: 0o444 });
   const videoCursorPath = path.join(runDir, VIDEO_CURSOR_FILENAME);
   fs.copyFileSync(VIDEO_CURSOR_SOURCE, videoCursorPath);
   fs.chmodSync(videoCursorPath, 0o444);
@@ -675,13 +689,17 @@ export async function trimRecordedVideos(outputDir: string, timingPath: string, 
 }
 
 export function missingReproResultError(stdout: string, stderr: string) {
-  const diagnostics = [stdout, stderr].map((value) => value.trim()).filter(Boolean).join("\n\n");
+  const diagnostics = runnerDiagnostics(stdout, stderr);
   return diagnostics
     ? `Missing structured result file. Runner diagnostics:\n${diagnostics.slice(-8_000)}`
     : "Missing structured result file.";
 }
 
-function readReproResult(resultPath: string, stdout = "", stderr = ""): Pick<Completion, "outcome" | "summary" | "error"> {
+function runnerDiagnostics(stdout: string, stderr: string) {
+  return [stdout, stderr].map((value) => value.trim()).filter(Boolean).join("\n\n");
+}
+
+export function readReproResult(resultPath: string, stdout = "", stderr = ""): Pick<Completion, "outcome" | "summary" | "error"> {
   if (!fs.existsSync(resultPath)) {
     return {
       outcome: "failed_to_run",
@@ -694,6 +712,13 @@ function readReproResult(resultPath: string, stdout = "", stderr = ""): Pick<Com
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(resultPath, "utf8")) as Record<string, unknown>;
+    if (parsed.bugsprayProvisional === true) {
+      return {
+        outcome: "inconclusive",
+        summary: "Repro stopped before writing a final result.",
+        error: runnerDiagnostics(stdout, stderr).slice(-8_000) || "The repro did not replace its provisional result."
+      };
+    }
     if (typeof parsed.outcome !== "string" || !outcomes.has(parsed.outcome as ReproOutcome)) {
       return {
         outcome: "failed_to_run",

@@ -10,6 +10,7 @@ import {
   encryptJson,
   hashToken,
   runnerCapacityAvailable,
+  runnerTokenExpiration,
   type BugsprayBindings,
   type RunnerQueueMessage,
   type SqlValue
@@ -1211,6 +1212,9 @@ try {
   };
   assert.equal(authBundleResponse.status, 200);
   assert.equal(authBundle.verifyUrl, "https://app.example.com/revenue/risk");
+  assert.ok(Date.parse(String(database.prepare(
+    "SELECT token_expires_at FROM runner_jobs WHERE id = 'runner_auth_refresh'"
+  ).get()?.token_expires_at)) > Date.now() + 14 * 60_000);
   assert.deepEqual(authBundle.automaticReauth, {
     username: "test@example.com",
     password: "test-password",
@@ -1369,6 +1373,7 @@ for (const [id, status] of [["job_capacity_1", "running"], ["job_capacity_2", "s
 assert.equal(await runnerCapacityAvailable(bindings.DB, "queued_job"), false);
 assert.equal(await runnerCapacityAvailable(bindings.DB, "job_worker_cancel"), true);
 assert.equal(await runnerCapacityAvailable(bindings.DB, "job_capacity_2"), true);
+assert.equal(runnerTokenExpiration(Date.parse("2026-01-02T00:00:00.000Z")), "2026-01-02T00:15:00.000Z");
 database.prepare(`INSERT INTO runner_jobs
   (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
   VALUES (?, 'repro', ?, 'queued', ?, ?, ?)`

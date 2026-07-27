@@ -67,6 +67,10 @@ export async function run(db: D1Database, sql: string, values: SqlValue[] = []) 
   return db.prepare(sql).bind(...values).run();
 }
 
+export function runnerTokenExpiration(now = Date.now()) {
+  return new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString();
+}
+
 export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
   const row = await first<{ count: number }>(
     db,
@@ -89,7 +93,7 @@ export async function deferRunnerForCapacity(
     discovery
       ? "UPDATE discovery_sessions SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')"
       : "UPDATE runner_jobs SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')",
-    [new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString(), message.jobId]
+    [runnerTokenExpiration(now), message.jobId]
   );
   if (!Number(deferred.meta.changes || 0)) return false;
   // A fresh delayed message keeps capacity waits out of the job's start-failure retry budget.
