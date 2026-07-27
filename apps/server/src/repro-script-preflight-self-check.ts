@@ -15,6 +15,10 @@ assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" : ', '"not_reproduced" : ')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]
 );
+assert.deepEqual(
+  validateReproScript(valid.replace('"not_reproduced" }', '"failed_to_run" }')).errors.map(({ ruleId }) => ruleId),
+  ["missing-not-reproduced", "runner-owned-outcome"]
+);
 
 const risky = validateReproScript(valid.replace(
   "const bug = page.getByText(\"Bug\");",

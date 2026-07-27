@@ -66,7 +66,7 @@ Choose the band from observed user impact first. Within that band, use the lower
 const sharedFixtureGuidance =
   "For existing shared data, locate records by stable identity and assert behavioral preconditions instead of mutable displayed values. Never hardcode amounts, counts, dates, or timestamps unless that exact value is the symptom. Read current values at runtime and continue when the required preconditions still hold; use inconclusive only when the stable identity or required preconditions are absent. Explicitly set every stateful filter, scope, period, and sort that affects the result instead of inheriting browser-profile state.";
 const reproReliabilityRequirements =
-  "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit.";
+  "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
 
 const reportingGuide = `# Reporting findings with bugspray
 
@@ -122,8 +122,8 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Do not depend on list order or wall-clock timing. When creating data, prefer isolated records named with QA_REPRO_RUN_ID. Existing observed shared data is acceptable when it is the only safe fixture. ${sharedFixtureGuidance}
 - Run the repro before attaching it when the environment supports the runner. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
-- Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed outcomes are reproduced, not_reproduced, inconclusive, and failed_to_run.
-- Use inconclusive when the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
+- Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
+- Use inconclusive when setup, cleanup, or the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
 
 Minimal shape:
 
@@ -135,7 +135,7 @@ const baseUrl = process.env.APP_BASE_URL;
 const resultPath = process.env.QA_REPRO_RESULT_PATH;
 if (!baseUrl || !resultPath) throw new Error("Missing bugspray repro environment.");
 
-type Outcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
+type Outcome = "reproduced" | "not_reproduced" | "inconclusive";
 const finish = (outcome: Outcome, summary: string, error: string | null = null) =>
   writeFileSync(resultPath, JSON.stringify({ outcome, summary, error }));
 

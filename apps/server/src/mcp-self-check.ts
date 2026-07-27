@@ -324,6 +324,7 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /failed_to_run is runner-owned/);
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
@@ -373,6 +374,7 @@ try {
     /browser-tool state as product behavior/,
     /about:blank/,
     /cannot submit blocked or not_automatable findings/,
+    /Bugspray reserves failed_to_run for runner and platform failures/,
     /handle validation drafts returned by get_reporting_guide/,
     /Only passed findings are published and may be described as submitted/,
     /Never sample isVisible immediately after an action/,

@@ -132,11 +132,10 @@ const statuses = new Set<FindingStatus>([
   "duplicate",
   "needs_review"
 ]);
-const outcomes = new Set<ReproOutcome>([
+const scriptOutcomes = new Set<ReproOutcome>([
   "reproduced",
   "not_reproduced",
-  "inconclusive",
-  "failed_to_run"
+  "inconclusive"
 ]);
 
 function parsePort(value: string) {
@@ -3286,7 +3285,17 @@ function readReproResult(resultPath: string, stdout = "", stderr = ""): { outcom
       summary?: string;
       error?: string | null;
     };
-    if (!parsed.outcome || !outcomes.has(parsed.outcome as ReproOutcome)) {
+    if (parsed.outcome === "failed_to_run") {
+      return {
+        outcome: "inconclusive",
+        summary: parsed.summary || "Repro script reported a runner-owned outcome.",
+        error: [
+          "Repro scripts cannot report failed_to_run; use inconclusive for script-level setup, result, or cleanup failures.",
+          parsed.error || ""
+        ].filter(Boolean).join("\n")
+      };
+    }
+    if (!parsed.outcome || !scriptOutcomes.has(parsed.outcome as ReproOutcome)) {
       return {
         outcome: "failed_to_run",
         summary: "Repro result used an unsupported outcome.",

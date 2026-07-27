@@ -186,6 +186,16 @@ try {
     summary: "Final result.",
     error: null
   });
+  writeFileSync(provisionalResultPath, JSON.stringify({
+    outcome: "failed_to_run",
+    summary: "Cleanup failed.",
+    error: "Stale cleanup locator."
+  }));
+  assert.deepEqual(readReproResult(provisionalResultPath), {
+    outcome: "inconclusive",
+    summary: "Cleanup failed.",
+    error: "Repro scripts cannot report failed_to_run; use inconclusive for script-level setup, result, or cleanup failures.\nStale cleanup locator."
+  });
   rmSync(provisionalResultPath);
   assert.equal(readReproResult(provisionalResultPath).outcome, "failed_to_run");
   const preparedCursor = path.join(outputDir, "bugspray-video-cursor.mjs");
