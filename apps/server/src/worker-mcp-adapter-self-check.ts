@@ -623,15 +623,33 @@ database.prepare(`INSERT INTO artifacts
   (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
   VALUES ('artifact_validation_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/validation/video.webm', ?)`
 ).run(revised.reproRunId, new Date().toISOString());
+await artifacts.put("runs/validation/video.webm", Uint8Array.of(1));
 database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(revised.reproRunId);
-globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, channel: "CWORKER", ts: "456.789" }), {
-  headers: { "Content-Type": "application/json" }
-});
+const validationSlackRequests: Array<{ url: string; body: string }> = [];
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  const body = await new Response(init?.body).text();
+  validationSlackRequests.push({ url, body });
+  if (url.endsWith("/files.getUploadURLExternal")) {
+    return new Response(JSON.stringify({
+      ok: true,
+      upload_url: "https://files.slack.test/upload/v1/video",
+      file_id: "FVALIDATION"
+    }), { headers: { "Content-Type": "application/json" } });
+  }
+  if (url === "https://files.slack.test/upload/v1/video") return new Response("OK");
+  return new Response(JSON.stringify({ ok: true, files: [{ id: "FVALIDATION" }] }), {
+    headers: { "Content-Type": "application/json" }
+  });
+};
 try {
   await completeWorkerReproValidation(bindings, secondRun, "reproduced");
 } finally {
   globalThis.fetch = originalFetch;
 }
+assert.match(validationSlackRequests[0]?.body || "", /filename=video.webm&length=1/);
+assert.equal(validationSlackRequests[1]?.body, String.fromCharCode(1));
+assert.match(validationSlackRequests[2]?.body || "", /"channel_id":"CWORKER"/);
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "passed");
 assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
   .get(validationDraft.id)?.active_repro_script_artifact_id, secondRun.repro_script_artifact_id);

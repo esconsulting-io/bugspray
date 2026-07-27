@@ -2736,12 +2736,32 @@ async function tryNotifyWorkerSlackFinding(
     const channelId = String(settings?.slack_channel_id || "");
     if (!encryptedToken || !channelId) return;
     const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
+    const videoRow = await first(
+      env.DB,
+      `SELECT a.* FROM artifacts a
+       LEFT JOIN repro_runs r ON r.id = a.repro_run_id
+       WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
+       ORDER BY a.created_at DESC LIMIT 1`,
+      [findingId, findingId]
+    );
     await postFindingToSlack(
       slackApiUrl(env),
       accessToken,
       channelId,
       finding,
-      `${env.QA_SUITE_PUBLIC_URL}/findings/${findingId}`
+      `${env.QA_SUITE_PUBLIC_URL}/findings/${findingId}`,
+      videoRow?.object_key
+        ? {
+            filename: String(videoRow.filename),
+            sizeBytes: Number(videoRow.size_bytes),
+            mimeType: videoRow.mime_type ? String(videoRow.mime_type) : null,
+            body: async () => {
+              const videoObject = await env.ARTIFACTS.get(String(videoRow.object_key));
+              if (!videoObject) throw new Error("The finding video is missing from artifact storage.");
+              return videoObject.body as unknown as BodyInit;
+            }
+          }
+        : undefined
     );
   } catch (error) {
     console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
