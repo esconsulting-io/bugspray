@@ -31,6 +31,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -744,7 +745,29 @@ async function tryNotifySlackFinding(
     const accessToken = String(row.slack_access_token || "");
     const channelId = String(row.slack_channel_id || "");
     if (!accessToken || !channelId) return;
-    await postFindingToSlack(SLACK_API_URL, accessToken, channelId, finding, bugsprayUrl);
+    const videoRow = db.prepare(
+      `SELECT a.* FROM artifacts a
+       LEFT JOIN repro_runs r ON r.id = a.repro_run_id
+       WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
+       ORDER BY a.created_at DESC LIMIT 1`
+    ).get(findingId, findingId) as Record<string, unknown> | undefined;
+    const video = videoRow ? asArtifact(videoRow) : null;
+    await postFindingToSlack(
+      SLACK_API_URL,
+      accessToken,
+      channelId,
+      finding,
+      bugsprayUrl,
+      video
+        ? {
+            filename: video.filename,
+            sizeBytes: video.sizeBytes,
+            mimeType: video.mimeType,
+            body: () =>
+              Readable.toWeb(fs.createReadStream(resolveStoragePath(video.storagePath))) as unknown as BodyInit
+          }
+        : undefined
+    );
   } catch (error) {
     console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
   }
