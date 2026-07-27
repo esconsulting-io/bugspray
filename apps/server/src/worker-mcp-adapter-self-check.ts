@@ -606,6 +606,38 @@ database.prepare("UPDATE repro_runs SET outcome = 'inconclusive' WHERE id = ?").
 await completeWorkerReproValidation(bindings, firstRun, "inconclusive");
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "action_required");
 
+let confirmationIndex = 0;
+async function completeValidationConfirmation(sourceRun: Record<string, unknown>, outcome: "reproduced" | "not_reproduced") {
+  const sourceRunId = String(sourceRun.id);
+  const confirmation = database.prepare(`SELECT * FROM repro_runs
+    WHERE finding_id = ? AND repro_script_artifact_id = ? AND validation_attempt = ?
+      AND validation_purpose = ? AND id != ? AND runner_status = 'queued'
+    ORDER BY rowid DESC LIMIT 1`).get(
+    String(sourceRun.finding_id),
+    String(sourceRun.repro_script_artifact_id),
+    Number(sourceRun.validation_attempt),
+    String(sourceRun.validation_purpose),
+    sourceRunId
+  ) as Record<string, unknown>;
+  assert.ok(confirmation?.id, "a successful first validation must queue a confirmation run");
+  assert.equal(confirmation.platform_retry, 0);
+  const confirmationId = String(confirmation.id);
+  confirmationIndex += 1;
+  const artifactId = `artifact_validation_confirmation_${confirmationIndex}`;
+  const objectKey = `runs/validation-confirmation-${confirmationIndex}/video.webm`;
+  database.prepare(`INSERT INTO artifacts
+    (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+    VALUES (?, ?, 'video', 'video.webm', 'video/webm', 1, ?, ?)`
+  ).run(artifactId, confirmationId, objectKey, new Date().toISOString());
+  await artifacts.put(objectKey, Uint8Array.of(1));
+  const sourceSummary = database.prepare("SELECT summary FROM repro_runs WHERE id = ?").get(sourceRunId)?.summary;
+  database.prepare(`UPDATE repro_runs
+    SET outcome = ?, summary = ?, runner_status = 'finished', finished_at = ? WHERE id = ?`
+  ).run(outcome, sourceSummary ? String(sourceSummary) : null, new Date().toISOString(), confirmationId);
+  await completeWorkerReproValidation(bindings, confirmation, outcome);
+  return confirmation;
+}
+
 const revised = await api(`/findings/${validationDraft.id}/repro-validation`, {
   method: "POST",
   body: JSON.stringify({
@@ -646,6 +678,9 @@ globalThis.fetch = async (input, init) => {
 };
 try {
   await completeWorkerReproValidation(bindings, secondRun, "reproduced");
+  assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+    .get(validationDraft.id)?.repro_validation_status, "pending");
+  await completeValidationConfirmation(secondRun, "reproduced");
 } finally {
   globalThis.fetch = originalFetch;
 }
@@ -706,6 +741,7 @@ globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, channel: 
 });
 try {
   await completeWorkerReproValidation(bindings, readinessRetriedRun, "reproduced");
+  await completeValidationConfirmation(readinessRetriedRun, "reproduced");
 } finally {
   globalThis.fetch = originalFetch;
 }
@@ -732,6 +768,34 @@ await assert.rejects(
   () => api(`/findings/${validationDraft.id}/validation-draft`, { method: "DELETE" }),
   /Only an action_required or platform_error validation draft/
 );
+
+const cleanupDriftDraft = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: { ...validationMetadata, title: "Cleanup drift validation finding" },
+    inlineFiles: validationFiles
+  })
+}) as { id: string; reproRunId: string };
+database.prepare(`INSERT INTO artifacts
+  (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_cleanup_drift_first_video', ?, 'video', 'video.webm', 'video/webm', 1,
+          'runs/cleanup-drift-first/video.webm', ?)`
+).run(cleanupDriftDraft.reproRunId, new Date().toISOString());
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(cleanupDriftDraft.reproRunId);
+const cleanupDriftFirstRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
+  .get(cleanupDriftDraft.reproRunId) as Record<string, unknown>;
+await completeWorkerReproValidation(bindings, cleanupDriftFirstRun, "reproduced");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+  .get(cleanupDriftDraft.id)?.repro_validation_status, "pending");
+const cleanupDriftConfirmation = database.prepare(`SELECT * FROM repro_runs
+  WHERE finding_id = ? AND id != ? AND validation_attempt = 1 AND platform_retry = 0
+  ORDER BY rowid DESC LIMIT 1`).get(cleanupDriftDraft.id, cleanupDriftDraft.reproRunId) as Record<string, unknown>;
+database.prepare(`UPDATE repro_runs
+  SET outcome = 'inconclusive', runner_status = 'finished', finished_at = ? WHERE id = ?`
+).run(new Date().toISOString(), String(cleanupDriftConfirmation.id));
+await completeWorkerReproValidation(bindings, cleanupDriftConfirmation, "inconclusive");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+  .get(cleanupDriftDraft.id)?.repro_validation_status, "action_required");
 
 const missingVideoDraft = await api("/findings", {
   method: "POST",
@@ -824,6 +888,7 @@ database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finish
 const promotedRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
   .get(promotedReplacement.reproRunId) as Record<string, unknown>;
 await completeWorkerReproValidation(bindings, promotedRun, "reproduced");
+await completeValidationConfirmation(promotedRun, "reproduced");
 const promotedDetail = await api(`/findings/${validationDraft.id}`) as {
   activeReproScriptArtifactId: string;
   reproReplacementStatus: string;
@@ -853,6 +918,10 @@ database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finish
   WHERE id = ?`).run(new Date().toISOString(), fixedReplacement.reproRunId);
 await completeWorkerReproValidation(
   bindings,
+  database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(fixedReplacement.reproRunId) as Record<string, unknown>,
+  "not_reproduced"
+);
+await completeValidationConfirmation(
   database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(fixedReplacement.reproRunId) as Record<string, unknown>,
   "not_reproduced"
 );
@@ -1355,6 +1424,20 @@ try {
   authWorkerServer.close();
   await once(authWorkerServer, "close");
 }
+
+for (const [runId, status] of [["repro_profile_running", "running"], ["repro_profile_queued", "queued"]]) {
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, created_artifacts, runner_status)
+    VALUES (?, 'finding_auth_repro', ?, '[]', ?)`
+  ).run(runId, "2026-01-02T00:00:00.000Z", status);
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, ?, ?, ?, ?)`
+  ).run(`job_${runId}`, runId, status, "token-hash", "2026-01-02T01:00:00.000Z", "2026-01-02T00:00:00.000Z");
+}
+assert.equal(await runnerCapacityAvailable(bindings.DB, "job_repro_profile_queued"), false);
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id LIKE 'job_repro_profile_%'").run();
+database.prepare("UPDATE repro_runs SET runner_status = 'finished' WHERE id LIKE 'repro_profile_%'").run();
 
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, runner_status)
