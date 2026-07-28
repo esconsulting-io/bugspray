@@ -248,7 +248,7 @@ await assert.rejects(
     method: "POST",
     body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_duplicate" })
   }),
-  /already has an active discovery session/
+  new RegExp(`already has an active discovery session: ${discovery.id}`)
 );
 database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
   .run("2026-01-01T00:00:01.000Z", discovery.id);
