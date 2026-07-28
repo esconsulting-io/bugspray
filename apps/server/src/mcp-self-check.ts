@@ -105,12 +105,17 @@ const apiServer = createServer((request, response) => {
       reproRuns: findingReproRuns,
       latestReproRun: {
         id: "repro_1",
-        runnerStatus: "finished",
-        outcome: "inconclusive",
-        summary: "The expected locator was missing.",
+        runnerStatus: "queued",
+        outcome: null,
+        summary: null,
         error: "x".repeat(1_000),
-        startedAt: "2026-07-22T00:00:00.000Z",
-        finishedAt: "2026-07-22T00:01:00.000Z"
+        queuedAt: "2026-07-22T00:00:00.000Z",
+        startedAt: null,
+        finishedAt: null,
+        queuePosition: 3,
+        activeWorkers: 4,
+        workerCapacity: 4,
+        platformRetry: 1
       }
     }));
     return;
@@ -477,8 +482,24 @@ try {
   assert.match(JSON.stringify(findingStatus.content), /repro_1/);
   assert.match(JSON.stringify(findingStatus.content), /action_required/);
   assert.doesNotMatch(JSON.stringify(findingStatus.content), /Existing modal bug|artifacts|reproRuns/);
-  const statusContent = findingStatus.structuredContent as { latestReproRun?: { error?: unknown } };
+  const statusContent = findingStatus.structuredContent as {
+    latestReproRun?: { error?: unknown; queuedAt?: unknown; startedAt?: unknown; queuePosition?: unknown; activeWorkers?: unknown; workerCapacity?: unknown; platformRetry?: unknown };
+  };
   assert.equal(String(statusContent.latestReproRun?.error).length, 500);
+  assert.deepEqual(statusContent.latestReproRun, {
+    id: "repro_1",
+    runnerStatus: "queued",
+    outcome: null,
+    summary: null,
+    error: `${"x".repeat(497)}...`,
+    queuedAt: "2026-07-22T00:00:00.000Z",
+    startedAt: null,
+    finishedAt: null,
+    queuePosition: 3,
+    activeWorkers: 4,
+    workerCapacity: 4,
+    platformRetry: 1
+  });
   const invalidStatusUpdate = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "dismissed" }

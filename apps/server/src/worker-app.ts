@@ -47,6 +47,7 @@ import {
   hashToken,
   run,
   type RunnerQueueMessage,
+  runnerQueueState,
   runnerTokenExpiration,
   type SqlValue,
   statement,
@@ -319,13 +320,18 @@ function asArtifact(row: Record<string, unknown>): Artifact {
 }
 
 function asReproRun(row: Record<string, unknown>): ReproRun {
+  const runnerStatus = String(row.runner_status) as ReproRunStatus;
   return {
     id: String(row.id),
     findingId: String(row.finding_id),
-    startedAt: String(row.started_at),
+    queuedAt: String(row.queued_at || row.started_at),
+    startedAt: row.runner_started_at ? String(row.runner_started_at) : null,
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? String(row.outcome) as ReproOutcome : null,
-    runnerStatus: String(row.runner_status) as ReproRunStatus,
+    runnerStatus,
+    queuePosition: null,
+    activeWorkers: null,
+    workerCapacity: null,
     summary: row.summary ? String(row.summary) : null,
     exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
     error: row.error ? String(row.error) : null,
@@ -2943,12 +2949,13 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
   const finding = await getWorkerFinding(env, id);
   if (!finding) return null;
   const artifacts = await listWorkerArtifacts(env, "finding_id = ?", [finding.id]);
-  const runRows = await all(env.DB, "SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC, rowid DESC", [finding.id]);
+  const runRows = await all(env.DB, "SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY queued_at DESC, rowid DESC", [finding.id]);
   const reproRuns = await Promise.all(runRows.map(async (row) => {
     const reproRun = asReproRun(row);
     reproRun.artifacts = await listWorkerArtifacts(env, "repro_run_id = ?", [reproRun.id]);
     return reproRun;
   }));
+  await enrichQueuedRuns(env, reproRuns);
   const consoleEntries = (await Promise.all(artifacts
     .filter((artifact) => artifact.kind === "console_log")
     .map((artifact) => readJsonArtifact<ConsoleLogEntry>(env, artifact)))).flat();
@@ -2979,13 +2986,14 @@ async function getWorkerFindingStatus(env: BugsprayBindings, id: string) {
       env.DB,
       `SELECT * FROM repro_runs
        WHERE finding_id = ? AND validation_purpose = 'replacement'
-       ORDER BY started_at DESC, rowid DESC
+       ORDER BY queued_at DESC, rowid DESC
        LIMIT 1`,
       [finding.id]
     )
   ]);
   const latestReproRun = latestRow ? asReproRun(latestRow) : null;
   const latestReproReplacementRun = replacementRow ? asReproRun(replacementRow) : null;
+  await enrichQueuedRuns(env, [latestReproRun, latestReproReplacementRun]);
   return {
     id: finding.id,
     status: finding.status,
@@ -2997,6 +3005,15 @@ async function getWorkerFindingStatus(env: BugsprayBindings, id: string) {
     latestReproReplacementRun,
     updatedAt: finding.updatedAt
   };
+}
+
+async function enrichQueuedRuns(env: BugsprayBindings, runs: Array<ReproRun | null>) {
+  const queued = runs.filter(
+    (run, index): run is ReproRun =>
+      Boolean(run && (run.runnerStatus === "queued" || run.runnerStatus === "starting")) &&
+      runs.findIndex((candidate) => candidate?.id === run?.id) === index
+  );
+  await Promise.all(queued.map(async (run) => Object.assign(run, await runnerQueueState(env.DB, run.id))));
 }
 
 function workerReplacementStatus(
@@ -3908,7 +3925,11 @@ function registerInternalRunnerRoutes(
       automaticReauth = await readAutomaticReauth(env, profileRow);
     }
     const settings = await getSettings();
-    await run(env.DB, "UPDATE repro_runs SET runner_status = 'running' WHERE id = ?", [String(job.repro_run_id)]);
+    await run(
+      env.DB,
+      "UPDATE repro_runs SET runner_status = 'running', runner_started_at = ? WHERE id = ? AND runner_status IN ('queued', 'starting')",
+      [new Date().toISOString(), String(job.repro_run_id)]
+    );
     res.json({
       mode: "repro",
       findingId: finding.id,
