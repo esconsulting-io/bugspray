@@ -54,7 +54,7 @@ import {
   statement,
   validateDataKey
 } from "./cloudflare-storage.js";
-import { escapeLikePattern } from "./utils.js";
+import { findingSearchPattern } from "./utils.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -2898,7 +2898,8 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const search = searchParams.get("q")?.trim().replace(/^#/, "");
   if (search) {
-    const pattern = `%${escapeLikePattern(search)}%`;
+    const pattern = findingSearchPattern(search);
+    if (!pattern) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
     where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
     values.push(pattern, pattern, pattern, pattern);
   }

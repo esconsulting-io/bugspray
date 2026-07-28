@@ -483,6 +483,10 @@ assert.deepEqual(workerFirstPage.pagination, {
 assert.equal(workerFirstPage.findings.length, 50);
 assert.equal(workerSecondPage.findings.length, workerFirstPage.pagination.total - 50);
 await assert.rejects(() => api("/findings?page=0"), /page must be a positive integer/);
+await assert.rejects(
+  () => api(`/findings?${new URLSearchParams({ q: "workflow conversation not found no longer accessible" })}`),
+  /Search query is too long/
+);
 database.prepare("DELETE FROM findings WHERE id LIKE 'finding_page_%'").run();
 database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)

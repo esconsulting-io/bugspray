@@ -599,6 +599,13 @@ try {
   assert.equal(firstPage.findings.length, 50);
   assert.equal(secondPage.findings.length, firstPage.pagination.total - 50);
   await json(`${baseUrl}/api/findings?page=0`, undefined, 400);
+  const longSearch = await json<{ error: string; details: string[] }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({ q: "workflow conversation not found no longer accessible" })}`,
+    undefined,
+    400
+  );
+  assert.equal(longSearch.error, "Search query is too long.");
+  assert.match(longSearch.details[0], /Use fewer words/);
   const paginationCleanupDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   paginationCleanupDb.prepare("DELETE FROM findings WHERE id LIKE 'finding_page_%'").run();
   paginationCleanupDb.close();
