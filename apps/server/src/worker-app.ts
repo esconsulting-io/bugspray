@@ -4056,6 +4056,10 @@ function registerInternalRunnerRoutes(
             WHERE repro_run_id = previous.id AND kind = 'video' AND size_bytes > 0)
         ORDER BY previous.finished_at DESC, previous.started_at DESC
         LIMIT 1`, [String(runRow.finding_id), String(job.repro_run_id)]);
+      const validationVideoProduced = runRow.validation_purpose
+        ? Boolean(await first(env.DB, `SELECT id FROM artifacts
+            WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(job.repro_run_id)]))
+        : undefined;
       if (!shouldRetainReproVideo(
         { ...asReproRun(runRow), outcome: completedOutcome, summary: completedSummary, error: completedError },
         previousRunRow ? asReproRun(previousRunRow) : null,
@@ -4144,7 +4148,7 @@ function registerInternalRunnerRoutes(
       const [completed] = await env.DB.batch(updates);
       if (!Number(completed.meta.changes || 0)) return res.json({ completed: true });
       if (runRow.validation_purpose) {
-        await completeWorkerReproValidation(env, runRow, completedOutcome, completedError);
+        await completeWorkerReproValidation(env, runRow, completedOutcome, completedError, validationVideoProduced);
       } else if (Number(runRow.platform_retry || 0) === 0 &&
         ((completedOutcome === "failed_to_run" && completedError?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX)) ||
           (completedOutcome === "inconclusive" && isPlaywrightReadinessTimeout(completedError)))) {
@@ -4162,7 +4166,8 @@ export async function completeWorkerReproValidation(
   env: BugsprayBindings,
   runRow: Record<string, unknown>,
   outcome: ReproOutcome,
-  error: string | null = null
+  error: string | null = null,
+  videoProduced?: boolean
 ) {
   const findingId = String(runRow.finding_id);
   if (runRow.validation_purpose === "replacement") {
@@ -4176,8 +4181,8 @@ export async function completeWorkerReproValidation(
       return;
     }
     if (outcome !== runRow.validation_expected_outcome) return;
-    const video = await first(env.DB, `SELECT id FROM artifacts
-      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]);
+    const video = videoProduced ?? Boolean(await first(env.DB, `SELECT id FROM artifacts
+      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]));
     if (!video) {
       await run(env.DB, `UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`, [
         "Repro script replacement validation did not produce a video.",
@@ -4208,8 +4213,8 @@ export async function completeWorkerReproValidation(
     return;
   }
   if (outcome === runRow.validation_expected_outcome) {
-    const video = await first(env.DB, `SELECT id FROM artifacts
-      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]);
+    const video = videoProduced ?? Boolean(await first(env.DB, `SELECT id FROM artifacts
+      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]));
     if (!video) {
       await env.DB.batch([
         statement(env.DB, `UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`, [

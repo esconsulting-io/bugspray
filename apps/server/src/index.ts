@@ -3238,6 +3238,10 @@ async function runRepro(reproRunId: string) {
       previousRunRow ? asReproRun(previousRunRow) : null,
       previousVideoRunRow ? asReproRun(previousVideoRunRow) : null
     );
+    const validationVideoProduced = run.validationPurpose
+      ? fs.existsSync(outputDir) && walkFiles(outputDir).some((fullPath) =>
+          [".webm", ".mp4"].includes(path.extname(fullPath).toLowerCase()) && fs.statSync(fullPath).size > 0)
+      : undefined;
     const artifactIds: string[] = [];
     if (stdout.trim()) {
       fs.writeFileSync(stdoutPath, stdout);
@@ -3265,7 +3269,8 @@ async function runRepro(reproRunId: string) {
       summary: result.summary,
       exitCode,
       error: result.error,
-      artifactIds
+      artifactIds,
+      videoProduced: validationVideoProduced
     });
     if (!finished && artifactIds.length) {
       db.prepare("UPDATE repro_runs SET created_artifacts = ? WHERE id = ? AND outcome = 'cancelled'").run(JSON.stringify(artifactIds), reproRunId);
@@ -3407,6 +3412,7 @@ function finishRepro(
     exitCode: number | null;
     error: string | null;
     artifactIds: string[];
+    videoProduced?: boolean;
   }
 ) {
   const result = db.prepare(
@@ -3423,19 +3429,19 @@ function finishRepro(
     reproRunId
   );
   const finished = Number(result.changes) > 0;
-  if (finished) completeLocalReproValidation(reproRunId, input.outcome);
+  if (finished) completeLocalReproValidation(reproRunId, input.outcome, input.videoProduced);
   return finished;
 }
 
-function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome) {
+function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome, videoProduced?: boolean) {
   const run = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(reproRunId) as Record<string, unknown> | undefined;
   if (!run || !["submission", "replacement"].includes(String(run.validation_purpose || ""))) return;
   const findingId = String(run.finding_id);
   const validationPurpose = String(run.validation_purpose) as "submission" | "replacement";
   const expectedOutcome = String(run.validation_expected_outcome) as "reproduced" | "not_reproduced";
   if (outcome === expectedOutcome) {
-    const video = db.prepare(`SELECT id FROM artifacts
-      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`).get(reproRunId);
+    const video = videoProduced ?? Boolean(db.prepare(`SELECT id FROM artifacts
+      WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`).get(reproRunId));
     if (!video) {
       db.prepare(`UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`).run(
         validationPurpose === "submission"
