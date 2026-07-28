@@ -29,6 +29,7 @@ import type {
 } from "../../shared/types.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
+import { shouldRetainReproVideo } from "../../shared/video.js";
 import express from "express";
 import multer from "multer";
 import path from "node:path";
@@ -4026,9 +4027,6 @@ function registerInternalRunnerRoutes(
         await completeAuthValidation(env, job, outcome, error);
         return res.json({ completed: true });
       }
-      const artifactRows = await all(env.DB, "SELECT id FROM artifacts WHERE repro_run_id = ? ORDER BY created_at", [
-        String(job.repro_run_id)
-      ]);
       const runRow = await first(env.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
       if (!runRow) throw new HttpError(404, "Repro run no longer exists.");
       let completedOutcome = outcome;
@@ -4048,6 +4046,36 @@ function registerInternalRunnerRoutes(
             : "A conclusive fix verification must include a non-empty runner video.";
         }
       }
+      const previousRunRow = await first(env.DB, `SELECT previous.* FROM repro_runs previous
+        WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
+        ORDER BY previous.finished_at DESC, previous.started_at DESC
+        LIMIT 1`, [String(runRow.finding_id), String(job.repro_run_id)]);
+      const previousVideoRunRow = await first(env.DB, `SELECT previous.* FROM repro_runs previous
+        WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
+          AND EXISTS (SELECT 1 FROM artifacts
+            WHERE repro_run_id = previous.id AND kind = 'video' AND size_bytes > 0)
+        ORDER BY previous.finished_at DESC, previous.started_at DESC
+        LIMIT 1`, [String(runRow.finding_id), String(job.repro_run_id)]);
+      if (!shouldRetainReproVideo(
+        { ...asReproRun(runRow), outcome: completedOutcome, summary: completedSummary, error: completedError },
+        previousRunRow ? asReproRun(previousRunRow) : null,
+        previousVideoRunRow ? asReproRun(previousVideoRunRow) : null
+      )) {
+        const videos = await all(env.DB,
+          "SELECT object_key FROM artifacts WHERE repro_run_id = ? AND kind = 'video'",
+          [String(job.repro_run_id)]
+        );
+        try {
+          await run(env.DB, "DELETE FROM artifacts WHERE repro_run_id = ? AND kind = 'video'", [String(job.repro_run_id)]);
+          const objectKeys = videos.map((video) => video.object_key ? String(video.object_key) : "").filter(Boolean);
+          if (objectKeys.length) await env.ARTIFACTS.delete(objectKeys);
+        } catch (error) {
+          console.warn("Could not remove a redundant repro video.", error);
+        }
+      }
+      const artifactRows = await all(env.DB, "SELECT id FROM artifacts WHERE repro_run_id = ? ORDER BY created_at", [
+        String(job.repro_run_id)
+      ]);
       const updates = [
         statement(
           env.DB,
