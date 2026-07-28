@@ -2,7 +2,7 @@ import type { Finding, SlackChannel } from "../../shared/types.js";
 
 export const DEFAULT_SLACK_API_URL = "https://slack.com/api";
 const SLACK_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize";
-const SLACK_SCOPES = "channels:read,groups:read,chat:write";
+const SLACK_SCOPES = "channels:read,groups:read,chat:write,files:write";
 
 export type SlackAppConfig = {
   clientId: string;
@@ -96,22 +96,79 @@ export async function postFindingToSlack(
   accessToken: string,
   channelId: string,
   finding: Pick<Finding, "title" | "severity" | "agentName" | "url">,
-  bugsprayUrl: string
+  bugsprayUrl: string,
+  video?: {
+    filename: string;
+    sizeBytes: number;
+    mimeType: string | null;
+    reproSummary?: string | null;
+    body: () => BodyInit | Promise<BodyInit>;
+  }
 ) {
+  const reproSummary = video?.reproSummary?.trim();
   const text = [
     ":beetle: *New Bugspray finding*",
     `*${escapeSlack(finding.title)}*`,
     `Severity: *${finding.severity.toFixed(1)}/10*${finding.agentName ? `  •  Agent: ${escapeSlack(finding.agentName)}` : ""}`,
     `<${bugsprayUrl}|Open finding>`,
-    finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null
+    finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null,
+    reproSummary ? `Repro summary: ${escapeSlack(reproSummary)}` : null
   ].filter(Boolean).join("\n");
-  await slackFetch(apiUrl, "/chat.postMessage", {
+  const postText = () =>
+    slackFetch(apiUrl, "/chat.postMessage", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ channel: channelId, text, unfurl_links: false, unfurl_media: false })
+    });
+  if (!video) {
+    await postText();
+    return;
+  }
+
+  let upload: { upload_url?: string; file_id?: string };
+  try {
+    upload = await slackFetch(apiUrl, "/files.getUploadURLExternal", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: new URLSearchParams({
+        filename: video.filename,
+        length: String(video.sizeBytes)
+      })
+    });
+    if (!upload.upload_url || !upload.file_id) throw new SlackApiError("Slack did not return a file upload URL.");
+    const uploadResponse = await fetch(upload.upload_url, {
+      method: "POST",
+      headers: { "Content-Type": video.mimeType || "application/octet-stream" },
+      body: await video.body(),
+      signal: AbortSignal.timeout(5 * 60_000),
+      duplex: "half"
+    } as RequestInit);
+    if (!uploadResponse.ok) {
+      throw new SlackApiError(`Slack rejected the file upload with HTTP ${uploadResponse.status}.`);
+    }
+  } catch (error) {
+    console.warn("Could not attach the finding video in Slack; posting the text notification instead.",
+      error instanceof Error ? error.message : error);
+    await postText();
+    return;
+  }
+  await slackFetch(apiUrl, "/files.completeUploadExternal", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json"
     },
-    body: JSON.stringify({ channel: channelId, text, unfurl_links: false, unfurl_media: false })
+    body: JSON.stringify({
+      files: [{ id: upload.file_id }],
+      channel_id: channelId,
+      initial_comment: text
+    })
   });
 }
 

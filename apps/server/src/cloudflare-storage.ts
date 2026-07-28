@@ -67,15 +67,76 @@ export async function run(db: D1Database, sql: string, values: SqlValue[] = []) 
   return db.prepare(sql).bind(...values).run();
 }
 
+export function runnerTokenExpiration(now = Date.now()) {
+  return new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString();
+}
+
 export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
-  const row = await first<{ count: number }>(
+  const row = await first<{ count: number; profile_count: number }>(
     db,
-    `SELECT
+    `WITH target_profile AS (
+      SELECT COALESCE(
+        (SELECT auth_profile_id FROM runner_jobs WHERE id = ?),
+        (SELECT findings.auth_profile_id
+           FROM runner_jobs
+           JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+           JOIN findings ON findings.id = repro_runs.finding_id
+          WHERE runner_jobs.id = ?),
+        (SELECT auth_profile_id FROM discovery_sessions WHERE id = ?)
+      ) AS id
+    )
+    SELECT
       (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running') AND id != ?) +
-      (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?) AS count`,
-    [jobId, jobId]
+      (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?) AS count,
+      (SELECT COUNT(*)
+         FROM runner_jobs
+         LEFT JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+         LEFT JOIN findings ON findings.id = repro_runs.finding_id
+        WHERE runner_jobs.status IN ('starting', 'running')
+          AND runner_jobs.id != ?
+          AND COALESCE(runner_jobs.auth_profile_id, findings.auth_profile_id) = (SELECT id FROM target_profile)) +
+      (SELECT COUNT(*)
+         FROM discovery_sessions
+        WHERE status IN ('starting', 'running')
+          AND id != ?
+          AND auth_profile_id = (SELECT id FROM target_profile)) AS profile_count`,
+    [jobId, jobId, jobId, jobId, jobId, jobId, jobId]
   );
-  return Number(row?.count || 0) < RUNNER_ACTIVE_LIMIT;
+  return Number(row?.count || 0) < RUNNER_ACTIVE_LIMIT && Number(row?.profile_count || 0) === 0;
+}
+
+export async function runnerQueueState(db: D1Database, reproRunId: string) {
+  const row = await first<{ queue_position: number | null; active_workers: number }>(
+    db,
+    `WITH target AS (
+       SELECT id, status, created_at
+       FROM runner_jobs
+       WHERE repro_run_id = ?
+       ORDER BY created_at DESC
+       LIMIT 1
+     ),
+     pending AS (
+       SELECT id, created_at FROM runner_jobs WHERE status IN ('queued', 'starting')
+       UNION ALL
+       SELECT id, created_at FROM discovery_sessions WHERE status IN ('queued', 'starting')
+     )
+     SELECT
+       CASE WHEN (SELECT status FROM target) IN ('queued', 'starting') THEN
+         1 + (SELECT COUNT(*) FROM pending
+              WHERE created_at < (SELECT created_at FROM target)
+                 OR (created_at = (SELECT created_at FROM target) AND id < (SELECT id FROM target)))
+       ELSE NULL END AS queue_position,
+       (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running')) +
+       (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running')) AS active_workers`,
+    [reproRunId]
+  );
+  return {
+    queuePosition: row?.queue_position === null || row?.queue_position === undefined
+      ? null
+      : Number(row.queue_position),
+    activeWorkers: Number(row?.active_workers || 0),
+    workerCapacity: RUNNER_ACTIVE_LIMIT
+  };
 }
 
 export async function deferRunnerForCapacity(
@@ -89,7 +150,7 @@ export async function deferRunnerForCapacity(
     discovery
       ? "UPDATE discovery_sessions SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')"
       : "UPDATE runner_jobs SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')",
-    [new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString(), message.jobId]
+    [runnerTokenExpiration(now), message.jobId]
   );
   if (!Number(deferred.meta.changes || 0)) return false;
   // A fresh delayed message keeps capacity waits out of the job's start-failure retry budget.

@@ -29,7 +29,7 @@ export async function prepareUpload(field: UploadField, filePath: string): Promi
 
 export function isRemoteBugsprayUrl(url: URL) {
   const hostname = url.hostname.toLowerCase();
-  return hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "::1";
+  return hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "[::1]";
 }
 
 export async function uploadStagedFiles(api: ApiRequest, files: PreparedUpload[]) {

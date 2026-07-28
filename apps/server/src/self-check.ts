@@ -1,7 +1,12 @@
 import { strict as assert } from "node:assert";
 import { descriptionSectionLabel, missingDescriptionSections } from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
-import { formatVideoTime, shouldRetainReproVideo, videoShortcut } from "../../shared/video.js";
+import {
+  formatVideoTime,
+  nextVideoPlaybackRate,
+  shouldRetainReproVideo,
+  videoShortcut
+} from "../../shared/video.js";
 import { escapeLikePattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
@@ -32,6 +37,10 @@ assert.equal(issueDescription({
 assert.equal(formatVideoTime(65.9), "1:05");
 assert.equal(formatVideoTime(3661), "1:01:01");
 assert.equal(formatVideoTime(Infinity), "0:00");
+assert.equal(nextVideoPlaybackRate(1.99905, 0.25), 2.25);
+assert.equal(nextVideoPlaybackRate(2.15, -0.25), 2);
+assert.equal(nextVideoPlaybackRate(3, 0.25), 3);
+assert.equal(nextVideoPlaybackRate(0.5, -0.25), 0.5);
 assert.equal(videoShortcut("j"), -10);
 assert.equal(videoShortcut("K"), "toggle");
 assert.equal(videoShortcut(" "), "toggle");

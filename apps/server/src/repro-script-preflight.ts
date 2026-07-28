@@ -41,6 +41,14 @@ export function validateReproScript(source: string): ReproScriptPreflight {
       add("error", `missing-${outcome.replace("_", "-")}`, 0, `Define the ${outcome} terminal outcome.`);
     }
   }
+  for (const match of scannable.matchAll(/\bfailed_to_run\b/g)) {
+    add(
+      "error",
+      "runner-owned-outcome",
+      match.index,
+      "failed_to_run is runner-owned; use inconclusive when the script cannot verify setup, final state, or cleanup."
+    );
+  }
 
   for (const match of scannable.matchAll(/^[ \t]*(?:import|export)\s+(?:[^'";]+?\s+from\s+)?["']([^"']+)["']/gm)) {
     const specifier = match[1];
@@ -157,15 +165,13 @@ export function validateReproScript(source: string): ReproScriptPreflight {
       "domcontentloaded does not prove that a client-rendered workflow is ready; follow navigation with a functional ready-state assertion."
     );
   }
-  if (!/\bQA_REPRO_RUN_ID\b/.test(scannable)) {
-    for (const match of scannable.matchAll(/\/workflows\/[0-9a-f]{8}-[0-9a-f-]{27,}/gi)) {
-      add(
-        "warning",
-        "shared-workflow-fixture",
-        match.index,
-        "A hard-coded workflow can drift between runs; create isolated state with QA_REPRO_RUN_ID or explicitly establish and restore every mutable precondition."
-      );
-    }
+  for (const match of scannable.matchAll(/\/workflows\/[0-9a-f]{8}-[0-9a-f-]{27,}/gi)) {
+    add(
+      "warning",
+      "shared-workflow-fixture",
+      match.index,
+      "A hard-coded workflow can drift between runs; mentioning QA_REPRO_RUN_ID elsewhere does not isolate it. Explicitly establish and restore every mutable precondition."
+    );
   }
 
   for (const match of scannable.matchAll(/[$€£]\s?\d[\d,]*(?:\.\d+)?/g)) {
@@ -177,6 +183,14 @@ export function validateReproScript(source: string): ReproScriptPreflight {
     );
   }
   for (const match of scannable.matchAll(/\b20\d{2}-[01]\d-[0-3]\d\b/g)) {
+    add(
+      "warning",
+      "hardcoded-date",
+      match.index,
+      `Date ${JSON.stringify(match[0])} may drift; read it at runtime unless the exact date is the symptom.`
+    );
+  }
+  for (const match of scannable.matchAll(/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+[0-3]?\d,\s+20\d{2}\b/gi)) {
     add(
       "warning",
       "hardcoded-date",

@@ -16,6 +16,7 @@ import {
   missingReproResultError,
   parseBundle,
   prepareReproScript,
+  readReproResult,
   recordVideoEnd,
   reproCaptureArguments,
   runChildProcess,
@@ -48,7 +49,7 @@ assert.equal(repro.script.content.toString(), "// repro");
 assert.equal(repro.automaticReauth?.username, "test@example.com");
 assert.equal(
   decorateReproScript(Buffer.from("// repro")).toString(),
-  'import "./bugspray-video-cursor.mjs";\n// repro'
+  'import "./bugspray-provisional-result.mjs";\nimport "./bugspray-video-cursor.mjs";\n// repro'
 );
 
 const auth = parseBundle({
@@ -162,7 +163,41 @@ const outputDir = mkdtempSync(path.join(tmpdir(), "bugspray-runner-check-"));
 try {
   const preparedScript = prepareReproScript(Buffer.from("// repro"), "uploaded.ts", outputDir);
   assert.equal(path.basename(preparedScript), "repro.spec.ts");
-  assert.equal(readFileSync(preparedScript, "utf8"), 'import "./bugspray-video-cursor.mjs";\n// repro');
+  assert.equal(
+    readFileSync(preparedScript, "utf8"),
+    'import "./bugspray-provisional-result.mjs";\nimport "./bugspray-video-cursor.mjs";\n// repro'
+  );
+  const provisionalResultPath = path.join(outputDir, "result.json");
+  process.env.QA_REPRO_RESULT_PATH = provisionalResultPath;
+  try {
+    await import(`${path.join(outputDir, "bugspray-provisional-result.mjs")}?result=self-check`);
+  } finally {
+    delete process.env.QA_REPRO_RESULT_PATH;
+  }
+  assert.equal(existsSync(provisionalResultPath), true);
+  assert.deepEqual(readReproResult(provisionalResultPath, "", "Test timeout exceeded."), {
+    outcome: "inconclusive",
+    summary: "Repro stopped before writing a final result.",
+    error: "Test timeout exceeded."
+  });
+  writeFileSync(provisionalResultPath, JSON.stringify({ outcome: "reproduced", summary: "Final result." }));
+  assert.deepEqual(readReproResult(provisionalResultPath), {
+    outcome: "reproduced",
+    summary: "Final result.",
+    error: null
+  });
+  writeFileSync(provisionalResultPath, JSON.stringify({
+    outcome: "failed_to_run",
+    summary: "Cleanup failed.",
+    error: "Stale cleanup locator."
+  }));
+  assert.deepEqual(readReproResult(provisionalResultPath), {
+    outcome: "inconclusive",
+    summary: "Cleanup failed.",
+    error: "Repro scripts cannot report failed_to_run; use inconclusive for script-level setup, result, or cleanup failures.\nStale cleanup locator."
+  });
+  rmSync(provisionalResultPath);
+  assert.equal(readReproResult(provisionalResultPath).outcome, "failed_to_run");
   const preparedCursor = path.join(outputDir, "bugspray-video-cursor.mjs");
   assert.equal(existsSync(preparedCursor), true);
   const preparedCursorSource = readFileSync(preparedCursor, "utf8");
@@ -174,6 +209,24 @@ try {
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
   assert.match(preparedCursorSource, /bugsprayVideoTyping/);
+  assert.match(preparedCursorSource, /bugsprayVideoCaption/);
+  assert.match(preparedCursorSource, /installNonVisualPressCaptions/);
+  assert.match(preparedCursorSource, /Enter: "↵ Enter"/);
+  assert.match(preparedCursorSource, /Tab: "⇥ Tab"/);
+  assert.match(preparedCursorSource, /Space: "␣ Space"/);
+  assert.match(preparedCursorSource, /ArrowUp: "↑ Arrow Up"/);
+  assert.match(preparedCursorSource, /ArrowDown: "↓ Arrow Down"/);
+  assert.match(preparedCursorSource, /ArrowLeft: "← Arrow Left"/);
+  assert.match(preparedCursorSource, /ArrowRight: "→ Arrow Right"/);
+  assert.match(preparedCursorSource, /Control: "Ctrl"/);
+  assert.match(preparedCursorSource, /ControlOrMeta: "Ctrl\/Cmd"/);
+  assert.match(preparedCursorSource, /Meta: "Cmd"/);
+  assert.match(preparedCursorSource, /const caption = captionForKey\(args\[keyIndex\]\)/);
+  assert.match(preparedCursorSource, /await state\?\.showCaption\(caption\)/);
+  assert.match(preparedCursorSource, /return press\.apply\(this, args\)/);
+  assert.match(preparedCursorSource, /showCaption\("↻ Refresh"\)/);
+  assert.match(preparedCursorSource, /showCaption\("← Back"\)/);
+  assert.match(preparedCursorSource, /showCaption\("→ Forward"\)/);
   assert.match(preparedCursorSource, /host\.dataset\.bugsprayVideoTyping = String\(\+\+typingCount\)/);
   assert.match(preparedCursorSource, /document\.addEventListener\("beforeinput"/);
   assert.match(preparedCursorSource, /overlay\.textContent = previousText/);

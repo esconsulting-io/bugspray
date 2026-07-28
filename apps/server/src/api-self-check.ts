@@ -7,6 +7,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import path from "node:path";
 import type { AuthProfile, FindingDetail, ReproRun, Settings } from "../../shared/types.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
+import { postFindingToSlack } from "./slack.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", "api-check-"));
@@ -31,6 +32,7 @@ const slackRequests: Array<{
   body: Record<string, unknown>;
 }> = [];
 let failSlackPosts = false;
+let failSlackUploads = false;
 const githubServer = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -63,9 +65,11 @@ const slackServer = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
   const text = Buffer.concat(chunks).toString("utf8");
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
-  const body = req.headers["content-type"]?.startsWith("application/json")
-    ? JSON.parse(text || "{}") as Record<string, unknown>
-    : Object.fromEntries(new URLSearchParams(text));
+  const body = url.pathname.startsWith("/upload/")
+    ? { content: text }
+    : req.headers["content-type"]?.startsWith("application/json")
+      ? JSON.parse(text || "{}") as Record<string, unknown>
+      : Object.fromEntries(new URLSearchParams(text));
   slackRequests.push({
     method: req.method || "GET",
     pathname: url.pathname,
@@ -94,6 +98,21 @@ const slackServer = createServer(async (req, res) => {
   if (url.pathname === "/chat.postMessage" && req.headers.authorization === "Bearer xoxb-test-token") {
     if (failSlackPosts) return sendJson(res, 503, { ok: false, error: "temporarily_unavailable" });
     return sendJson(res, 200, { ok: true, channel: "CBUGS", ts: "123.456" });
+  }
+  if (url.pathname === "/files.getUploadURLExternal" && req.headers.authorization === "Bearer xoxb-test-token") {
+    if (failSlackUploads) return sendJson(res, 200, { ok: false, error: "missing_scope" });
+    return sendJson(res, 200, {
+      ok: true,
+      upload_url: `http://127.0.0.1:${slackPort}/upload/v1/video`,
+      file_id: "FVIDEO"
+    });
+  }
+  if (url.pathname === "/upload/v1/video") {
+    res.statusCode = 200;
+    return res.end("OK");
+  }
+  if (url.pathname === "/files.completeUploadExternal" && req.headers.authorization === "Bearer xoxb-test-token") {
+    return sendJson(res, 200, { ok: true, files: [{ id: "FVIDEO" }] });
   }
   sendJson(res, 401, { ok: false, error: "bad_test_slack_request" });
 });
@@ -288,7 +307,7 @@ try {
   const slackInstallUrl = new URL(slackInstallResponse.headers.get("location") || "");
   assert.equal(slackInstallUrl.origin, "https://slack.com");
   assert.equal(slackInstallUrl.pathname, "/oauth/v2/authorize");
-  assert.equal(slackInstallUrl.searchParams.get("scope"), "channels:read,groups:read,chat:write");
+  assert.equal(slackInstallUrl.searchParams.get("scope"), "channels:read,groups:read,chat:write,files:write");
   assert.equal(slackInstallUrl.searchParams.get("redirect_uri"), `${baseUrl}/api/integrations/slack/callback`);
   const slackState = slackInstallUrl.searchParams.get("state");
   assert.ok(slackState);
@@ -675,9 +694,18 @@ test("wait for cancellation", async () => {
     VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
   sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
     VALUES ('repro_sort_newer', ?, '2026-03-01')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+    VALUES ('repro_sort_tied_older', ?, '2026-04-01')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
+    VALUES ('repro_sort_tied_newer', ?, '2026-04-01')`).run(created.id);
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_older' WHERE id = 'finding_sort_older'").run();
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_newer' WHERE id = ?").run(created.id);
   sortDb.close();
+  const tiedRunDetail = await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`);
+  assert.deepEqual(
+    tiedRunDetail.reproRuns.slice(0, 2).map(({ id }) => id),
+    ["repro_sort_tied_newer", "repro_sort_tied_older"]
+  );
   const newestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null; latestRunnerStatus: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=desc`);
   const oldestRepros = await json<{ findings: Array<{ id: string; latestReproAt: string | null }> }>(`${baseUrl}/api/findings?sort=lastRepro&direction=asc`);
   assert.deepEqual(newestRepros.findings.slice(0, 2).map(({ id }) => id), [created.id, "finding_sort_older"]);
@@ -855,15 +883,15 @@ test("wait for cancellation", async () => {
     202
   );
   assert.equal(failedReplacement.expectedOutcome, "reproduced");
-  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "platform_error");
+  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "action_required");
   assert.equal(failedReplacementDetail.activeReproScriptArtifactId, canonicalScriptArtifactId);
   assert.equal(failedReplacementDetail.reproValidationStatus, findingBeforeFix.reproValidationStatus);
   const failedReplacementRuns = failedReplacementDetail.reproRuns.filter((run) =>
     run.validationPurpose === "replacement" &&
     run.reproScriptArtifactId === failedReplacement.candidateReproScriptArtifactId
   );
-  assert.equal(failedReplacementRuns.length, 2);
-  assert.deepEqual(failedReplacementRuns.map((run) => run.platformRetry).sort(), [0, 1]);
+  assert.equal(failedReplacementRuns.length, 1);
+  assert.deepEqual(failedReplacementRuns.map((run) => run.platformRetry), [0]);
 
   const linkedFix = await json<{ reproRunId: string; status: string }>(
     `${baseUrl}/api/findings/${created.id}/fix-verifications`,
@@ -1024,7 +1052,6 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(repeatedPasses[2].outcome, "not_reproduced");
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "video"), false);
 
-  failSlackPosts = true;
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({
     title: "Video download API smoke",
@@ -1035,6 +1062,25 @@ test("verify proposed fix", async ({ page }) => {
   }));
   videoForm.append("video", new Blob(["webm source"], { type: "video/webm" }), "capture.webm");
   const videoFinding = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: videoForm }, 201);
+  const uploadTicket = slackRequests.find(({ pathname }) => pathname === "/files.getUploadURLExternal");
+  const videoUpload = slackRequests.find(({ pathname }) => pathname === "/upload/v1/video");
+  const completedUpload = slackRequests.find(({ pathname }) => pathname === "/files.completeUploadExternal");
+  assert.deepEqual(uploadTicket?.body, { filename: "capture.webm", length: "11" });
+  assert.equal(videoUpload?.body.content, "webm source");
+  assert.deepEqual(completedUpload?.body.files, [{ id: "FVIDEO" }]);
+  assert.equal(completedUpload?.body.channel_id, "CBUGS");
+  assert.match(String(completedUpload?.body.initial_comment), new RegExp(`${baseUrl}/findings/${videoFinding.id}`));
+  failSlackUploads = true;
+  await postFindingToSlack(
+    `http://127.0.0.1:${slackPort}`,
+    "xoxb-test-token",
+    "CBUGS",
+    { title: "Fallback finding", severity: 5, agentName: null, url: null },
+    `${baseUrl}/findings/fallback`,
+    { filename: "fallback.webm", sizeBytes: 1, mimeType: "video/webm", body: () => new Blob(["x"]) }
+  );
+  assert.match(String(slackRequests.at(-1)?.body.text), /findings\/fallback/);
+  failSlackUploads = false;
   const videoDetail = await json<{ artifacts: Array<{ kind: string; filename: string; mimeType: string; storagePath: string; url: string }> }>(
     `${baseUrl}/api/findings/${videoFinding.id}`
   );
@@ -1054,6 +1100,18 @@ test("verify proposed fix", async ({ page }) => {
   const ffmpegArgs = await readFile(ffmpegArgsPath, "utf8");
   assert.match(ffmpegArgs, /libx264/);
   assert.doesNotMatch(ffmpegArgs, /libvpx|mpdecimate/);
+
+  failSlackPosts = true;
+  const failedSlackForm = new FormData();
+  failedSlackForm.append("metadata", JSON.stringify({
+    title: "Slack failure does not reject ingestion",
+    description: validDescription,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Upload a screenshot"]
+  }));
+  failedSlackForm.append("screenshot", new Blob(["png"], { type: "image/png" }), "failure.png");
+  await json(`${baseUrl}/api/findings`, { method: "POST", body: failedSlackForm }, 201);
 
   for (const query of ["needs\"review", "windows\\path", "#settings"]) {
     const result = await json<{ findings: Array<{ id: string }> }>(

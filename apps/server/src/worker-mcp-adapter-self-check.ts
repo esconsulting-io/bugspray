@@ -3,12 +3,15 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { createArtifactDownloadUrl } from "./access.js";
 import {
   deferRunnerForCapacity,
   decryptJson,
   encryptJson,
   hashToken,
   runnerCapacityAvailable,
+  runnerQueueState,
+  runnerTokenExpiration,
   type BugsprayBindings,
   type RunnerQueueMessage,
   type SqlValue
@@ -49,6 +52,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0011_fix_verificatio
 database.exec(await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0013_repro_script_replacement.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0015_repro_queue_observability.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -416,6 +420,15 @@ const artifactUrl = `https://www.bugspray.io/api/artifacts/${detail.artifacts[0]
 const authorization = { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` };
 const unauthorizedResponse = await createWorkerArtifactResponse(new Request(artifactUrl), bindings);
 assert.equal(unauthorizedResponse.status, 401);
+const signedDownload = createArtifactDownloadUrl(
+  bindings.QA_SUITE_PUBLIC_URL,
+  detail.artifacts[0].id,
+  bindings.QA_SUITE_TOKEN
+);
+const signedResponse = await createWorkerArtifactResponse(new Request(signedDownload.downloadUrl), bindings);
+assert.equal(signedResponse.status, 200);
+assert.match(signedResponse.headers.get("Content-Disposition") || "", /attachment/);
+assert.deepEqual(new Uint8Array(await signedResponse.arrayBuffer()), artifactBytes);
 const fullResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
 assert.equal(fullResponse.status, 200);
 assert.deepEqual(new Uint8Array(await fullResponse.arrayBuffer()), artifactBytes);
@@ -595,6 +608,38 @@ database.prepare("UPDATE repro_runs SET outcome = 'inconclusive' WHERE id = ?").
 await completeWorkerReproValidation(bindings, firstRun, "inconclusive");
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "action_required");
 
+let confirmationIndex = 0;
+async function completeValidationConfirmation(sourceRun: Record<string, unknown>, outcome: "reproduced" | "not_reproduced") {
+  const sourceRunId = String(sourceRun.id);
+  const confirmation = database.prepare(`SELECT * FROM repro_runs
+    WHERE finding_id = ? AND repro_script_artifact_id = ? AND validation_attempt = ?
+      AND validation_purpose = ? AND id != ? AND runner_status = 'queued'
+    ORDER BY rowid DESC LIMIT 1`).get(
+    String(sourceRun.finding_id),
+    String(sourceRun.repro_script_artifact_id),
+    Number(sourceRun.validation_attempt),
+    String(sourceRun.validation_purpose),
+    sourceRunId
+  ) as Record<string, unknown>;
+  assert.ok(confirmation?.id, "a successful first validation must queue a confirmation run");
+  assert.equal(confirmation.platform_retry, 0);
+  const confirmationId = String(confirmation.id);
+  confirmationIndex += 1;
+  const artifactId = `artifact_validation_confirmation_${confirmationIndex}`;
+  const objectKey = `runs/validation-confirmation-${confirmationIndex}/video.webm`;
+  database.prepare(`INSERT INTO artifacts
+    (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+    VALUES (?, ?, 'video', 'video.webm', 'video/webm', 1, ?, ?)`
+  ).run(artifactId, confirmationId, objectKey, new Date().toISOString());
+  await artifacts.put(objectKey, Uint8Array.of(1));
+  const sourceSummary = database.prepare("SELECT summary FROM repro_runs WHERE id = ?").get(sourceRunId)?.summary;
+  database.prepare(`UPDATE repro_runs
+    SET outcome = ?, summary = ?, runner_status = 'finished', finished_at = ? WHERE id = ?`
+  ).run(outcome, sourceSummary ? String(sourceSummary) : null, new Date().toISOString(), confirmationId);
+  await completeWorkerReproValidation(bindings, confirmation, outcome);
+  return confirmation;
+}
+
 const revised = await api(`/findings/${validationDraft.id}/repro-validation`, {
   method: "POST",
   body: JSON.stringify({
@@ -613,15 +658,38 @@ database.prepare(`INSERT INTO artifacts
   (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
   VALUES ('artifact_validation_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/validation/video.webm', ?)`
 ).run(revised.reproRunId, new Date().toISOString());
-database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(revised.reproRunId);
-globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, channel: "CWORKER", ts: "456.789" }), {
-  headers: { "Content-Type": "application/json" }
-});
+await artifacts.put("runs/validation/video.webm", Uint8Array.of(1));
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced', summary = ? WHERE id = ?")
+  .run("The agent chat reply completed successfully.", revised.reproRunId);
+const validationSlackRequests: Array<{ url: string; body: string }> = [];
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  const body = await new Response(init?.body).text();
+  validationSlackRequests.push({ url, body });
+  if (url.endsWith("/files.getUploadURLExternal")) {
+    return new Response(JSON.stringify({
+      ok: true,
+      upload_url: "https://files.slack.test/upload/v1/video",
+      file_id: "FVALIDATION"
+    }), { headers: { "Content-Type": "application/json" } });
+  }
+  if (url === "https://files.slack.test/upload/v1/video") return new Response("OK");
+  return new Response(JSON.stringify({ ok: true, files: [{ id: "FVALIDATION" }] }), {
+    headers: { "Content-Type": "application/json" }
+  });
+};
 try {
   await completeWorkerReproValidation(bindings, secondRun, "reproduced");
+  assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+    .get(validationDraft.id)?.repro_validation_status, "pending");
+  await completeValidationConfirmation(secondRun, "reproduced");
 } finally {
   globalThis.fetch = originalFetch;
 }
+assert.match(validationSlackRequests[0]?.body || "", /filename=video.webm&length=1/);
+assert.equal(validationSlackRequests[1]?.body, String.fromCharCode(1));
+assert.match(validationSlackRequests[2]?.body || "", /"channel_id":"CWORKER"/);
+assert.match(validationSlackRequests[2]?.body || "", /Repro summary: The agent chat reply completed successfully\./);
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "passed");
 assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
   .get(validationDraft.id)?.active_repro_script_artifact_id, secondRun.repro_script_artifact_id);
@@ -675,6 +743,7 @@ globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, channel: 
 });
 try {
   await completeWorkerReproValidation(bindings, readinessRetriedRun, "reproduced");
+  await completeValidationConfirmation(readinessRetriedRun, "reproduced");
 } finally {
   globalThis.fetch = originalFetch;
 }
@@ -701,6 +770,34 @@ await assert.rejects(
   () => api(`/findings/${validationDraft.id}/validation-draft`, { method: "DELETE" }),
   /Only an action_required or platform_error validation draft/
 );
+
+const cleanupDriftDraft = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({
+    metadata: { ...validationMetadata, title: "Cleanup drift validation finding" },
+    inlineFiles: validationFiles
+  })
+}) as { id: string; reproRunId: string };
+database.prepare(`INSERT INTO artifacts
+  (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_cleanup_drift_first_video', ?, 'video', 'video.webm', 'video/webm', 1,
+          'runs/cleanup-drift-first/video.webm', ?)`
+).run(cleanupDriftDraft.reproRunId, new Date().toISOString());
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(cleanupDriftDraft.reproRunId);
+const cleanupDriftFirstRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
+  .get(cleanupDriftDraft.reproRunId) as Record<string, unknown>;
+await completeWorkerReproValidation(bindings, cleanupDriftFirstRun, "reproduced");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+  .get(cleanupDriftDraft.id)?.repro_validation_status, "pending");
+const cleanupDriftConfirmation = database.prepare(`SELECT * FROM repro_runs
+  WHERE finding_id = ? AND id != ? AND validation_attempt = 1 AND platform_retry = 0
+  ORDER BY rowid DESC LIMIT 1`).get(cleanupDriftDraft.id, cleanupDriftDraft.reproRunId) as Record<string, unknown>;
+database.prepare(`UPDATE repro_runs
+  SET outcome = 'inconclusive', runner_status = 'finished', finished_at = ? WHERE id = ?`
+).run(new Date().toISOString(), String(cleanupDriftConfirmation.id));
+await completeWorkerReproValidation(bindings, cleanupDriftConfirmation, "inconclusive");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+  .get(cleanupDriftDraft.id)?.repro_validation_status, "action_required");
 
 const missingVideoDraft = await api("/findings", {
   method: "POST",
@@ -793,6 +890,7 @@ database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finish
 const promotedRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
   .get(promotedReplacement.reproRunId) as Record<string, unknown>;
 await completeWorkerReproValidation(bindings, promotedRun, "reproduced");
+await completeValidationConfirmation(promotedRun, "reproduced");
 const promotedDetail = await api(`/findings/${validationDraft.id}`) as {
   activeReproScriptArtifactId: string;
   reproReplacementStatus: string;
@@ -822,6 +920,10 @@ database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finish
   WHERE id = ?`).run(new Date().toISOString(), fixedReplacement.reproRunId);
 await completeWorkerReproValidation(
   bindings,
+  database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(fixedReplacement.reproRunId) as Record<string, unknown>,
+  "not_reproduced"
+);
+await completeValidationConfirmation(
   database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(fixedReplacement.reproRunId) as Record<string, unknown>,
   "not_reproduced"
 );
@@ -954,11 +1056,25 @@ assert.deepEqual({ ...database.prepare(`SELECT finding_id, repro_run_id, kind FR
   kind: "repro_script"
 });
 const fixDetail = await api(`/findings/${validationDraft.id}`) as {
-  reproRuns: Array<{ id: string; verificationPullRequestUrl: string | null; artifacts: Array<{ kind: string }> }>;
+  reproRuns: Array<{
+    id: string;
+    queuedAt: string;
+    startedAt: string | null;
+    queuePosition: number | null;
+    activeWorkers: number | null;
+    workerCapacity: number | null;
+    verificationPullRequestUrl: string | null;
+    artifacts: Array<{ kind: string }>;
+  }>;
 };
 const storedFixRun = fixDetail.reproRuns.find((run) => run.id === fixVerification.reproRunId);
 assert.equal(storedFixRun?.verificationPullRequestUrl, "https://github.com/SynclyUS/bugspray/pull/123");
 assert.deepEqual(storedFixRun?.artifacts.map((artifact) => artifact.kind), ["repro_script"]);
+assert.ok(storedFixRun?.queuedAt);
+assert.equal(storedFixRun?.startedAt, null);
+assert.ok(Number(storedFixRun?.queuePosition) >= 1);
+assert.ok(Number(storedFixRun?.activeWorkers) >= 0);
+assert.equal(storedFixRun?.workerCapacity, 4);
 const fixRunnerMessage = queuedJobs.at(-1)!;
 const workerApp = createWorkerApp(bindings, async () => {});
 const workerServer = workerApp.listen(0, "127.0.0.1");
@@ -1004,6 +1120,11 @@ try {
   const bundle = JSON.parse(bundleText) as { appBaseUrl: string; script: { filename: string } };
   assert.equal(bundle.appBaseUrl, "https://pr-123.example.com");
   assert.equal(bundle.script.filename, "fix-verification.spec.ts");
+  const startedFixRun = database.prepare(
+    "SELECT queued_at, runner_started_at, started_at FROM repro_runs WHERE id = ?"
+  ).get(fixVerification.reproRunId);
+  assert.equal(startedFixRun?.queued_at, startedFixRun?.started_at);
+  assert.ok(startedFixRun?.runner_started_at);
   const completionResponse = await fetch(
     `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${fixRunnerMessage.jobId}/complete`,
     {
@@ -1241,6 +1362,9 @@ try {
   };
   assert.equal(authBundleResponse.status, 200);
   assert.equal(authBundle.verifyUrl, "https://app.example.com/revenue/risk");
+  assert.ok(Date.parse(String(database.prepare(
+    "SELECT token_expires_at FROM runner_jobs WHERE id = 'runner_auth_refresh'"
+  ).get()?.token_expires_at)) > Date.now() + 14 * 60_000);
   assert.deepEqual(authBundle.automaticReauth, {
     username: "test@example.com",
     password: "test-password",
@@ -1380,6 +1504,20 @@ try {
   await once(authWorkerServer, "close");
 }
 
+for (const [runId, status] of [["repro_profile_running", "running"], ["repro_profile_queued", "queued"]]) {
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, created_artifacts, runner_status)
+    VALUES (?, 'finding_auth_repro', ?, '[]', ?)`
+  ).run(runId, "2026-01-02T00:00:00.000Z", status);
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, ?, ?, ?, ?)`
+  ).run(`job_${runId}`, runId, status, "token-hash", "2026-01-02T01:00:00.000Z", "2026-01-02T00:00:00.000Z");
+}
+assert.equal(await runnerCapacityAvailable(bindings.DB, "job_repro_profile_queued"), false);
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id LIKE 'job_repro_profile_%'").run();
+database.prepare("UPDATE repro_runs SET runner_status = 'finished' WHERE id LIKE 'repro_profile_%'").run();
+
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, created_artifacts, runner_status)
   VALUES (?, ?, ?, '[]', 'running')`
@@ -1399,6 +1537,27 @@ for (const [id, status] of [["job_capacity_1", "running"], ["job_capacity_2", "s
 assert.equal(await runnerCapacityAvailable(bindings.DB, "queued_job"), false);
 assert.equal(await runnerCapacityAvailable(bindings.DB, "job_worker_cancel"), true);
 assert.equal(await runnerCapacityAvailable(bindings.DB, "job_capacity_2"), true);
+for (const [runId, jobId, createdAt] of [
+  ["repro_queue_ahead", "job_queue_ahead", "0000-01-01T00:00:00.000Z"],
+  ["repro_queue_target", "job_queue_target", "0001-01-01T00:00:00.000Z"]
+]) {
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, created_artifacts, runner_status)
+    VALUES (?, ?, ?, '[]', 'queued')`
+  ).run(runId, created.id, createdAt);
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, 'queued', ?, ?, ?)`
+  ).run(jobId, runId, "token-hash", "2026-01-02T01:00:00.000Z", createdAt);
+}
+assert.deepEqual(await runnerQueueState(bindings.DB, "repro_queue_target"), {
+  queuePosition: 2,
+  activeWorkers: 4,
+  workerCapacity: 4
+});
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id IN ('job_queue_ahead', 'job_queue_target')").run();
+database.prepare("UPDATE repro_runs SET runner_status = 'finished' WHERE id IN ('repro_queue_ahead', 'repro_queue_target')").run();
+assert.equal(runnerTokenExpiration(Date.parse("2026-01-02T00:00:00.000Z")), "2026-01-02T00:15:00.000Z");
 database.prepare(`INSERT INTO runner_jobs
   (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
   VALUES (?, 'repro', ?, 'queued', ?, ?, ?)`

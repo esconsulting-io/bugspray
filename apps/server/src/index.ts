@@ -32,6 +32,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -132,11 +133,10 @@ const statuses = new Set<FindingStatus>([
   "duplicate",
   "needs_review"
 ]);
-const outcomes = new Set<ReproOutcome>([
+const scriptOutcomes = new Set<ReproOutcome>([
   "reproduced",
   "not_reproduced",
-  "inconclusive",
-  "failed_to_run"
+  "inconclusive"
 ]);
 
 function parsePort(value: string) {
@@ -340,6 +340,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS repro_runs (
     id TEXT PRIMARY KEY,
     finding_id TEXT NOT NULL,
+    queued_at TEXT,
+    runner_started_at TEXT,
     started_at TEXT NOT NULL,
     finished_at TEXT,
     outcome TEXT,
@@ -453,6 +455,16 @@ ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_
 ensureColumn("findings", "active_repro_script_artifact_id", "TEXT");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
+ensureColumn("repro_runs", "queued_at", "TEXT");
+ensureColumn("repro_runs", "runner_started_at", "TEXT");
+db.prepare("UPDATE repro_runs SET queued_at = started_at WHERE queued_at IS NULL").run();
+db.prepare("UPDATE repro_runs SET runner_started_at = started_at WHERE runner_started_at IS NULL").run();
+db.exec(`CREATE TRIGGER IF NOT EXISTS repro_runs_set_queued_at
+  AFTER INSERT ON repro_runs
+  WHEN NEW.queued_at IS NULL
+  BEGIN
+    UPDATE repro_runs SET queued_at = NEW.started_at, runner_started_at = NEW.started_at WHERE id = NEW.id;
+  END`);
 ensureColumn("repro_runs", "validation_attempt", "INTEGER");
 ensureColumn("repro_runs", "validation_purpose", "TEXT");
 ensureColumn("repro_runs", "validation_expected_outcome", "TEXT");
@@ -596,10 +608,14 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
   return {
     id: String(row.id),
     findingId: String(row.finding_id),
-    startedAt: String(row.started_at),
+    queuedAt: String(row.queued_at || row.started_at),
+    startedAt: String(row.runner_started_at || row.started_at),
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? (String(row.outcome) as ReproOutcome) : null,
     runnerStatus: row.finished_at ? "finished" : "running",
+    queuePosition: null,
+    activeWorkers: null,
+    workerCapacity: null,
     summary: row.summary ? String(row.summary) : null,
     exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
     error: row.error ? String(row.error) : null,
@@ -745,7 +761,30 @@ async function tryNotifySlackFinding(
     const accessToken = String(row.slack_access_token || "");
     const channelId = String(row.slack_channel_id || "");
     if (!accessToken || !channelId) return;
-    await postFindingToSlack(SLACK_API_URL, accessToken, channelId, finding, bugsprayUrl);
+    const videoRow = db.prepare(
+      `SELECT a.*, r.summary AS repro_summary FROM artifacts a
+       LEFT JOIN repro_runs r ON r.id = a.repro_run_id
+       WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
+       ORDER BY a.created_at DESC LIMIT 1`
+    ).get(findingId, findingId) as Record<string, unknown> | undefined;
+    const video = videoRow ? asArtifact(videoRow) : null;
+    await postFindingToSlack(
+      SLACK_API_URL,
+      accessToken,
+      channelId,
+      finding,
+      bugsprayUrl,
+      video
+        ? {
+            filename: video.filename,
+            sizeBytes: video.sizeBytes,
+            mimeType: video.mimeType,
+            reproSummary: String(videoRow?.repro_summary || ""),
+            body: () =>
+              Readable.toWeb(fs.createReadStream(resolveStoragePath(video.storagePath))) as unknown as BodyInit
+          }
+        : undefined
+    );
   } catch (error) {
     console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
   }
@@ -1277,7 +1316,7 @@ function readJsonArtifact<T>(artifact: Artifact): T[] {
 function getReproRuns(findingId: string) {
   return (
     db
-      .prepare("SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY started_at DESC")
+      .prepare("SELECT * FROM repro_runs WHERE finding_id = ? ORDER BY queued_at DESC, rowid DESC")
       .all(findingId) as Record<string, unknown>[]
   ).map((row) => {
     const run = asReproRun(row);
@@ -2250,7 +2289,7 @@ function findingStatusDetail(finding: Finding) {
   const replacementRow = db.prepare(
     `SELECT * FROM repro_runs
      WHERE finding_id = ? AND validation_purpose = 'replacement'
-     ORDER BY started_at DESC, rowid DESC
+     ORDER BY queued_at DESC, rowid DESC
      LIMIT 1`
   ).get(finding.id) as Record<string, unknown> | undefined;
   const latestReproRun = latestRow ? asReproRun(latestRow) : null;
@@ -3277,7 +3316,17 @@ function readReproResult(resultPath: string, stdout = "", stderr = ""): { outcom
       summary?: string;
       error?: string | null;
     };
-    if (!parsed.outcome || !outcomes.has(parsed.outcome as ReproOutcome)) {
+    if (parsed.outcome === "failed_to_run") {
+      return {
+        outcome: "inconclusive",
+        summary: parsed.summary || "Repro script reported a runner-owned outcome.",
+        error: [
+          "Repro scripts cannot report failed_to_run; use inconclusive for script-level setup, result, or cleanup failures.",
+          parsed.error || ""
+        ].filter(Boolean).join("\n")
+      };
+    }
+    if (!parsed.outcome || !scriptOutcomes.has(parsed.outcome as ReproOutcome)) {
       return {
         outcome: "failed_to_run",
         summary: "Repro result used an unsupported outcome.",

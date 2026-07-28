@@ -151,10 +151,14 @@ export type Artifact = {
 export type ReproRun = {
   id: string;
   findingId: string;
-  startedAt: string;
+  queuedAt: string;
+  startedAt: string | null;
   finishedAt: string | null;
   outcome: ReproOutcome | null;
   runnerStatus?: ReproRunStatus;
+  queuePosition: number | null;
+  activeWorkers: number | null;
+  workerCapacity: number | null;
   summary: string | null;
   exitCode: number | null;
   error: string | null;

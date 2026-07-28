@@ -8,6 +8,25 @@ const NEXT_TASK_DELAY_MS = 0;
 const NATIVE_ANNOTATION_OVERLAY_HTML = "<span></span>";
 const NATIVE_ANNOTATION_MASK_CSS = "x-pw-title,x-pw-highlight,x-pw-action-point,x-pw-action-cursor{display:none!important}";
 const SMOOTH_SCROLL_ACTIONS = ["check", "click", "dblclick", "hover", "setChecked", "tap", "uncheck"];
+const NON_VISUAL_KEYS = {
+  Escape: "Esc",
+  Enter: "↵ Enter",
+  Tab: "⇥ Tab",
+  Space: "␣ Space",
+  " ": "␣ Space",
+  ArrowUp: "↑ Arrow Up",
+  ArrowDown: "↓ Arrow Down",
+  ArrowLeft: "← Arrow Left",
+  ArrowRight: "→ Arrow Right"
+};
+const SHORTCUT_MODIFIER_NAMES = {
+  Alt: "Alt",
+  Control: "Ctrl",
+  ControlOrMeta: "Ctrl/Cmd",
+  Meta: "Cmd",
+  Shift: "Shift"
+};
+const NON_VISUAL_PRESS_PATCH = Symbol("bugsprayNonVisualPress");
 const SMOOTH_SCROLL_PATCH = Symbol("bugspraySmoothScroll");
 const USE_NATIVE_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
 const NATIVE_ANNOTATION_MASK_STATES = new WeakMap();
@@ -55,6 +74,7 @@ const VIDEO_CURSOR_CONFIG = {
     minimumVisibleCharacters: 1,
     layer: 0
   },
+  captionDurationMs: 900,
   focus: { syntheticClickDelayMs: NEXT_TASK_DELAY_MS },
   scrollSettleDelayMs: 500,
   openingHoldDurationMs: 900,
@@ -121,6 +141,47 @@ const installSmoothScrollActions = async (page) => {
   await rootHandle.dispose();
 };
 
+const installNonVisualPressCaptions = async (page) => {
+  const captionForKey = (key) => {
+    if (typeof key !== "string") return;
+    if (NON_VISUAL_KEYS[key]) return `⌨ ${NON_VISUAL_KEYS[key]}`;
+    const shortcut = key.match(/^((?:(?:Alt|Control|ControlOrMeta|Meta|Shift)\+)+)(.+)$/);
+    if (!shortcut) return;
+    const modifiers = shortcut[1].slice(0, -1).split("+");
+    const commandShortcut = modifiers.some((modifier) => modifier !== "Shift");
+    if (!commandShortcut && !NON_VISUAL_KEYS[shortcut[2]]) return;
+    return `⌨ ${[...modifiers.map((modifier) => SHORTCUT_MODIFIER_NAMES[modifier]), NON_VISUAL_KEYS[shortcut[2]] || shortcut[2]].join("+")}`;
+  };
+  const patch = (owner, keyIndex, pageForAction) => {
+    if (owner[NON_VISUAL_PRESS_PATCH] || typeof owner.press !== "function") return;
+    Object.defineProperty(owner, NON_VISUAL_PRESS_PATCH, { value: true });
+    const press = owner.press;
+    owner.press = async function(...args) {
+      const caption = captionForKey(args[keyIndex]);
+      if (caption) {
+        try {
+          const state = NATIVE_ANNOTATION_MASK_STATES.get(await pageForAction(this));
+          await state?.showCaption(caption);
+        } catch {
+          // Styling must never change whether the underlying Playwright action runs.
+        }
+      }
+      return press.apply(this, args);
+    };
+  };
+
+  patch(page.keyboard, 0, () => page);
+  patch(Object.getPrototypeOf(page.mainFrame()), 1, (frame) => frame.page());
+  const rootHandle = await page.locator("html").elementHandle();
+  if (!rootHandle) return;
+  patch(
+    Object.getPrototypeOf(rootHandle),
+    0,
+    async (handle) => (await handle.ownerFrame())?.page()
+  );
+  await rootHandle.dispose();
+};
+
 const installVideoCursor = (config) => {
   const mount = () => {
     if (!document.documentElement || document.querySelector("[data-bugspray-video-cursor]")) return;
@@ -169,6 +230,22 @@ const installVideoCursor = (config) => {
         z-index: ${config.ripple.layer};
       }
       .typing-overlay { position: fixed; box-sizing: border-box; overflow: hidden; pointer-events: none; z-index: ${config.typing.layer}; }
+      .action-caption {
+        position: fixed;
+        left: 50%;
+        top: 28px;
+        padding: 10px 16px;
+        border-radius: 999px;
+        background: rgb(15 23 42 / .9);
+        color: white;
+        font: bold 18px/1.2 system-ui, sans-serif;
+        letter-spacing: .01em;
+        opacity: 0;
+        transform: translate(-50%, -8px);
+        transition: opacity 120ms ease, transform 120ms ease;
+        z-index: 3;
+      }
+      .action-caption.active { opacity: 1; transform: translate(-50%, 0); }
       .click-ripple.active { animation: click-ripple ${config.ripple.durationMs}ms ease-out; }
       @keyframes click-ripple {
         from { transform: translate(-50%, -50%) scale(${config.ripple.startSizePx / config.ripple.endSizePx}); opacity: ${config.ripple.visibleOpacity}; }
@@ -183,7 +260,8 @@ const installVideoCursor = (config) => {
           fill="white" stroke="black" stroke-width="${config.cursor.strokeWidth}" stroke-linejoin="round" />
       </svg>
     </div>
-    <div class="click-ripple" aria-hidden="true"></div>`;
+    <div class="click-ripple" aria-hidden="true"></div>
+    <div class="action-caption" aria-hidden="true"></div>`;
     document.documentElement.appendChild(host);
     const promoteCursor = () => {
       if (host.matches(":popover-open")) host.hidePopover();
@@ -201,6 +279,7 @@ const installVideoCursor = (config) => {
 
     const cursor = shadow.querySelector(".cursor");
     const ripple = shadow.querySelector(".click-ripple");
+    const caption = shadow.querySelector(".action-caption");
     const moveCursor = (x, y) => {
       cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     };
@@ -233,6 +312,17 @@ const installVideoCursor = (config) => {
       });
     };
     host.bugsprayVideoActionsFinished = () => visualActions;
+    host.bugsprayVideoCaption = (label) => {
+      queueVisualAction(() => new Promise((resolve) => {
+        caption.textContent = label;
+        caption.classList.add("active");
+        setTimeout(() => {
+          caption.classList.remove("active");
+          resolve();
+        }, config.captionDurationMs);
+      }));
+      return visualActions;
+    };
     const activateCursor = () => {
       cursor.classList.add("active");
       clearTimeout(idleTimer);
@@ -521,6 +611,12 @@ test.beforeEach(async ({ context, page }) => {
     videoTiming.videoEndedAt = Date.now();
     writeVideoTiming();
   };
+  const showCaption = async (label) => {
+    markVideoStart();
+    await page.evaluate(async (caption) => {
+      await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoCaption?.(caption);
+    }, label).catch(() => {});
+  };
   page.once("close", () => {
     if (!context.pages().some((candidate) => !candidate.isClosed())) markVideoEnd();
   });
@@ -529,6 +625,7 @@ test.beforeEach(async ({ context, page }) => {
     error: undefined,
     markVideoStart,
     markVideoEnd,
+    showCaption,
     beforePointerAction: async (target) => {
       if (firstAction && !openingHoldUsed) {
         openingHoldUsed = true;
@@ -545,6 +642,7 @@ test.beforeEach(async ({ context, page }) => {
   };
   NATIVE_ANNOTATION_MASK_STATES.set(page, maskState);
   await installSmoothScrollActions(page);
+  await installNonVisualPressCaptions(page);
 
   const annotationShadowRoots = (node, roots = []) => {
     if (node.nodeName === "X-PW-GLASS") roots.push(...(node.shadowRoots || []));
@@ -588,7 +686,6 @@ test.beforeEach(async ({ context, page }) => {
     );
     return task;
   };
-
   const goto = page.goto.bind(page);
   page.goto = async (...args) => {
     const response = await goto(...args);
@@ -597,7 +694,22 @@ test.beforeEach(async ({ context, page }) => {
   };
   const reload = page.reload.bind(page);
   page.reload = async (...args) => {
+    await showCaption("↻ Refresh");
     const response = await reload(...args);
+    await queueNativeAnnotationMask();
+    return response;
+  };
+  const goBack = page.goBack.bind(page);
+  page.goBack = async (...args) => {
+    await showCaption("← Back");
+    const response = await goBack(...args);
+    await queueNativeAnnotationMask();
+    return response;
+  };
+  const goForward = page.goForward.bind(page);
+  page.goForward = async (...args) => {
+    await showCaption("→ Forward");
+    const response = await goForward(...args);
     await queueNativeAnnotationMask();
     return response;
   };

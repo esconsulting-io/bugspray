@@ -61,3 +61,7 @@ export function shouldRetainReproVideo(
       current[field] !== previous[field] || current[field] !== previousVideo[field]
     );
 }
+
+export function nextVideoPlaybackRate(current: number, delta: number) {
+  return Math.min(3, Math.max(0.5, Math.round((current + delta) * 4) / 4));
+}

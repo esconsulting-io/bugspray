@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createBugsprayMcpServer } from "./mcp.js";
+import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
@@ -44,6 +45,31 @@ const activityBodies: string[] = [];
 const searchedStatuses: Array<string | null> = [];
 const searchedSorts: Array<string | null> = [];
 const findingViews: Array<string | null> = [];
+let findingReproRuns: Array<Record<string, unknown>> = [
+  { id: "repro_1", outcome: "inconclusive", summary: "The expected locator was missing.", artifacts: [] },
+  {
+    id: "repro_proof",
+    outcome: "reproduced",
+    artifacts: [
+      {
+        id: "artifact_runner_video",
+        kind: "video",
+        filename: "repro-video.webm",
+        mimeType: "video/webm",
+        sizeBytes: 2048,
+        url: "/api/artifacts/artifact_runner_video"
+      },
+      {
+        id: "artifact_download_video",
+        kind: "download_video",
+        filename: "repro-video.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: 1024,
+        url: "/api/artifacts/artifact_download_video"
+      }
+    ]
+  }
+];
 const apiServer = createServer((request, response) => {
   const url = new URL(request.url || "/", "http://127.0.0.1");
   response.setHeader("Content-Type", "application/json");
@@ -73,17 +99,23 @@ const apiServer = createServer((request, response) => {
     response.end(JSON.stringify({
       id: "finding_1",
       title: "Existing modal bug",
+      status: "open",
       reproValidationStatus: "action_required",
       artifacts: [],
-      reproRuns: [{ outcome: "inconclusive", summary: "The expected locator was missing." }],
+      reproRuns: findingReproRuns,
       latestReproRun: {
         id: "repro_1",
-        runnerStatus: "finished",
-        outcome: "inconclusive",
-        summary: "The expected locator was missing.",
+        runnerStatus: "queued",
+        outcome: null,
+        summary: null,
         error: "x".repeat(1_000),
-        startedAt: "2026-07-22T00:00:00.000Z",
-        finishedAt: "2026-07-22T00:01:00.000Z"
+        queuedAt: "2026-07-22T00:00:00.000Z",
+        startedAt: null,
+        finishedAt: null,
+        queuePosition: 3,
+        activeWorkers: 4,
+        workerCapacity: 4,
+        platformRetry: 1
       }
     }));
     return;
@@ -266,24 +298,10 @@ try {
   assert.match(client.getInstructions() || "", /withdraw_validation_draft/i);
 
   const tools = await client.listTools();
-  assert.deepEqual(tools.tools.map((tool) => tool.name).sort(), [
-    "authenticate_profile",
-    "get_feedback",
-    "get_finding",
-    "get_ingestion_stats",
-    "get_reporting_guide",
-    "list_auth_profiles",
-    "replace_repro_script",
-    "retry_repro_validation",
-    "run_finding_repro",
-    "search_findings",
-    "submit_feedback",
-    "submit_finding",
-    "submit_fix_verification",
-    "update_finding_status",
-    "validate_repro_script",
-    "withdraw_validation_draft"
-  ]);
+  assert.deepEqual(
+    tools.tools.map((tool) => tool.name).sort(),
+    [...expectedRemoteMcpToolNames, "authenticate_profile"].sort()
+  );
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
@@ -311,6 +329,7 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /failed_to_run is runner-owned/);
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
   assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
@@ -324,6 +343,7 @@ try {
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
+  assert.match(fixVerificationTool?.description || "", /structured recommendation to mark it in progress/i);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /pullRequestUrl/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /commitSha/);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /targetUrl/);
@@ -359,6 +379,7 @@ try {
     /browser-tool state as product behavior/,
     /about:blank/,
     /cannot submit blocked or not_automatable findings/,
+    /Bugspray reserves failed_to_run for runner and platform failures/,
     /handle validation drafts returned by get_reporting_guide/,
     /Only passed findings are published and may be described as submitted/,
     /Never sample isVisible immediately after an action/,
@@ -369,6 +390,7 @@ try {
     /30_000/,
     /Readiness and precondition proof \(required\)/,
     /Shared-state restoration \(required when mutating existing data\)/,
+    /in_progress when work starts.*submit_fix_verification.*fixed only after deployed canonical repro verification returns not_reproduced/is,
     /links the PR as not verified without requiring a deployment/,
     /reuses the finding's canonical attached script/,
     /replace_repro_script/,
@@ -400,6 +422,58 @@ try {
   assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
   assert.match(JSON.stringify(finding.content), /withdraw_validation_draft/);
   assert.match(JSON.stringify(finding.content), /not a submitted finding/);
+  const videoDownload = await client.callTool({
+    name: "get_finding_video_download",
+    arguments: { findingId: "finding_1" }
+  });
+  const videoDownloadContent = videoDownload.structuredContent as Record<string, unknown>;
+  assert.equal(videoDownloadContent.reproRunId, "repro_proof");
+  assert.equal(videoDownloadContent.filename, "repro-video.mp4");
+  assert.equal(videoDownloadContent.mimeType, "video/mp4");
+  assert.equal(videoDownloadContent.sizeBytes, 1024);
+  const downloadUrl = new URL(String(videoDownloadContent.downloadUrl));
+  const expires = Number(downloadUrl.searchParams.get("expires"));
+  assert.equal(videoDownloadContent.expiresAt, new Date(expires).toISOString());
+  assert.equal(downloadUrl.pathname, "/api/artifacts/artifact_download_video");
+  assert.equal(downloadUrl.searchParams.get("download"), "1");
+  assert.ok(downloadUrl.searchParams.get("signature"));
+  findingReproRuns = [
+    {
+      id: "repro_newer_raw",
+      outcome: "reproduced",
+      artifacts: [{
+        id: "artifact_newer_raw",
+        kind: "video",
+        filename: "newer-proof.webm",
+        mimeType: "video/webm",
+        sizeBytes: 4096
+      }]
+    },
+    {
+      id: "repro_older_mp4",
+      outcome: "reproduced",
+      artifacts: [{
+        id: "artifact_older_mp4",
+        kind: "download_video",
+        filename: "older-proof.mp4",
+        mimeType: "video/mp4",
+        sizeBytes: 1024
+      }]
+    }
+  ];
+  const rawVideoDownload = await client.callTool({
+    name: "get_finding_video_download",
+    arguments: { findingId: "finding_1" }
+  });
+  assert.equal((rawVideoDownload.structuredContent as Record<string, unknown>).reproRunId, "repro_newer_raw");
+  assert.equal((rawVideoDownload.structuredContent as Record<string, unknown>).filename, "newer-proof.webm");
+  findingReproRuns = [];
+  const missingVideoDownload = await client.callTool({
+    name: "get_finding_video_download",
+    arguments: { findingId: "finding_1" }
+  });
+  assert.equal(missingVideoDownload.isError, true);
+  assert.match(JSON.stringify(missingVideoDownload.content), /no retained reproduced runner video/i);
   const findingStatus = await client.callTool({
     name: "get_finding",
     arguments: { id: "finding_1", view: "status" }
@@ -408,8 +482,24 @@ try {
   assert.match(JSON.stringify(findingStatus.content), /repro_1/);
   assert.match(JSON.stringify(findingStatus.content), /action_required/);
   assert.doesNotMatch(JSON.stringify(findingStatus.content), /Existing modal bug|artifacts|reproRuns/);
-  const statusContent = findingStatus.structuredContent as { latestReproRun?: { error?: unknown } };
+  const statusContent = findingStatus.structuredContent as {
+    latestReproRun?: { error?: unknown; queuedAt?: unknown; startedAt?: unknown; queuePosition?: unknown; activeWorkers?: unknown; workerCapacity?: unknown; platformRetry?: unknown };
+  };
   assert.equal(String(statusContent.latestReproRun?.error).length, 500);
+  assert.deepEqual(statusContent.latestReproRun, {
+    id: "repro_1",
+    runnerStatus: "queued",
+    outcome: null,
+    summary: null,
+    error: `${"x".repeat(497)}...`,
+    queuedAt: "2026-07-22T00:00:00.000Z",
+    startedAt: null,
+    finishedAt: null,
+    queuePosition: 3,
+    activeWorkers: 4,
+    workerCapacity: 4,
+    platformRetry: 1
+  });
   const invalidStatusUpdate = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "dismissed" }
@@ -437,6 +527,11 @@ try {
   });
   assert.match(JSON.stringify(linkedFix.content), /repro_link/);
   assert.match(JSON.stringify(linkedFix.content), /linked but not verified/);
+  assert.deepEqual((linkedFix.structuredContent as Record<string, unknown> | undefined)?.recommendedNextAction, {
+    tool: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "in_progress" },
+    reason: "This finding is still open. Mark it in progress now that implementation work has started."
+  });
   assert.deepEqual(JSON.parse(fixVerificationBodies[0]), {
     pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/122",
     commitSha: "1123456789abcdef0123456789abcdef01234567"
@@ -466,6 +561,7 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /authoritative visual evidence/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
+  assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
@@ -643,14 +739,32 @@ try {
 const inlineApiRequests: Array<{ pathname: string; init?: RequestInit }> = [];
 const [discoveryClientTransport, discoveryServerTransport] = linkedTransports();
 const discoveryServer = createBugsprayMcpServer({
+  apiToken: "",
   apiRequest: async (pathname, init) => {
     inlineApiRequests.push({ pathname, init });
-    return pathname === "/findings" ? { id: "finding_inline", reproValidationStatus: "pending" } : {};
+    if (pathname === "/findings") return { id: "finding_inline", reproValidationStatus: "pending" };
+    if (pathname === "/findings/finding_inline") {
+      return {
+        id: "finding_inline",
+        reproRuns: [{
+          id: "repro_inline",
+          outcome: "reproduced",
+          artifacts: [{
+            id: "artifact_inline_video",
+            kind: "video",
+            filename: "inline-proof.webm",
+            mimeType: "video/webm",
+            sizeBytes: 512
+          }]
+        }]
+      };
+    }
+    return {};
   },
   artifactMode: "inline",
   localAuthentication: false,
   authenticatedDiscovery: true,
-  publicBaseUrl: "https://www.bugspray.io"
+  publicBaseUrl: "http://127.0.0.1:3737"
 });
 const discoveryClient = new Client({ name: "bugspray-discovery-self-check", version: "1.0.0" });
 await discoveryServer.connect(discoveryServerTransport);
@@ -667,6 +781,16 @@ try {
     "browser_stop_recording",
     "stop_discovery_session"
   ]) assert.ok(discoveryTools.tools.some((candidate) => candidate.name === tool), `${tool} is missing`);
+  const localVideoDownload = await discoveryClient.callTool({
+    name: "get_finding_video_download",
+    arguments: { findingId: "finding_inline" }
+  });
+  const localVideoDownloadContent = localVideoDownload.structuredContent as Record<string, unknown>;
+  assert.equal(
+    localVideoDownloadContent.downloadUrl,
+    "http://127.0.0.1:3737/api/artifacts/artifact_inline_video?download=1"
+  );
+  assert.equal(localVideoDownloadContent.expiresAt, null);
   const hostedSubmit = discoveryTools.tools.find((tool) => tool.name === "submit_finding");
   assert.doesNotMatch(JSON.stringify(hostedSubmit?.inputSchema), /uploadId|visualEvidence/);
   const inlineSubmission = await discoveryClient.callTool({
@@ -692,6 +816,42 @@ try {
 } finally {
   await discoveryClient.close();
   await discoveryServer.close();
+}
+
+const [remoteClientTransport, remoteServerTransport] = linkedTransports();
+const remoteTokenlessServer = createBugsprayMcpServer({
+  apiToken: "",
+  apiRequest: async () => ({
+    id: "finding_remote",
+    reproRuns: [{
+      id: "repro_remote",
+      outcome: "reproduced",
+      artifacts: [{
+        id: "artifact_remote_video",
+        kind: "video",
+        filename: "remote-proof.webm",
+        mimeType: "video/webm",
+        sizeBytes: 512
+      }]
+    }]
+  }),
+  artifactMode: "inline",
+  localAuthentication: false,
+  publicBaseUrl: "https://www.bugspray.io"
+});
+const remoteTokenlessClient = new Client({ name: "bugspray-remote-tokenless-check", version: "1.0.0" });
+await remoteTokenlessServer.connect(remoteServerTransport);
+try {
+  await remoteTokenlessClient.connect(remoteClientTransport);
+  const remoteDownload = await remoteTokenlessClient.callTool({
+    name: "get_finding_video_download",
+    arguments: { findingId: "finding_remote" }
+  });
+  assert.equal(remoteDownload.isError, true);
+  assert.match(JSON.stringify(remoteDownload.content), /QA_SUITE_TOKEN is required/i);
+} finally {
+  await remoteTokenlessClient.close();
+  await remoteTokenlessServer.close();
 }
 
 console.log("mcp self-check passed");

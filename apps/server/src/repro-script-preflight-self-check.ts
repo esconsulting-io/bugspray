@@ -15,6 +15,10 @@ assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" : ', '"not_reproduced" : ')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]
 );
+assert.deepEqual(
+  validateReproScript(valid.replace('"not_reproduced" }', '"failed_to_run" }')).errors.map(({ ruleId }) => ruleId),
+  ["missing-not-reproduced", "runner-owned-outcome"]
+);
 
 const risky = validateReproScript(valid.replace(
   "const bug = page.getByText(\"Bug\");",
@@ -37,6 +41,17 @@ assert.deepEqual(brittle.warnings.map(({ ruleId }) => ruleId), [
   "generated-accessible-name",
   "domcontentloaded-readiness",
   "shared-workflow-fixture"
+]);
+
+const superficiallyIsolated = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `const runId = process.env.QA_REPRO_RUN_ID;
+  await page.goto("/workflows/adc8eadd-926c-4983-b5cc-7d699e779795");
+  const bug = page.getByRole("button", { name: /Scheduled run · Jul 23, 2026, 8:27 PM/ });`
+));
+assert.deepEqual(superficiallyIsolated.warnings.map(({ ruleId }) => ruleId), [
+  "shared-workflow-fixture",
+  "hardcoded-date"
 ]);
 
 const guardedLiteralOutcome = validateReproScript(valid.replace(

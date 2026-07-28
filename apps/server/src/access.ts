@@ -7,6 +7,7 @@ const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 5;
 const MAX_TRACKED_CLIENTS = 1_000;
+const ARTIFACT_DOWNLOAD_TTL_MS = 5 * 60 * 1000;
 
 type AccessOptions = {
   enabled: boolean;
@@ -42,6 +43,7 @@ export async function requestHasReadAccess(
 ) {
   const token = bearerToken(request.headers.get("authorization") || "");
   return (
+    (["GET", "HEAD"].includes(request.method) && hasArtifactDownloadAccess(request.url, apiToken)) ||
     hasApiTokenValue(request.headers.get("authorization") || "", apiToken) ||
     Boolean(token && await serviceTokenVerifier?.(token, request.method, new URL(request.url).pathname)) ||
     (!accessJwtVerifier && hasSessionValue(request.headers.get("cookie") || "", adminPassword, apiToken)) ||
@@ -129,6 +131,9 @@ export function createAccessControl(options: AccessOptions) {
 
   async function requireApiAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
     if (!options.enabled) return next();
+    if (["GET", "HEAD"].includes(req.method) && hasArtifactDownloadAccess(req.originalUrl, options.apiToken)) {
+      return next();
+    }
     const identity = await humanIdentity(req);
     if (identity && mutationOriginAllowed(req)) {
       if (options.authorizeIdentity && !await options.authorizeIdentity(identity, req)) {
@@ -265,6 +270,43 @@ function sessionSignature(expiresAt: number, adminPassword: string, apiToken: st
     .createHmac("sha256", adminPassword)
     .update(`${expiresAt}:${apiToken}`)
     .digest("base64url");
+}
+
+export function createArtifactDownloadUrl(
+  publicBaseUrl: string | URL,
+  artifactId: string,
+  apiToken: string,
+  now = Date.now()
+) {
+  if (!apiToken) throw new Error("QA_SUITE_TOKEN is required to create artifact download URLs.");
+  const expires = now + ARTIFACT_DOWNLOAD_TTL_MS;
+  const url = new URL(`/api/artifacts/${encodeURIComponent(artifactId)}`, publicBaseUrl);
+  url.searchParams.set("download", "1");
+  url.searchParams.set("expires", String(expires));
+  url.searchParams.set("signature", artifactDownloadSignature(artifactId, expires, apiToken));
+  return { downloadUrl: url.href, expiresAt: new Date(expires).toISOString() };
+}
+
+export function hasArtifactDownloadAccess(requestUrl: string | URL, apiToken: string, now = Date.now()) {
+  if (!apiToken) return false;
+  const url = new URL(requestUrl, "http://bugspray.local");
+  const match = url.pathname.match(/^\/api\/artifacts\/([^/]+)$/);
+  const expires = Number(url.searchParams.get("expires"));
+  const signature = url.searchParams.get("signature") || "";
+  if (!match || !Number.isSafeInteger(expires) || expires <= now || expires - now > ARTIFACT_DOWNLOAD_TTL_MS) {
+    return false;
+  }
+  try {
+    const artifactId = decodeURIComponent(match[1]);
+    if (!artifactId || artifactId.includes("/")) return false;
+    return safeEqual(signature, artifactDownloadSignature(artifactId, expires, apiToken));
+  } catch {
+    return false;
+  }
+}
+
+function artifactDownloadSignature(artifactId: string, expires: number, apiToken: string) {
+  return crypto.createHmac("sha256", apiToken).update(`${artifactId}:${expires}`).digest("base64url");
 }
 
 function readCookie(cookieHeader: string, name: string) {

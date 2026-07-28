@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
 import type { AuthProfile } from "../../shared/types.js";
+import { createArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
@@ -65,7 +66,7 @@ Choose the band from observed user impact first. Within that band, use the lower
 const sharedFixtureGuidance =
   "For existing shared data, locate records by stable identity and assert behavioral preconditions instead of mutable displayed values. Never hardcode amounts, counts, dates, or timestamps unless that exact value is the symptom. Read current values at runtime and continue when the required preconditions still hold; use inconclusive only when the stable identity or required preconditions are absent. Explicitly set every stateful filter, scope, period, and sort that affects the result instead of inheriting browser-profile state.";
 const reproReliabilityRequirements =
-  "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit.";
+  "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
 
 const reportingGuide = `# Reporting findings with bugspray
 
@@ -83,7 +84,7 @@ Use this sequence:
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
-The repro is a publication gate. submit_finding creates a validation draft and queues the exact uploaded script. Poll get_finding with view "status" until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
+The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Poll get_finding with view "status" until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -119,10 +120,10 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - isVisible and isHidden return immediately and ignore timeout options. Use web-first expect assertions or locator.waitFor for readiness. Never use whole-page body text as outcome evidence; scope feedback and symptoms to their exact field, alert, status, or component.
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, do not submit it as an agent finding.
 - Do not depend on list order or wall-clock timing. When creating data, prefer isolated records named with QA_REPRO_RUN_ID. Existing observed shared data is acceptable when it is the only safe fixture. ${sharedFixtureGuidance}
-- Run the repro before attaching it when the environment supports the runner. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
+- Run the repro before attaching it when the environment supports the runner. Bugspray then runs publication and replacement validation twice sequentially so the second run verifies that setup and cleanup are rerunnable. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
-- Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed outcomes are reproduced, not_reproduced, inconclusive, and failed_to_run.
-- Use inconclusive when the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
+- Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
+- Use inconclusive when setup, cleanup, or the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
 
 Minimal shape:
 
@@ -134,7 +135,7 @@ const baseUrl = process.env.APP_BASE_URL;
 const resultPath = process.env.QA_REPRO_RESULT_PATH;
 if (!baseUrl || !resultPath) throw new Error("Missing bugspray repro environment.");
 
-type Outcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
+type Outcome = "reproduced" | "not_reproduced" | "inconclusive";
 const finish = (outcome: Outcome, summary: string, error: string | null = null) =>
   writeFileSync(resultPath, JSON.stringify({ outcome, summary, error }));
 
@@ -166,8 +167,8 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 
 - Call run_finding_repro to rerun the finding's canonical attached script. Poll get_finding with view "status" for the new repro run.
 - Call withdraw_validation_draft when an action_required or platform_error draft is no longer a valid bug. This archives the draft and retains its evidence; it cannot withdraw published findings or running validation.
-- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate while keeping the current script active. Poll get_finding with view "status" until reproReplacementStatus is terminal. The candidate becomes active only when it produces the expected decisive outcome with video: reproduced for a non-fixed finding, and not_reproduced for a fixed finding. Inconclusive, failed, cancelled, or mismatched results leave the current script active.
-- Call submit_fix_verification with a pull request URL and its full commit SHA as soon as the proposed fix is ready. This links the PR as not verified without requiring a deployment.
+- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate twice sequentially while keeping the current script active. Poll get_finding with view "status" until reproReplacementStatus is terminal. The candidate becomes active only when both runs produce the expected decisive outcome with non-empty video: reproduced for a non-fixed finding, and not_reproduced for a fixed finding. Inconclusive, failed, cancelled, or mismatched results leave the current script active.
+- Remediation lifecycle: call update_finding_status with in_progress when work starts, call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready, then call update_finding_status with fixed only after deployed canonical repro verification returns not_reproduced. Submitting the fix links the PR as not verified without requiring a deployment.
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
 - Fix verification does not replace the canonical finding repro or change the finding status. not_reproduced means the fix passed; reproduced means the bug persists. A conclusive result is retained only when the runner produced a non-empty video.
 `;
@@ -336,9 +337,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
   const activityActor = options.activityActor || { name: "Local MCP client" };
+  const apiToken = options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "";
   const api = options.apiRequest || ((pathname: string, init?: RequestInit) => requestApi({
     bugsprayUrl,
-    apiToken: options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "",
+    apiToken,
     cfAccessClientId,
     cfAccessClientSecret
   }, pathname, init));
@@ -480,6 +482,43 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   );
 
   server.registerTool(
+    "get_finding_video_download",
+    {
+      title: "Download a finding proof video",
+      description:
+        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes; tokenless localhost instances return their direct local URL. Prefer this pre-fix proof when preparing a fix PR. Download it immediately, then upload the file to GitHub; never paste a hosted temporary URL into a PR.",
+      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
+      annotations: readOnlyAnnotations
+    },
+    async ({ findingId }) => {
+      const finding = await api(`/findings/${encodeURIComponent(findingId)}`) as Record<string, unknown>;
+      const reproRuns = Array.isArray(finding.reproRuns) ? finding.reproRuns : [];
+      const run = reproRuns.find((candidate) => {
+        const value = candidate as Record<string, unknown>;
+        return value.outcome === "reproduced" && Array.isArray(value.artifacts) &&
+          value.artifacts.some((artifact) => ["download_video", "video"].includes(
+            String((artifact as Record<string, unknown>).kind)
+          ));
+      }) as Record<string, unknown> | undefined;
+      const artifacts = Array.isArray(run?.artifacts) ? run.artifacts as Record<string, unknown>[] : [];
+      const artifact = artifacts.find((candidate) => candidate.kind === "download_video") ||
+        artifacts.find((candidate) => candidate.kind === "video");
+      if (!run || !artifact) {
+        throw new Error(`Finding ${findingId} has no retained reproduced runner video.`);
+      }
+      return toolResult({
+        findingId,
+        reproRunId: run.id,
+        outcome: run.outcome,
+        filename: artifact.filename,
+        mimeType: artifact.mimeType,
+        sizeBytes: artifact.sizeBytes,
+        ...mcpArtifactDownloadUrl(publicBugsprayUrl, String(artifact.id), apiToken)
+      });
+    }
+  );
+
+  server.registerTool(
     "update_finding_status",
     {
       title: "Update bugspray finding status",
@@ -531,7 +570,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit fix PR",
       description:
-        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied. The finding status is never changed automatically.",
+        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied. The finding status is never changed automatically; an open finding returns a structured recommendation to mark it in progress.",
       inputSchema: fixVerificationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -544,6 +583,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         : input.reproScriptPath === undefined
           ? undefined
           : await readReproScript(String(input.reproScriptPath));
+      const finding = await api(`/findings/${encodeURIComponent(findingId)}?view=status`);
+      const findingRecord = finding && typeof finding === "object" && !Array.isArray(finding)
+        ? finding as Record<string, unknown>
+        : {};
       const result = await api(`/findings/${encodeURIComponent(findingId)}/fix-verifications`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -559,6 +602,13 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         : { result };
       return toolResult({
         ...resultRecord,
+        ...(findingRecord.status === "open" ? {
+          recommendedNextAction: {
+            tool: "update_finding_status",
+            arguments: { findingId, status: "in_progress" },
+            reason: "This finding is still open. Mark it in progress now that implementation work has started."
+          }
+        } : {}),
         interpretation: resultRecord.status === "not_run"
           ? "The PR is linked but not verified. Add a reachable target URL later to run the canonical repro. Finding status is unchanged."
           : 'Poll get_finding with view "status". not_reproduced means the fix passed; reproduced means the bug persists. Finding status is unchanged.'
@@ -1230,6 +1280,16 @@ function localChromeChannel() {
     ["/usr/bin/google-chrome-stable", "/usr/bin/google-chrome"].some(existsSync);
 }
 
+function mcpArtifactDownloadUrl(publicBugsprayUrl: URL, artifactId: string, apiToken: string) {
+  if (apiToken) return createArtifactDownloadUrl(publicBugsprayUrl, artifactId, apiToken);
+  if (isRemoteBugsprayUrl(publicBugsprayUrl)) {
+    throw new Error("QA_SUITE_TOKEN is required to create remote artifact download URLs.");
+  }
+  const downloadUrl = new URL(`/api/artifacts/${encodeURIComponent(artifactId)}`, publicBugsprayUrl);
+  downloadUrl.searchParams.set("download", "1");
+  return { downloadUrl: downloadUrl.href, expiresAt: null };
+}
+
 function toolResult(data: unknown) {
   const structuredContent = data && typeof data === "object" && !Array.isArray(data)
     ? data as Record<string, unknown>
@@ -1311,8 +1371,13 @@ function compactReproRun(data: unknown) {
     outcome: run.outcome,
     summary: compactText(run.summary),
     error: compactText(run.error),
+    queuedAt: run.queuedAt,
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
+    queuePosition: run.queuePosition,
+    activeWorkers: run.activeWorkers,
+    workerCapacity: run.workerCapacity,
+    platformRetry: run.platformRetry,
     validationPurpose: run.validationPurpose,
     validationExpectedOutcome: run.validationExpectedOutcome
   };

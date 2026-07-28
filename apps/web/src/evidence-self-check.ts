@@ -17,9 +17,13 @@ const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): 
 const run = (id: string, startedAt: string, item: Artifact): ReproRun => ({
   id,
   findingId: "finding_1",
+  queuedAt: startedAt,
   startedAt,
   finishedAt: startedAt,
   outcome: "reproduced",
+  queuePosition: null,
+  activeWorkers: null,
+  workerCapacity: null,
   summary: id,
   exitCode: 0,
   error: null,
@@ -73,7 +77,7 @@ assert.equal(isVisibleReproRun(failedValidation), false);
 assert.equal(isVisibleReproRun(manualInconclusive), true);
 assert.deepEqual(evidenceGroups({
   id: "finding_4",
-  createdAt: failedValidation.startedAt,
+  createdAt: failedValidation.startedAt!,
   artifacts: [],
   reproRuns: [manualInconclusive, failedValidation]
 } as unknown as FindingDetail).map((group) => group.id), ["run:manual-inconclusive"]);
