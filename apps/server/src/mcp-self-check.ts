@@ -698,6 +698,7 @@ try {
   const replacementAction = await client.callTool({ name: "get_finding", arguments: { id: "replacement_action" } });
   assert.match(JSON.stringify(replacementAction.content), /candidate repro replacement was not activated/i);
   assert.match(JSON.stringify(replacementAction.content), /replace_repro_script again/i);
+  assert.match(JSON.stringify(replacementAction.content), /Archive the finding.*preserves its evidence/i);
 
   const apiRejection = await client.callTool({
     name: "submit_finding",
