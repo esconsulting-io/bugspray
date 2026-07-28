@@ -636,7 +636,17 @@ async function completeValidationConfirmation(sourceRun: Record<string, unknown>
   database.prepare(`UPDATE repro_runs
     SET outcome = ?, summary = ?, runner_status = 'finished', finished_at = ? WHERE id = ?`
   ).run(outcome, sourceSummary ? String(sourceSummary) : null, new Date().toISOString(), confirmationId);
-  await completeWorkerReproValidation(bindings, confirmation, outcome);
+  const deduped = sourceRun.validation_purpose === "submission";
+  if (deduped) {
+    database.prepare("DELETE FROM artifacts WHERE id = ?").run(artifactId);
+    await artifacts.delete(objectKey);
+  }
+  await completeWorkerReproValidation(bindings, confirmation, outcome, null, deduped || undefined);
+  if (deduped) {
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM artifacts WHERE repro_run_id = ? AND kind = 'video'")
+      .get(confirmationId)?.count, 0);
+    assert.equal(objects.has(objectKey), false);
+  }
   return confirmation;
 }
 

@@ -56,7 +56,7 @@ export function shouldRetainReproVideo(
 ) {
   return !previous ||
     !previousVideo ||
-    Boolean(current.validationPurpose || current.verificationPullRequestUrl) ||
+    Boolean(current.validationPurpose === "replacement" || current.verificationPullRequestUrl) ||
     reproVideoIdentity.some((field) =>
       current[field] !== previous[field] || current[field] !== previousVideo[field]
     );
