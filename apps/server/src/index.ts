@@ -3234,7 +3234,7 @@ async function runRepro(reproRunId: string) {
           WHERE repro_run_id = previous.id AND kind = 'video' AND size_bytes > 0)
       ORDER BY previous.finished_at DESC, previous.started_at DESC
       LIMIT 1`).get(finding.id, reproRunId) as Record<string, unknown> | undefined;
-    const retainVideo = shouldRetainReproVideo(
+    const retainMedia = shouldRetainReproVideo(
       { ...run, outcome: result.outcome, summary: result.summary, error: result.error },
       previousRunRow ? asReproRun(previousRunRow) : null,
       previousVideoRunRow ? asReproRun(previousVideoRunRow) : null
@@ -3252,7 +3252,7 @@ async function runRepro(reproRunId: string) {
       fs.writeFileSync(stderrPath, stderr);
       artifactIds.push(insertFileArtifact(reproRunId, "stderr", stderrPath, "text/plain"));
     }
-    artifactIds.push(...collectRunArtifacts(reproRunId, outputDir, retainVideo));
+    artifactIds.push(...collectRunArtifacts(reproRunId, outputDir, retainMedia));
     if (
       run.verificationPullRequestUrl &&
       (result.outcome === "reproduced" || result.outcome === "not_reproduced") &&
@@ -3374,14 +3374,14 @@ function insertFileArtifact(reproRunId: string, kind: ArtifactKind, fullPath: st
   });
 }
 
-function collectRunArtifacts(reproRunId: string, dir: string, retainVideo = true) {
+function collectRunArtifacts(reproRunId: string, dir: string, retainMedia = true) {
   const artifactIds: string[] = [];
   if (!fs.existsSync(dir)) return artifactIds;
   for (const fullPath of walkFiles(dir)) {
     if (/^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(path.basename(fullPath))) continue;
     const ext = path.extname(fullPath).toLowerCase();
     if (ext === ".webm" || ext === ".mp4") {
-      if (retainVideo) {
+      if (retainMedia) {
         artifactIds.push(insertFileArtifact(reproRunId, "video", fullPath, ext === ".mp4" ? "video/mp4" : "video/webm"));
       } else {
         fs.rmSync(fullPath, { force: true });
@@ -3389,7 +3389,11 @@ function collectRunArtifacts(reproRunId: string, dir: string, retainVideo = true
     } else if (ext === ".zip") {
       artifactIds.push(insertFileArtifact(reproRunId, "trace", fullPath, "application/zip"));
     } else if ([".png", ".jpg", ".jpeg", ".webp"].includes(ext)) {
-      artifactIds.push(insertFileArtifact(reproRunId, "screenshot", fullPath, `image/${ext.slice(1).replace("jpg", "jpeg")}`));
+      if (retainMedia) {
+        artifactIds.push(insertFileArtifact(reproRunId, "screenshot", fullPath, `image/${ext.slice(1).replace("jpg", "jpeg")}`));
+      } else {
+        fs.rmSync(fullPath, { force: true });
+      }
     }
   }
   return artifactIds;

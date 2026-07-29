@@ -1054,10 +1054,13 @@ test("verify proposed fix", async ({ page }) => {
   }
   assert.equal(repeatedPasses[0].outcome, "not_reproduced");
   assert.ok(repeatedPasses[0].artifacts?.some((artifact) => artifact.kind === "video"));
+  assert.ok(repeatedPasses[0].artifacts?.some((artifact) => artifact.kind === "screenshot"));
   assert.equal(repeatedPasses[1].outcome, "not_reproduced");
   assert.equal(repeatedPasses[1].artifacts?.some((artifact) => artifact.kind === "video"), false);
+  assert.equal(repeatedPasses[1].artifacts?.some((artifact) => artifact.kind === "screenshot"), false);
   assert.equal(repeatedPasses[2].outcome, "not_reproduced");
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "video"), false);
+  assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "screenshot"), false);
 
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({
@@ -1237,9 +1240,10 @@ const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 const supportedOutcomes: Outcome[] = ["reproduced", "not_reproduced"];
 void supportedOutcomes;
 
-test("replacement validation", async ({ page }) => {
+test("replacement validation", async ({ page }, testInfo) => {
   await page.setContent("<main data-testid='settled'>Settled state</main>");
   await expect(page.getByTestId("settled")).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("final-state.png") });
   ${writeResult}
 });
 `;

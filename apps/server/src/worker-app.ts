@@ -4071,16 +4071,16 @@ function registerInternalRunnerRoutes(
         previousRunRow ? asReproRun(previousRunRow) : null,
         previousVideoRunRow ? asReproRun(previousVideoRunRow) : null
       )) {
-        const videos = await all(env.DB,
-          "SELECT object_key FROM artifacts WHERE repro_run_id = ? AND kind = 'video'",
+        const media = await all(env.DB,
+          "SELECT object_key FROM artifacts WHERE repro_run_id = ? AND kind IN ('video', 'screenshot')",
           [String(job.repro_run_id)]
         );
         try {
-          await run(env.DB, "DELETE FROM artifacts WHERE repro_run_id = ? AND kind = 'video'", [String(job.repro_run_id)]);
-          const objectKeys = videos.map((video) => video.object_key ? String(video.object_key) : "").filter(Boolean);
+          await run(env.DB, "DELETE FROM artifacts WHERE repro_run_id = ? AND kind IN ('video', 'screenshot')", [String(job.repro_run_id)]);
+          const objectKeys = media.map((artifact) => artifact.object_key ? String(artifact.object_key) : "").filter(Boolean);
           if (objectKeys.length) await env.ARTIFACTS.delete(objectKeys);
         } catch (error) {
-          console.warn("Could not remove a redundant repro video.", error);
+          console.warn("Could not remove redundant repro media.", error);
         }
       }
       const artifactRows = await all(env.DB, "SELECT id FROM artifacts WHERE repro_run_id = ? ORDER BY created_at", [

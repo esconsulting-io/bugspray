@@ -1150,14 +1150,24 @@ try {
   assert.equal(completionResponse.status, 200, await completionResponse.text());
 
   const completeRepeatedRun = async (runId: string, message: RunnerQueueMessage, artifactId: string) => {
-    const objectKey = `runs/${runId}/${artifactId}/repro-video.mp4`;
-    await artifacts.put(objectKey, "video");
+    const videoObjectKey = `runs/${runId}/${artifactId}/repro-video.mp4`;
+    const screenshotObjectKey = `runs/${runId}/${artifactId}/final-state.png`;
+    await artifacts.put(videoObjectKey, "video");
+    await artifacts.put(screenshotObjectKey, "screenshot");
     database.prepare(`INSERT INTO artifacts
       (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
       VALUES (?, NULL, ?, 'video', 'repro-video.mp4', 'video/mp4', 5, ?, ?)`).run(
       artifactId,
       runId,
-      objectKey,
+      videoObjectKey,
+      new Date().toISOString()
+    );
+    database.prepare(`INSERT INTO artifacts
+      (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+      VALUES (?, NULL, ?, 'screenshot', 'final-state.png', 'image/png', 10, ?, ?)`).run(
+      `${artifactId}_screenshot`,
+      runId,
+      screenshotObjectKey,
       new Date().toISOString()
     );
     const response = await fetch(
@@ -1173,7 +1183,7 @@ try {
       }
     );
     assert.equal(response.status, 200, await response.text());
-    return objectKey;
+    return { videoObjectKey, screenshotObjectKey };
   };
   const firstRepeatedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
@@ -1183,7 +1193,8 @@ try {
     queuedJobs.at(-1)!,
     "artifact_first_repeated_video"
   );
-  assert.equal(objects.has(firstRepeatedObject), true);
+  assert.equal(objects.has(firstRepeatedObject.videoObjectKey), true);
+  assert.equal(objects.has(firstRepeatedObject.screenshotObjectKey), true);
   const secondRepeatedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };
@@ -1192,9 +1203,13 @@ try {
     queuedJobs.at(-1)!,
     "artifact_second_repeated_video"
   );
-  assert.equal(objects.has(secondRepeatedObject), false);
+  assert.equal(objects.has(secondRepeatedObject.videoObjectKey), false);
+  assert.equal(objects.has(secondRepeatedObject.screenshotObjectKey), false);
   assert.equal(database.prepare(
     "SELECT COUNT(*) AS count FROM artifacts WHERE repro_run_id = ? AND kind = 'video'"
+  ).get(secondRepeatedRun.reproRunId)?.count, 0);
+  assert.equal(database.prepare(
+    "SELECT COUNT(*) AS count FROM artifacts WHERE repro_run_id = ? AND kind = 'screenshot'"
   ).get(secondRepeatedRun.reproRunId)?.count, 0);
   const thirdRepeatedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
@@ -1204,7 +1219,8 @@ try {
     queuedJobs.at(-1)!,
     "artifact_third_repeated_video"
   );
-  assert.equal(objects.has(thirdRepeatedObject), false);
+  assert.equal(objects.has(thirdRepeatedObject.videoObjectKey), false);
+  assert.equal(objects.has(thirdRepeatedObject.screenshotObjectKey), false);
 
   const loginResponse = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
     method: "POST",
