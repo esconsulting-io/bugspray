@@ -227,6 +227,8 @@ try {
   assert.match(preparedCursorSource, /showCaption\("↻ Refresh"\)/);
   assert.match(preparedCursorSource, /showCaption\("← Back"\)/);
   assert.match(preparedCursorSource, /showCaption\("→ Forward"\)/);
+  assert.match(preparedCursorSource, /title === CLEANUP_STEP_TITLE/);
+  assert.match(preparedCursorSource, /await activeVideoState\?\.finishVideo\(\)/);
   assert.match(preparedCursorSource, /host\.dataset\.bugsprayVideoTyping = String\(\+\+typingCount\)/);
   assert.match(preparedCursorSource, /document\.addEventListener\("beforeinput"/);
   assert.match(preparedCursorSource, /overlay\.textContent = previousText/);
@@ -268,16 +270,18 @@ try {
   assert.match(preparedCursorSource, /queueNativeAnnotationMask/);
   assert.match(preparedCursorSource, /NATIVE_ANNOTATION_MASK_STATES\.set\(page/);
   assert.match(preparedCursorSource, /page\.reload = async/);
-  const afterEachSource = preparedCursorSource.slice(preparedCursorSource.lastIndexOf("test.afterEach"));
-  const markVideoStartIndex = afterEachSource.indexOf("maskState?.markVideoStart()");
-  const finalHoldIndex = afterEachSource.indexOf("VIDEO_CURSOR_CONFIG.finalHoldDurationMs");
-  const markVideoEndIndex = afterEachSource.indexOf("maskState?.markVideoEnd()");
-  const maskErrorIndex = afterEachSource.indexOf("if (maskState?.error) throw maskState.error");
+  const finishVideoSource = preparedCursorSource.slice(
+    preparedCursorSource.indexOf("const finishVideo"),
+    preparedCursorSource.indexOf("maskState = {")
+  );
+  const markVideoStartIndex = finishVideoSource.indexOf("markVideoStart()");
+  const finalHoldIndex = finishVideoSource.indexOf("VIDEO_CURSOR_CONFIG.finalHoldDurationMs");
+  const markVideoEndIndex = finishVideoSource.indexOf("markVideoEnd()");
   const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
   assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
   assert.ok(finalHoldIndex < markVideoEndIndex, "video end must be marked after the final hold");
-  assert.ok(finalHoldIndex < maskErrorIndex, "final hold must complete before annotation errors are reported");
+  assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
   assert.match(preparedCursorSource, /openingHold: interactive \? \$\{openingHold\} : 0/);

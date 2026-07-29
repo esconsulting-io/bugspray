@@ -28,8 +28,10 @@ const SHORTCUT_MODIFIER_NAMES = {
 };
 const NON_VISUAL_PRESS_PATCH = Symbol("bugsprayNonVisualPress");
 const SMOOTH_SCROLL_PATCH = Symbol("bugspraySmoothScroll");
+const CLEANUP_STEP_TITLE = "Cleanup";
 const USE_NATIVE_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
 const NATIVE_ANNOTATION_MASK_STATES = new WeakMap();
+let activeVideoState;
 const VIDEO_CURSOR_CONFIG = {
   centerDivisor: 2,
   fullSize: "100%",
@@ -570,6 +572,14 @@ const installVideoCursor = (config) => {
   else document.addEventListener("DOMContentLoaded", mount, { once: true });
 };
 
+const originalTestStep = test.step;
+const visibleTestStep = async (title, body, options) => {
+  if (title === CLEANUP_STEP_TITLE) await activeVideoState?.finishVideo();
+  return originalTestStep(title, body, options);
+};
+Object.assign(visibleTestStep, originalTestStep);
+test.step = visibleTestStep;
+
 test.beforeEach(async ({ context, page }) => {
   await context.addInitScript(installVideoCursor, VIDEO_CURSOR_CONFIG);
 
@@ -594,6 +604,7 @@ test.beforeEach(async ({ context, page }) => {
   let actionTargetSent = false;
   let videoStartMarked = false;
   const videoTiming = {};
+  let videoFinishing;
   let preScrolling = false;
   const writeVideoTiming = () => {
     if (process.env.QA_REPRO_VIDEO_START_PATH) {
@@ -620,11 +631,28 @@ test.beforeEach(async ({ context, page }) => {
   page.once("close", () => {
     if (!context.pages().some((candidate) => !candidate.isClosed())) markVideoEnd();
   });
-  const maskState = {
+  let maskState;
+  const finishVideo = () => {
+    if (videoFinishing) return videoFinishing;
+    videoFinishing = (async () => {
+      await maskState.pending;
+      if (context.pages().some((candidate) => !candidate.isClosed())) {
+        markVideoStart();
+        await page.evaluate(async () => {
+          await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
+        }).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
+      }
+      markVideoEnd();
+    })();
+    return videoFinishing;
+  };
+  maskState = {
     pending: Promise.resolve(),
     error: undefined,
     markVideoStart,
     markVideoEnd,
+    finishVideo,
     showCaption,
     beforePointerAction: async (target) => {
       if (firstAction && !openingHoldUsed) {
@@ -641,6 +669,7 @@ test.beforeEach(async ({ context, page }) => {
     }
   };
   NATIVE_ANNOTATION_MASK_STATES.set(page, maskState);
+  activeVideoState = maskState;
   await installSmoothScrollActions(page);
   await installNonVisualPressCaptions(page);
 
@@ -862,14 +891,10 @@ test.beforeEach(async ({ context, page }) => {
   observeDocument();
 });
 
-test.afterEach(async ({ context, page }) => {
+test.afterEach(async ({ page }) => {
   const maskState = NATIVE_ANNOTATION_MASK_STATES.get(page);
-  await maskState?.pending;
-  if (context.pages().some((candidate) => !candidate.isClosed())) {
-    maskState?.markVideoStart();
-    await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
-  }
-  maskState?.markVideoEnd();
+  await maskState?.finishVideo();
   NATIVE_ANNOTATION_MASK_STATES.delete(page);
+  if (activeVideoState === maskState) activeVideoState = undefined;
   if (maskState?.error) throw maskState.error;
 });
