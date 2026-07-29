@@ -203,7 +203,7 @@ export function validateReproScript(source: string): ReproScriptPreflight {
       "warning",
       "wall-clock-state",
       match.index,
-      "Wall-clock state makes repros harder to rerun; prefer QA_REPRO_RUN_ID for isolated records."
+      "Wall-clock state makes repros harder to rerun; prefer a descriptive fixture name and product-assigned identity, adding a short run-ID suffix only when unique names are required."
     );
   }
   for (const match of scannable.matchAll(/\.(?:dispatchEvent|\$eval|\$\$eval|evaluate)\s*\(/g)) {
