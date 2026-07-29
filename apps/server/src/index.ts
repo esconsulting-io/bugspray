@@ -3224,10 +3224,6 @@ async function runRepro(reproRunId: string) {
     }
 
     let result = readReproResult(resultPath, stdout, stderr);
-    const previousRunRow = db.prepare(`SELECT previous.* FROM repro_runs previous
-      WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
-      ORDER BY previous.finished_at DESC, previous.started_at DESC
-      LIMIT 1`).get(finding.id, reproRunId) as Record<string, unknown> | undefined;
     const previousVideoRunRow = db.prepare(`SELECT previous.* FROM repro_runs previous
       WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
         AND EXISTS (SELECT 1 FROM artifacts
@@ -3236,7 +3232,6 @@ async function runRepro(reproRunId: string) {
       LIMIT 1`).get(finding.id, reproRunId) as Record<string, unknown> | undefined;
     const retainMedia = shouldRetainReproVideo(
       { ...run, outcome: result.outcome, summary: result.summary, error: result.error },
-      previousRunRow ? asReproRun(previousRunRow) : null,
       previousVideoRunRow ? asReproRun(previousVideoRunRow) : null
     );
     const validationVideoProduced = run.validationPurpose

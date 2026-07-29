@@ -4052,10 +4052,6 @@ function registerInternalRunnerRoutes(
             : "A conclusive fix verification must include a non-empty runner video.";
         }
       }
-      const previousRunRow = await first(env.DB, `SELECT previous.* FROM repro_runs previous
-        WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
-        ORDER BY previous.finished_at DESC, previous.started_at DESC
-        LIMIT 1`, [String(runRow.finding_id), String(job.repro_run_id)]);
       const previousVideoRunRow = await first(env.DB, `SELECT previous.* FROM repro_runs previous
         WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
           AND EXISTS (SELECT 1 FROM artifacts
@@ -4068,7 +4064,6 @@ function registerInternalRunnerRoutes(
         : undefined;
       if (!shouldRetainReproVideo(
         { ...asReproRun(runRow), outcome: completedOutcome, summary: completedSummary, error: completedError },
-        previousRunRow ? asReproRun(previousRunRow) : null,
         previousVideoRunRow ? asReproRun(previousVideoRunRow) : null
       )) {
         const media = await all(env.DB,

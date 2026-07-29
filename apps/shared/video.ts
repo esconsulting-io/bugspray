@@ -51,15 +51,11 @@ const reproVideoIdentity = [
 
 export function shouldRetainReproVideo(
   current: ReproVideoResult,
-  previous: ReproVideoResult | null,
   previousVideo: ReproVideoResult | null
 ) {
-  return !previous ||
-    !previousVideo ||
-    Boolean(current.validationPurpose === "replacement" || current.verificationPullRequestUrl) ||
-    reproVideoIdentity.some((field) =>
-      current[field] !== previous[field] || current[field] !== previousVideo[field]
-    );
+  return !previousVideo ||
+    Boolean(current.verificationPullRequestUrl) ||
+    reproVideoIdentity.some((field) => current[field] !== previousVideo[field]);
 }
 
 export function nextVideoPlaybackRate(current: number, delta: number) {
