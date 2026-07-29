@@ -292,7 +292,11 @@ try {
   assert.match(client.getInstructions() || "", /every required precondition must be reachable/i);
   assert.match(client.getInstructions() || "", /raw internal GraphQL or API calls/i);
   assert.match(client.getInstructions() || "", /before investigating or collecting evidence/i);
-  assert.match(client.getInstructions() || "", /handle its validationDrafts before new discovery/i);
+  assert.match(client.getInstructions() || "", /handle its validationDrafts before new discovery\./i);
+  assert.match(
+    client.getInstructions() || "",
+    /Reading, triaging, or reproducing a finding does not change its status.*remediation.*in_progress/is
+  );
   assert.match(client.getInstructions() || "", /not a submitted finding/i);
   assert.match(client.getInstructions() || "", /current script stays active/i);
   assert.match(client.getInstructions() || "", /withdraw_validation_draft/i);
@@ -418,6 +422,10 @@ try {
   assert.match(JSON.stringify(search.content), /finding_1/);
   assert.match(JSON.stringify(search.content), /retry_repro_validation/);
   assert.match(JSON.stringify(search.content), /withdraw_validation_draft/);
+  assert.match(
+    JSON.stringify(search.content),
+    /Reading, triaging, or reproducing a finding does not change its status.*submit_fix_verification/is
+  );
   assert.equal(searchedStatuses.at(-1), "fixed");
   assert.equal(searchedSorts.at(-1), "updatedAt");
   const finding = await client.callTool({ name: "get_finding", arguments: { id: "finding_1" } });
@@ -425,6 +433,10 @@ try {
   assert.match(JSON.stringify(finding.content), /retry_repro_validation/);
   assert.match(JSON.stringify(finding.content), /withdraw_validation_draft/);
   assert.match(JSON.stringify(finding.content), /not a submitted finding/);
+  assert.match(
+    JSON.stringify(finding.content),
+    /Reading, triaging, or reproducing a finding does not change its status.*submit_fix_verification/is
+  );
   const videoDownload = await client.callTool({
     name: "get_finding_video_download",
     arguments: { findingId: "finding_1" }
@@ -484,6 +496,7 @@ try {
   assert.equal(findingViews.at(-1), "status");
   assert.match(JSON.stringify(findingStatus.content), /repro_1/);
   assert.match(JSON.stringify(findingStatus.content), /action_required/);
+  assert.match(JSON.stringify(findingStatus.content), /Reading, triaging, or reproducing a finding does not change its status/i);
   assert.doesNotMatch(JSON.stringify(findingStatus.content), /Existing modal bug|artifacts|reproRuns/);
   const statusContent = findingStatus.structuredContent as {
     latestReproRun?: { error?: unknown; queuedAt?: unknown; startedAt?: unknown; queuePosition?: unknown; activeWorkers?: unknown; workerCapacity?: unknown; platformRetry?: unknown };
