@@ -640,7 +640,7 @@ async function completeValidationConfirmation(sourceRun: Record<string, unknown>
   database.prepare(`UPDATE repro_runs
     SET outcome = ?, summary = ?, runner_status = 'finished', finished_at = ? WHERE id = ?`
   ).run(outcome, sourceSummary ? String(sourceSummary) : null, new Date().toISOString(), confirmationId);
-  const deduped = sourceRun.validation_purpose === "submission";
+  const deduped = Boolean(sourceRun.validation_purpose);
   if (deduped) {
     database.prepare("DELETE FROM artifacts WHERE id = ?").run(artifactId);
     await artifacts.delete(objectKey);
@@ -1195,6 +1195,25 @@ try {
   );
   assert.equal(objects.has(firstRepeatedObject.videoObjectKey), true);
   assert.equal(objects.has(firstRepeatedObject.screenshotObjectKey), true);
+  const interruptedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
+    reproRunId: string;
+  };
+  const interruptedMessage = queuedJobs.at(-1)!;
+  const interruptedResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${interruptedMessage.jobId}/complete`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${interruptedMessage.token}`,
+        "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ outcome: "failed_to_run", summary: "The runner could not start." })
+    }
+  );
+  assert.equal(interruptedResponse.status, 200, await interruptedResponse.text());
+  assert.equal(database.prepare("SELECT outcome FROM repro_runs WHERE id = ?")
+    .get(interruptedRun.reproRunId)?.outcome, "failed_to_run");
   const secondRepeatedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };

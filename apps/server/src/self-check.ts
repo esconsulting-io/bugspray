@@ -67,18 +67,18 @@ const repeatedRepro = {
   verificationCommitSha: null,
   verificationTargetUrl: null
 };
-assert.equal(shouldRetainReproVideo(repeatedRepro, repeatedRepro, repeatedRepro), false);
-assert.equal(shouldRetainReproVideo({ ...repeatedRepro, outcome: "reproduced" }, repeatedRepro, repeatedRepro), true);
-assert.equal(shouldRetainReproVideo({ ...repeatedRepro, summary: "A different result." }, repeatedRepro, repeatedRepro), true);
-assert.equal(shouldRetainReproVideo({ ...repeatedRepro, reproScriptArtifactId: "artifact_new" }, repeatedRepro, repeatedRepro), true);
-assert.equal(shouldRetainReproVideo({ ...repeatedRepro, validationPurpose: "replacement" }, repeatedRepro, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo(repeatedRepro, repeatedRepro), false);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, outcome: "reproduced" }, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, summary: "A different result." }, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, reproScriptArtifactId: "artifact_new" }, repeatedRepro), true);
+assert.equal(shouldRetainReproVideo({ ...repeatedRepro, validationPurpose: "replacement" }, repeatedRepro), true);
 const repeatedValidation = { ...repeatedRepro, validationPurpose: "submission" as const };
-assert.equal(shouldRetainReproVideo(repeatedValidation, repeatedValidation, repeatedValidation), false);
+assert.equal(shouldRetainReproVideo(repeatedValidation, repeatedValidation), false);
 const repeatedReplacement = { ...repeatedRepro, validationPurpose: "replacement" as const };
-assert.equal(shouldRetainReproVideo(repeatedReplacement, repeatedReplacement, repeatedReplacement), true);
+assert.equal(shouldRetainReproVideo(repeatedReplacement, repeatedReplacement), false);
 const fixVerification = { ...repeatedRepro, verificationPullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/1" };
-assert.equal(shouldRetainReproVideo(fixVerification, fixVerification, fixVerification), true);
-assert.equal(shouldRetainReproVideo(repeatedRepro, repeatedRepro, null), true);
+assert.equal(shouldRetainReproVideo(fixVerification, fixVerification), true);
+assert.equal(shouldRetainReproVideo(repeatedRepro, null), true);
 assert.equal(descriptionSectionLabel("  ACTUAL BEHAVIOR: The modal is empty."), "Actual behavior");
 
 const validDescription = [
