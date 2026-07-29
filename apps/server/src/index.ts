@@ -40,7 +40,7 @@ import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
-import { escapeLikePattern } from "./utils.js";
+import { findingSearchPattern } from "./utils.js";
 import { isMcpActivityDeployment } from "./tenant.js";
 import {
   REPRO_VIDEO_CONFIG,
@@ -2188,7 +2188,8 @@ app.get("/api/findings", (req, res, next) => {
     if (typeof req.query.q === "string" && req.query.q.trim()) {
       const query = req.query.q.trim().replace(/^#/, "");
       if (query) {
-        const pattern = `%${escapeLikePattern(query)}%`;
+        const pattern = findingSearchPattern(query);
+        if (!pattern) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
         where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
         params.push(pattern, pattern, pattern, pattern);
       }

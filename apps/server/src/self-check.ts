@@ -7,10 +7,14 @@ import {
   shouldRetainReproVideo,
   videoShortcut
 } from "../../shared/video.js";
-import { escapeLikePattern } from "./utils.js";
+import { escapeLikePattern, findingSearchPattern } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
 assert.equal(escapeLikePattern("100%_done\\ok"), "100\\%\\_done\\\\ok");
+assert.ok(findingSearchPattern("a".repeat(48)));
+assert.equal(findingSearchPattern("a".repeat(49)), null);
+assert.ok(findingSearchPattern("%".repeat(24)));
+assert.equal(findingSearchPattern("%".repeat(25)), null);
 assert.equal(issueDescription({
   description: "Save opens an empty modal",
   reproSteps: ["Click Save"],

@@ -54,7 +54,7 @@ import {
   statement,
   validateDataKey
 } from "./cloudflare-storage.js";
-import { escapeLikePattern } from "./utils.js";
+import { findingSearchPattern } from "./utils.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -1191,11 +1191,16 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   if (!Number(inserted.meta.changes || 0)) {
     const activeProfileSession = await first(
       env.DB,
-      `SELECT 1 AS found FROM discovery_sessions
+      `SELECT id FROM discovery_sessions
        WHERE auth_profile_id = ? AND status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?`,
       [profileId, createdAt, createdAt]
     );
-    if (activeProfileSession) throw new HttpError(409, "This authentication profile already has an active discovery session.");
+    if (activeProfileSession) {
+      throw new HttpError(
+        409,
+        `This authentication profile already has an active discovery session: ${String(activeProfileSession.id)}.`
+      );
+    }
     throw new HttpError(429, `At most ${MAX_DISCOVERY_SESSIONS} discovery sessions may run at once.`);
   }
   try {
@@ -2898,7 +2903,8 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const search = searchParams.get("q")?.trim().replace(/^#/, "");
   if (search) {
-    const pattern = `%${escapeLikePattern(search)}%`;
+    const pattern = findingSearchPattern(search);
+    if (!pattern) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
     where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
     values.push(pattern, pattern, pattern, pattern);
   }
