@@ -54,6 +54,8 @@ const findingBar = `Finding bar:
 - Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visibly demonstrated in the repro. Do not submit when the condition can only be created or proved with raw internal GraphQL or API calls, database edits, DevTools, or hidden fixture state; those shortcuts may only set up an equivalent user-reachable state that the recording shows.
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
 - Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
+const remediationLifecycleGuidance =
+  "Reading, triaging, or reproducing a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready, then call update_finding_status with fixed only after deployed canonical repro verification returns not_reproduced. Submitting the fix links the PR as not verified without requiring a deployment.";
 const severityRubric = `Severity rubric:
 - 1.0-2.9: cosmetic or minor usability problem; the task still succeeds.
 - 3.0-4.9: non-core behavior is broken or causes significant friction; an easy workaround exists.
@@ -171,7 +173,7 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 - Call run_finding_repro to rerun the finding's canonical attached script. Poll get_finding with view "status" for the new repro run.
 - Call withdraw_validation_draft when an action_required or platform_error draft is no longer a valid bug. This archives the draft and retains its evidence; it cannot withdraw published findings or running validation.
 - If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate twice sequentially while keeping the current script active. Poll get_finding with view "status" until reproReplacementStatus is terminal. The candidate becomes active only when both runs produce the expected decisive outcome with non-empty video: reproduced for a non-fixed finding, and not_reproduced for a fixed finding. Inconclusive, failed, cancelled, or mismatched results leave the current script active. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
-- Remediation lifecycle: call update_finding_status with in_progress when work starts, call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready, then call update_finding_status with fixed only after deployed canonical repro verification returns not_reproduced. Submitting the fix links the PR as not verified without requiring a deployment.
+- ${remediationLifecycleGuidance}
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
 - Fix verification does not replace the canonical finding repro or change the finding status. not_reproduced means the fix passed; reproduced means the bug persists. A conclusive result is retained only when the runner produced a non-empty video.
 `;
@@ -352,7 +354,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. Search for duplicates before submitting and inspect candidates with get_finding. Run validate_repro_script on the final script, fix errors, and review warnings before submission, retry, or replacement. A pending or action_required validation draft is not a submitted finding; use withdraw_validation_draft when a terminal draft is no longer valid. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Use replace_repro_script to repair a drifted published repro without changing the finding's claim; the current script stays active until the candidate passes recorded validation. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. ${remediationLifecycleGuidance} Search for duplicates before submitting and inspect candidates with get_finding. Run validate_repro_script on the final script, fix errors, and review warnings before submission, retry, or replacement. A pending or action_required validation draft is not a submitted finding; use withdraw_validation_draft when a terminal draft is no longer valid. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Use replace_repro_script to repair a drifted published repro without changing the finding's claim; the current script stays active until the candidate passes recorded validation. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
 
@@ -447,7 +449,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       query.set("includeValidationDrafts", "true");
       query.set("sort", input.sort);
       query.set("direction", input.direction);
-      return toolResult(decorateFindingList(await api(`/findings?${query}`)));
+      return toolResult(withRemediationGuidance(decorateFindingList(await api(`/findings?${query}`))));
     }
   );
 
@@ -480,7 +482,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     async ({ id, view }) => {
       const suffix = view === "status" ? "?view=status" : "";
       const finding = decorateValidationState(await api(`/findings/${encodeURIComponent(id)}${suffix}`));
-      return toolResult(view === "status" ? findingStatusView(finding) : finding);
+      return toolResult(withRemediationGuidance(view === "status" ? findingStatusView(finding) : finding));
     }
   );
 
@@ -1319,6 +1321,12 @@ function withReproPreflight(data: unknown, preflight: ReproScriptPreflight) {
   return data && typeof data === "object" && !Array.isArray(data)
     ? { ...data as Record<string, unknown>, reproPreflight: preflight }
     : { data, reproPreflight: preflight };
+}
+
+function withRemediationGuidance(data: unknown) {
+  return data && typeof data === "object" && !Array.isArray(data)
+    ? { ...data as Record<string, unknown>, remediationGuidance: remediationLifecycleGuidance }
+    : { data, remediationGuidance: remediationLifecycleGuidance };
 }
 
 function decorateValidationState(data: unknown) {
