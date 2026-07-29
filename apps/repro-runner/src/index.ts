@@ -953,9 +953,15 @@ async function automaticReauthenticatePage(
     if (hasPassword) await password.fill(credentials.password);
 
     const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
-    if (await submit.isVisible().catch(() => false)) await submit.click();
-    else await (hasPassword ? password : username).press("Enter");
+    let submitError: unknown;
+    try {
+      if (await submit.isVisible().catch(() => false)) await submit.click({ noWaitAfter: true });
+      else await (hasPassword ? password : username).press("Enter", { noWaitAfter: true });
+    } catch (error) {
+      submitError = error;
+    }
     await settleAuthPage(page);
+    if (submitError && !authenticatedPage(page, input.loginUrl, input.verifyUrl)) throw submitError;
   }
 
   const response = await page.goto(input.verifyUrl, { waitUntil: "domcontentloaded", timeout: navigationTimeoutMs });
