@@ -325,6 +325,9 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /rely on a product-assigned number for identity when available/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Add a suffix only when the product requires unique names/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
@@ -560,6 +563,7 @@ try {
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.match(JSON.stringify(reportingGuide.content), /authoritative visual evidence/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never hardcode amounts, counts, dates, or timestamps/);
+  assert.match(JSON.stringify(reportingGuide.content), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
   assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);

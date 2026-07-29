@@ -65,6 +65,8 @@ const severityRubric = `Severity rubric:
 Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
 const sharedFixtureGuidance =
   "For existing shared data, locate records by stable identity and assert behavioral preconditions instead of mutable displayed values. Never hardcode amounts, counts, dates, or timestamps unless that exact value is the symptom. Read current values at runtime and continue when the required preconditions still hold; use inconclusive only when the stable identity or required preconditions are absent. Explicitly set every stateful filter, scope, period, and sort that affects the result instead of inheriting browser-profile state.";
+const isolatedFixtureGuidance =
+  "When isolated fixture names are user-visible, use a short descriptive label and rely on a product-assigned number for identity when available. Add a suffix only when the product requires unique names, and keep it as short as that constraint allows. Never expose the full QA_REPRO_RUN_ID in a user-visible name.";
 const reproReliabilityRequirements =
   "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
 
@@ -119,7 +121,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
 - isVisible and isHidden return immediately and ignore timeout options. Use web-first expect assertions or locator.waitFor for readiness. Never use whole-page body text as outcome evidence; scope feedback and symptoms to their exact field, alert, status, or component.
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, do not submit it as an agent finding.
-- Do not depend on list order or wall-clock timing. When creating data, prefer isolated records named with QA_REPRO_RUN_ID. Existing observed shared data is acceptable when it is the only safe fixture. ${sharedFixtureGuidance}
+- Do not depend on list order or wall-clock timing. When creating data, prefer isolated records. ${isolatedFixtureGuidance} Existing observed shared data is acceptable when it is the only safe fixture. ${sharedFixtureGuidance}
 - Run the repro before attaching it when the environment supports the runner. Bugspray then runs publication and replacement validation twice sequentially so the second run verifies that setup and cleanup are rerunnable. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
 - Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
@@ -187,7 +189,7 @@ const authenticationSchema = z.discriminatedUnion("mode", [
 ]);
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproReliabilityRequirements} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, create isolated state with QA_REPRO_RUN_ID when safe, and explicitly handle both the bug and healthy terminal states. Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
+  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproReliabilityRequirements} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
 const localAutomationSchema = z.object({
   status: z.literal("attached"),
   reproScriptPath: reproScriptPathSchema.describe(
