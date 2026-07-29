@@ -32,7 +32,7 @@ const FINAL_FRAME_SAMPLE = {
   width: 16,
   height: 9,
   seekWindowSeconds: 1,
-  minimumAverageLuma: 32
+  minimumAverageLuma: 100
 } as const;
 const recordingTest = `
 import { expect, test } from "@playwright/test";
@@ -106,6 +106,14 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.bugsprayScrollSamples))).toBeGreaterThan(1);
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("7");
   expect(pageErrors).toEqual([]);
+
+  await test.step("Cleanup", async () => {
+    await page.evaluate(() => {
+      document.documentElement.innerHTML = "";
+      document.documentElement.style.background = "black";
+    });
+    await page.waitForTimeout(1000);
+  });
 });
 `;
 

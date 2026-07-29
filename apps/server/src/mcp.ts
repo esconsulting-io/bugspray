@@ -103,7 +103,7 @@ Record only the final deterministic Playwright repro run, not discovery, debuggi
 When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
-- Keep the viewport stable and avoid unrelated tab changes, diagnostics, or cleanup during capture.
+- Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
 - Bugspray retains the runner-recorded video only after validation succeeds, making it the authoritative visual evidence for the finding.
@@ -123,6 +123,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, do not submit it as an agent finding.
 - Do not depend on list order or wall-clock timing. When creating data, prefer isolated records. ${isolatedFixtureGuidance} Existing observed shared data is acceptable when it is the only safe fixture. ${sharedFixtureGuidance}
 - Run the repro before attaching it when the environment supports the runner. Bugspray then runs publication and replacement validation twice sequentially so the second run verifies that setup and cleanup are rerunnable. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
+- Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside the script's \`finally\` block so cleanup remains mandatory but is excluded from the retained video.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
 - Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
 - Use inconclusive when setup, cleanup, or the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
