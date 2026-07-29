@@ -1448,17 +1448,11 @@ function FindingPage() {
                     selectedId={selectedEvidence.id}
                     onSelect={(group) => setSelectedEvidenceId(group.id)}
                   />
-                  {selectedArtifact.kind === "video" ? (
-                    <FindingVideo key={selectedArtifact.id} artifact={selectedArtifact} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
-                  ) : (
-                    <a href={selectedArtifact.url} target="_blank" rel="noreferrer" className="flex aspect-video items-center justify-center overflow-hidden rounded-md bg-black">
-                      <img className="h-full w-full object-contain" src={selectedArtifact.url} alt={selectedArtifact.filename} />
-                    </a>
-                  )}
+                  <FindingVideo key={selectedArtifact.id} artifact={selectedArtifact} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
                   <EvidenceDetails group={selectedEvidence} now={durationNow} />
                 </div>
               )}
-              {!selectedEvidence && <EmptyState>No video or screenshots were uploaded for this finding.</EmptyState>}
+              {!selectedEvidence && <EmptyState>No video was uploaded for this finding.</EmptyState>}
             </CardContent>
           </Card>
 
@@ -2249,13 +2243,9 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
             onClick={() => onSelect(group)}
           >
             <span className="relative h-full w-full bg-black">
-              {thumbnail.kind === "screenshot" ? (
-                <img className="h-full w-full object-cover" src={thumbnail.url} alt="" />
-              ) : (
-                <video className="pointer-events-none h-full w-full object-cover" src={`${thumbnail.url}#t=1`} preload="metadata" muted playsInline aria-hidden="true" />
-              )}
+              <video className="pointer-events-none h-full w-full object-cover" src={`${thumbnail.url}#t=1`} preload="metadata" muted playsInline aria-hidden="true" />
               <span className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/85 via-black/10 to-transparent px-2 pb-1.5 text-center text-white">
-                {thumbnail.kind === "video" && <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />}
+                <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />
                 <span className="w-full truncate text-xs font-medium">{label}</span>
                 <span className="w-full truncate text-xs text-white/75">{group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}{formatDate(group.timestamp)}</span>
               </span>
@@ -2353,7 +2343,7 @@ function EvidenceDetail({ label, children }: { label: string; children: ReactNod
 
 export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
   const visibleArtifacts = (artifacts: Artifact[]) => artifacts
-    .filter((artifact) => (artifact.kind === "video" || artifact.kind === "screenshot") && !isInternalVideoFrame(artifact))
+    .filter((artifact) => artifact.kind === "video")
     .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt));
   const original = visibleArtifacts(detail.artifacts);
   const runs = detail.reproRuns.filter(isVisibleReproRun).flatMap((run) => {
@@ -2374,12 +2364,7 @@ export function activeReproScript(detail: FindingDetail) {
 }
 
 function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
-  if (!group) return undefined;
-  return [...group.artifacts].reverse().find((artifact) => artifact.kind === "video") || group.artifacts[group.artifacts.length - 1];
-}
-
-function isInternalVideoFrame(artifact: Artifact) {
-  return artifact.kind === "screenshot" && /^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(artifact.filename);
+  return group?.artifacts.at(-1);
 }
 
 function SettingsPage({ session }: { session: Session }) {

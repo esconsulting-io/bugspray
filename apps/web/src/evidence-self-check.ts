@@ -50,9 +50,8 @@ const detail = { id: "finding_1", createdAt: "2026-07-14T10:00:00.000Z", artifac
 
 assert.equal(hasFixVerifications(detail.reproRuns), false);
 const groups = evidenceGroups(detail);
-assert.deepEqual(groups.map((group) => group.id), ["original:finding_1", "run:older", "run:newer"]);
-assert.deepEqual(groups[0].artifacts.map((item) => item.id), ["first-screenshot", "second-screenshot"]);
-assert.deepEqual(groups[1].artifacts.map((item) => item.id), ["older-video", "older-screenshot"]);
+assert.deepEqual(groups.map((group) => group.id), ["run:older", "run:newer"]);
+assert.deepEqual(groups[0].artifacts.map((item) => item.id), ["older-video"]);
 assert.equal(groups.at(-1)?.run?.id, "newer");
 newerRun.verificationPullRequestUrl = "https://github.com/SynclyUS/bugspray/pull/123";
 newerRun.verificationCommitSha = "0123456789abcdef0123456789abcdef01234567";
@@ -60,11 +59,8 @@ newerRun.verificationTargetUrl = "https://pr-123.example.com";
 assert.equal(hasFixVerifications(detail.reproRuns), true);
 assert.equal(evidenceGroupLabel(groups.at(-1)!), "Fix verification for PR #123");
 
-const frame = artifact("frame", "screenshot", "2026-07-14T13:00:00.000Z");
-frame.filename = "page_481cdd47bf8c056f189fa347050cd151-1784050928778.jpeg";
 const screenshot = artifact("final-state", "screenshot", "2026-07-14T13:00:01.000Z");
-assert.deepEqual(evidenceGroups({ id: "finding_2", createdAt: frame.createdAt, artifacts: [frame, screenshot], reproRuns: [] } as unknown as FindingDetail)[0].artifacts.map((item) => item.id), ["final-state"]);
-assert.deepEqual(evidenceGroups({ id: "finding_3", createdAt: frame.createdAt, artifacts: [frame], reproRuns: [emptyRun] } as unknown as FindingDetail), []);
+assert.deepEqual(evidenceGroups({ id: "finding_2", createdAt: screenshot.createdAt, artifacts: [screenshot], reproRuns: [] } as unknown as FindingDetail), []);
 
 const failedValidation = run("failed-validation", "2026-07-14T14:00:00.000Z", artifact("failed-validation-video", "video", "2026-07-14T14:00:00.000Z"));
 failedValidation.outcome = "inconclusive";
