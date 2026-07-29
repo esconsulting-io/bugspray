@@ -394,6 +394,29 @@ const authServer = createServer((request, response) => {
     response.end('<form method="post"><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button></form>');
     return;
   }
+  if (request.url === "/navigation-race-settings") {
+    response.setHeader("Content-Type", "text/html");
+    response.end(request.headers.cookie?.includes("session=valid")
+      ? "<h1>Settings</h1>"
+      : '<script>location.href = "/navigation-race-login"</script>');
+    return;
+  }
+  if (request.url === "/navigation-race-complete") {
+    response.writeHead(302, {
+      "Set-Cookie": "session=valid; Path=/; HttpOnly",
+      Location: "/navigation-race-settings"
+    }).end();
+    return;
+  }
+  if (request.url === "/navigation-race-login") {
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<form>
+      <input type="email" name="email">
+      <input type="password" name="password" oninput="setTimeout(() => location.href = '/navigation-race-complete', 50)">
+      <button disabled type="submit">Sign in</button>
+    </form>`);
+    return;
+  }
   if (request.url === "/settings") {
     response.setHeader("Content-Type", "text/html");
     response.end(request.headers.cookie?.includes("session=valid")
@@ -462,6 +485,19 @@ try {
     }
   });
   assert.equal(delayedResult.valid, true, delayedResult.error || undefined);
+  const navigationRaceResult = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/navigation-race-login`,
+    verifyUrl: `${baseUrl}/navigation-race-settings`,
+    timeoutSeconds: 2,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "test-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(navigationRaceResult.valid, true, navigationRaceResult.error || undefined);
+  assert.equal(navigationRaceResult.reauthenticated, true);
   const outageResult = await validateAuthInChild({
     statePath: authStatePath,
     loginUrl: `${baseUrl}/login`,
