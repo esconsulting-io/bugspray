@@ -210,6 +210,14 @@ try {
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
   assert.match(preparedCursorSource, /bugsprayVideoTyping/);
   assert.match(preparedCursorSource, /bugsprayVideoCaption/);
+  assert.match(preparedCursorSource, /bugsprayVideoFocus/);
+  assert.match(preparedCursorSource, /bugsprayVideoFocusScale/);
+  assert.match(preparedCursorSource, /installEvidenceFocus/);
+  assert.match(preparedCursorSource, /prototype\.highlight = async function/);
+  assert.match(preparedCursorSource, /viewportFill: 0\.6/);
+  assert.match(preparedCursorSource, /maximumZoom: 3/);
+  assert.match(preparedCursorSource, /border: "#facc15"/);
+  assert.match(preparedCursorSource, /await state\.focusEvidence\(this\)/);
   assert.match(preparedCursorSource, /installNonVisualPressCaptions/);
   assert.match(preparedCursorSource, /Enter: "↵ Enter"/);
   assert.match(preparedCursorSource, /Tab: "⇥ Tab"/);
@@ -281,6 +289,7 @@ try {
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
   assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
   assert.ok(finalHoldIndex < markVideoEndIndex, "video end must be marked after the final hold");
+  assert.match(finishVideoSource, /markVideoEnd\(\);\s+await clearEvidence\(\)/);
   assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);

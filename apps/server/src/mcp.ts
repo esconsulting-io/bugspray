@@ -123,9 +123,10 @@ Before submission, satisfy these durability gates:
 
 Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
 
-When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
+When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 1.5-second slow-motion delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
+- In each conclusive outcome branch, after the decisive terminal assertion, call \`await evidence.highlight()\` once on the smallest stable locator that fully contains the visible symptom or healthy result. Bugspray treats this as a recording-only evidence marker: small targets receive more adaptive zoom, page-sized targets little or none, and the selected region receives a yellow focus during the existing final hold. Do not pass styling options or add a presentation wait.
 - Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.

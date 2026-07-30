@@ -34,6 +34,17 @@ const FINAL_FRAME_SAMPLE = {
   seekWindowSeconds: 1,
   minimumAverageLuma: 100
 } as const;
+const EVIDENCE_VIDEO_SAMPLE = {
+  width: 512,
+  height: 288,
+  seekSeconds: 0.5,
+  minimumYellowPixels: 8,
+  minimumRed: 180,
+  minimumGreen: 150,
+  maximumBlue: 120,
+  maximumRedGreenDifference: 100,
+  minimumGreenBlueDifference: 60
+} as const;
 const recordingTest = `
 import { expect, test } from "@playwright/test";
 
@@ -41,6 +52,7 @@ const fixture = encodeURIComponent(\`
   <!doctype html>
   <html>
     <body style="margin:0;background:#f8fafc;font:32px sans-serif">
+      <p style="margin:40px">Total: <strong id="evidence-number" style="font-size:12px">$12</strong></p>
       <label for="attempts">Maximum attempts</label>
       <input id="attempts" value="3" style="display:block;margin:40px;width:400px;height:80px;font-size:32px">
       <button type="button" style="margin:40px;width:300px;height:80px;font-size:32px">Save</button>
@@ -106,6 +118,14 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
   await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.bugsprayScrollSamples))).toBeGreaterThan(1);
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("7");
   expect(pageErrors).toEqual([]);
+
+  const evidenceNumber = page.locator("#evidence-number");
+  await evidenceNumber.highlight();
+  await expect.poll(async () => Number(await restoredCursor.getAttribute("data-bugspray-video-focus-scale"))).toBe(3);
+  await page.locator("body").highlight();
+  await expect.poll(async () => Number(await restoredCursor.getAttribute("data-bugspray-video-focus-scale"))).toBe(1);
+  await evidenceNumber.highlight();
+  await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-focus")).toBe("3");
 
   await test.step("Cleanup", async () => {
     await page.evaluate(() => {
@@ -186,6 +206,30 @@ try {
     `captured MP4 should end on the visible page instead of a black frame; ` +
       `average luma=${averageFinalFrameLuma}, duration=${probe.format?.duration}, ` +
       `expected duration=${videoTrimDuration(recording.readyAt, timing) / 1000}`
+  );
+
+  const evidenceFrame = execFileSync("ffmpeg", [
+    "-v", "error", "-sseof", String(-EVIDENCE_VIDEO_SAMPLE.seekSeconds), "-i", videoPath,
+    "-frames:v", "1",
+    "-vf", `scale=${EVIDENCE_VIDEO_SAMPLE.width}:${EVIDENCE_VIDEO_SAMPLE.height},format=rgb24`,
+    "-f", "rawvideo", "-"
+  ]);
+  let yellowPixels = 0;
+  for (let pixel = 0; pixel + 2 < evidenceFrame.length; pixel += 3) {
+    const red = evidenceFrame[pixel];
+    const green = evidenceFrame[pixel + 1];
+    const blue = evidenceFrame[pixel + 2];
+    if (red >= EVIDENCE_VIDEO_SAMPLE.minimumRed &&
+        green >= EVIDENCE_VIDEO_SAMPLE.minimumGreen &&
+        blue <= EVIDENCE_VIDEO_SAMPLE.maximumBlue &&
+        red - green <= EVIDENCE_VIDEO_SAMPLE.maximumRedGreenDifference &&
+        green - blue >= EVIDENCE_VIDEO_SAMPLE.minimumGreenBlueDifference) {
+      yellowPixels += 1;
+    }
+  }
+  assert.ok(
+    yellowPixels >= EVIDENCE_VIDEO_SAMPLE.minimumYellowPixels,
+    `captured MP4 should visibly contain the yellow evidence focus; yellow pixels=${yellowPixels}`
   );
 
   const sampledFrames = execFileSync("ffmpeg", [
