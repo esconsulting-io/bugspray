@@ -2335,12 +2335,6 @@ function EvidenceDetail({ label, children }: { label: string; children: ReactNod
   return <div><dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt><dd className="mt-1 text-slate-800">{children}</dd></div>;
 }
 
-function evidenceErrorSignature(error: string | null) {
-  return error
-    ?.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
-    .replace(/\brun\/runner_[^/\s]+\/(repro\.spec\.[cm]?[jt]s):\d+:\d+/g, "run/$1") ?? null;
-}
-
 export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
   const visibleArtifacts = (artifacts: Artifact[]) => artifacts
     .filter((artifact) => artifact.kind === "video")
@@ -2352,11 +2346,7 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
   }).sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
   const latestRuns = new Map<string, EvidenceGroup>();
   for (const group of runs) {
-    latestRuns.set(JSON.stringify([
-      group.run!.outcome,
-      group.run!.summary,
-      evidenceErrorSignature(group.run!.error)
-    ]), group);
+    latestRuns.set(JSON.stringify([group.run!.verificationPullRequestUrl, group.run!.outcome]), group);
   }
   const visibleRuns = [...latestRuns.values()].sort(
     (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
