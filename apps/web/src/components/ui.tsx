@@ -155,7 +155,7 @@ export function MenuSelect({
             disabled={option.disabled}
             title={option.title || option.label}
             className={cn(
-              "mb-1 flex h-9 w-full items-center gap-2 rounded-md border border-transparent px-2.5 text-left text-sm font-medium text-slate-700 outline-none transition last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-300 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent",
+              "mb-1 flex h-9 w-full items-center gap-2 rounded-md border border-transparent px-2.5 text-left text-sm font-medium text-slate-700 outline-none transition last:mb-0 hover:bg-slate-50 hover:brightness-95 focus-visible:ring-2 focus-visible:ring-slate-300 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent disabled:hover:brightness-100",
               option.className
             )}
             onClick={() => {
