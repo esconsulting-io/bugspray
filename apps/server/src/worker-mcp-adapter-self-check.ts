@@ -19,6 +19,7 @@ import {
 import { authenticateManagedServiceToken } from "./service-tokens.js";
 import { isPlaywrightReadinessTimeout } from "./repro-retry.js";
 import {
+  backfillHistoricalReproMedia,
   cancelWorkerRepro,
   completeWorkerReproValidation,
   createWorkerArtifactResponse,
@@ -53,6 +54,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sq
 database.exec(await readFile(path.join(rootDir, "migrations/0013_repro_script_replacement.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0015_repro_queue_observability.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0016_historical_repro_media_dedupe.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -1696,6 +1698,99 @@ assert.deepEqual(
   await decryptJson(bindings.BUGSPRAY_DATA_KEY, new TextDecoder().decode(objects.get(parityKey))),
   discoveryStorageState
 );
+
+database.prepare("DELETE FROM artifacts WHERE kind IN ('video', 'screenshot')").run();
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_historical_media', 'Historical media', '', 5, 'fixed', '[]', ?, ?)`)
+  .run("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+const addHistoricalRun = (
+  id: string,
+  finishedAt: string,
+  summary: string,
+  createdArtifacts: string[],
+  verificationPullRequestUrl: string | null = null
+) => database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, finished_at, outcome, summary, created_artifacts, runner_status,
+   repro_script_artifact_id, verification_pull_request_url)
+  VALUES (?, 'finding_historical_media', ?, ?, 'inconclusive', ?, ?, 'finished', 'script_historical', ?)`)
+  .run(id, finishedAt, finishedAt, summary, JSON.stringify(createdArtifacts), verificationPullRequestUrl);
+const addHistoricalArtifact = (id: string, runId: string, kind: string) => {
+  const objectKey = `runs/${runId}/${id}`;
+  database.prepare(`INSERT INTO artifacts
+    (id, repro_run_id, kind, filename, size_bytes, object_key, created_at)
+    VALUES (?, ?, ?, ?, 1, ?, ?)`)
+    .run(id, runId, kind, `${id}.bin`, objectKey, "2026-01-01T00:00:00.000Z");
+  objects.set(objectKey, Uint8Array.of(1));
+  return objectKey;
+};
+addHistoricalRun(
+  "run_historical_first",
+  "2026-01-01T00:00:01.000Z",
+  "Same result.",
+  ["video_historical_first", "screenshot_historical_first"]
+);
+const firstVideoKey = addHistoricalArtifact("video_historical_first", "run_historical_first", "video");
+addHistoricalArtifact("screenshot_historical_first", "run_historical_first", "screenshot");
+addHistoricalRun(
+  "run_historical_duplicate",
+  "2026-01-01T00:00:02.000Z",
+  "Same result.",
+  ["video_historical_duplicate", "screenshot_historical_duplicate", "trace_historical_duplicate"]
+);
+const duplicateVideoKey = addHistoricalArtifact("video_historical_duplicate", "run_historical_duplicate", "video");
+const duplicateScreenshotKey = addHistoricalArtifact(
+  "screenshot_historical_duplicate",
+  "run_historical_duplicate",
+  "screenshot"
+);
+const duplicateTraceKey = addHistoricalArtifact("trace_historical_duplicate", "run_historical_duplicate", "trace");
+addHistoricalRun(
+  "run_historical_changed",
+  "2026-01-01T00:00:03.000Z",
+  "Changed result.",
+  ["video_historical_changed"]
+);
+const changedVideoKey = addHistoricalArtifact("video_historical_changed", "run_historical_changed", "video");
+addHistoricalRun(
+  "run_historical_screenshot_duplicate",
+  "2026-01-01T00:00:04.000Z",
+  "Changed result.",
+  ["screenshot_historical_duplicate_only"]
+);
+const duplicateOnlyScreenshotKey = addHistoricalArtifact(
+  "screenshot_historical_duplicate_only",
+  "run_historical_screenshot_duplicate",
+  "screenshot"
+);
+addHistoricalRun(
+  "run_historical_verification",
+  "2026-01-01T00:00:05.000Z",
+  "Changed result.",
+  ["video_historical_verification"],
+  "https://github.com/SynclyUS/bugspray/pull/1"
+);
+const verificationVideoKey = addHistoricalArtifact(
+  "video_historical_verification",
+  "run_historical_verification",
+  "video"
+);
+
+assert.equal(await backfillHistoricalReproMedia(bindings, "2026-01-02T00:00:00.000Z"), 3);
+assert.equal(objects.has(duplicateVideoKey), false);
+assert.equal(objects.has(duplicateScreenshotKey), false);
+assert.equal(objects.has(duplicateOnlyScreenshotKey), false);
+assert.equal(objects.has(firstVideoKey), true);
+assert.equal(objects.has(changedVideoKey), true);
+assert.equal(objects.has(duplicateTraceKey), true);
+assert.equal(objects.has(verificationVideoKey), true);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM artifacts WHERE id IN (?, ?, ?)")
+  .get("video_historical_duplicate", "screenshot_historical_duplicate", "screenshot_historical_duplicate_only")?.count, 0);
+assert.equal(database.prepare("SELECT created_artifacts FROM repro_runs WHERE id = ?")
+  .get("run_historical_duplicate")?.created_artifacts, '["trace_historical_duplicate"]');
+assert.equal(database.prepare("SELECT repro_media_backfilled_at FROM settings WHERE id = 1")
+  .get()?.repro_media_backfilled_at, "2026-01-02T00:00:00.000Z");
+assert.equal(await backfillHistoricalReproMedia(bindings, "2026-01-03T00:00:00.000Z"), null);
 
 database.close();
 console.log("Worker MCP adapter self-check passed");

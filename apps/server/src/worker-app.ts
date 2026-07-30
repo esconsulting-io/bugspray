@@ -356,6 +356,56 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
   };
 }
 
+export async function backfillHistoricalReproMedia(
+  env: Pick<BugsprayBindings, "ARTIFACTS" | "DB">,
+  completedAt = new Date().toISOString()
+) {
+  const settings = await first(env.DB, "SELECT repro_media_backfilled_at FROM settings WHERE id = 1");
+  if (!settings) throw new Error("Bugspray settings are missing.");
+  if (settings.repro_media_backfilled_at) return null;
+
+  const rows = await all(env.DB, `SELECT repro_runs.*,
+      EXISTS (SELECT 1 FROM artifacts
+        WHERE repro_run_id = repro_runs.id AND kind = 'video' AND size_bytes > 0) AS has_video
+    FROM repro_runs
+    WHERE finished_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM artifacts
+        WHERE repro_run_id = repro_runs.id AND kind IN ('video', 'screenshot'))
+    ORDER BY finding_id, finished_at, started_at, id`);
+  const previousVideos = new Map<string, ReproRun>();
+  let deletedArtifacts = 0;
+
+  for (const row of rows) {
+    const current = asReproRun(row);
+    const previousVideo = previousVideos.get(current.findingId) || null;
+    if (shouldRetainReproVideo(current, previousVideo)) {
+      if (Number(row.has_video)) previousVideos.set(current.findingId, current);
+      continue;
+    }
+
+    const artifacts = await all(env.DB,
+      "SELECT id, kind, object_key FROM artifacts WHERE repro_run_id = ? ORDER BY created_at, id",
+      [current.id]
+    );
+    const media = artifacts.filter((artifact) => artifact.kind === "video" || artifact.kind === "screenshot");
+    const objectKeys = media.flatMap((artifact) => artifact.object_key ? [String(artifact.object_key)] : []);
+    if (objectKeys.length) await env.ARTIFACTS.delete(objectKeys);
+    await env.DB.batch([
+      statement(env.DB, "DELETE FROM artifacts WHERE repro_run_id = ? AND kind IN ('video', 'screenshot')", [current.id]),
+      statement(env.DB, "UPDATE repro_runs SET created_artifacts = ? WHERE id = ?", [
+        JSON.stringify(artifacts
+          .filter((artifact) => artifact.kind !== "video" && artifact.kind !== "screenshot")
+          .map((artifact) => String(artifact.id))),
+        current.id
+      ])
+    ]);
+    deletedArtifacts += media.length;
+  }
+
+  await run(env.DB, "UPDATE settings SET repro_media_backfilled_at = ? WHERE id = 1", [completedAt]);
+  return deletedArtifacts;
+}
+
 function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
   return {
     id: String(row.id),
