@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import {
   classifyRolloutStatus,
+  cloudflare,
   containerApplicationName,
   deployArguments,
   waitForRollout,
@@ -41,6 +42,33 @@ try {
   };
   await waitForRollout("account", "application", "rollout", "token");
   assert.equal(requestedUrl, "https://api.cloudflare.com/client/v4/accounts/account/containers/applications/application/rollouts");
+
+  let requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    if (requests === 1) throw new TypeError("fetch failed");
+    return Response.json({ success: true, result: ["recovered"] });
+  };
+  assert.deepEqual(await cloudflare<string[]>("https://api.example.test", "token", 0), ["recovered"]);
+  assert.equal(requests, 2);
+
+  requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return requests === 1
+      ? Response.json({ success: false }, { status: 503 })
+      : Response.json({ success: true, result: ["recovered"] });
+  };
+  assert.deepEqual(await cloudflare<string[]>("https://api.example.test", "token", 0), ["recovered"]);
+  assert.equal(requests, 2);
+
+  requests = 0;
+  globalThis.fetch = async () => {
+    requests++;
+    return Response.json({ success: false, errors: [{ message: "Unauthorized" }] }, { status: 401 });
+  };
+  await assert.rejects(cloudflare("https://api.example.test", "token", 0), /Unauthorized/);
+  assert.equal(requests, 1);
 } finally {
   globalThis.fetch = originalFetch;
 }

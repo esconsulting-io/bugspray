@@ -8,6 +8,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
 const POLL_INTERVAL_MS = 5_000;
 const MAX_ROLLOUT_WAIT_MS = 15 * 60 * 1_000;
+const MAX_CLOUDFLARE_READ_ATTEMPTS = 3;
 
 type WranglerConfig = {
   account_id: string;
@@ -102,18 +103,31 @@ export async function waitForRollout(accountId: string, applicationId: string, r
   throw new Error(`Container rollout ${rolloutId} did not complete within 15 minutes.`);
 }
 
-async function cloudflare<T>(url: string, token: string) {
-  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  const body = await response.json().catch(() => null) as {
-    success?: boolean;
-    result?: T;
-    errors?: Array<{ message?: string }>;
-  } | null;
-  if (!response.ok || body?.success !== true || body.result === undefined) {
+export async function cloudflare<T>(url: string, token: string, retryDelayMs = POLL_INTERVAL_MS) {
+  for (let attempt = 1; ; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    } catch (error) {
+      if (attempt >= MAX_CLOUDFLARE_READ_ATTEMPTS) throw error;
+      console.warn(`Cloudflare rollout check request failed; retrying (${attempt + 1}/${MAX_CLOUDFLARE_READ_ATTEMPTS}).`);
+      await wait(retryDelayMs);
+      continue;
+    }
+    const body = await response.json().catch(() => null) as {
+      success?: boolean;
+      result?: T;
+      errors?: Array<{ message?: string }>;
+    } | null;
+    if (response.ok && body?.success === true && body.result !== undefined) return body.result;
+    if ((response.status === 429 || response.status >= 500) && attempt < MAX_CLOUDFLARE_READ_ATTEMPTS) {
+      console.warn(`Cloudflare rollout check returned HTTP ${response.status}; retrying (${attempt + 1}/${MAX_CLOUDFLARE_READ_ATTEMPTS}).`);
+      await wait(retryDelayMs);
+      continue;
+    }
     const detail = body?.errors?.map((error) => error.message).filter(Boolean).join("; ");
     throw new Error(`Cloudflare rollout check failed${detail ? `: ${detail}` : ` with HTTP ${response.status}`}.`);
   }
-  return body.result;
 }
 
 function run(command: string, args: string[]) {
