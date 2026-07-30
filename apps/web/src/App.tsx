@@ -1459,26 +1459,20 @@ function FindingPage() {
           <div className={cn("space-y-4", theaterMode ? "lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0" : "lg:row-span-2")}>
             <Card>
               <CardContent>
-                <FindingDescription description={detail.description} />
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent>
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
                 <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700 marker:font-bold">
                   {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
                 </ol>
-                {(detail.url || reproScript) && (
+                {reproScript && (
                   <div className="mt-4 flex flex-wrap gap-2">
-                    {detail.url && (
-                      <Button variant="secondary" onClick={() => window.open(detail.url!, "_blank", "noopener")}>
-                        <ExternalLink className="h-4 w-4" />
-                        Open URL
-                      </Button>
-                    )}
-                    {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
+                    <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />
                   </div>
                 )}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent>
+                <FindingDescription description={detail.description} />
               </CardContent>
             </Card>
           </div>
