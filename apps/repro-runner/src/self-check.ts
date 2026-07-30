@@ -218,6 +218,7 @@ try {
   assert.match(preparedCursorSource, /maximumZoom: 3/);
   assert.match(preparedCursorSource, /fadeDurationMs: 300/);
   assert.match(preparedCursorSource, /transitionDurationMs: 1200/);
+  assert.match(preparedCursorSource, /borderWidthPx: 3/);
   assert.match(preparedCursorSource, /border: "#facc15"/);
   assert.match(preparedCursorSource, /await state\.focusEvidence\(this\)/);
   assert.match(preparedCursorSource, /installNonVisualPressCaptions/);

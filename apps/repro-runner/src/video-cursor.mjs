@@ -86,7 +86,7 @@ const VIDEO_CURSOR_CONFIG = {
     maximumZoom: 3,
     fadeDurationMs: 300,
     transitionDurationMs: 1200,
-    borderWidthPx: 6,
+    borderWidthPx: 3,
     borderRadiusPx: 12,
     largeRegionAreaRatio: 0.35,
     fill: "rgb(250 204 21 / .2)",
