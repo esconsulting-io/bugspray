@@ -125,7 +125,7 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
 const statusMenuOptions = statuses.map((status) => ({
   value: status,
   label: statusLabel(status),
-  className: cn(statusColor(status), "hover:brightness-95")
+  className: statusColor(status)
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
 const lastReproFilterOptions = [
