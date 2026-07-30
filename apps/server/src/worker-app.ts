@@ -3084,7 +3084,7 @@ function workerReplacementStatus(
   if (!run) return "not_requested";
   if (!run.finishedAt) return "pending";
   if (run.outcome === "failed_to_run") return "platform_error";
-  if (run.outcome === run.validationExpectedOutcome &&
+  if ((run.outcome === "reproduced" || run.outcome === "not_reproduced") &&
       run.reproScriptArtifactId === finding.activeReproScriptArtifactId) return "passed";
   return "action_required";
 }
@@ -4111,10 +4111,10 @@ function registerInternalRunnerRoutes(
         if (!video) {
           completedOutcome = "inconclusive";
           completedSummary = runRow.validation_purpose === "replacement"
-            ? "Repro script replacement validation did not produce a video."
+            ? "Updated repro script validation did not produce a video."
             : "Fix verification did not produce a video.";
           completedError = runRow.validation_purpose === "replacement"
-            ? "A conclusive repro script replacement validation must include a non-empty runner video."
+            ? "A conclusive updated-script validation must include a non-empty runner video."
             : "A conclusive fix verification must include a non-empty runner video.";
         }
       }
@@ -4247,13 +4247,13 @@ export async function completeWorkerReproValidation(
       });
       return;
     }
-    if (outcome !== runRow.validation_expected_outcome) return;
+    if (outcome !== "reproduced" && outcome !== "not_reproduced") return;
     const video = videoProduced ?? Boolean(await first(env.DB, `SELECT id FROM artifacts
       WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`, [String(runRow.id)]));
     if (!video) {
       await run(env.DB, `UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`, [
-        "Repro script replacement validation did not produce a video.",
-        "A conclusive repro script replacement validation must include a non-empty runner video.",
+        "Updated repro script validation did not produce a video.",
+        "A conclusive updated-script validation must include a non-empty runner video.",
         String(runRow.id)
       ]);
       return;
@@ -4263,16 +4263,13 @@ export async function completeWorkerReproValidation(
       env.DB,
       `UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ?
        WHERE id = ? AND archived_at IS NULL AND repro_validation_status IN ('not_required', 'passed')
-         AND ((? = 'not_reproduced' AND status = 'fixed')
-           OR (? = 'reproduced' AND status IN ('needs_review', 'open', 'in_progress')))
+         AND status NOT IN ('dismissed', 'duplicate')
          AND EXISTS (SELECT 1 FROM artifacts
            WHERE id = ? AND finding_id = ? AND kind = 'repro_script')`,
       [
         String(runRow.repro_script_artifact_id),
         nowIso(),
         findingId,
-        String(runRow.validation_expected_outcome),
-        String(runRow.validation_expected_outcome),
         String(runRow.repro_script_artifact_id),
         findingId
       ]

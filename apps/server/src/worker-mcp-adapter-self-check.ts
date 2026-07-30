@@ -901,12 +901,12 @@ database.prepare(`INSERT INTO artifacts
   VALUES ('artifact_replacement_video', ?, 'video', 'video.webm', 'video/webm', 1,
           'runs/replacement/video.webm', ?)`
 ).run(promotedReplacement.reproRunId, new Date().toISOString());
-database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'reproduced'
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'not_reproduced'
   WHERE id = ?`).run(new Date().toISOString(), promotedReplacement.reproRunId);
 const promotedRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
   .get(promotedReplacement.reproRunId) as Record<string, unknown>;
-await completeWorkerReproValidation(bindings, promotedRun, "reproduced");
-await completeValidationConfirmation(promotedRun, "reproduced");
+await completeWorkerReproValidation(bindings, promotedRun, "not_reproduced");
+await completeValidationConfirmation(promotedRun, "not_reproduced");
 const promotedDetail = await api(`/findings/${validationDraft.id}`) as {
   activeReproScriptArtifactId: string;
   reproReplacementStatus: string;
