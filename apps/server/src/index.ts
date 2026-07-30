@@ -62,6 +62,7 @@ import {
   parseAgentFeedbackUpdate,
   parseFindingMetadata,
   parseMcpActivity,
+  validateFilterValues,
   validateTags
 } from "./validation.js";
 import {
@@ -137,6 +138,13 @@ const statuses = new Set<FindingStatus>([
   "duplicate",
   "needs_review"
 ]);
+const severityRanges = {
+  Low: "f.severity < 4",
+  Medium: "f.severity >= 4 AND f.severity < 7",
+  High: "f.severity >= 7 AND f.severity < 9",
+  Critical: "f.severity >= 9"
+} as const;
+const severityLevels = new Set(Object.keys(severityRanges) as Array<keyof typeof severityRanges>);
 const scriptOutcomes = new Set<ReproOutcome>([
   "reproduced",
   "not_reproduced",
@@ -2137,6 +2145,11 @@ app.get("/api/findings", (req, res, next) => {
       where.push("f.status = ?");
       params.push(req.query.status);
     }
+    const excludedStatuses = validateFilterValues(queryValues(req.query.excludeStatus), statuses, "excludeStatus");
+    if (excludedStatuses.length) {
+      where.push(`f.status NOT IN (${excludedStatuses.map(() => "?").join(", ")})`);
+      params.push(...excludedStatuses);
+    }
     if (req.query.minSeverity !== undefined) {
       const value = Number(req.query.minSeverity);
       if (!Number.isFinite(value)) throw badRequest("minSeverity must be a number.");
@@ -2151,14 +2164,13 @@ app.get("/api/findings", (req, res, next) => {
     }
     if (req.query.severityLevel !== undefined) {
       if (typeof req.query.severityLevel !== "string") throw badRequest("Unsupported severity level.");
-      const range = {
-        Low: "f.severity < 4",
-        Medium: "f.severity >= 4 AND f.severity < 7",
-        High: "f.severity >= 7 AND f.severity < 9",
-        Critical: "f.severity >= 9"
-      }[req.query.severityLevel];
+      const range = severityRanges[req.query.severityLevel as keyof typeof severityRanges];
       if (!range) throw badRequest("Unsupported severity level.");
       where.push(`(${range})`);
+    }
+    const excludedSeverities = validateFilterValues(queryValues(req.query.excludeSeverity), severityLevels, "excludeSeverity");
+    if (excludedSeverities.length) {
+      where.push(`NOT (${excludedSeverities.map((level) => severityRanges[level]).join(" OR ")})`);
     }
     const tagFilterDetails: string[] = [];
     const includedTags = validateTags(queryValues(req.query.includeTag), tagFilterDetails, "includeTag", 50);

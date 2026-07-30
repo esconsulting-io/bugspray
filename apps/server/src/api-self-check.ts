@@ -734,6 +734,24 @@ test("wait for cancellation", async () => {
   );
   assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
   assert.equal(filteredPage.pagination.total, 1);
+  const keptByExclusions = await json<{ findings: Array<{ id: string }> }>(
+    `${baseUrl}/api/findings?q=Tagged%20API%20smoke&excludeStatus=open&excludeSeverity=Low&excludeSeverity=Critical`
+  );
+  assert.deepEqual(keptByExclusions.findings.map(({ id }) => id), [created.id]);
+  assert.deepEqual(
+    (await json<{ findings: Array<{ id: string }> }>(
+      `${baseUrl}/api/findings?q=Tagged%20API%20smoke&excludeStatus=needs_review`
+    )).findings,
+    []
+  );
+  assert.deepEqual(
+    (await json<{ findings: Array<{ id: string }> }>(
+      `${baseUrl}/api/findings?q=Tagged%20API%20smoke&excludeSeverity=Medium`
+    )).findings,
+    []
+  );
+  await json(`${baseUrl}/api/findings?excludeStatus=unknown`, undefined, 400);
+  await json(`${baseUrl}/api/findings?excludeSeverity=Unknown`, undefined, 400);
 
   const missingUrlForm = new FormData();
   missingUrlForm.append("metadata", JSON.stringify({

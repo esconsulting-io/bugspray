@@ -104,6 +104,14 @@ export function badRequest(message: string, details?: string[]) {
   return new HttpError(400, message, details);
 }
 
+export function validateFilterValues<T extends string>(value: unknown, allowed: ReadonlySet<T>, field: string) {
+  const values = Array.isArray(value) ? value : value === undefined ? [] : [value];
+  if (values.some((item) => typeof item !== "string" || !allowed.has(item as T))) {
+    throw badRequest(`Unsupported ${field}.`);
+  }
+  return [...new Set(values as T[])];
+}
+
 export function enforceReproScriptPreflight(source: string) {
   const result = validateReproScript(source);
   if (!result.accepted) {

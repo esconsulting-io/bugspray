@@ -6,23 +6,15 @@ assert.equal(sideFindingsParams("oldest", 2).toString(), "sort=createdAt&directi
 assert.equal(sideFindingsParams("severity_desc", 3).toString(), "sort=severity&direction=desc&page=3");
 assert.equal(sideFindingsParams("unknown", 1).toString(), "sort=createdAt&direction=desc&page=1");
 
-const query = readFindingsQuery(new URLSearchParams({
-  sort: "severity",
-  direction: "asc",
-  status: "open",
-  severity: "Critical",
-  includeTag: "pagination",
-  excludeTag: "sample",
-  lastRepro: "queued",
-  q: "Pagination",
-  page: "2"
-}));
+const query = readFindingsQuery(new URLSearchParams(
+  "sort=severity&direction=asc&excludeStatus=open&excludeStatus=fixed&excludeSeverity=Low&excludeSeverity=Critical&includeTag=pagination&excludeTag=sample&lastRepro=queued&q=Pagination&page=2"
+));
 assert.deepEqual(
   {
     sort: query.sortField,
     direction: query.sortDirection,
-    status: query.status,
-    severity: query.severityFilter,
+    excludedStatuses: query.excludedStatuses,
+    excludedSeverities: query.excludedSeverities,
     includedTags: query.includedTags,
     excludedTags: query.excludedTags,
     lastRepro: query.lastRepro,
@@ -32,8 +24,8 @@ assert.deepEqual(
   {
     sort: "severity",
     direction: "asc",
-    status: "open",
-    severity: "Critical",
+    excludedStatuses: ["open", "fixed"],
+    excludedSeverities: ["Low", "Critical"],
     includedTags: ["pagination"],
     excludedTags: ["sample"],
     lastRepro: "queued",
@@ -43,7 +35,7 @@ assert.deepEqual(
 );
 assert.equal(
   query.canonicalParams.toString(),
-  "sort=severity&direction=asc&status=open&severity=Critical&includeTag=pagination&excludeTag=sample&lastRepro=queued&q=Pagination&page=2"
+  "sort=severity&direction=asc&excludeStatus=open&excludeStatus=fixed&excludeSeverity=Low&excludeSeverity=Critical&includeTag=pagination&excludeTag=sample&lastRepro=queued&q=Pagination&page=2"
 );
 
 const defaults = readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=1"));
@@ -52,16 +44,20 @@ assert.equal(readFindingsQuery(new URLSearchParams("sort=severity&direction=desc
 assert.equal(readFindingsQuery(new URLSearchParams("sort=updatedAt&direction=desc&page=1")).canonicalParams.toString(), "sort=updatedAt");
 assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=asc&page=1")).canonicalParams.toString(), "direction=asc");
 assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=2")).canonicalParams.toString(), "page=2");
+assert.equal(
+  readFindingsQuery(new URLSearchParams("status=open&severity=Critical")).canonicalParams.toString(),
+  "excludeStatus=needs_review&excludeStatus=in_progress&excludeStatus=fixed&excludeStatus=dismissed&excludeStatus=duplicate&excludeSeverity=Low&excludeSeverity=Medium&excludeSeverity=High"
+);
 
 const invalid = readFindingsQuery(new URLSearchParams(
-  "sort=unknown&direction=sideways&status=unknown&severity=Unknown&includeTag=%20ui%20&includeTag=UI&lastRepro=unknown&page=0"
+  "sort=unknown&direction=sideways&excludeStatus=unknown&excludeSeverity=Unknown&includeTag=%20ui%20&includeTag=UI&lastRepro=unknown&page=0"
 ));
 assert.deepEqual(
   {
     sort: invalid.sortField,
     direction: invalid.sortDirection,
-    status: invalid.status,
-    severity: invalid.severityFilter,
+    excludedStatuses: invalid.excludedStatuses,
+    excludedSeverities: invalid.excludedSeverities,
     includedTags: invalid.includedTags,
     lastRepro: invalid.lastRepro,
     page: invalid.page,
@@ -70,8 +66,8 @@ assert.deepEqual(
   {
     sort: "createdAt",
     direction: "desc",
-    status: "",
-    severity: "",
+    excludedStatuses: [],
+    excludedSeverities: [],
     includedTags: ["ui"],
     lastRepro: "",
     page: 1,
