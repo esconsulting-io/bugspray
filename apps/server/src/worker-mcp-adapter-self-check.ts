@@ -525,6 +525,20 @@ const filteredPage = await api("/findings?page=1&severityLevel=Medium&includeTag
 };
 assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
 assert.equal(filteredPage.pagination.total, 1);
+const keptByExclusions = await api(
+  "/findings?q=worker&excludeStatus=open&excludeSeverity=Low&excludeSeverity=Critical"
+) as { findings: Array<{ id: string }> };
+assert.deepEqual(keptByExclusions.findings.map(({ id }) => id), [created.id]);
+assert.deepEqual(
+  (await api("/findings?q=worker&excludeStatus=in_progress") as { findings: Array<{ id: string }> }).findings,
+  []
+);
+assert.deepEqual(
+  (await api("/findings?q=worker&excludeSeverity=Medium") as { findings: Array<{ id: string }> }).findings,
+  []
+);
+await assert.rejects(() => api("/findings?excludeStatus=unknown"), /Unsupported excludeStatus/);
+await assert.rejects(() => api("/findings?excludeSeverity=Unknown"), /Unsupported excludeSeverity/);
 const stats = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: stats.successes, errors: stats.errors }, { successes: 1, errors: 1 });
 

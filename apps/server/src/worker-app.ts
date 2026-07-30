@@ -67,6 +67,7 @@ import {
   parseAgentFeedbackUpdate,
   parseFindingMetadata,
   parseMcpActivity,
+  validateFilterValues,
   validateTags
 } from "./validation.js";
 import {
@@ -119,6 +120,13 @@ const accessVerifiers = new Map<string, AccessJwtVerifier>();
 const tenantRoles = new Set<TenantRole>(["owner", "admin", "reviewer", "read_only"]);
 
 const statuses = new Set<FindingStatus>(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]);
+const severityRanges = {
+  Low: "f.severity < 4",
+  Medium: "f.severity >= 4 AND f.severity < 7",
+  High: "f.severity >= 7 AND f.severity < 9",
+  Critical: "f.severity >= 9"
+} as const;
+const severityLevels = new Set(Object.keys(severityRanges) as Array<keyof typeof severityRanges>);
 const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
 
 const uploadRules: Record<
@@ -2901,6 +2909,11 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
     where.push("f.status = ?");
     values.push(status);
   }
+  const excludedStatuses = validateFilterValues(searchParams.getAll("excludeStatus"), statuses, "excludeStatus");
+  if (excludedStatuses.length) {
+    where.push(`f.status NOT IN (${excludedStatuses.map(() => "?").join(", ")})`);
+    values.push(...excludedStatuses);
+  }
   const minSeverity = searchParams.get("minSeverity");
   if (minSeverity !== null) {
     const severity = Number(minSeverity);
@@ -2917,14 +2930,13 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const severityLevel = searchParams.get("severityLevel");
   if (severityLevel !== null) {
-    const range = {
-      Low: "f.severity < 4",
-      Medium: "f.severity >= 4 AND f.severity < 7",
-      High: "f.severity >= 7 AND f.severity < 9",
-      Critical: "f.severity >= 9"
-    }[severityLevel];
+    const range = severityRanges[severityLevel as keyof typeof severityRanges];
     if (!range) throw badRequest("Unsupported severity level.");
     where.push(`(${range})`);
+  }
+  const excludedSeverities = validateFilterValues(searchParams.getAll("excludeSeverity"), severityLevels, "excludeSeverity");
+  if (excludedSeverities.length) {
+    where.push(`NOT (${excludedSeverities.map((level) => severityRanges[level]).join(" OR ")})`);
   }
   const tagFilterDetails: string[] = [];
   const includedTags = validateTags(searchParams.getAll("includeTag"), tagFilterDetails, "includeTag", 50);

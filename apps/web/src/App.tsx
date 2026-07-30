@@ -46,8 +46,7 @@ import {
   Square,
   Trash2,
   Volume2,
-  VolumeX,
-  X
+  VolumeX
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { flushSync } from "react-dom";
@@ -59,10 +58,17 @@ import { runBulkAction, type BulkActionResult } from "./bulk-findings";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, MultiSelectMenu, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
+const severityOptions = [
+  { value: "Low", label: "Low", score: 2.5, className: "!border-emerald-200 !bg-emerald-50 !text-emerald-800" },
+  { value: "Medium", label: "Medium", score: 5.5, className: "!border-amber-200 !bg-amber-50 !text-amber-800" },
+  { value: "High", label: "High", score: 8, className: "!border-orange-200 !bg-orange-50 !text-orange-800" },
+  { value: "Critical", label: "Critical", score: 9.5, className: "!border-red-200 !bg-red-50 !text-red-800" }
+] as const;
+type SeverityLevel = typeof severityOptions[number]["value"];
 type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "updatedAt" | "agent" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
 const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortField; direction: SortDirection }> = [
@@ -90,9 +96,9 @@ function readUrlTags(params: URLSearchParams, name: string) {
   });
 }
 
-function writeUrlTags(params: URLSearchParams, name: string, tags: string[]) {
+function writeUrlValues(params: URLSearchParams, name: string, values: readonly string[]) {
   params.delete(name);
-  tags.forEach((tag) => params.append(name, tag));
+  values.forEach((value) => params.append(name, value));
 }
 
 export function readFindingsQuery(searchParams: URLSearchParams) {
@@ -100,9 +106,15 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
   const sortField = findingSortFields.includes(requestedSort as FindingSortField) ? requestedSort as FindingSortField : "createdAt";
   const sortDirection: SortDirection = searchParams.get("direction") === "asc" ? "asc" : "desc";
   const requestedStatus = searchParams.get("status");
-  const status = statuses.includes(requestedStatus as FindingStatus) ? requestedStatus! : "";
+  const legacyStatus = statuses.includes(requestedStatus as FindingStatus) ? requestedStatus : null;
+  const requestedExcludedStatuses = new Set(searchParams.getAll("excludeStatus"));
+  const excludedStatuses = statuses.filter((status) => legacyStatus ? status !== legacyStatus : requestedExcludedStatuses.has(status));
   const requestedSeverity = searchParams.get("severity");
-  const severityFilter = ["Low", "Medium", "High", "Critical"].includes(requestedSeverity || "") ? requestedSeverity! : "";
+  const legacySeverity = severityOptions.some(({ value }) => value === requestedSeverity) ? requestedSeverity : null;
+  const requestedExcludedSeverities = new Set(searchParams.getAll("excludeSeverity"));
+  const excludedSeverities = severityOptions
+    .map(({ value }) => value)
+    .filter((value) => legacySeverity ? value !== legacySeverity : requestedExcludedSeverities.has(value));
   const q = searchParams.get("q") || "";
   const includedTags = readUrlTags(searchParams, "includeTag");
   const excludedTags = readUrlTags(searchParams, "excludeTag");
@@ -113,21 +125,20 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
   const canonicalParams = new URLSearchParams();
   if (sortField !== "createdAt") canonicalParams.set("sort", sortField);
   if (sortDirection !== "desc") canonicalParams.set("direction", sortDirection);
-  if (status) canonicalParams.set("status", status);
-  if (severityFilter) canonicalParams.set("severity", severityFilter);
+  excludedStatuses.forEach((status) => canonicalParams.append("excludeStatus", status));
+  excludedSeverities.forEach((severity) => canonicalParams.append("excludeSeverity", severity));
   includedTags.forEach((tag) => canonicalParams.append("includeTag", tag));
   excludedTags.forEach((tag) => canonicalParams.append("excludeTag", tag));
   if (lastRepro) canonicalParams.set("lastRepro", lastRepro);
   if (q) canonicalParams.set("q", q);
   if (page !== 1) canonicalParams.set("page", String(page));
-  return { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams };
+  return { sortField, sortDirection, excludedStatuses, excludedSeverities, q, includedTags, excludedTags, lastRepro, page, canonicalParams };
 }
 const statusMenuOptions = statuses.map((status) => ({
   value: status,
   label: statusLabel(status),
   className: statusColor(status)
 }));
-const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
 const lastReproFilterOptions = [
   { value: "", label: "All last repro" },
   { value: "reproduced", label: "Still failing" },
@@ -380,7 +391,7 @@ const navClass = "relative z-10 flex justify-center rounded-md px-3 py-2 text-sl
 
 function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams } =
+  const { sortField, sortDirection, excludedStatuses, excludedSeverities, q, includedTags, excludedTags, lastRepro, page, canonicalParams } =
     readFindingsQuery(searchParams);
   const queryString = searchParams.toString();
   const canonicalQuery = canonicalParams.toString();
@@ -416,7 +427,15 @@ function Dashboard() {
   }
 
   function updateTags(name: "includeTag" | "excludeTag", tags: string[]) {
-    updateUrl((params) => writeUrlTags(params, name, tags));
+    updateUrl((params) => writeUrlValues(params, name, tags));
+  }
+
+  function updateIncludedOptions(
+    name: "excludeStatus" | "excludeSeverity",
+    selected: string[],
+    options: readonly string[]
+  ) {
+    updateUrl((params) => writeUrlValues(params, name, options.filter((option) => !selected.includes(option))));
   }
 
   async function load(requestedPage = page) {
@@ -427,8 +446,8 @@ function Dashboard() {
       const params = new URLSearchParams();
       params.set("sort", sortField);
       params.set("direction", sortDirection);
-      if (status) params.set("status", status);
-      if (severityFilter) params.set("severityLevel", severityFilter);
+      excludedStatuses.forEach((status) => params.append("excludeStatus", status));
+      excludedSeverities.forEach((severity) => params.append("excludeSeverity", severity));
       includedTags.forEach((tag) => params.append("includeTag", tag));
       excludedTags.forEach((tag) => params.append("excludeTag", tag));
       if (lastRepro) params.set("lastRepro", lastRepro);
@@ -657,8 +676,8 @@ function Dashboard() {
 
   function includeTag(tag: string) {
     updateUrl((params) => {
-      writeUrlTags(params, "includeTag", includedTags.includes(tag) ? includedTags : [...includedTags, tag]);
-      writeUrlTags(params, "excludeTag", excludedTags.filter((item) => item !== tag));
+      writeUrlValues(params, "includeTag", includedTags.includes(tag) ? includedTags : [...includedTags, tag]);
+      writeUrlValues(params, "excludeTag", excludedTags.filter((item) => item !== tag));
     });
   }
 
@@ -681,7 +700,9 @@ function Dashboard() {
   }
 
   const tags = [...new Set([...availableTags, ...includedTags, ...excludedTags])].sort();
-  const selectedSeverityFilter = severityOptions.find((option) => option.value === severityFilter);
+  const includedStatuses = statuses.filter((status) => !excludedStatuses.includes(status));
+  const severityLevels = severityOptions.map(({ value }) => value);
+  const includedSeverities = severityLevels.filter((severity) => !excludedSeverities.includes(severity));
   const selectedFindings = findings.filter((finding) => selectedFindingIds.has(finding.id));
   const allPageFindingsSelected = findings.length > 0 && selectedFindings.length === findings.length;
   const somePageFindingsSelected = selectedFindings.length > 0 && !allPageFindingsSelected;
@@ -709,22 +730,38 @@ function Dashboard() {
     <div className="space-y-4">
       <Card>
         <CardContent className="flex flex-wrap items-center gap-2">
-          <MenuSelect
-            className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
-            value={status}
-            options={statusFilterOptions}
-            onValueChange={(value) => updateParam("status", value)}
-            aria-label="Filter by status"
+          <MultiSelectMenu
+            className="w-40"
+            label="Statuses"
+            options={statusMenuOptions}
+            selected={includedStatuses}
+            resetTo={statuses}
+            onChange={(selected) => updateIncludedOptions("excludeStatus", selected, statuses)}
           />
-          <MenuSelect
-            className={cn("w-40", selectedSeverityFilter?.className, selectedSeverityFilter && "hover:brightness-95")}
-            value={severityFilter}
-            options={severityFilterOptions}
-            onValueChange={(value) => updateParam("severity", value)}
-            aria-label="Filter by severity"
+          <MultiSelectMenu
+            className="w-40"
+            label="Severities"
+            options={severityOptions}
+            selected={includedSeverities}
+            resetTo={severityLevels}
+            onChange={(selected) => updateIncludedOptions("excludeSeverity", selected, severityLevels)}
           />
-          <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={(tags) => updateTags("includeTag", tags)} />
-          <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={(tags) => updateTags("excludeTag", tags)} />
+          <MultiSelectMenu
+            className="w-40"
+            label="Include tags"
+            options={tags.map((tag) => ({ value: tag, label: tag }))}
+            selected={includedTags}
+            searchable
+            onChange={(tags) => updateTags("includeTag", tags)}
+          />
+          <MultiSelectMenu
+            className="w-40"
+            label="Exclude tags"
+            options={tags.map((tag) => ({ value: tag, label: tag }))}
+            selected={excludedTags}
+            searchable
+            onChange={(tags) => updateTags("excludeTag", tags)}
+          />
           <MenuSelect
             className="w-48"
             value={lastRepro}
@@ -3453,16 +3490,6 @@ function McpValidationSummary({ event }: { event: McpActivity }) {
   );
 }
 
-const severityOptions = [
-  { value: "Low", label: "Low", score: 2.5, className: "!border-emerald-200 !bg-emerald-50 !text-emerald-800" },
-  { value: "Medium", label: "Medium", score: 5.5, className: "!border-amber-200 !bg-amber-50 !text-amber-800" },
-  { value: "High", label: "High", score: 8, className: "!border-orange-200 !bg-orange-50 !text-orange-800" },
-  { value: "Critical", label: "Critical", score: 9.5, className: "!border-red-200 !bg-red-50 !text-red-800" }
-] as const;
-const severityFilterOptions = [{ value: "", label: "All severities" }, ...severityOptions];
-
-type SeverityLevel = typeof severityOptions[number]["value"];
-
 function severityPresentation(severity: number) {
   const level: SeverityLevel = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
   return { level, classes: severityOptions.find((option) => option.value === level)!.className };
@@ -3670,128 +3697,6 @@ function authStatusColor(status: AuthProfile["status"]) {
     expired: "border-amber-200 bg-amber-50 text-amber-700",
     invalid: "border-red-200 bg-red-50 text-red-700"
   }[status];
-}
-
-function TagFilter({
-  label,
-  tags,
-  selected,
-  onChange
-}: {
-  label: string;
-  tags: string[];
-  selected: string[];
-  onChange: (tags: string[]) => void;
-}) {
-  const [search, setSearch] = useState("");
-  const menuId = `tag-filter-${useId().replaceAll(":", "")}`;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-  const visibleTags = tags.filter((tag) => tag.toLowerCase().includes(search.trim().toLowerCase()));
-
-  function positionMenu() {
-    const trigger = triggerRef.current;
-    const menu = menuRef.current;
-    if (!trigger || !menu) return;
-
-    const triggerRect = trigger.getBoundingClientRect();
-    const menuWidth = 256;
-    const menuHeight = 58 + Math.min(Math.max(visibleTags.length, 1) * 40, 256);
-    const gap = 4;
-    const viewportPadding = 8;
-    const left = Math.min(Math.max(viewportPadding, triggerRect.left), window.innerWidth - menuWidth - viewportPadding);
-    const below = triggerRect.bottom + gap;
-    const opensBelow = below + menuHeight <= window.innerHeight - viewportPadding;
-    const top = opensBelow ? below : Math.max(viewportPadding, triggerRect.top - menuHeight - gap);
-
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
-    menu.dataset.placement = opensBelow ? "bottom" : "top";
-  }
-
-  return (
-    <div className="menu-select-root relative">
-      <button
-        ref={triggerRef}
-        type="button"
-        popoverTarget={menuId}
-        className="menu-select-trigger flex h-9 min-w-40 items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200"
-        onClick={positionMenu}
-        aria-label={label}
-        aria-haspopup="dialog"
-      >
-        <span>{label}</span>
-        <ChevronDown className="ml-auto h-4 w-4 text-slate-400" aria-hidden="true" />
-      </button>
-      {selected.length > 0 && (
-        <button
-          type="button"
-          className="group absolute right-9 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-200"
-          onClick={() => onChange([])}
-          aria-label={`Clear ${label.toLowerCase()}`}
-          title="Clear selected tags"
-        >
-          <span className="group-hover:hidden group-focus-visible:hidden">{selected.length}</span>
-          <X className="hidden h-3 w-3 group-hover:block group-focus-visible:block" aria-hidden="true" />
-        </button>
-      )}
-      <div
-        ref={menuRef}
-        id={menuId}
-        popover="auto"
-        role="dialog"
-        aria-label={`${label} tags`}
-        className="menu-select-popover fixed m-0 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-xl"
-        onToggle={(event) => {
-          if (event.currentTarget.matches(":popover-open")) searchRef.current?.focus();
-        }}
-      >
-        <div className="flex gap-2">
-          <Input
-            ref={searchRef}
-            className="min-w-0 flex-1"
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search tags"
-            aria-label={`Search ${label.toLowerCase()}`}
-          />
-          {selected.length > 0 && (
-            <button
-              type="button"
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-500 outline-none hover:bg-slate-50 hover:text-slate-900 focus-visible:ring-2 focus-visible:ring-slate-200"
-              onClick={() => onChange([])}
-              aria-label={`Clear ${label.toLowerCase()}`}
-              title="Clear selected tags"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          )}
-        </div>
-        <div className="mt-2 max-h-64 overflow-auto">
-          {visibleTags.map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              className="mb-1 flex h-9 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm text-slate-700 outline-none last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-200"
-              aria-pressed={selected.includes(tag)}
-              onClick={() => onChange(selected.includes(tag) ? selected.filter((item) => item !== tag) : [...selected, tag])}
-            >
-              <span className={cn(
-                "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
-                selected.includes(tag) ? "border-slate-800 bg-slate-800 text-white" : "border-slate-300 bg-white"
-              )}>
-                {selected.includes(tag) && <Check className="h-3 w-3" aria-hidden="true" />}
-              </span>
-              <span className="truncate">{tag}</span>
-            </button>
-          ))}
-          {visibleTags.length === 0 && <p className="px-2 py-1.5 text-sm text-slate-500">No tags match.</p>}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function FindingTags({
