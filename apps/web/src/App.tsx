@@ -2350,9 +2350,16 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
     const artifacts = visibleArtifacts(run.artifacts || []);
     return artifacts.length ? [{ id: `run:${run.id}`, artifacts, run, timestamp: run.startedAt || run.queuedAt }] : [];
   }).sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
+  const latestRuns = new Map<string, EvidenceGroup>();
+  for (const group of runs) {
+    latestRuns.set(JSON.stringify([group.run!.outcome, group.run!.summary, group.run!.error]), group);
+  }
+  const visibleRuns = [...latestRuns.values()].sort(
+    (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp)
+  );
   return original.length
-    ? [{ id: `original:${detail.id}`, artifacts: original, run: null, timestamp: detail.createdAt }, ...runs]
-    : runs;
+    ? [{ id: `original:${detail.id}`, artifacts: original, run: null, timestamp: detail.createdAt }, ...visibleRuns]
+    : visibleRuns;
 }
 
 export function isVisibleReproRun(run: ReproRun) {
