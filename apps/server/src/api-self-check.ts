@@ -1055,6 +1055,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(fixedReplacementDetail.activeReproScriptArtifactId, fixedReplacement.candidateReproScriptArtifactId);
   assert.equal(fixedReplacementDetail.status, "fixed");
 
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "in_progress" }));
   const repeatedPasses: ReproRun[] = [];
   for (let run = 0; run < 3; run += 1) {
     const started = await json<{ reproRunId: string }>(
@@ -1078,6 +1079,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(repeatedPasses[2].outcome, "not_reproduced");
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "video"), false);
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "screenshot"), false);
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "in_progress");
 
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({
