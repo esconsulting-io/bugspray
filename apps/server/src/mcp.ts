@@ -71,8 +71,20 @@ const isolatedFixtureGuidance =
   "When isolated fixture names are user-visible, use a short descriptive label and rely on a product-assigned number for identity when available. Add a suffix only when the product requires unique names, and keep it as short as that constraint allows. Never expose the full QA_REPRO_RUN_ID in a user-visible name.";
 const reproReliabilityRequirements =
   "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
+const intentLevelReproStepGuidance =
+  "Assigned reproduction-step style for this UTC day: intent-level. Write reproduction steps as a flat sequence matching the visible repro from a known starting state. Each step must represent one coherent user intent or one bug-relevant observation. You may combine tightly coupled UI actions that accomplish a single intent, such as opening a menu and choosing its item, configuring and saving a small dialog, or reloading and returning to the same editor. Do not combine independent workflow phases, the operation under test with its resulting observation, or multiple distinct assertions. Keep each immediate and final symptom as a separate step. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
+const interactionLevelReproStepGuidance =
+  "Assigned reproduction-step style for this UTC day: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as navigate, click, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 
-const reportingGuide = `# Reporting findings with bugspray
+export function reproStepGuidanceForTimestamp(timestamp = Date.now()) {
+  const style = Math.floor(timestamp / 86_400_000) % 2 === 0 ? "interaction" : "intent";
+  return {
+    style,
+    guidance: style === "interaction" ? interactionLevelReproStepGuidance : intentLevelReproStepGuidance
+  };
+}
+
+const reportingGuide = (timestamp = Date.now()) => `# Reporting findings with bugspray
 
 ${findingBar}
 
@@ -83,7 +95,7 @@ Use this sequence:
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
 5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
-6. Keep repro steps to the shortest deterministic sequence from a known starting state to the symptom. Include only required user actions and the final observation. Settling, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup are verification work, not repro steps.
+6. ${reproStepGuidanceForTimestamp(timestamp).guidance}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
@@ -232,7 +244,7 @@ const submitBaseSchema = z.object({
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: z.array(z.string().trim().min(1)).min(1).describe(
-    "The shortest deterministic sequence from a known start to the symptom: required user actions plus the final observation only. Omit diagnostics, evidence capture, optional setup, alternatives, commentary, and cleanup."
+    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup."
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
@@ -405,20 +417,25 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       annotations: readOnlyAnnotations
     },
     async () => {
+      const timestamp = Date.now();
+      const { style: reproStepStyle } = reproStepGuidanceForTimestamp(timestamp);
+      const guide = reportingGuide(timestamp);
       try {
         const [schema, findings] = await Promise.all([
           api("/findings/schema"),
           api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc")
         ]);
         return toolResult({
-          guide: reportingGuide,
+          guide,
+          reproStepStyle,
           schema,
           validationDrafts: unresolvedValidationDrafts(findings),
           bugsprayUrl: publicBugsprayUrl.href
         });
       } catch (error) {
         return toolResult({
-          guide: reportingGuide,
+          guide,
+          reproStepStyle,
           bugsprayUrl: publicBugsprayUrl.href,
           connectionError: error instanceof Error ? error.message : String(error)
         });
@@ -1089,7 +1106,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description: "Complete skill-free workflow for verified findings and deterministic Playwright repros.",
       mimeType: "text/markdown"
     },
-    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: reportingGuide }] })
+    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: reportingGuide() }] })
   );
 
   server.registerResource(
@@ -1118,7 +1135,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         role: "user" as const,
         content: {
           type: "text" as const,
-          text: `${reportingGuide}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
+          text: `${reportingGuide()}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
         }
       }]
     })
