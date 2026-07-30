@@ -84,7 +84,7 @@ const VIDEO_CURSOR_CONFIG = {
     maximumPaddingPx: 160,
     minimumZoom: 1,
     maximumZoom: 3,
-    transitionDurationMs: 450,
+    transitionDurationMs: 1200,
     borderWidthPx: 6,
     borderRadiusPx: 12,
     largeRegionAreaRatio: 0.35,
