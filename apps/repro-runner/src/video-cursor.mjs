@@ -84,6 +84,7 @@ const VIDEO_CURSOR_CONFIG = {
     maximumPaddingPx: 160,
     minimumZoom: 1,
     maximumZoom: 3,
+    fadeDurationMs: 300,
     transitionDurationMs: 1200,
     borderWidthPx: 6,
     borderRadiusPx: 12,
@@ -280,7 +281,7 @@ const installVideoCursor = (config) => {
         overflow: hidden;
         pointer-events: none;
         opacity: 0;
-        transition: opacity ${config.cursor.fadeDurationMs}ms ease;
+        transition: opacity ${config.evidence.fadeDurationMs}ms ease-out;
         z-index: 0;
       }
       .evidence-focus.active { opacity: 1; }
@@ -303,7 +304,7 @@ const installVideoCursor = (config) => {
           top ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing},
           width ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing},
           height ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing},
-          opacity ${config.cursor.fadeDurationMs}ms ease;
+          opacity ${config.evidence.fadeDurationMs}ms ease-out;
         will-change: left, top, width, height, opacity;
       }
       .evidence-focus.active .evidence-ring { opacity: 1; }

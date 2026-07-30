@@ -216,6 +216,7 @@ try {
   assert.match(preparedCursorSource, /prototype\.highlight = async function/);
   assert.match(preparedCursorSource, /viewportFill: 0\.6/);
   assert.match(preparedCursorSource, /maximumZoom: 3/);
+  assert.match(preparedCursorSource, /fadeDurationMs: 300/);
   assert.match(preparedCursorSource, /transitionDurationMs: 1200/);
   assert.match(preparedCursorSource, /border: "#facc15"/);
   assert.match(preparedCursorSource, /await state\.focusEvidence\(this\)/);
