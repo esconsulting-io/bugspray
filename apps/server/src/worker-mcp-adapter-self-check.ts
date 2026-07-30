@@ -1205,12 +1205,13 @@ try {
           "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ outcome: "not_reproduced", summary: "The bug is absent.", exitCode: 0 })
+        body: JSON.stringify({ outcome: "reproduced", summary: "The bug remains.", exitCode: 0 })
       }
     );
     assert.equal(response.status, 200, await response.text());
     return { videoObjectKey, screenshotObjectKey };
   };
+  database.prepare("UPDATE findings SET status = 'in_progress' WHERE id = ?").run(validationDraft.id);
   const firstRepeatedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };
@@ -1221,6 +1222,7 @@ try {
   );
   assert.equal(objects.has(firstRepeatedObject.videoObjectKey), true);
   assert.equal(objects.has(firstRepeatedObject.screenshotObjectKey), true);
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "in_progress");
   const interruptedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };

@@ -3287,19 +3287,6 @@ async function runRepro(reproRunId: string) {
     if (!finished && artifactIds.length) {
       db.prepare("UPDATE repro_runs SET created_artifacts = ? WHERE id = ? AND outcome = 'cancelled'").run(JSON.stringify(artifactIds), reproRunId);
     }
-    if (
-      finished &&
-      run.validationAttempt === null &&
-      run.validationPurpose === null &&
-      !run.verificationPullRequestUrl &&
-      (result.outcome === "reproduced" || result.outcome === "not_reproduced")
-    ) {
-      db.prepare("UPDATE findings SET status = ?, updated_at = ? WHERE id = ?").run(
-        result.outcome === "reproduced" ? "open" : "fixed",
-        nowIso(),
-        finding.id
-      );
-    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     finishRepro(reproRunId, {
