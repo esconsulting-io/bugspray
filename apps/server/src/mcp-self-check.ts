@@ -345,7 +345,7 @@ try {
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const replacementTool = tools.tools.find((tool) => tool.name === "replace_repro_script");
   assert.match(replacementTool?.description || "", /current script stays active/i);
-  assert.match(replacementTool?.description || "", /not_reproduced for a fixed finding/i);
+  assert.match(replacementTool?.description || "", /two matching conclusive outcomes/i);
   assert.match(JSON.stringify(replacementTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
@@ -704,7 +704,7 @@ try {
   });
   assert.match(JSON.stringify(replacement.content), /repro_replacement/);
   assert.match(JSON.stringify(replacement.content), /current canonical script remains active/i);
-  assert.match(JSON.stringify(replacement.content), /returns reproduced with a non-empty video/i);
+  assert.match(JSON.stringify(replacement.content), /two matching conclusive outcomes with non-empty video/i);
   assert.deepEqual(JSON.parse(replacementBodies[0]), {
     reproScript: {
       filename: "repro.spec.ts",

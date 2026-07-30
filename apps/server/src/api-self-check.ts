@@ -1015,22 +1015,26 @@ test("verify proposed fix", async ({ page }) => {
   );
   assert.equal(reproducedReplacementDetail.status, findingBeforeFix.status);
 
-  const mismatchedReplacement = await json<{ expectedOutcome: string }>(
+  const oppositeOutcomeReplacement = await json<{
+    candidateReproScriptArtifactId: string;
+    expectedOutcome: string;
+  }>(
     `${baseUrl}/api/findings/${created.id}/repro-script`,
     jsonRequest("POST", {
       reproScript: {
-        filename: "mismatched-replacement.spec.ts",
+        filename: "opposite-outcome-replacement.spec.ts",
         dataBase64: Buffer.from(replacementScript("not_reproduced")).toString("base64")
       }
     }),
     202
   );
-  assert.equal(mismatchedReplacement.expectedOutcome, "reproduced");
-  const mismatchedReplacementDetail = await waitForReplacement(baseUrl, created.id, "action_required");
+  assert.equal(oppositeOutcomeReplacement.expectedOutcome, "reproduced");
+  const oppositeOutcomeReplacementDetail = await waitForReplacement(baseUrl, created.id, "passed");
   assert.equal(
-    mismatchedReplacementDetail.activeReproScriptArtifactId,
-    reproducedReplacement.candidateReproScriptArtifactId
+    oppositeOutcomeReplacementDetail.activeReproScriptArtifactId,
+    oppositeOutcomeReplacement.candidateReproScriptArtifactId
   );
+  assert.equal(oppositeOutcomeReplacementDetail.status, findingBeforeFix.status);
 
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "fixed" }));
   const fixedReplacement = await json<{

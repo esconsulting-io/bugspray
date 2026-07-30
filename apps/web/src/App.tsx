@@ -1479,12 +1479,6 @@ function FindingPage() {
                     {reproScript && <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />}
                   </div>
                 )}
-                {detail.reproReplacementStatus !== "not_requested" && (
-                  <ReproReplacementStatus
-                    status={detail.reproReplacementStatus}
-                    run={detail.latestReproReplacementRun}
-                  />
-                )}
               </CardContent>
             </Card>
           </div>
@@ -3996,48 +3990,6 @@ function RunningIndicator({ status, run }: { status?: ReproRunStatus; run?: Repr
       <span className="repro-running-dot" aria-hidden="true" />
       {pendingReproLabel(status)}{queueDetails ? ` · ${queueDetails}` : ""}
     </span>
-  );
-}
-
-function ReproReplacementStatus({
-  status,
-  run
-}: {
-  status: FindingDetail["reproReplacementStatus"];
-  run: ReproRun | null;
-}) {
-  const expected = run?.validationExpectedOutcome ? outcomeLabel(run.validationExpectedOutcome) : null;
-  const result = run?.outcome ? outcomeLabel(run.outcome) : null;
-  const content = {
-    not_requested: null,
-    pending: {
-      badge: "Validating replacement",
-      color: "border-blue-200 bg-blue-50 text-blue-800",
-      message: `The current Playwright test remains active while the candidate runs${expected ? `; expected result: ${expected}` : ""}.`
-    },
-    passed: {
-      badge: "Replacement active",
-      color: "border-emerald-200 bg-emerald-50 text-emerald-800",
-      message: `The candidate became the active Playwright test${result ? ` after validation returned ${result}` : ""}.`
-    },
-    action_required: {
-      badge: "Replacement not active",
-      color: "border-amber-200 bg-amber-50 text-amber-800",
-      message: `The candidate was not activated${result ? ` after validation returned ${result}` : ""}. The current Playwright test remains active.`
-    },
-    platform_error: {
-      badge: "Replacement could not run",
-      color: "border-orange-200 bg-orange-50 text-orange-800",
-      message: "The candidate was not activated because validation could not run. The current Playwright test remains active."
-    }
-  }[status];
-  if (!content) return null;
-  const queueDetails = run ? queueStatusDetails(run) : null;
-  return (
-    <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700" role="status">
-      <Badge className={content.color}>{content.badge}</Badge>
-      <span>{content.message}{queueDetails ? ` ${queueDetails}.` : ""}</span>
-    </div>
   );
 }
 

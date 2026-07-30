@@ -2319,7 +2319,7 @@ function replacementStatus(
   if (!run) return "not_requested";
   if (!run.finishedAt) return "pending";
   if (run.outcome === "failed_to_run") return "platform_error";
-  if (run.outcome === run.validationExpectedOutcome &&
+  if ((run.outcome === "reproduced" || run.outcome === "not_reproduced") &&
       run.reproScriptArtifactId === finding.activeReproScriptArtifactId) return "passed";
   return "action_required";
 }
@@ -3455,14 +3455,17 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
   const findingId = String(run.finding_id);
   const validationPurpose = String(run.validation_purpose) as "submission" | "replacement";
   const expectedOutcome = String(run.validation_expected_outcome) as "reproduced" | "not_reproduced";
-  if (outcome === expectedOutcome) {
+  const acceptedOutcome = validationPurpose === "replacement"
+    ? outcome === "reproduced" || outcome === "not_reproduced"
+    : outcome === expectedOutcome;
+  if (acceptedOutcome) {
     const video = videoProduced ?? Boolean(db.prepare(`SELECT id FROM artifacts
       WHERE repro_run_id = ? AND kind = 'video' AND size_bytes > 0 LIMIT 1`).get(reproRunId));
     if (!video) {
       db.prepare(`UPDATE repro_runs SET outcome = 'inconclusive', summary = ?, error = ? WHERE id = ?`).run(
         validationPurpose === "submission"
           ? "Validation did not produce a video."
-          : "Repro script replacement did not produce a video.",
+          : "Updated repro script validation did not produce a video.",
         "A passing repro script validation must include a non-empty video artifact.",
         reproRunId
       );
@@ -3473,11 +3476,9 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
       return;
     }
     if (validationPurpose === "replacement") {
-      const statusGuard = expectedOutcome === "not_reproduced"
-        ? "status = 'fixed'"
-        : "status IN ('needs_review', 'open', 'in_progress')";
       db.prepare(`UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ?
-        WHERE id = ? AND ${statusGuard}`).run(String(run.repro_script_artifact_id), nowIso(), findingId);
+        WHERE id = ? AND status NOT IN ('dismissed', 'duplicate')`)
+        .run(String(run.repro_script_artifact_id), nowIso(), findingId);
       return;
     }
     const published = db.prepare(`UPDATE findings
