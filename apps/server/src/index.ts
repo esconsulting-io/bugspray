@@ -24,7 +24,11 @@ import type {
 import { chromium } from "@playwright/test";
 import { issueDescription } from "../../shared/issues.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
-import { shouldRetainReproVideo } from "../../shared/video.js";
+import {
+  REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
+  shouldPauseCanonicalRepro,
+  shouldRetainReproVideo
+} from "../../shared/video.js";
 import express from "express";
 import multer from "multer";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -2501,6 +2505,18 @@ app.post("/api/findings/:id/repro", (req, res, next) => {
       "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'"
     ).get(finding.activeReproScriptArtifactId, finding.id) as { id: string } | undefined : undefined;
     if (!script) throw new HttpError(409, "No repro script is attached to this finding.");
+    const recentRuns = db.prepare(`SELECT * FROM repro_runs
+      WHERE finding_id = ? AND repro_script_artifact_id = ?
+        AND validation_purpose IS NULL AND verification_pull_request_url IS NULL
+        AND finished_at IS NOT NULL
+      ORDER BY finished_at DESC, started_at DESC
+      LIMIT 2`).all(finding.id, script.id) as Record<string, unknown>[];
+    if (shouldPauseCanonicalRepro(
+      recentRuns[0] ? asReproRun(recentRuns[0]) : null,
+      recentRuns[1] ? asReproRun(recentRuns[1]) : null
+    )) {
+      throw new HttpError(409, REPEATED_INCONCLUSIVE_REPRO_MESSAGE);
+    }
     const reproRunId = makeId("repro");
     db.prepare(
       `INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts, repro_script_artifact_id)

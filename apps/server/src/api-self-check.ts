@@ -874,6 +874,19 @@ test("wait for cancellation", async () => {
   const canonicalScriptArtifactId = findingBeforeFix.activeReproScriptArtifactId;
   assert.ok(canonicalScriptArtifactId);
   assert.ok(findingBeforeFix.artifacts.some((artifact) => artifact.id === canonicalScriptArtifactId));
+  const driftDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const insertDriftRun = driftDb.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, finished_at, outcome, summary, error, created_artifacts, repro_script_artifact_id)
+    VALUES (?, ?, ?, ?, 'inconclusive', 'Could not verify the settled state.', 'Timed out waiting for locator.', '[]', ?)`);
+  insertDriftRun.run("repro_drift_1", created.id, "2099-07-30T12:00:00.000Z", "2099-07-30T12:00:10.000Z", canonicalScriptArtifactId);
+  insertDriftRun.run("repro_drift_2", created.id, "2099-07-30T12:01:00.000Z", "2099-07-30T12:01:10.000Z", canonicalScriptArtifactId);
+  driftDb.close();
+  const pausedRepro = await json<{ error: string }>(
+    `${baseUrl}/api/findings/${created.id}/repro`,
+    { method: "POST" },
+    409
+  );
+  assert.match(pausedRepro.error, /paused after two consecutive identical inconclusive results/);
 
   const failedReplacement = await json<{
     reproRunId: string;

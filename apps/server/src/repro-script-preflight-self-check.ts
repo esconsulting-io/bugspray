@@ -82,6 +82,17 @@ const immediateSample = validateReproScript(valid.replace(
 ));
 assert.ok(immediateSample.errors.some(({ ruleId }) => ruleId === "nonwaiting-state-query-before-ready"));
 
+const exactCopyGate = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `await page.getByRole("textbox", { name: "Search" }).fill("missing");
+  const noResults = page.getByText("No views found", { exact: true });
+  await expect(noResults).toBeVisible();
+  const bug = page.getByText("Bug");`
+));
+assert.ok(exactCopyGate.errors.some(({ ruleId, line }) =>
+  ruleId === "exact-copy-terminal-gate" && line === 7
+));
+
 const malformed = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
   'const bug = page.getByText("Bug")\\n  .first();'
