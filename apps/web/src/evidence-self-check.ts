@@ -44,20 +44,23 @@ const olderVideo = artifact("older-video", "video", "2026-07-14T13:00:00.000Z");
 const olderRun = run("older", "2026-07-14T11:00:00.000Z", olderVideo);
 olderRun.artifacts = [olderVideo, artifact("older-screenshot", "screenshot", "2026-07-14T13:01:00.000Z")];
 const newerRun = run("newer", "2026-07-14T12:00:00.000Z", artifact("newer-video", "video", "2026-07-14T09:00:00.000Z"));
+const newestRun = run("newest", "2026-07-14T14:00:00.000Z", artifact("newest-video", "video", "2026-07-14T14:00:00.000Z"));
+newestRun.summary = olderRun.summary;
+newestRun.reproScriptArtifactId = "replacement-script";
+newestRun.validationPurpose = "replacement";
 const emptyRun = run("empty", "2026-07-14T13:00:00.000Z", artifact("unused", "video", "2026-07-14T13:00:00.000Z"));
 emptyRun.artifacts = [];
-const detail = { id: "finding_1", createdAt: "2026-07-14T10:00:00.000Z", artifacts: [secondScreenshot, firstScreenshot], reproRuns: [emptyRun, newerRun, olderRun] } as FindingDetail;
+const detail = { id: "finding_1", createdAt: "2026-07-14T10:00:00.000Z", artifacts: [secondScreenshot, firstScreenshot], reproRuns: [emptyRun, newestRun, newerRun, olderRun] } as FindingDetail;
 
 assert.equal(hasFixVerifications(detail.reproRuns), false);
 const groups = evidenceGroups(detail);
-assert.deepEqual(groups.map((group) => group.id), ["run:older", "run:newer"]);
-assert.deepEqual(groups[0].artifacts.map((item) => item.id), ["older-video"]);
-assert.equal(groups.at(-1)?.run?.id, "newer");
+assert.deepEqual(groups.map((group) => group.id), ["run:newer", "run:newest"]);
+assert.deepEqual(groups.at(-1)?.artifacts.map((item) => item.id), ["newest-video"]);
 newerRun.verificationPullRequestUrl = "https://github.com/SynclyUS/bugspray/pull/123";
 newerRun.verificationCommitSha = "0123456789abcdef0123456789abcdef01234567";
 newerRun.verificationTargetUrl = "https://pr-123.example.com";
 assert.equal(hasFixVerifications(detail.reproRuns), true);
-assert.equal(evidenceGroupLabel(groups.at(-1)!), "Fix verification for PR #123");
+assert.equal(evidenceGroupLabel(groups[0]!), "Fix verification for PR #123");
 
 const screenshot = artifact("final-state", "screenshot", "2026-07-14T13:00:01.000Z");
 assert.deepEqual(evidenceGroups({ id: "finding_2", createdAt: screenshot.createdAt, artifacts: [screenshot], reproRuns: [] } as unknown as FindingDetail), []);
