@@ -63,6 +63,7 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, In
 import { formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
+const theaterModeStorageKey = "bugspray:theater-mode";
 type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "updatedAt" | "agent" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
 const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortField; direction: SortDirection }> = [
@@ -1022,7 +1023,7 @@ function FindingPage() {
   const [sideSortMode, setSideSortMode] = useState("newest");
   const [error, setError] = useState("");
   const [findingsError, setFindingsError] = useState("");
-  const [theaterMode, setTheaterMode] = useState(true);
+  const [theaterMode, setTheaterMode] = useState(() => localStorage.getItem(theaterModeStorageKey) !== "false");
   const theaterAnimation = useRef<Animation | null>(null);
   const detailRequestVersion = useRef(0);
   const detailTransitionVersion = useRef(0);
@@ -1121,6 +1122,10 @@ function FindingPage() {
     window.addEventListener("focus", refreshIntegrations);
     return () => window.removeEventListener("focus", refreshIntegrations);
   }, []);
+
+  useEffect(() => {
+    localStorage.setItem(theaterModeStorageKey, String(theaterMode));
+  }, [theaterMode]);
 
   useEffect(() => {
     const latestRunPending = detail?.latestReproRun && !detail.latestReproRun.finishedAt;
