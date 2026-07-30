@@ -49,6 +49,19 @@ const reproVideoIdentity = [
   "verificationTargetUrl"
 ] as const;
 
+export const REPEATED_INCONCLUSIVE_REPRO_MESSAGE =
+  "The canonical repro is paused after two consecutive identical inconclusive results. Replace the drifted script before running it again.";
+
+export function shouldPauseCanonicalRepro(
+  current: ReproVideoResult | null | undefined,
+  previous: ReproVideoResult | null | undefined
+) {
+  return current?.outcome === "inconclusive" &&
+    previous?.outcome === "inconclusive" &&
+    Boolean(current.error?.trim()) &&
+    reproVideoIdentity.every((field) => current[field] === previous[field]);
+}
+
 export function shouldRetainReproVideo(
   current: ReproVideoResult,
   previousVideo: ReproVideoResult | null

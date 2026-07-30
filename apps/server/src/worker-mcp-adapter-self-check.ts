@@ -1003,6 +1003,30 @@ const canonicalRun = await api(`/findings/${validationDraft.id}/repro`, { method
 assert.equal(canonicalRun.status, "queued");
 assert.equal(database.prepare("SELECT repro_script_artifact_id FROM repro_runs WHERE id = ?")
   .get(canonicalRun.reproRunId)?.repro_script_artifact_id, fixedReplacement.candidateReproScriptArtifactId);
+const insertCanonicalDrift = database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, finished_at, outcome, summary, error, created_artifacts,
+   runner_status, repro_script_artifact_id)
+  VALUES (?, ?, ?, ?, 'inconclusive', 'Could not verify the settled state.',
+    'Timed out waiting for locator.', '[]', 'finished', ?)`);
+insertCanonicalDrift.run(
+  "repro_canonical_drift_1",
+  validationDraft.id,
+  "2026-07-30T12:00:00.000Z",
+  "2026-07-30T12:00:10.000Z",
+  fixedReplacement.candidateReproScriptArtifactId
+);
+insertCanonicalDrift.run(
+  "repro_canonical_drift_2",
+  validationDraft.id,
+  "2026-07-30T12:01:00.000Z",
+  "2026-07-30T12:01:10.000Z",
+  fixedReplacement.candidateReproScriptArtifactId
+);
+await assert.rejects(
+  () => api(`/findings/${validationDraft.id}/repro`, { method: "POST" }),
+  /paused after two consecutive identical inconclusive results/
+);
+database.prepare("DELETE FROM repro_runs WHERE id IN ('repro_canonical_drift_1', 'repro_canonical_drift_2')").run();
 
 const queuedJobsBeforeFixLink = queuedJobs.length;
 const linkedFix = await api(`/findings/${validationDraft.id}/fix-verifications`, {

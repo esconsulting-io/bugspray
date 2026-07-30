@@ -4,6 +4,7 @@ import { issueDescription } from "../../shared/issues.js";
 import {
   formatVideoTime,
   nextVideoPlaybackRate,
+  shouldPauseCanonicalRepro,
   shouldRetainReproVideo,
   videoShortcut
 } from "../../shared/video.js";
@@ -68,6 +69,19 @@ const repeatedRepro = {
   verificationTargetUrl: null
 };
 assert.equal(shouldRetainReproVideo(repeatedRepro, repeatedRepro), false);
+assert.equal(shouldPauseCanonicalRepro(repeatedRepro, repeatedRepro), false);
+const repeatedInconclusive = {
+  ...repeatedRepro,
+  outcome: "inconclusive" as const,
+  summary: "Could not verify the settled state.",
+  error: "Timed out waiting for locator."
+};
+assert.equal(shouldPauseCanonicalRepro(repeatedInconclusive, repeatedInconclusive), true);
+assert.equal(shouldPauseCanonicalRepro(
+  { ...repeatedInconclusive, error: "A different timeout." },
+  repeatedInconclusive
+), false);
+assert.equal(shouldPauseCanonicalRepro({ ...repeatedInconclusive, error: null }, repeatedInconclusive), false);
 assert.equal(shouldRetainReproVideo({ ...repeatedRepro, outcome: "reproduced" }, repeatedRepro), true);
 assert.equal(shouldRetainReproVideo({ ...repeatedRepro, summary: "A different result." }, repeatedRepro), true);
 assert.equal(shouldRetainReproVideo({ ...repeatedRepro, reproScriptArtifactId: "artifact_new" }, repeatedRepro), true);

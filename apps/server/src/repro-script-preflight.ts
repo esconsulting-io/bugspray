@@ -17,6 +17,10 @@ export function validateReproScript(source: string): ReproScriptPreflight {
   const issues: ReproScriptIssue[] = [];
   const scannable = maskComments(source);
   const structure = maskComments(source, true);
+  const exactTextLocatorNames = new Set(
+    [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}\.getByText\s*\([^;]{0,1000}\bexact\s*:\s*true[^;]{0,1000};/g)]
+      .map((match) => match[1])
+  );
   const add = (
     severity: ReproScriptIssue["severity"],
     ruleId: string,
@@ -163,6 +167,32 @@ export function validateReproScript(source: string): ReproScriptPreflight {
       "domcontentloaded-readiness",
       match.index,
       "domcontentloaded does not prove that a client-rendered workflow is ready; follow navigation with a functional ready-state assertion."
+    );
+  }
+  for (const match of scannable.matchAll(/\.toBeVisible\s*\(/g)) {
+    const priorExpects = [...scannable.slice(0, match.index).matchAll(/\bexpect\s*\(/g)];
+    const statementStart = priorExpects.at(-1)?.index;
+    if (statementStart === undefined) continue;
+    const statement = scannable.slice(statementStart, match.index);
+    const prior = scannable.slice(0, statementStart);
+    const lastInteraction = [...prior.matchAll(/\.(?:click|dblclick|fill|press|selectOption|check|uncheck|setInputFiles|dragTo)\s*\(/g)].at(-1);
+    const lastNavigation = [...prior.matchAll(/\.(?:goto|reload)\s*\(/g)].at(-1);
+    const exactTextGate =
+      /\bexpect\s*\([\s\S]*\.getByText\s*\([\s\S]*\bexact\s*:\s*true[\s\S]*\)\s*\)\s*$/.test(statement) ||
+      [...exactTextLocatorNames].some((name) =>
+        new RegExp(`\\bexpect\\s*\\(\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\)\\s*$`).test(statement)
+      );
+    if (!exactTextGate ||
+        /\.or\s*\(/.test(statement) ||
+        !lastInteraction ||
+        (lastNavigation && lastInteraction.index! < lastNavigation.index!)) {
+      continue;
+    }
+    add(
+      "error",
+      "exact-copy-terminal-gate",
+      statementStart,
+      "Do not require exact UI copy after the repro action before choosing an outcome. Put state-specific copy inside the bug-or-healthy terminal race, or wait on a branch-neutral settled marker."
     );
   }
   for (const match of scannable.matchAll(/\/workflows\/[0-9a-f]{8}-[0-9a-f-]{27,}/gi)) {

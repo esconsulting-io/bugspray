@@ -29,7 +29,11 @@ import type {
 } from "../../shared/types.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
-import { shouldRetainReproVideo } from "../../shared/video.js";
+import {
+  REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
+  shouldPauseCanonicalRepro,
+  shouldRetainReproVideo
+} from "../../shared/video.js";
 import express from "express";
 import multer from "multer";
 import path from "node:path";
@@ -3348,6 +3352,18 @@ async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string)
     [finding.activeReproScriptArtifactId, finding.id]
   );
   if (!script) throw new HttpError(409, "No repro script is attached to this finding.");
+  const recentRuns = await all(env.DB, `SELECT * FROM repro_runs
+    WHERE finding_id = ? AND repro_script_artifact_id = ?
+      AND validation_purpose IS NULL AND verification_pull_request_url IS NULL
+      AND finished_at IS NOT NULL
+    ORDER BY finished_at DESC, started_at DESC
+    LIMIT 2`, [finding.id, String(script.id)]);
+  if (shouldPauseCanonicalRepro(
+    recentRuns[0] ? asReproRun(recentRuns[0]) : null,
+    recentRuns[1] ? asReproRun(recentRuns[1]) : null
+  )) {
+    throw new HttpError(409, REPEATED_INCONCLUSIVE_REPRO_MESSAGE);
+  }
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
   const reproRunId = makeId("repro");
   const timestamp = nowIso();
