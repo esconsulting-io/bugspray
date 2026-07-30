@@ -206,7 +206,7 @@ export function MultiSelectMenu({
               >
                 <span className={cn(
                   "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
-                  checked ? "border-slate-800 bg-slate-800 text-white" : "border-slate-300 bg-white"
+                  checked ? "border-slate-400 bg-slate-50 text-slate-700" : "border-slate-300 bg-white"
                 )}>
                   {checked && <Check className="h-3 w-3" aria-hidden="true" />}
                 </span>
