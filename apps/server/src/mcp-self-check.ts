@@ -8,8 +8,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createBugsprayMcpServer } from "./mcp.js";
+import { createBugsprayMcpServer, reproStepGuidanceForTimestamp } from "./mcp.js";
 import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
+
+assert.equal(reproStepGuidanceForTimestamp(0).style, "interaction");
+assert.match(reproStepGuidanceForTimestamp(0).guidance, /exactly one required visible user action/);
+assert.equal(reproStepGuidanceForTimestamp(86_400_000).style, "intent");
+assert.match(reproStepGuidanceForTimestamp(86_400_000).guidance, /one coherent user intent/);
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
@@ -318,7 +323,7 @@ try {
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
   assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
   assert.ok(!submitTool?.inputSchema.required?.includes("screenshotPaths"));
-  assert.match(JSON.stringify(submitTool?.inputSchema), /shortest deterministic sequence/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /Follow the reproduction-step style assigned by get_reporting_guide/);
   assert.doesNotMatch(JSON.stringify(submitTool?.inputSchema), /visualEvidence|screenshotPaths|videoPath|not_automatable/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /attached/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
@@ -373,7 +378,7 @@ try {
     /Do not spend time collecting evidence for them/,
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /Never use waitForTimeout/,
-    /shortest deterministic sequence/,
+    /Assigned reproduction-step style for this UTC day: (?:intent|interaction)-level/,
     /Do not attach discovery screenshots or video/,
     /Bugspray generates the authoritative visual evidence/,
     /Record only the final deterministic Playwright repro run/,
@@ -579,6 +584,7 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
   assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
+  assert.match(JSON.stringify(reportingGuide.content), /reproStepStyle/);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
