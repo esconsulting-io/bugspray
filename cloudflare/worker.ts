@@ -5,6 +5,7 @@ import { httpServerHandler } from "cloudflare:node";
 import { createServer } from "node:http";
 import {
   AUTOMATIC_REAUTH_ERROR_PREFIX,
+  backfillHistoricalReproMedia,
   completeWorkerReproValidation,
   createWorkerApp,
   createWorkerArtifactResponse,
@@ -453,5 +454,10 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
     } catch (error) {
       console.error(`Could not clean staged upload ${String(upload.id)}:`, error);
     }
+  }
+
+  const deletedMedia = await backfillHistoricalReproMedia(requestBindings);
+  if (deletedMedia !== null) {
+    console.log(`Historical repro media backfill removed ${deletedMedia} duplicate artifacts.`);
   }
 }

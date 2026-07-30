@@ -31,6 +31,10 @@ const reproQueueObservabilityMigration = await readFile(
   path.join(rootDir, "migrations/0015_repro_queue_observability.sql"),
   "utf8"
 );
+const historicalReproMediaMigration = await readFile(
+  path.join(rootDir, "migrations/0016_historical_repro_media_dedupe.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -72,6 +76,7 @@ database.prepare(`INSERT INTO repro_runs
 database.exec(reproScriptReplacementMigration);
 database.exec(agentFeedbackResolutionMigration);
 database.exec(reproQueueObservabilityMigration);
+database.exec(historicalReproMediaMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -119,7 +124,8 @@ for (const table of [
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM settings WHERE id = 1").get()?.count, 1);
 const settings = database.prepare(
   `SELECT github_token, github_installation_id, github_account, github_repository_id,
-          slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name
+          slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name,
+          repro_media_backfilled_at
    FROM settings WHERE id = 1`
 ).get();
 assert.equal(settings?.github_token, null);
@@ -131,6 +137,7 @@ assert.equal(settings?.slack_team_id, "");
 assert.equal(settings?.slack_team_name, "");
 assert.equal(settings?.slack_channel_id, null);
 assert.equal(settings?.slack_channel_name, "");
+assert.equal(settings?.repro_media_backfilled_at, null);
 const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map((row) => String(row.name));
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));
 const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").all().map((row) => String(row.name));
