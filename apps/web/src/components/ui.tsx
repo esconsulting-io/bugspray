@@ -109,7 +109,7 @@ export function MultiSelectMenu({
     if (!trigger || !menu) return;
 
     const triggerRect = trigger.getBoundingClientRect();
-    const menuWidth = searchable ? Math.max(256, triggerRect.width) : triggerRect.width;
+    const menuWidth = Math.max(searchable ? 256 : 208, triggerRect.width);
     const menuHeight = (searchable ? 58 : 10) + Math.min(Math.max(visibleOptions.length, 1) * 40, 256);
     const gap = 4;
     const viewportPadding = 8;
@@ -194,24 +194,35 @@ export function MultiSelectMenu({
           {visibleOptions.map((option) => {
             const checked = selected.includes(option.value);
             return (
-              <button
-                key={option.value}
-                type="button"
-                role="checkbox"
-                aria-checked={checked}
-                disabled={option.disabled}
-                title={option.title || option.label}
-                className={cn(menuOptionClass, option.className)}
-                onClick={() => toggle(option.value)}
-              >
-                <span className={cn(
-                  "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
-                  checked ? "border-slate-400 bg-slate-50 text-slate-700" : "border-slate-300 bg-white"
-                )}>
-                  {checked && <Check className="h-3 w-3" aria-hidden="true" />}
-                </span>
-                <span className="truncate">{option.label}</span>
-              </button>
+              <div key={option.value} className="group relative">
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={checked}
+                  disabled={option.disabled}
+                  title={option.title || option.label}
+                  className={cn(menuOptionClass, "pr-12 group-hover:bg-slate-50 group-hover:brightness-95", option.className)}
+                  onClick={() => toggle(option.value)}
+                >
+                  <span className={cn(
+                    "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
+                    checked ? "border-slate-400 bg-slate-50 text-slate-700" : "border-slate-300 bg-white"
+                  )}>
+                    {checked && <Check className="h-3 w-3" aria-hidden="true" />}
+                  </span>
+                  <span className="truncate">{option.label}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={option.disabled}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1.5 py-1 text-xs font-medium text-slate-500 opacity-0 outline-none transition hover:bg-white hover:text-slate-900 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-slate-300 group-hover:opacity-100 disabled:hidden"
+                  onClick={() => onChange([option.value])}
+                  aria-label={`Select only ${option.label}`}
+                  title={`Select only ${option.label}`}
+                >
+                  Only
+                </button>
+              </div>
             );
           })}
           {visibleOptions.length === 0 && <p className="px-2 py-1.5 text-sm text-slate-500">No options match.</p>}
