@@ -546,8 +546,13 @@ const validValidationScript = `import { test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async () => {
-  const reproduced = true;
-  writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
+  const bugVisible = true;
+  const healthyVisible = false;
+  if (bugVisible) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+  } else if (healthyVisible) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+  }
 });`;
 const validationFiles = [
   {
