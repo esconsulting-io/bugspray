@@ -11,6 +11,31 @@ test("checks both outcomes", async ({ page }) => {
   writeFileSync(resultPath, JSON.stringify({ outcome: await bug.isVisible() ? "reproduced" : "not_reproduced" }));
 });`;
 assert.deepEqual(validateReproScript(valid), { accepted: true, errors: [], warnings: [] });
+const chaptered = valid.replace(
+  '  const bug = page.getByText("Bug");',
+  `  await test.step("Repro 1", async () => {
+    await page.getByRole("button", { name: "Open" }).click();
+  });
+  await test.step("Repro 2", async () => {
+    await page.getByLabel("Name").fill("Example");
+    await page.getByRole("button", { name: "Save" }).click();
+  });
+  const bug = page.getByText("Bug");`
+);
+assert.equal(validateReproScript(chaptered, 2).accepted, true);
+assert.deepEqual(
+  validateReproScript(chaptered, 3).errors.map(({ ruleId }) => ruleId),
+  ["repro-step-count"]
+);
+assert.deepEqual(
+  validateReproScript(chaptered.replace("Repro 2", "Repro 1"), 2).errors.map(({ ruleId }) => ruleId),
+  ["repro-step-order"]
+);
+assert.ok(
+  validateReproScript(chaptered.replace('await test.step("Repro 1"', 'test.step("Repro 1"'), 2)
+    .errors.some(({ ruleId }) => ruleId === "repro-step-count")
+);
+assert.ok(validateReproScript(valid, 1).errors.some(({ ruleId }) => ruleId === "repro-step-count"));
 assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" : ', '"not_reproduced" : ')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]

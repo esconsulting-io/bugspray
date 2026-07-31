@@ -25,6 +25,7 @@ import { chromium } from "@playwright/test";
 import { issueDescription } from "../../shared/issues.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import {
+  parseReproStepTimingArtifact,
   REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
   shouldPauseCanonicalRepro,
   shouldRetainReproVideo
@@ -52,8 +53,10 @@ import {
   prepareReproScript,
   recordVideoEnd,
   startReproRecording,
-  trimRecordedVideos
+  trimRecordedVideos,
+  writeReproStepTimingArtifact
 } from "../../repro-runner/src/index.js";
+import { reproStepNumbers } from "./repro-script-preflight.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -237,7 +240,7 @@ function ingestionGuide() {
       description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
       url: "string, required, absolute http or https URL for the page where the bug occurred",
       severity: "number, required, 1.0 through 10.0",
-      reproSteps: "string[], required, at least one non-empty step",
+      reproSteps: 'string[], required; validated repro scripts must contain one sequential await test.step("Repro N", ...) marker per item',
       tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
       agentName: "string | null, optional",
       sourceRunId: "string | null, optional",
@@ -1325,6 +1328,10 @@ function getReproRuns(findingId: string) {
   ).map((row) => {
     const run = asReproRun(row);
     run.artifacts = listArtifacts("repro_run_id = ?", [run.id]);
+    const timingArtifact = run.artifacts.find((artifact) => artifact.kind === "repro_step_timing");
+    if (timingArtifact) {
+      run.reproStepTimings = parseReproStepTimingArtifact(readJsonArtifact<unknown>(timingArtifact)[0]);
+    }
     return run;
   });
 }
@@ -1998,7 +2005,7 @@ app.post(
         throw badRequest("reproValidationRequired requires one reproScript upload.");
       }
       if (metadata.reproValidationRequired) {
-        enforceReproScriptPreflight(fs.readFileSync(scriptFiles[0].path, "utf8"));
+        enforceReproScriptPreflight(fs.readFileSync(scriptFiles[0].path, "utf8"), metadata.reproSteps.length);
       }
       const settings = getSettings();
       if (metadata.reproValidationRequired && (!REPRO_EXECUTION_AVAILABLE || !settings.trustedReproExecution)) {
@@ -2542,6 +2549,9 @@ app.post("/api/findings/:id/fix-verifications", (req, res, next) => {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
     const input = parseFixVerificationInput(req.body);
+    if (input.reproScript) {
+      enforceReproScriptPreflight(input.reproScript.bytes.toString("utf8"), finding.reproSteps.length);
+    }
     const timestamp = nowIso();
     if (!input.targetUrl) {
       db.exec("BEGIN");
@@ -2655,7 +2665,7 @@ app.post("/api/findings/:id/repro-validation", (req, res, next) => {
       throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
-    const candidate = storeFindingReproScript(finding.id, req.body.reproScript);
+    const candidate = storeFindingReproScript(finding.id, req.body.reproScript, finding.reproSteps.length);
     try {
       const row = db.prepare(
         `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
@@ -2706,7 +2716,7 @@ app.post("/api/findings/:id/repro-script", (req, res, next) => {
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
     const expectedOutcome = finding.status === "fixed" ? "not_reproduced" : "reproduced";
-    const candidate = storeFindingReproScript(finding.id, req.body.reproScript);
+    const candidate = storeFindingReproScript(finding.id, req.body.reproScript, finding.reproSteps.length);
     try {
       const row = db.prepare(
         `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
@@ -2739,9 +2749,9 @@ app.post("/api/findings/:id/repro-script", (req, res, next) => {
   }
 });
 
-function storeFindingReproScript(findingId: string, value: unknown) {
+function storeFindingReproScript(findingId: string, value: unknown, expectedReproStepCount: number) {
   const script = parseInlineReproScript(value);
-  enforceReproScriptPreflight(script.bytes.toString("utf8"));
+  enforceReproScriptPreflight(script.bytes.toString("utf8"), expectedReproStepCount);
   const targetDir = path.join(FINDING_ARTIFACT_DIR, findingId, "repro");
   fs.mkdirSync(targetDir, { recursive: true });
   const targetPath = uniquePath(targetDir, script.filename);
@@ -2872,6 +2882,10 @@ app.get("/api/repro-runs/:id", (req, res) => {
   if (!row) return res.status(404).json({ error: "Repro run not found." });
   const run = asReproRun(row);
   run.artifacts = listArtifacts("repro_run_id = ?", [run.id]);
+  const timingArtifact = run.artifacts.find((artifact) => artifact.kind === "repro_step_timing");
+  if (timingArtifact) {
+    run.reproStepTimings = parseReproStepTimingArtifact(readJsonArtifact<unknown>(timingArtifact)[0]);
+  }
   res.json(run);
 });
 
@@ -3169,11 +3183,11 @@ async function runRepro(reproRunId: string) {
     const stdoutPath = path.join(runDir, "stdout.log");
     const stderrPath = path.join(runDir, "stderr.log");
     fs.mkdirSync(runDir, { recursive: true });
-    const scriptPath = prepareReproScript(
-      fs.readFileSync(resolveStoragePath(scriptArtifact.storagePath)),
-      scriptArtifact.filename,
-      runDir
-    );
+    const scriptContent = fs.readFileSync(resolveStoragePath(scriptArtifact.storagePath));
+    const expectedReproStepCount = reproStepNumbers(scriptContent.toString("utf8")).length
+      ? finding.reproSteps.length
+      : 0;
+    const scriptPath = prepareReproScript(scriptContent, scriptArtifact.filename, runDir);
 
     let stdout = "";
     let stderr = "";
@@ -3238,8 +3252,22 @@ async function runRepro(reproRunId: string) {
       const trimDiagnostics = await trimRecordedVideos(outputDir, videoStartPath, recording.readyAt);
       stderr = [stderr, ...trimDiagnostics].filter(Boolean).join("\n");
     }
+    let stepTimingError = "";
+    try {
+      writeReproStepTimingArtifact(outputDir, videoStartPath, expectedReproStepCount, Boolean(recording));
+    } catch (error) {
+      stepTimingError = error instanceof Error ? error.message : String(error);
+      stderr = [stderr, `Repro step timing failed: ${stepTimingError}`].filter(Boolean).join("\n");
+    }
 
     let result = readReproResult(resultPath, stdout, stderr);
+    if (stepTimingError && result.outcome !== "failed_to_run") {
+      result = {
+        outcome: "inconclusive",
+        summary: "Repro steps did not produce complete video timestamps.",
+        error: stepTimingError
+      };
+    }
     const previousVideoRunRow = db.prepare(`SELECT previous.* FROM repro_runs previous
       WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
         AND EXISTS (SELECT 1 FROM artifacts
@@ -3392,6 +3420,8 @@ function collectRunArtifacts(reproRunId: string, dir: string, retainMedia = true
       } else {
         fs.rmSync(fullPath, { force: true });
       }
+    } else if (path.basename(fullPath) === "repro-step-timings.json") {
+      artifactIds.push(insertFileArtifact(reproRunId, "repro_step_timing", fullPath, "application/json"));
     }
   }
   return artifactIds;

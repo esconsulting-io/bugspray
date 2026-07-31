@@ -306,8 +306,16 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async () => {
-  const reproduced = true;
-  writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
+  let reproduced = false;
+  await test.step("Repro 1", async () => {
+    reproduced = true;
+  });
+  await test.step("Repro 2", async () => {
+    reproduced = true;
+  });
+  await test.step("Repro 3", async () => {
+    writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
+  });
 });`
       }
     },

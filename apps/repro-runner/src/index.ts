@@ -28,6 +28,7 @@ const RUN_ROOT = path.resolve("run");
 const RUNNER_SOURCE = fileURLToPath(import.meta.url);
 const PROVISIONAL_RESULT_FILENAME = "bugspray-provisional-result.mjs";
 const VIDEO_CURSOR_FILENAME = "bugspray-video-cursor.mjs";
+export const REPRO_STEP_TIMING_FILENAME = "repro-step-timings.json";
 const VIDEO_CURSOR_SOURCE = fileURLToPath(new URL("./video-cursor.mjs", import.meta.url));
 const PROVISIONAL_RESULT_SOURCE = `import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH;
@@ -73,8 +74,13 @@ export const REPRO_VIDEO_CONFIG = {
 } as const;
 
 type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run";
-type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot";
-export type VideoTiming = { firstActionAt?: number; videoEndedAt?: number };
+type ArtifactKind = "stdout" | "stderr" | "video" | "trace" | "screenshot" | "repro_step_timing";
+export type VideoTiming = {
+  captureStartedAt?: number;
+  firstActionAt?: number;
+  videoEndedAt?: number;
+  steps?: Array<{ index: number; startedAt: number }>;
+};
 type ReproRecording = {
   display: string;
   readyAt: number;
@@ -91,6 +97,7 @@ type ReproBundle = {
   findingId: string;
   appBaseUrl: string;
   timeoutSeconds: number;
+  reproStepCount: number;
   script: { filename: string; content: Buffer };
   storageState?: Record<string, unknown>;
   loginUrl?: string;
@@ -253,8 +260,12 @@ export function parseBundle(value: unknown): RunnerBundle {
     findingId: requiredString(input.findingId, "findingId", 255),
     appBaseUrl: input.appBaseUrl === "" || input.appBaseUrl === undefined ? "" : httpUrl(input.appBaseUrl, "appBaseUrl"),
     timeoutSeconds: timeoutSeconds(input.timeoutSeconds),
+    reproStepCount: Number(input.reproStepCount),
     script: { filename, content }
   };
+  if (!Number.isSafeInteger(parsed.reproStepCount) || parsed.reproStepCount < 0 || parsed.reproStepCount > 100) {
+    throw new Error("reproStepCount must be an integer between 0 and 100.");
+  }
   if (input.storageState !== undefined && input.storageState !== null) {
     parsed.storageState = storageState(input.storageState);
     parsed.loginUrl = httpUrl(input.loginUrl, "loginUrl");
@@ -568,6 +579,14 @@ function safeFilename(filename: string) {
 
 export function artifactForFile(fullPath: string): OutputArtifact | null {
   if (/^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(path.basename(fullPath))) return null;
+  if (path.basename(fullPath) === REPRO_STEP_TIMING_FILENAME) {
+    return {
+      kind: "repro_step_timing",
+      filename: REPRO_STEP_TIMING_FILENAME,
+      size: fs.statSync(fullPath).size,
+      path: fullPath
+    };
+  }
   const extension = path.extname(fullPath).toLowerCase();
   const kind = extension === ".webm" || extension === ".mp4"
     ? "video"
@@ -655,6 +674,37 @@ export function videoStartOffset(recordingReadyAt: number, timing: VideoTiming) 
 export function videoTrimDuration(recordingReadyAt: number, timing: VideoTiming) {
   const durationMs = Number(timing.videoEndedAt) - recordingReadyAt - videoStartOffset(recordingReadyAt, timing);
   return Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+}
+
+export function reproStepTimingArtifact(timing: VideoTiming, expectedStepCount: number, trimmed = true) {
+  if (!expectedStepCount) return null;
+  const steps = timing.steps || [];
+  if (steps.length !== expectedStepCount) {
+    throw new Error(`Expected ${expectedStepCount} repro step marker${expectedStepCount === 1 ? "" : "s"} to execute, but recorded ${steps.length}.`);
+  }
+  const baseAt = Number(trimmed ? timing.firstActionAt : timing.captureStartedAt);
+  if (!Number.isFinite(baseAt)) throw new Error("The repro video start time was not recorded.");
+  return {
+    version: 1 as const,
+    steps: steps.map((step, offset) => {
+      if (step.index !== offset + 1 || !Number.isFinite(step.startedAt)) {
+        throw new Error(`Repro step markers must execute sequentially from Repro 1; received Repro ${step.index}.`);
+      }
+      return { index: step.index, startMs: Math.max(0, step.startedAt - baseAt) };
+    })
+  };
+}
+
+export function writeReproStepTimingArtifact(
+  outputDir: string,
+  timingPath: string,
+  expectedStepCount: number,
+  trimmed = true
+) {
+  if (!expectedStepCount) return;
+  const timing = JSON.parse(fs.readFileSync(timingPath, "utf8")) as VideoTiming;
+  const artifact = reproStepTimingArtifact(timing, expectedStepCount, trimmed);
+  fs.writeFileSync(path.join(outputDir, REPRO_STEP_TIMING_FILENAME), JSON.stringify(artifact));
 }
 
 export function recordVideoEnd(timingPath: string, videoEndedAt = Date.now()) {
@@ -815,6 +865,13 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
     const trimDiagnostics = await trimRecordedVideos(outputDir, videoStartPath, recording.readyAt);
     stderr = [stderr, ...trimDiagnostics].filter(Boolean).join("\n");
   }
+  let stepTimingError = "";
+  try {
+    writeReproStepTimingArtifact(outputDir, videoStartPath, bundle.reproStepCount);
+  } catch (error) {
+    stepTimingError = error instanceof Error ? error.message : String(error);
+    stderr = [stderr, `Repro step timing failed: ${stepTimingError}`].filter(Boolean).join("\n");
+  }
 
   const artifacts: OutputArtifact[] = [];
   if (stdout.trim()) {
@@ -832,7 +889,18 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   enforceOutputCaps(artifacts);
   const artifactIds: string[] = [];
   for (const artifact of artifacts) artifactIds.push(await upload(artifact));
-  return { ...readReproResult(resultPath, stdout, stderr), exitCode, artifactIds } satisfies Completion;
+  const result = readReproResult(resultPath, stdout, stderr);
+  return {
+    ...(stepTimingError && result.outcome !== "failed_to_run"
+      ? {
+          outcome: "inconclusive" as const,
+          summary: "Repro steps did not produce complete video timestamps.",
+          error: stepTimingError
+        }
+      : result),
+    exitCode,
+    artifactIds
+  } satisfies Completion;
 }
 
 type AuthChildInput = {

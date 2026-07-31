@@ -2,8 +2,10 @@ import { strict as assert } from "node:assert";
 import { descriptionSectionLabel, missingDescriptionSections } from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
 import {
+  activeReproStepIndex,
   formatVideoTime,
   nextVideoPlaybackRate,
+  parseReproStepTimingArtifact,
   shouldPauseCanonicalRepro,
   shouldRetainReproVideo,
   videoShortcut
@@ -58,6 +60,26 @@ assert.equal(videoShortcut("T"), "theater");
 assert.equal(videoShortcut("ArrowLeft"), -5);
 assert.equal(videoShortcut("ArrowRight"), 5);
 assert.equal(videoShortcut("x"), null);
+const reproStepTimings = parseReproStepTimingArtifact({
+  version: 1,
+  steps: [
+    { index: 1, startMs: 0 },
+    { index: 2, startMs: 2_500 },
+    { index: 3, startMs: 6_000 }
+  ]
+});
+assert.deepEqual(reproStepTimings.map(({ index }) => index), [1, 2, 3]);
+assert.equal(activeReproStepIndex(reproStepTimings, 0), 1);
+assert.equal(activeReproStepIndex(reproStepTimings, 5.9), 2);
+assert.equal(activeReproStepIndex(reproStepTimings, 6), 3);
+assert.deepEqual(parseReproStepTimingArtifact({
+  version: 1,
+  steps: [{ index: 2, startMs: 0 }]
+}), []);
+assert.deepEqual(parseReproStepTimingArtifact({
+  version: 1,
+  steps: [{ index: 1, startMs: -1 }]
+}), []);
 const repeatedRepro = {
   outcome: "not_reproduced" as const,
   summary: "The bug is absent.",

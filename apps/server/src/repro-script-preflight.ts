@@ -13,7 +13,13 @@ export type ReproScriptPreflight = {
 
 const allowedImports = new Set(["@playwright/test"]);
 
-export function validateReproScript(source: string): ReproScriptPreflight {
+export function reproStepNumbers(source: string) {
+  const scannable = maskComments(source);
+  return [...scannable.matchAll(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])Repro ([1-9]\d*)\1\s*,/g)]
+    .map((match) => ({ number: Number(match[2]), index: match.index ?? 0 }));
+}
+
+export function validateReproScript(source: string, expectedReproStepCount?: number): ReproScriptPreflight {
   const issues: ReproScriptIssue[] = [];
   const scannable = maskComments(source);
   const structure = maskComments(source, true);
@@ -39,6 +45,26 @@ export function validateReproScript(source: string): ReproScriptPreflight {
 
   if (!/\bQA_REPRO_RESULT_PATH\b/.test(scannable)) {
     add("error", "missing-result-path", 0, "Read QA_REPRO_RESULT_PATH and write the final JSON outcome there.");
+  }
+  if (expectedReproStepCount !== undefined) {
+    const markers = reproStepNumbers(source);
+    if (markers.length !== expectedReproStepCount) {
+      add(
+        "error",
+        "repro-step-count",
+        markers.at(-1)?.index ?? 0,
+        `Expected ${expectedReproStepCount} literal await test.step("Repro N", ...) marker${expectedReproStepCount === 1 ? "" : "s"} to match reproSteps, but found ${markers.length}.`
+      );
+    }
+    const invalidMarker = markers.find((marker, index) => marker.number !== index + 1);
+    if (invalidMarker) {
+      add(
+        "error",
+        "repro-step-order",
+        invalidMarker.index,
+        `Repro step markers must be sequential from Repro 1; expected Repro ${markers.indexOf(invalidMarker) + 1} but found Repro ${invalidMarker.number}.`
+      );
+    }
   }
   for (const outcome of ["reproduced", "not_reproduced"]) {
     if (!new RegExp(`\\b${outcome}\\b`).test(scannable)) {

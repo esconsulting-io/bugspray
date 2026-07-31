@@ -232,6 +232,8 @@ APP_BASE_URL
 
 When a finding selects an authentication profile, bugspray loads its saved state through Playwright configuration before the script starts. Repro scripts should contain product actions only and must not perform login or include credentials.
 
+Validated agent repros map every submitted reproduction step to one literal, sequential Playwright block: `await test.step("Repro 1", async () => { ... })`, `Repro 2`, and so on. Each block may contain one action, several actions that form the documented step, or the step's observation. Bugspray rejects count/order mismatches and uses executed markers to timestamp, highlight, and seek reproduction steps in the retained video. Existing canonical scripts without markers remain runnable until replaced.
+
 The script must write structured JSON to `QA_REPRO_RESULT_PATH`:
 
 ```json

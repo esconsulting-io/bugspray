@@ -959,12 +959,17 @@ test("wait for cancellation", async () => {
 import { writeFileSync } from "node:fs";
 
 test("verify proposed fix", async ({ page }) => {
-  await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
-  await page.locator("body").waitFor();
-  writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
-    outcome: "not_reproduced",
-    summary: "The proposed fix passed."
-  }));
+  await test.step("Repro 1", async () => {
+    await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
+    await page.locator("body").waitFor();
+  });
+  await test.step("Repro 2", async () => {
+    const reproduced = false;
+    writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
+      outcome: reproduced ? "reproduced" : "not_reproduced",
+      summary: "The proposed fix passed."
+    }));
+  });
 });
 `;
   const submittedFix = await json<{ reproRunId: string; status: string }>(
@@ -992,6 +997,8 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(completedFix.verificationTargetUrl, baseUrl);
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "video" && artifact.sizeBytes > 0));
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_script" && artifact.findingId === null));
+  assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_step_timing"));
+  assert.deepEqual(completedFix.reproStepTimings?.map(({ index }) => index), [1, 2]);
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, findingBeforeFix.status);
 
   const reproducedReplacement = await json<{
@@ -1260,10 +1267,14 @@ const supportedOutcomes: Outcome[] = ["reproduced", "not_reproduced"];
 void supportedOutcomes;
 
 test("replacement validation", async ({ page }, testInfo) => {
-  await page.setContent("<main data-testid='settled'>Settled state</main>");
-  await expect(page.getByTestId("settled")).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("final-state.png") });
-  ${writeResult}
+  await test.step("Repro 1", async () => {
+    await page.setContent("<main data-testid='settled'>Settled state</main>");
+  });
+  await test.step("Repro 2", async () => {
+    await expect(page.getByTestId("settled")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("final-state.png") });
+    ${writeResult}
+  });
 });
 `;
 }

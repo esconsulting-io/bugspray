@@ -71,6 +71,8 @@ const isolatedFixtureGuidance =
   "When isolated fixture names are user-visible, use a short descriptive label and rely on a product-assigned number for identity when available. Add a suffix only when the product requires unique names, and keep it as short as that constraint allows. Never expose the full QA_REPRO_RUN_ID in a user-visible name.";
 const reproReliabilityRequirements =
   "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
+const reproStepMarkerContract =
+  'Wrap each submitted reproSteps item in exactly one literal await test.step("Repro N", async () => { ... }) Playwright block, numbered sequentially from 1 in the same order. A block may contain one action, several tightly related actions, or the step observation. Setup stays before Repro 1 and cleanup stays in await test.step("Cleanup"). Bugspray rejects scripts whose marker count or order differs from reproSteps and rejects conclusive runs that do not execute every marker.';
 const intentLevelReproStepGuidance =
   "Assigned reproduction-step style for this UTC day: intent-level. Write reproduction steps as a flat sequence matching the visible repro from a known starting state. Each step must represent one coherent user intent or one bug-relevant observation. You may combine tightly coupled UI actions that accomplish a single intent, such as opening a menu and choosing its item, configuring and saving a small dialog, or reloading and returning to the same editor. Do not combine independent workflow phases, the operation under test with its resulting observation, or multiple distinct assertions. Keep each immediate and final symptom as a separate step. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 const interactionLevelReproStepGuidance =
@@ -96,6 +98,7 @@ Use this sequence:
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
 5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
 6. ${reproStepGuidanceForTimestamp(timestamp).guidance}
+   ${reproStepMarkerContract}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
@@ -117,6 +120,7 @@ Record only the final deterministic Playwright repro run, not discovery, debuggi
 When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
+- ${reproStepMarkerContract}
 - Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
@@ -205,7 +209,10 @@ const authenticationSchema = z.discriminatedUnion("mode", [
 ]);
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproReliabilityRequirements} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
+  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
+const reproStepsSchema = z.array(z.string().trim().min(1)).min(1).describe(
+  `The ordered reproduction steps represented by the script. ${reproStepMarkerContract}`
+);
 const localAutomationSchema = z.object({
   status: z.literal("attached"),
   reproScriptPath: reproScriptPathSchema.describe(
@@ -243,8 +250,8 @@ const submitBaseSchema = z.object({
     .describe("Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections."),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
-  reproSteps: z.array(z.string().trim().min(1)).min(1).describe(
-    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup."
+  reproSteps: reproStepsSchema.describe(
+    `A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup. ${reproStepMarkerContract}`
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
@@ -327,8 +334,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract)
       }).strict();
   const reproPreflightSchema = artifactMode === "inline"
-    ? z.object({ reproScript: inlineReproScriptSchema.describe(rerunnableReproContract) }).strict()
-    : z.object({ reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract) }).strict();
+    ? z.object({
+        reproScript: inlineReproScriptSchema.describe(rerunnableReproContract),
+        reproSteps: reproStepsSchema
+      }).strict()
+    : z.object({
+        reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract),
+        reproSteps: reproStepsSchema
+      }).strict();
   const fixVerificationBaseSchema = {
     findingId: z.string().trim().min(1),
     pullRequestUrl: httpUrl.describe("Pull request URL for the proposed fix."),
@@ -362,12 +375,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     cfAccessClientId,
     cfAccessClientSecret
   }, pathname, init));
+  const findingReproSteps = async (findingId: string) => {
+    const finding = await api(`/findings/${encodeURIComponent(findingId)}`) as Record<string, unknown>;
+    if (!Array.isArray(finding.reproSteps) || !finding.reproSteps.length) {
+      throw new Error(`Finding ${findingId} does not have valid reproSteps.`);
+    }
+    return finding.reproSteps as string[];
+  };
 
   const server = new McpServer(
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. ${remediationLifecycleGuidance} Search for duplicates before submitting and inspect candidates with get_finding. Run validate_repro_script on the final script, fix errors, and review warnings before submission, retry, or replacement. A pending or action_required validation draft is not a submitted finding; use withdraw_validation_draft when a terminal draft is no longer valid. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Use replace_repro_script to repair a drifted published repro without changing the finding's claim; the current script stays active until the candidate passes recorded validation. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
+        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. ${remediationLifecycleGuidance} Search for duplicates before submitting and inspect candidates with get_finding. ${reproStepMarkerContract} Run validate_repro_script on the final script with the same reproSteps, fix errors, and review warnings before submission, retry, or replacement. A pending or action_required validation draft is not a submitted finding; use withdraw_validation_draft when a terminal draft is no longer valid. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Use replace_repro_script to repair a drifted published repro without changing the finding's claim; the current script stays active until the candidate passes recorded validation. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
     }
   );
 
@@ -476,7 +496,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Validate a Playwright repro script",
       description:
-        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Fix every error, review warnings for stale shared data or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
+        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Supply the exact ordered reproSteps that the script maps with Repro N markers. Fix every error, review warnings for stale shared data or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
       inputSchema: reproPreflightSchema,
       annotations: readOnlyAnnotations
     },
@@ -599,6 +619,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
+      const finding = await api(`/findings/${encodeURIComponent(findingId)}`) as Record<string, unknown>;
+      if (input.reproScript !== undefined || input.reproScriptPath !== undefined) {
+        const preflight = await preflightMcpReproScript({
+          ...input,
+          reproSteps: finding.reproSteps
+        }, artifactMode);
+        if (!preflight.accepted) return preflightToolResult(preflight);
+      }
       const reproScript = artifactMode === "inline"
         ? input.reproScript === undefined
           ? undefined
@@ -606,7 +634,6 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         : input.reproScriptPath === undefined
           ? undefined
           : await readReproScript(String(input.reproScriptPath));
-      const finding = await api(`/findings/${encodeURIComponent(findingId)}?view=status`);
       const findingRecord = finding && typeof finding === "object" && !Array.isArray(finding)
         ? finding as Record<string, unknown>
         : {};
@@ -993,8 +1020,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     async (input: LocalSubmission | InlineSubmission) => {
       const preflight = await preflightMcpReproScript(
         artifactMode === "inline"
-          ? { reproScript: (input as InlineSubmission).automation.reproScript }
-          : { reproScriptPath: (input as LocalSubmission).automation.reproScriptPath },
+          ? { reproScript: (input as InlineSubmission).automation.reproScript, reproSteps: input.reproSteps }
+          : { reproScriptPath: (input as LocalSubmission).automation.reproScriptPath, reproSteps: input.reproSteps },
         artifactMode
       );
       if (!preflight.accepted) return preflightToolResult(preflight);
@@ -1053,7 +1080,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
-      const preflight = await preflightMcpReproScript(input, artifactMode);
+      const preflight = await preflightMcpReproScript({
+        ...input,
+        reproSteps: await findingReproSteps(findingId)
+      }, artifactMode);
       if (!preflight.accepted) return preflightToolResult(preflight);
       const reproScript = artifactMode === "inline"
         ? encodeInlineReproScript((input as { reproScript: InlineReproScript }).reproScript)
@@ -1085,7 +1115,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
-      const preflight = await preflightMcpReproScript(input, artifactMode);
+      const preflight = await preflightMcpReproScript({
+        ...input,
+        reproSteps: await findingReproSteps(findingId)
+      }, artifactMode);
       if (!preflight.accepted) return preflightToolResult(preflight);
       const reproScript = artifactMode === "inline"
         ? encodeInlineReproScript((input as { reproScript: InlineReproScript }).reproScript)
@@ -1247,7 +1280,8 @@ async function preflightMcpReproScript(input: Record<string, unknown>, artifactM
   const source = artifactMode === "inline"
     ? inlineReproScriptBytes(input.reproScript as InlineReproScript).toString("utf8")
     : inlineArtifactBytes("reproScript", await readReproScript(String(input.reproScriptPath))).toString("utf8");
-  return validateReproScript(source);
+  const reproSteps = Array.isArray(input.reproSteps) ? input.reproSteps : undefined;
+  return validateReproScript(source, reproSteps?.length);
 }
 
 function parseMcpBaseUrl(value: string, name: string) {
