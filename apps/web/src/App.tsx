@@ -2122,9 +2122,9 @@ function FindingVideo({
                   Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
                 </span>
                 <span className={cn(
-                  "h-[3px] w-[3px] rotate-45 rounded-[1px] transition-all group-hover:h-1.5 group-hover:w-1.5 group-hover/marker:scale-110",
-                  reached ? "bg-white" : "bg-slate-950 ring-1 ring-white",
-                  activeStepIndex === timing.index && "bg-white ring-1 ring-red-500"
+                  "h-1 w-1 rotate-45 rounded-[1px] transition-all group-hover:h-1.5 group-hover:w-1.5 group-hover/marker:scale-110",
+                  reached ? "bg-white/90" : "bg-white/70",
+                  activeStepIndex === timing.index && "h-[5px] w-[5px] bg-white"
                 )} aria-hidden="true" />
               </button>
             );
