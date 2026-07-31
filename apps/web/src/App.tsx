@@ -1166,7 +1166,7 @@ function FindingPage() {
     : null;
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
-  const linkedPullRequestUrl = detail.reproRuns.find((run) => run.verificationPullRequestUrl)?.verificationPullRequestUrl;
+  const linkedPullRequestRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
   const reproRunning = reproStarting || Boolean(activeReproRun);
   const showFixVerifications = hasFixVerifications(visibleReproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
@@ -1350,12 +1350,7 @@ function FindingPage() {
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
-              {linkedPullRequestUrl && (
-                <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={linkedPullRequestUrl} target="_blank" rel="noreferrer">
-                  Linked {pullRequestLabel(linkedPullRequestUrl)}
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                </a>
-              )}
+              {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -2290,7 +2285,7 @@ function pullRequestLabel(url: string) {
   return number ? `PR #${number}` : "PR";
 }
 
-function PullRequestLink({ run }: { run: ReproRun }) {
+function PullRequestLink({ run, header = false }: { run: ReproRun; header?: boolean }) {
   const [status, setStatus] = useState<GitHubPullRequestStatus | null>(null);
   const url = run.verificationPullRequestUrl!;
   useEffect(() => {
@@ -2317,12 +2312,12 @@ function PullRequestLink({ run }: { run: ReproRun }) {
           target="_blank"
           rel="noreferrer"
         >
-          {pullRequestLabel(url)}
+          {header && "Linked "}{pullRequestLabel(url)}
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </a>
         {status && <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
       </span>
-      {run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
+      {!header && run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
     </>
   );
 }
