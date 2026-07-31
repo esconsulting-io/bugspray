@@ -2097,13 +2097,14 @@ function FindingVideo({
           {videoDuration > 0 && stepTimings.map((timing) => {
             const time = timing.startMs / MILLISECONDS_PER_SECOND;
             const percent = Math.min(100, Math.max(0, time / videoDuration * 100));
+            const reached = timing.startMs <= currentTime * MILLISECONDS_PER_SECOND;
             return (
               <button
                 key={timing.index}
                 type="button"
                 data-repro-step-marker={timing.index}
-                className="absolute top-1/2 z-10 flex h-7 w-3 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                style={{ left: `clamp(0.375rem, ${percent}%, calc(100% - 0.375rem))` }}
+                className="absolute top-1/2 z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                style={{ left: `clamp(0.875rem, ${percent}%, calc(100% - 0.875rem))` }}
                 onClick={() => {
                   if (videoRef.current) videoRef.current.currentTime = time;
                   setEnded(false);
@@ -2115,9 +2116,10 @@ function FindingVideo({
                 title={`Repro step ${timing.index} · ${formatVideoTime(time)}`}
               >
                 <span className={cn(
-                  "h-3 w-0.5 rounded-full bg-white shadow-[0_0_2px_rgba(0,0,0,0.9)]",
-                  activeStepIndex === timing.index && "h-4 w-1 bg-red-400 ring-1 ring-white"
-                )} />
+                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full border px-1 text-[9px] font-bold leading-none shadow-[0_1px_4px_rgba(0,0,0,0.8)] transition-all",
+                  reached ? "border-red-300 bg-red-500 text-white" : "border-white bg-white/95 text-slate-950",
+                  activeStepIndex === timing.index && "h-5 min-w-5 border-white ring-2 ring-white/80"
+                )} aria-hidden="true">{timing.index}</span>
               </button>
             );
           })}
