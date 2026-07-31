@@ -1488,31 +1488,37 @@ function FindingPage() {
             <Card>
               <CardContent>
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
-                <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700 marker:font-bold">
+                <ol className="mt-3 space-y-2 text-sm text-slate-700">
                   {detail.reproSteps.map((step, index) => {
                     const timing = reproStepTimings.find((candidate) => candidate.index === index + 1);
                     return (
                       <li
                         key={`${step}-${index}`}
                         className={cn(
-                          "-ml-1 rounded-md pl-1 transition-colors",
-                          timing?.index === activeReproStep && "bg-red-50 text-red-950 marker:text-red-700"
+                          "rounded-md transition-colors",
+                          timing?.index === activeReproStep && "bg-red-50 text-red-950"
                         )}
                       >
                         {timing ? (
                           <button
                             type="button"
-                            className="flex w-full items-start justify-between gap-3 rounded-md px-2 py-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                            className="grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-start gap-2 rounded-md px-2 py-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
                             onClick={() => seekToReproStep(timing)}
                             aria-current={timing.index === activeReproStep ? "step" : undefined}
                             aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}`}
                           >
+                            <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
                             <span>{step}</span>
                             <span className="shrink-0 font-mono text-xs text-slate-500">
                               {formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}
                             </span>
                           </button>
-                        ) : step}
+                        ) : (
+                          <span className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2 px-2 py-1">
+                            <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
+                            <span>{step}</span>
+                          </span>
+                        )}
                       </li>
                     );
                   })}
