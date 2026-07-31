@@ -34,7 +34,6 @@ import {
   Download,
   Ellipsis,
   ExternalLink,
-  FileCode2,
   LogOut,
   Maximize2,
   Minimize2,
@@ -1185,7 +1184,7 @@ function FindingPage() {
     { value: "none", label: "Logged out" },
     ...authProfiles.filter((profile) => profile.status === "ready" || profile.id === detail.authProfileId).map((profile) => ({
       value: `profile:${profile.id}`,
-      label: `${profile.name} — ${authStatusLabel(profile.status)}`
+      label: profile.name
     }))
   ];
   const agentHandoff = buildAgentHandoff({
@@ -1468,11 +1467,6 @@ function FindingPage() {
                 <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700 marker:font-bold">
                   {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
                 </ol>
-                {reproScript && (
-                  <div className="mt-4 flex flex-wrap gap-2">
-                    <ArtifactButton artifact={reproScript} label="Download Playwright test" icon={<FileCode2 className="h-4 w-4" />} />
-                  </div>
-                )}
               </CardContent>
             </Card>
             <Card>
@@ -2786,7 +2780,7 @@ function SettingsPage({ session }: { session: Session }) {
                     .filter((candidate) => candidate.id !== profile.id)
                     .map((candidate) => ({
                       value: candidate.id,
-                      label: `${candidate.name} — ${authStatusLabel(candidate.status)}`
+                      label: candidate.name
                     }));
                   return (
                     <div key={profile.id} className="space-y-3 p-3">
