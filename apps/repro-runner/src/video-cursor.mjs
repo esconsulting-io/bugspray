@@ -45,7 +45,7 @@ const VIDEO_CURSOR_CONFIG = {
     initialTop: "50vh",
     widthPx: 40,
     heightPx: 49,
-    inactiveOpacity: 0.5,
+    inactiveOpacity: 0,
     activeOpacity: 1,
     fadeDurationMs: 160,
     glideDurationMs: 1200,

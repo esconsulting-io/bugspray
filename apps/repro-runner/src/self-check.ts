@@ -206,6 +206,7 @@ try {
   assert.match(preparedCursorSource, /bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /const VIDEO_CURSOR_CONFIG =/);
   assert.match(preparedCursorSource, /glideDurationMs: 1200/);
+  assert.match(preparedCursorSource, /inactiveOpacity: 0/);
   assert.match(preparedCursorSource, /typing: \{\s+durationMs: 2000/);
   assert.match(preparedCursorSource, /stroke-width="\$\{config\.cursor\.strokeWidth\}"/);
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
