@@ -143,6 +143,110 @@ const lastReproFilterOptions = [
 ];
 const playbackRates = [0.5, 1, 1.5, 2, 2.5, 3] as const;
 const MILLISECONDS_PER_SECOND = 1000;
+const reproTimelineStyles = {
+  badges: {
+    label: "Numbered badges",
+    button: "bottom-1/2 h-8 w-7 flex-col justify-end",
+    marker: "inline-flex items-center justify-center rounded-full border px-1 text-[9px] font-bold leading-none shadow-[0_1px_4px_rgba(0,0,0,0.8)] transition-all group-hover/marker:scale-110",
+    reached: "h-4 min-w-4 border-red-300 bg-red-500 text-white",
+    future: "h-4 min-w-4 border-white bg-white/95 text-slate-950",
+    active: "h-5 min-w-5 border-white bg-red-500 text-white ring-2 ring-white/80",
+    content: "index",
+    contentClass: "",
+    stem: "h-1.5 w-px",
+  },
+  flags: {
+    label: "Flags",
+    button: "bottom-1/2 h-10 w-8 flex-col justify-end",
+    marker: "inline-flex items-center justify-center rounded-t-sm border px-1 text-[9px] font-black leading-none shadow-md transition-transform group-hover/marker:-translate-y-0.5",
+    reached: "h-5 min-w-5 border-red-300 bg-red-500 text-white",
+    future: "h-5 min-w-5 border-white bg-slate-950 text-white",
+    active: "h-6 min-w-6 border-white bg-red-500 text-white ring-2 ring-red-300/60",
+    content: "index",
+    contentClass: "",
+    stem: "h-2 w-px",
+  },
+  timestamps: {
+    label: "Time chips",
+    button: "bottom-1/2 h-11 w-16 flex-col justify-end",
+    marker: "inline-flex flex-col items-center justify-center rounded-md border px-1 font-semibold leading-none shadow-lg transition-transform group-hover/marker:-translate-y-0.5",
+    reached: "h-7 min-w-12 border-red-300 bg-red-500 text-white",
+    future: "h-7 min-w-12 border-white/60 bg-slate-950/95 text-white",
+    active: "h-8 min-w-14 border-white bg-red-500 text-white ring-2 ring-white/70",
+    content: "timestamp",
+    contentClass: "",
+    stem: "h-1.5 w-px",
+  },
+  pins: {
+    label: "Map pins",
+    button: "bottom-1/2 h-9 w-8 flex-col justify-end",
+    marker: "inline-flex rotate-45 items-center justify-center rounded-full rounded-br-sm border text-[9px] font-black shadow-lg transition-transform group-hover/marker:scale-110",
+    reached: "h-5 w-5 border-red-200 bg-red-500 text-white",
+    future: "h-5 w-5 border-white bg-slate-950 text-white",
+    active: "h-6 w-6 border-white bg-red-500 text-white ring-2 ring-red-300/70",
+    content: "index",
+    contentClass: "-rotate-45",
+    stem: "h-1.5 w-px",
+  },
+  ticks: {
+    label: "Minimal ticks",
+    button: "top-1/2 h-7 w-5 -translate-y-1/2 justify-center",
+    marker: "inline-flex rounded-full shadow-[0_0_0_1px_rgba(0,0,0,0.35)] transition-all group-hover/marker:scale-y-125",
+    reached: "h-5 w-1 bg-red-400",
+    future: "h-4 w-0.5 bg-white",
+    active: "h-7 w-1.5 bg-white ring-2 ring-red-500",
+    content: "none",
+    contentClass: "",
+    stem: "",
+  },
+  bars: {
+    label: "Chapter bars",
+    button: "top-1/2 h-7 w-12 -translate-y-1/2 justify-center",
+    marker: "inline-flex rounded-sm border shadow-md transition-all group-hover/marker:scale-x-110",
+    reached: "h-2.5 w-9 border-red-300 bg-red-500",
+    future: "h-2.5 w-9 border-white/70 bg-slate-950",
+    active: "h-4 w-11 border-white bg-red-500 ring-2 ring-red-400/50",
+    content: "none",
+    contentClass: "",
+    stem: "",
+  },
+  tabs: {
+    label: "Chapter tabs",
+    button: "bottom-1/2 h-8 w-9 flex-col justify-end",
+    marker: "inline-flex items-center justify-center rounded-t-md border border-b-0 px-1 text-[9px] font-black leading-none shadow-md transition-transform group-hover/marker:-translate-y-0.5",
+    reached: "h-5 min-w-6 border-red-300 bg-red-500 text-white",
+    future: "h-5 min-w-6 border-white bg-slate-950 text-white",
+    active: "h-7 min-w-8 border-white bg-red-500 text-white ring-2 ring-white/60",
+    content: "index",
+    contentClass: "",
+    stem: "",
+  },
+  dots: {
+    label: "Signal dots",
+    button: "top-1/2 h-7 w-7 -translate-y-1/2 justify-center",
+    marker: "inline-flex rounded-full border shadow-lg transition-transform group-hover/marker:scale-125",
+    reached: "h-3 w-3 border-red-200 bg-red-500",
+    future: "h-3 w-3 border-white bg-slate-950",
+    active: "h-5 w-5 border-[3px] border-white bg-red-500 ring-2 ring-red-400/60",
+    content: "none",
+    contentClass: "",
+    stem: "",
+  },
+  below: {
+    label: "Below rail",
+    button: "top-1/2 h-10 w-8 flex-col justify-start",
+    marker: "inline-flex items-center justify-center rounded-full border px-1 text-[9px] font-black leading-none shadow-lg transition-transform group-hover/marker:translate-y-0.5",
+    reached: "h-4 min-w-4 border-red-300 bg-red-500 text-white",
+    future: "h-4 min-w-4 border-white bg-slate-950 text-white",
+    active: "h-5 min-w-5 border-white bg-red-500 text-white ring-2 ring-white/70",
+    content: "index",
+    contentClass: "",
+    stem: "h-2 w-px order-first",
+  },
+} as const;
+const reproTimelineStyle = reproTimelineStyles[
+  (import.meta.env?.VITE_REPRO_TIMELINE_STYLE || "badges") as keyof typeof reproTimelineStyles
+] ?? reproTimelineStyles.badges;
 const MCP_SCRIPT_HASH_PREVIEW_LENGTH = 10;
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
@@ -2047,7 +2151,7 @@ function FindingVideo({
         "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
-        <div className="video-progress-shell group relative flex h-7 items-center">
+        <div className="video-progress-shell group relative flex h-7 items-center" data-repro-timeline-style={reproTimelineStyle.label}>
           {progressHoverTime !== null && videoDuration > 0 && (
             <div
               data-video-frame-preview
@@ -2103,7 +2207,10 @@ function FindingVideo({
                 key={timing.index}
                 type="button"
                 data-repro-step-marker={timing.index}
-                className="group/marker absolute bottom-1/2 z-10 flex h-8 w-7 -translate-x-1/2 flex-col items-center justify-end rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className={cn(
+                  "group/marker absolute z-10 flex -translate-x-1/2 items-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white",
+                  reproTimelineStyle.button
+                )}
                 style={{ left: `clamp(0.875rem, ${percent}%, calc(100% - 0.875rem))` }}
                 onClick={() => {
                   if (videoRef.current) videoRef.current.currentTime = time;
@@ -2122,11 +2229,21 @@ function FindingVideo({
                   Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
                 </span>
                 <span className={cn(
-                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full border px-1 text-[9px] font-bold leading-none shadow-[0_1px_4px_rgba(0,0,0,0.8)] transition-all group-hover/marker:scale-110",
-                  reached ? "border-red-300 bg-red-500 text-white" : "border-white bg-white/95 text-slate-950",
-                  activeStepIndex === timing.index && "h-5 min-w-5 border-white ring-2 ring-white/80"
-                )} aria-hidden="true">{timing.index}</span>
-                <span className={cn("h-1.5 w-px", reached ? "bg-red-300" : "bg-white/70")} aria-hidden="true" />
+                  reproTimelineStyle.marker,
+                  activeStepIndex === timing.index
+                    ? reproTimelineStyle.active
+                    : reached ? reproTimelineStyle.reached : reproTimelineStyle.future
+                )} aria-hidden="true">
+                  {reproTimelineStyle.content === "timestamp" ? <>
+                    <span className="text-[9px]">S{timing.index}</span>
+                    <span className="mt-0.5 font-mono text-[8px] opacity-80">{formatVideoTime(time)}</span>
+                  </> : reproTimelineStyle.content === "index" ? (
+                    <span className={reproTimelineStyle.contentClass}>{timing.index}</span>
+                  ) : null}
+                </span>
+                {reproTimelineStyle.stem && (
+                  <span className={cn(reproTimelineStyle.stem, reached ? "bg-red-300" : "bg-white/70")} aria-hidden="true" />
+                )}
               </button>
             );
           })}
@@ -2136,6 +2253,9 @@ function FindingVideo({
             {playing ? <Pause className="h-4 w-4" /> : ended ? <RotateCcw className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
           <span className="whitespace-nowrap rounded-full bg-black/50 px-2 py-1 text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
+          <span className="whitespace-nowrap rounded-full border border-white/15 bg-black/50 px-2 py-1 text-[10px] font-semibold text-white/90">
+            {reproTimelineStyle.label}
+          </span>
           <div className="ml-auto flex items-center gap-2 rounded-full bg-black/50">
             {hasAudio && <>
               <button type="button" className={controlButtonClass} onClick={toggleMute} aria-label={muted || volume === 0 ? "Unmute video" : "Mute video"} title={muted || volume === 0 ? "Unmute" : "Mute"}>
