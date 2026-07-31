@@ -235,6 +235,8 @@ try {
   assert.match(preparedCursorSource, /transitionEasing: "ease-in-out"/);
   assert.match(preparedCursorSource, /borderWidthPx: 2/);
   assert.match(preparedCursorSource, /border: "#facc15"/);
+  assert.match(preparedCursorSource, /fill: "rgb\(250 204 21 \/ \.12\)"/);
+  assert.match(preparedCursorSource, /largeRegionFill: "rgb\(250 204 21 \/ \.04\)"/);
   assert.match(preparedCursorSource, /outlineWidthPx: 1/);
   assert.match(preparedCursorSource, /glowBlurPx: 28/);
   assert.match(preparedCursorSource, /const inverseZoom = 1 \/ zoom/);

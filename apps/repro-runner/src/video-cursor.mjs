@@ -96,8 +96,8 @@ const VIDEO_CURSOR_CONFIG = {
     glowBlurPx: 28,
     glowColor: "rgb(250 204 21 / .65)",
     largeRegionAreaRatio: 0.35,
-    fill: "rgb(250 204 21 / .2)",
-    largeRegionFill: "rgb(250 204 21 / .06)",
+    fill: "rgb(250 204 21 / .12)",
+    largeRegionFill: "rgb(250 204 21 / .04)",
     border: "#facc15",
     screenshotQuality: 90
   },
