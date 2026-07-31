@@ -2183,8 +2183,7 @@ function FindingVideo({
             step="any"
             value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
             style={{
-              backgroundImage: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)`,
-              backgroundSize: progressHoverPercent === null ? "100% 4px" : "100% 8px"
+              backgroundImage: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)`
             }}
             disabled={!videoDuration}
             onPointerDown={(event) => {

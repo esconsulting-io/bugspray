@@ -269,6 +269,10 @@ pre {
   transition: height 150ms ease, width 150ms ease;
 }
 
+.video-progress-shell:hover .video-progress {
+  background-size: 100% 8px;
+}
+
 .video-progress-shell:hover .video-progress::-webkit-slider-thumb {
   width: 19.6px;
   height: 19.6px;
