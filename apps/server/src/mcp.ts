@@ -55,7 +55,7 @@ const findingBar = `Finding bar:
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
 - Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
 const remediationLifecycleGuidance =
-  "Reading, triaging, or reproducing a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready, then call update_finding_status with fixed only after deployed canonical repro verification returns not_reproduced. Submitting the fix links the PR as not verified without requiring a deployment.";
+  "Reading or triaging a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, then call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready. A conclusive canonical repro updates status automatically: not_reproduced sets fixed and reproduced sets open. Inconclusive, failed_to_run, and cancelled runs leave status unchanged. Submitting the fix without a target URL links the PR as not verified without requiring a deployment and leaves status unchanged.";
 const severityRubric = `Severity rubric:
 - 1.0-2.9: cosmetic or minor usability problem; the task still succeeds.
 - 3.0-4.9: non-core behavior is broken or causes significant friction; an easy workaround exists.
@@ -204,7 +204,7 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 - If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate twice sequentially while keeping the current script active. Poll get_finding with view "status" until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Updating the script never changes the finding status. Inconclusive, failed, cancelled, or inconsistent results leave the current script active. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
 - ${remediationLifecycleGuidance}
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
-- Fix verification does not replace the canonical finding repro or change the finding status. not_reproduced means the fix passed; reproduced means the bug persists. A conclusive result is retained only when the runner produced a non-empty video.
+- Fix verification does not replace the canonical finding repro. A conclusive result updates the finding status: not_reproduced sets fixed and reproduced sets open. A conclusive result is retained only when the runner produced a non-empty video.
 `;
 
 const httpUrl = z.string().url().refine(
@@ -595,7 +595,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Run a finding's canonical repro",
       description:
-        'Run the finding\'s existing canonical Playwright repro in Bugspray. Poll get_finding with view "status" for the outcome, then fetch the full finding for runner-recorded evidence.',
+        'Run the finding\'s existing canonical Playwright repro in Bugspray. Poll get_finding with view "status" for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed and reproduced sets open; other outcomes leave status unchanged.',
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -609,7 +609,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit fix PR",
       description:
-        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied. The finding status is never changed automatically; an open finding returns a structured recommendation to mark it in progress.",
+        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed and reproduced sets it open. An open finding returns a structured recommendation to mark it in progress.",
       inputSchema: fixVerificationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },

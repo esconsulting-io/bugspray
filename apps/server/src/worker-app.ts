@@ -4188,6 +4188,22 @@ function registerInternalRunnerRoutes(
           ));
         }
       }
+      if (!runRow.validation_purpose &&
+        (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")) {
+        updates.push(statement(
+          env.DB,
+          `UPDATE findings SET status = ?, updated_at = ?
+           WHERE id = ? AND last_repro_run_id = ?
+             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')`,
+          [
+            completedOutcome === "reproduced" ? "open" : "fixed",
+            nowIso(),
+            String(runRow.finding_id),
+            String(job.repro_run_id),
+            job.id
+          ]
+        ));
+      }
       updates.push(statement(
         env.DB,
         "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",

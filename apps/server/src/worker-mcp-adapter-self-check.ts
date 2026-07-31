@@ -1180,7 +1180,12 @@ try {
   );
   assert.equal(completionResponse.status, 200, await completionResponse.text());
 
-  const completeRepeatedRun = async (runId: string, message: RunnerQueueMessage, artifactId: string) => {
+  const completeRepeatedRun = async (
+    runId: string,
+    message: RunnerQueueMessage,
+    artifactId: string,
+    outcome: "reproduced" | "not_reproduced" = "reproduced"
+  ) => {
     const videoObjectKey = `runs/${runId}/${artifactId}/repro-video.mp4`;
     const screenshotObjectKey = `runs/${runId}/${artifactId}/final-state.png`;
     await artifacts.put(videoObjectKey, "video");
@@ -1210,7 +1215,11 @@ try {
           "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ outcome: "reproduced", summary: "The bug remains.", exitCode: 0 })
+        body: JSON.stringify({
+          outcome,
+          summary: outcome === "reproduced" ? "The bug remains." : "The bug is absent.",
+          exitCode: 0
+        })
       }
     );
     assert.equal(response.status, 200, await response.text());
@@ -1227,7 +1236,7 @@ try {
   );
   assert.equal(objects.has(firstRepeatedObject.videoObjectKey), true);
   assert.equal(objects.has(firstRepeatedObject.screenshotObjectKey), true);
-  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "in_progress");
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "open");
   const interruptedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };
@@ -1247,6 +1256,7 @@ try {
   assert.equal(interruptedResponse.status, 200, await interruptedResponse.text());
   assert.equal(database.prepare("SELECT outcome FROM repro_runs WHERE id = ?")
     .get(interruptedRun.reproRunId)?.outcome, "failed_to_run");
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "open");
   const secondRepeatedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };
@@ -1273,6 +1283,16 @@ try {
   );
   assert.equal(objects.has(thirdRepeatedObject.videoObjectKey), false);
   assert.equal(objects.has(thirdRepeatedObject.screenshotObjectKey), false);
+  const passedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
+    reproRunId: string;
+  };
+  await completeRepeatedRun(
+    passedRun.reproRunId,
+    queuedJobs.at(-1)!,
+    "artifact_passed_repro_video",
+    "not_reproduced"
+  );
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "fixed");
 
   const loginResponse = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
     method: "POST",
