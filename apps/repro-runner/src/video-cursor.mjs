@@ -482,12 +482,17 @@ const installVideoCursor = (config) => {
       await new Promise((resolve) => setTimeout(resolve, config.evidence.transitionDurationMs));
       return zoom;
     };
-    host.bugsprayVideoClearFocus = async () => {
+    host.bugsprayVideoClearFocus = async (teardownDelayMs = 0) => {
       const wasActive = evidenceFocus.classList.contains("active");
+      const fadeOutDurationMs = wasActive ? config.evidence.fadeOutDurationMs : 0;
       evidenceFocus.classList.remove("active");
       evidenceRing.classList.remove("pulse");
       if (wasActive) {
-        await new Promise((resolve) => setTimeout(resolve, config.evidence.fadeOutDurationMs));
+        await new Promise((resolve) => setTimeout(resolve, fadeOutDurationMs));
+      }
+      const remainingTeardownDelayMs = teardownDelayMs - fadeOutDurationMs;
+      if (remainingTeardownDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remainingTeardownDelayMs));
       }
       evidenceScene.style.transform = "";
       evidenceImage.removeAttribute("src");
@@ -796,9 +801,9 @@ test.beforeEach(async ({ context, page }) => {
       await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoCaption?.(caption);
     }, label).catch(() => {});
   };
-  const clearEvidence = () => page.evaluate(() => {
-    return document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoClearFocus?.();
-  }).catch(() => {});
+  const clearEvidence = (teardownDelayMs = 0) => page.evaluate((delayMs) => {
+    return document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoClearFocus?.(delayMs);
+  }, teardownDelayMs).catch(() => {});
   const focusEvidence = async (target) => {
     await maskState.pending;
     markVideoStart();
@@ -858,12 +863,9 @@ test.beforeEach(async ({ context, page }) => {
         }).catch(() => {});
         await new Promise((resolve) => setTimeout(
           resolve,
-          VIDEO_CURSOR_CONFIG.finalHoldDurationMs - VIDEO_CURSOR_CONFIG.evidence.fadeOutDurationMs
+          VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 2
         ));
-        await Promise.all([
-          clearEvidence(),
-          new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.evidence.fadeOutDurationMs))
-        ]);
+        await clearEvidence(VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 2);
       } else {
         await clearEvidence();
       }
