@@ -41,7 +41,7 @@ if (resultPath) writeFileSync(resultPath, ${JSON.stringify(JSON.stringify({
 export const REPRO_VIDEO_CONFIG = {
   width: 2048,
   height: 1152,
-  framesPerSecond: 25,
+  framesPerSecond: 30,
   displayDepth: 24,
   displayFileDescriptor: 1,
   displayScreenIndex: 0,

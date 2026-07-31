@@ -142,7 +142,7 @@ assert.deepEqual(
 const runnerSource = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 assert.match(runnerSource, /captureFilename: "repro-video\.mp4"/);
 assert.match(runnerSource, /displayDepth: 24/);
-assert.match(runnerSource, /framesPerSecond: 25/);
+assert.match(runnerSource, /framesPerSecond: 30/);
 assert.match(runnerSource, /captureBorderPx: 1/);
 assert.match(runnerSource, /spawn\("Xvfb"/);
 assert.match(runnerSource, /spawn\("ffmpeg"/);
