@@ -7,7 +7,10 @@ const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
   const bug = page.getByText("Bug");
   const healthy = page.getByText("Healthy");
-  await expect(bug.or(healthy).first()).toBeVisible();
+  const terminal = bug.or(healthy).first();
+  await expect(terminal).toBeVisible();
+  await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 1 });
   if (await bug.isVisible()) {
     writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
   } else if (await healthy.isVisible()) {
@@ -15,6 +18,13 @@ test("checks both outcomes", async ({ page }) => {
   }
 });`;
 assert.deepEqual(validateReproScript(valid), { accepted: true, errors: [], warnings: [] });
+const missingViewportProof = validateReproScript(valid.replace(
+  "  await expect(terminal).toBeInViewport({ ratio: 1 });\n",
+  ""
+));
+assert.deepEqual(missingViewportProof.errors.map(({ ruleId, line }) => ({ ruleId, line })), [
+  { ruleId: "missing-terminal-viewport-proof", line: 1 }
+]);
 assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" }', '"not_reproduced" }')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]
@@ -96,13 +106,13 @@ const aggregateText = validateReproScript(valid.replace(
 assert.ok(aggregateText.warnings.some(({ ruleId }) => ruleId === "aggregate-text-outcome"));
 
 const opaquePredicate = validateReproScript(valid.replace(
-  "await expect(bug.or(healthy).first()).toBeVisible();",
+  "await expect(terminal).toBeVisible();",
   "await expect.poll(async () => (await bug.count()) > 0 || (await healthy.count()) > 0).toBe(true);"
 ));
 assert.ok(opaquePredicate.warnings.some(({ ruleId }) => ruleId === "opaque-terminal-predicate"));
 
 const hardcodedCount = validateReproScript(valid.replace(
-  "await expect(bug.or(healthy).first()).toBeVisible();",
+  "await expect(terminal).toBeVisible();",
   "await expect(bug).toHaveCount(2);"
 ));
 assert.ok(hardcodedCount.warnings.some(({ ruleId }) => ruleId === "hardcoded-displayed-count"));
@@ -133,7 +143,7 @@ assert.deepEqual(lowQuality.errors.slice(-3).map(({ ruleId }) => ruleId), [
 ]);
 
 const immediateSample = validateReproScript(valid.replace(
-  "await expect(bug.or(healthy).first()).toBeVisible();",
+  "await expect(terminal).toBeVisible();",
   "if (!(await bug.isVisible())) return;"
 ));
 assert.ok(immediateSample.errors.some(({ ruleId }) => ruleId === "nonwaiting-state-query-before-ready"));

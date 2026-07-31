@@ -49,6 +49,15 @@ export function validateReproScript(source: string): ReproScriptPreflight {
       add("error", `missing-${outcome.replace("_", "-")}`, 0, `Define the ${outcome} terminal outcome.`);
     }
   }
+  if (["reproduced", "not_reproduced"].every((outcome) => new RegExp(`\\b${outcome}\\b`).test(scannable)) &&
+      !/\.toBeInViewport\s*\(\s*\{[^}]*\bratio\s*:\s*1(?:\.0+)?\s*(?:,[^}]*)?\}\s*\)/.test(structure)) {
+    add(
+      "error",
+      "missing-terminal-viewport-proof",
+      0,
+      "Ensure the exact terminal locator is in view and assert expect(locator).toBeInViewport({ ratio: 1 }) before writing a conclusive outcome."
+    );
+  }
   for (const match of scannable.matchAll(/\bfailed_to_run\b/g)) {
     add(
       "error",
