@@ -179,12 +179,25 @@ export type DiscoveryContainerControl = {
   stop: (sessionId: string) => Promise<void>;
 };
 
+export type DiscoveryContainerEvent =
+  | "started"
+  | "stopped"
+  | "error"
+  | "transport_error"
+  | "recovery_started"
+  | "recovery_succeeded"
+  | "recovery_failed";
+
 function nowIso() {
   return new Date().toISOString();
 }
 
 function makeId(prefix: string) {
   return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+}
+
+function makeRunnerToken() {
+  return `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
 }
 
 function routeParam(value: string | string[]) {
@@ -1141,6 +1154,57 @@ async function getDiscoverySession(env: BugsprayBindings, sessionId: string) {
   return row;
 }
 
+export async function recordDiscoveryContainerEvent(
+  env: BugsprayBindings,
+  sessionId: string,
+  event: DiscoveryContainerEvent,
+  details: { detail?: unknown; exitCode?: number; stopReason?: "exit" | "runtime_signal" } = {}
+) {
+  const detail = details.detail === undefined
+    ? null
+    : (details.detail instanceof Error ? details.detail.message : String(details.detail)).slice(0, 2_000);
+  try {
+    await run(
+      env.DB,
+      `INSERT INTO discovery_container_events
+        (id, discovery_session_id, event, detail, exit_code, stop_reason, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM discovery_sessions WHERE id = ?)`,
+      [
+        makeId("container_event"),
+        sessionId,
+        event,
+        detail,
+        details.exitCode ?? null,
+        details.stopReason ?? null,
+        nowIso(),
+        sessionId
+      ]
+    );
+  } catch (error) {
+    console.error(`Could not record discovery container event ${event} for ${sessionId}:`, error);
+  }
+}
+
+const DISCOVERY_CONTAINER_STATE_HEADER = "x-bugspray-container-state";
+
+async function requestRunningDiscoveryContainer(
+  control: DiscoveryContainerControl,
+  sessionId: string,
+  pathname: string,
+  init?: RequestInit
+) {
+  const response = await control.request(sessionId, pathname, init);
+  const state = response.headers.get(DISCOVERY_CONTAINER_STATE_HEADER);
+  if (state || response.status >= 500) {
+    const detail = state
+      ? `Container state is ${state}.`
+      : (await response.clone().text()).slice(0, 2_000) || `Container request failed with HTTP ${response.status}.`;
+    throw new Error(detail);
+  }
+  return response;
+}
+
 async function finishUnavailableDiscoverySession(env: BugsprayBindings, sessionId: string, error: unknown) {
   const detail = error instanceof Error ? error.message : String(error);
   const message = `Discovery browser is unavailable: ${detail}`.slice(0, 2_000);
@@ -1153,6 +1217,66 @@ async function finishUnavailableDiscoverySession(env: BugsprayBindings, sessionI
   return message;
 }
 
+type DiscoveryRecovery = "available" | "recovering" | "failed";
+
+async function recoverDiscoverySession(
+  env: BugsprayBindings,
+  control: DiscoveryContainerControl,
+  sessionId: string,
+  error: unknown
+): Promise<DiscoveryRecovery> {
+  const detail = error instanceof Error ? error.message : String(error);
+  await recordDiscoveryContainerEvent(env, sessionId, "transport_error", { detail });
+  let row = await getDiscoverySession(env, sessionId);
+  if (row.status !== "running") {
+    return ["queued", "starting"].includes(String(row.status)) ? "recovering" : "failed";
+  }
+
+  try {
+    const health = await discoveryResponse(
+      await requestRunningDiscoveryContainer(control, sessionId, "/health")
+    ) as { ok?: boolean; ready?: boolean };
+    if (health.ok === true && health.ready === true) {
+      await touchDiscoverySession(env, row);
+      await recordDiscoveryContainerEvent(env, sessionId, "recovery_succeeded", {
+        detail: "The container remained healthy after the transport error."
+      });
+      return "available";
+    }
+  } catch {
+    // Restart below with a fresh internal runner token.
+  }
+
+  const token = makeRunnerToken();
+  const recoveryMessage = "Discovery browser recovery is queued after its container disconnected.";
+  const started = await run(
+    env.DB,
+    `UPDATE discovery_sessions
+     SET status = 'queued', token_hash = ?, token_expires_at = ?, error = ?
+     WHERE id = ? AND status = 'running'`,
+    [await hashToken(token), runnerTokenExpiration(), recoveryMessage, sessionId]
+  );
+  if (!Number(started.meta.changes || 0)) {
+    row = await getDiscoverySession(env, sessionId);
+    return ["queued", "starting"].includes(String(row.status)) ? "recovering" : "failed";
+  }
+
+  await recordDiscoveryContainerEvent(env, sessionId, "recovery_started", { detail });
+  try {
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, { jobId: sessionId, token }));
+    return "recovering";
+  } catch (queueError) {
+    const queueDetail = queueError instanceof Error ? queueError.message : String(queueError);
+    await recordDiscoveryContainerEvent(env, sessionId, "recovery_failed", { detail: queueDetail });
+    await finishUnavailableDiscoverySession(
+      env,
+      sessionId,
+      `${detail} Recovery could not be queued: ${queueDetail}`
+    );
+    return "failed";
+  }
+}
+
 async function discoverySessionStatus(
   env: BugsprayBindings,
   control: DiscoveryContainerControl,
@@ -1161,15 +1285,15 @@ async function discoverySessionStatus(
   let row = await getDiscoverySession(env, sessionId);
   if (!asDiscoverySession(row).ready) return asDiscoverySession(row);
   try {
-    const health = await discoveryResponse(await control.request(sessionId, "/health")) as {
+    const health = await discoveryResponse(await requestRunningDiscoveryContainer(control, sessionId, "/health")) as {
       ok?: boolean;
       ready?: boolean;
     };
     if (health.ok === true && health.ready === true) return asDiscoverySession(row);
     if (health.ready === false && health.ok !== false) return asDiscoverySession(row, false);
-    await finishUnavailableDiscoverySession(env, sessionId, "Container health check failed.");
+    throw new Error("Container health check failed.");
   } catch (error) {
-    await finishUnavailableDiscoverySession(env, sessionId, error);
+    await recoverDiscoverySession(env, control, sessionId, error);
   }
   row = await getDiscoverySession(env, sessionId);
   return asDiscoverySession(row);
@@ -1183,9 +1307,19 @@ async function requestDiscoveryContainer(
   init?: RequestInit
 ) {
   try {
-    return await control.request(sessionId, pathname, init);
+    return await requestRunningDiscoveryContainer(control, sessionId, pathname, init);
   } catch (error) {
-    throw new HttpError(503, await finishUnavailableDiscoverySession(env, sessionId, error));
+    const recovery = await recoverDiscoverySession(env, control, sessionId, error);
+    if (recovery !== "failed") {
+      throw new HttpError(
+        503,
+        recovery === "recovering"
+          ? "The discovery browser is recovering after its container disconnected. The previous browser command may have completed, so it was not replayed. Poll get_discovery_session, then inspect browser_snapshot before continuing."
+          : "The discovery browser recovered after its container disconnected. The previous browser command may have completed, so it was not replayed. Inspect browser_snapshot before continuing."
+      );
+    }
+    const row = await getDiscoverySession(env, sessionId);
+    throw new HttpError(503, String(row.error || "Discovery browser recovery failed."));
   }
 }
 
@@ -1207,7 +1341,7 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
     throw new HttpError(429, `Automatic reauthentication is blocked until ${String(profile.reauth_blocked_until)}.`);
   }
   const id = makeId("discovery");
-  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+  const token = makeRunnerToken();
   const tokenHash = await hashToken(token);
   const now = Date.now();
   const createdAt = new Date(now).toISOString();
@@ -3869,7 +4003,7 @@ async function createRunnerJob(
   persist = true
 ) {
   const jobId = makeId("runner");
-  const token = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+  const token = makeRunnerToken();
   const tokenHash = await hashToken(token);
   const expiresAt = new Date(Date.now() + RUNNER_TOKEN_TTL_MS).toISOString();
   if (persist) {

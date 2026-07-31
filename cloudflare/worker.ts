@@ -1,4 +1,9 @@
-import { Container, getContainer } from "@cloudflare/containers";
+import {
+  Container,
+  getContainer,
+  type ContainerStartConfigOptions,
+  type StopParams
+} from "@cloudflare/containers";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
@@ -11,6 +16,7 @@ import {
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest,
   persistWorkerDiscoveryState,
+  recordDiscoveryContainerEvent,
   recordAutomaticReauthFailure,
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
@@ -46,11 +52,77 @@ export class BugsprayContainer extends Container<BugsprayBindings> {
   defaultPort = 8080;
   sleepAfter = "15m";
   enableInternet = true;
+
+  async startJob(jobId: string, startOptions: ContainerStartConfigOptions, waitForPort: boolean) {
+    await this.ctx.storage.put("bugspray:job-id", jobId);
+    this.envVars = startOptions.envVars || {};
+    this.entrypoint = startOptions.entrypoint;
+    this.enableInternet = startOptions.enableInternet ?? true;
+    this.labels = startOptions.labels || {};
+    if (waitForPort) await this.startAndWaitForPorts({ startOptions, ports: this.defaultPort });
+    else await this.start(startOptions);
+  }
+
+  override async fetch(request: Request) {
+    const state = await this.getState();
+    if (!this.ctx.container?.running || !["running", "healthy"].includes(state.status)) {
+      return jsonResponse(503, { error: `Container state is ${state.status}.` }, {
+        "X-Bugspray-Container-State": state.status
+      });
+    }
+    return super.fetch(request);
+  }
+
+  override async onStart() {
+    const jobId = await this.ctx.storage.get<string>("bugspray:job-id");
+    if (jobId) await recordDiscoveryContainerEvent(this.env, jobId, "started");
+  }
+
+  override async onStop(params: StopParams) {
+    const jobId = await this.ctx.storage.get<string>("bugspray:job-id");
+    if (jobId) {
+      await recordDiscoveryContainerEvent(this.env, jobId, "stopped", {
+        exitCode: params.exitCode,
+        stopReason: params.reason
+      });
+    }
+  }
+
+  override async onError(error: unknown) {
+    const jobId = await this.ctx.storage.get<string>("bugspray:job-id");
+    if (jobId) await recordDiscoveryContainerEvent(this.env, jobId, "error", { detail: error });
+    return super.onError(error);
+  }
 }
 
 type WorkerBindings = BugsprayBindings & {
   REPRO_CONTAINER: DurableObjectNamespace<BugsprayContainer>;
 };
+
+function runnerStartOptions(
+  requestBindings: WorkerBindings,
+  tenantId: string,
+  jobId: string,
+  token: string,
+  jobKind: string
+): ContainerStartConfigOptions {
+  return {
+    envVars: {
+      RUN_ID: jobId,
+      RUNNER_BASE_URL: requestBindings.QA_SUITE_PUBLIC_URL,
+      RUNNER_TENANT_ID: tenantId,
+      RUNNER_TOKEN: token,
+      ...(requestBindings.CF_ACCESS_CLIENT_ID && requestBindings.CF_ACCESS_CLIENT_SECRET
+        ? {
+            CF_ACCESS_CLIENT_ID: requestBindings.CF_ACCESS_CLIENT_ID,
+            CF_ACCESS_CLIENT_SECRET: requestBindings.CF_ACCESS_CLIENT_SECRET
+          }
+        : {})
+    },
+    enableInternet: true,
+    labels: { job: jobKind }
+  };
+}
 
 export default {
   async fetch(request, requestBindings, context) {
@@ -122,6 +194,7 @@ export default {
         job = await first(requestBindings.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [jobId]);
         discovery = Boolean(job);
       }
+      const discoveryRecovery = discovery && Boolean(job?.started_at);
       if (!job || job.status === "finished" || job.status === "running") {
         message.ack();
         continue;
@@ -153,35 +226,26 @@ export default {
           message.ack();
           continue;
         }
-        const startOptions = {
-          envVars: {
-            RUN_ID: jobId,
-            RUNNER_BASE_URL: requestBindings.QA_SUITE_PUBLIC_URL,
-            RUNNER_TENANT_ID: tenant.id,
-            RUNNER_TOKEN: token,
-            ...(requestBindings.CF_ACCESS_CLIENT_ID && requestBindings.CF_ACCESS_CLIENT_SECRET
-              ? {
-                  CF_ACCESS_CLIENT_ID: requestBindings.CF_ACCESS_CLIENT_ID,
-                  CF_ACCESS_CLIENT_SECRET: requestBindings.CF_ACCESS_CLIENT_SECRET
-                }
-              : {})
-          },
-          enableInternet: true,
-          labels: { job: discovery ? "discovery" : String(job.kind) }
-        };
+        const startOptions = runnerStartOptions(
+          requestBindings,
+          tenant.id,
+          jobId,
+          token,
+          discovery ? "discovery" : String(job.kind)
+        );
         if (discovery) {
-          await container.startAndWaitForPorts({ startOptions, ports: 8080 });
+          await container.startJob(jobId, startOptions, true);
           await persistWorkerDiscoveryState(
             requestBindings,
             jobId,
             await container.fetch(new Request("http://container.local/storage-state"))
           );
         } else {
-          await container.start(startOptions);
+          await container.startJob(jobId, startOptions, false);
         }
         const timestamp = new Date().toISOString();
         const running = await run(requestBindings.DB, discovery
-          ? "UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ? AND status = 'starting'"
+          ? "UPDATE discovery_sessions SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ? AND status = 'starting'"
           : "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
         discovery ? [timestamp, jobId] : [jobId]);
         if (!Number(running.meta.changes || 0)) {
@@ -200,6 +264,11 @@ export default {
             "UPDATE repro_runs SET runner_status = 'running', runner_started_at = ? WHERE id = ? AND runner_status IN ('queued', 'starting')",
             [timestamp, String(job.repro_run_id)]
           );
+        }
+        if (discoveryRecovery) {
+          await recordDiscoveryContainerEvent(requestBindings, jobId, "recovery_succeeded", {
+            detail: "The container became ready with a fresh runner token."
+          });
         }
         message.ack();
       } catch (error) {
@@ -378,6 +447,9 @@ async function finishFailedJob(
     }
   }
   await requestBindings.DB.batch(updates);
+  if (job.kind === "discovery" && job.started_at) {
+    await recordDiscoveryContainerEvent(requestBindings, String(job.id), "recovery_failed", { detail: error });
+  }
   if (
     job.kind === "discovery" &&
     job.auth_profile_id &&

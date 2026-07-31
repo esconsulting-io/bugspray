@@ -35,6 +35,10 @@ const historicalReproMediaMigration = await readFile(
   path.join(rootDir, "migrations/0016_historical_repro_media_dedupe.sql"),
   "utf8"
 );
+const discoveryContainerRecoveryMigration = await readFile(
+  path.join(rootDir, "migrations/0017_discovery_container_recovery.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -77,6 +81,7 @@ database.exec(reproScriptReplacementMigration);
 database.exec(agentFeedbackResolutionMigration);
 database.exec(reproQueueObservabilityMigration);
 database.exec(historicalReproMediaMigration);
+database.exec(discoveryContainerRecoveryMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -107,6 +112,7 @@ for (const table of [
   "artifacts",
   "audit_events",
   "auth_profiles",
+  "discovery_container_events",
   "discovery_sessions",
   "findings",
   "ingestion_events",
