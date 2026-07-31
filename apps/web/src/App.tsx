@@ -1354,8 +1354,6 @@ function FindingPage() {
           <div className="flex flex-wrap gap-2">
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
             <MenuSelect
-              className="w-64"
-              menuClassName="w-64"
               value={authenticationValue}
               options={authenticationOptions}
               onValueChange={(value) => void updateAuthentication(value)}
