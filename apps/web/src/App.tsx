@@ -2103,7 +2103,7 @@ function FindingVideo({
                 key={timing.index}
                 type="button"
                 data-repro-step-marker={timing.index}
-                className="group/marker absolute bottom-1/2 z-10 flex h-8 w-7 -translate-x-1/2 flex-col items-center justify-end rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="group/marker absolute top-1/2 z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 style={{ left: `clamp(0.875rem, ${percent}%, calc(100% - 0.875rem))` }}
                 onClick={() => {
                   if (videoRef.current) videoRef.current.currentTime = time;
@@ -2122,11 +2122,10 @@ function FindingVideo({
                   Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
                 </span>
                 <span className={cn(
-                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full border px-1 text-[9px] font-bold leading-none shadow-[0_1px_4px_rgba(0,0,0,0.8)] transition-all group-hover/marker:scale-110",
-                  reached ? "border-red-300 bg-red-500 text-white" : "border-white bg-white/95 text-slate-950",
-                  activeStepIndex === timing.index && "h-5 min-w-5 border-white ring-2 ring-white/80"
-                )} aria-hidden="true">{timing.index}</span>
-                <span className={cn("h-1.5 w-px", reached ? "bg-red-300" : "bg-white/70")} aria-hidden="true" />
+                  "h-2.5 w-2.5 rotate-45 rounded-[2px] border-2 shadow-[0_1px_4px_rgba(0,0,0,0.9)] transition-all group-hover/marker:scale-125",
+                  reached ? "border-red-200 bg-red-500" : "border-white bg-slate-950",
+                  activeStepIndex === timing.index && "h-3.5 w-3.5 border-white bg-red-500 ring-2 ring-red-400/50"
+                )} aria-hidden="true" />
               </button>
             );
           })}
@@ -2136,6 +2135,11 @@ function FindingVideo({
             {playing ? <Pause className="h-4 w-4" /> : ended ? <RotateCcw className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
           <span className="whitespace-nowrap rounded-full bg-black/50 px-2 py-1 text-xs tabular-nums">{formatVideoTime(currentTime)} / {formatVideoTime(videoDuration)}</span>
+          {activeStepIndex && (
+            <span className="whitespace-nowrap rounded-full border border-red-300/40 bg-red-500/90 px-2 py-1 text-xs font-semibold text-white shadow-sm">
+              Step {activeStepIndex}
+            </span>
+          )}
           <div className="ml-auto flex items-center gap-2 rounded-full bg-black/50">
             {hasAudio && <>
               <button type="button" className={controlButtonClass} onClick={toggleMute} aria-label={muted || volume === 0 ? "Unmute video" : "Mute video"} title={muted || volume === 0 ? "Unmute" : "Mute"}>
