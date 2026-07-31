@@ -992,7 +992,8 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(completedFix.verificationTargetUrl, baseUrl);
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "video" && artifact.sizeBytes > 0));
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_script" && artifact.findingId === null));
-  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, findingBeforeFix.status);
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: findingBeforeFix.status }));
 
   const reproducedReplacement = await json<{
     candidateReproScriptArtifactId: string;
@@ -1014,6 +1015,19 @@ test("verify proposed fix", async ({ page }) => {
     reproducedReplacement.candidateReproScriptArtifactId
   );
   assert.equal(reproducedReplacementDetail.status, findingBeforeFix.status);
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "in_progress" }));
+  const reproducedRun = await json<{ reproRunId: string }>(
+    `${baseUrl}/api/findings/${created.id}/repro`,
+    { method: "POST" },
+    202
+  );
+  let completedReproducedRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${reproducedRun.reproRunId}`);
+  for (let attempt = 0; attempt < 200 && !completedReproducedRun.finishedAt; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    completedReproducedRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${reproducedRun.reproRunId}`);
+  }
+  assert.equal(completedReproducedRun.outcome, "reproduced");
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "open");
 
   const oppositeOutcomeReplacement = await json<{
     candidateReproScriptArtifactId: string;
@@ -1034,7 +1048,7 @@ test("verify proposed fix", async ({ page }) => {
     oppositeOutcomeReplacementDetail.activeReproScriptArtifactId,
     oppositeOutcomeReplacement.candidateReproScriptArtifactId
   );
-  assert.equal(oppositeOutcomeReplacementDetail.status, findingBeforeFix.status);
+  assert.equal(oppositeOutcomeReplacementDetail.status, "open");
 
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "fixed" }));
   const fixedReplacement = await json<{
@@ -1079,7 +1093,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(repeatedPasses[2].outcome, "not_reproduced");
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "video"), false);
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "screenshot"), false);
-  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "in_progress");
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
 
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({

@@ -3432,7 +3432,15 @@ function finishRepro(
     reproRunId
   );
   const finished = Number(result.changes) > 0;
-  if (finished) completeLocalReproValidation(reproRunId, input.outcome, input.videoProduced);
+  if (finished) {
+    if (input.outcome === "reproduced" || input.outcome === "not_reproduced") {
+      db.prepare(`UPDATE findings SET status = ?, updated_at = ?
+        WHERE last_repro_run_id = ?
+          AND id = (SELECT finding_id FROM repro_runs WHERE id = ? AND validation_purpose IS NULL)`)
+        .run(input.outcome === "reproduced" ? "open" : "fixed", nowIso(), reproRunId, reproRunId);
+    }
+    completeLocalReproValidation(reproRunId, input.outcome, input.videoProduced);
+  }
   return finished;
 }
 
