@@ -18,7 +18,7 @@ export function AgentHandoffMenu({
     { label: "Open in Codex", href: handoff.codexUrl },
     { label: "Open in Cursor", href: handoff.cursorUrl },
     { label: "Open in Claude Code", href: handoff.claudeCodeUrl },
-    { label: "Copy for Cursor or other agents", onClick: copyPrompt }
+    { label: "Copy prompt", onClick: copyPrompt }
   ];
 
   useEffect(() => {
