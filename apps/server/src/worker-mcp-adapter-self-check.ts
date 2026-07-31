@@ -55,6 +55,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0013_repro_script_re
 database.exec(await readFile(path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0015_repro_queue_observability.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0016_historical_repro_media_dedupe.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0017_discovery_container_recovery.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
@@ -120,11 +121,13 @@ const artifacts = {
 };
 const queuedJobs: RunnerQueueMessage[] = [];
 const queuedJobDelays: number[] = [];
+let queueSendFailure = false;
 
 const bindings = {
   ARTIFACTS: artifacts,
   DB: db,
   REPRO_QUEUE: { async send(message: RunnerQueueMessage, options?: { delaySeconds?: number }) {
+    if (queueSendFailure) throw new Error("Recovery queue is unavailable.");
     queuedJobs.push(message);
     queuedJobDelays.push(options?.delaySeconds || 0);
   } },
@@ -184,10 +187,12 @@ database.prepare(
 ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");
 let stoppedDiscoverySession = "";
 let discoveryUnavailable = false;
+const discoveryActions: Array<Record<string, unknown>> = [];
 let discoveryStorageState: Record<string, unknown> = { cookies: [], origins: [] };
 const api = createWorkerMcpApiRequest(bindings, {
-  async request(_sessionId, pathname) {
-    if (discoveryUnavailable) throw new Error("The container is not running, consider calling start().");
+  async request(_sessionId, pathname, init) {
+    if (pathname === "/action") discoveryActions.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    if (discoveryUnavailable) return new Response("Container suddenly disconnected, try again", { status: 500 });
     if (pathname === "/health") {
       return new Response(JSON.stringify({ ok: true, ready: true }), {
         headers: { "Content-Type": "application/json" }
@@ -273,22 +278,75 @@ assert.deepEqual(await api(`/discovery-sessions/${discovery.id}`, { method: "DEL
   sessionId: discovery.id
 });
 assert.equal(stoppedDiscoverySession, discovery.id);
+const recoveringDiscovery = await api("/discovery-sessions", {
+  method: "POST",
+  body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_recovering" })
+}) as { id: string };
+database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
+  .run("2026-01-01T00:00:02.000Z", recoveringDiscovery.id);
+await api(`/discovery-sessions/${recoveringDiscovery.id}/action`, {
+  method: "POST",
+  body: JSON.stringify({ action: "fill", locator: { role: "textbox", name: "Search" }, value: "revenue" })
+});
+discoveryUnavailable = true;
+const queuedBeforeRecovery = queuedJobs.length;
+await assert.rejects(
+  () => api(`/discovery-sessions/${recoveringDiscovery.id}/action`, {
+    method: "POST",
+    body: JSON.stringify({ action: "click", locator: { role: "link", name: "Go to KPI" } })
+  }),
+  /recovering.*may have completed.*not replayed.*get_discovery_session.*browser_snapshot/i
+);
+assert.equal(discoveryActions.filter((action) => action.action === "click").length, 1);
+assert.equal(queuedJobs.length, queuedBeforeRecovery + 1);
+const recoveryJob = queuedJobs.at(-1);
+assert.equal(recoveryJob?.jobId, recoveringDiscovery.id);
+assert.ok(recoveryJob?.token);
+assert.equal(
+  database.prepare("SELECT token_hash FROM discovery_sessions WHERE id = ?").get(recoveringDiscovery.id)?.token_hash,
+  await hashToken(String(recoveryJob?.token))
+);
+assert.equal(
+  database.prepare("SELECT status FROM discovery_sessions WHERE id = ?").get(recoveringDiscovery.id)?.status,
+  "queued"
+);
+discoveryUnavailable = false;
+database.prepare("UPDATE discovery_sessions SET status = 'running', error = NULL WHERE id = ?")
+  .run(recoveringDiscovery.id);
+const recoveredStatus = await api(`/discovery-sessions/${recoveringDiscovery.id}`) as {
+  status: string;
+  ready: boolean;
+  error: string | null;
+};
+assert.equal(recoveredStatus.status, "running");
+assert.equal(recoveredStatus.ready, true);
+assert.equal(recoveredStatus.error, null);
+assert.deepEqual(
+  database.prepare(
+    "SELECT event FROM discovery_container_events WHERE discovery_session_id = ? ORDER BY created_at, rowid"
+  ).all(recoveringDiscovery.id).map((row) => row.event),
+  ["transport_error", "recovery_started"]
+);
+await api(`/discovery-sessions/${recoveringDiscovery.id}`, { method: "DELETE" });
 const unavailableDiscovery = await api("/discovery-sessions", {
   method: "POST",
   body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_unavailable" })
 }) as { id: string };
 database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
-  .run("2026-01-01T00:00:02.000Z", unavailableDiscovery.id);
+  .run("2026-01-01T00:00:03.000Z", unavailableDiscovery.id);
 discoveryUnavailable = true;
+queueSendFailure = true;
 const unavailableStatus = await api(`/discovery-sessions/${unavailableDiscovery.id}`) as {
   status: string;
   ready: boolean;
   error: string;
 };
 discoveryUnavailable = false;
+queueSendFailure = false;
 assert.equal(unavailableStatus.status, "finished");
 assert.equal(unavailableStatus.ready, false);
-assert.match(unavailableStatus.error, /container is not running/i);
+assert.match(unavailableStatus.error, /container suddenly disconnected/i);
+assert.match(unavailableStatus.error, /recovery queue is unavailable/i);
 const feedback = await api("/agent-feedback", {
   method: "POST",
   body: JSON.stringify({
