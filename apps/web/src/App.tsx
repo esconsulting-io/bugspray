@@ -1039,6 +1039,7 @@ function FindingPage() {
   const [durationNow, setDurationNow] = useState(() => Date.now());
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
   const [activeReproStep, setActiveReproStep] = useState<number | null>(null);
+  const [stepOverlay, setStepOverlay] = useState<{ id: number; index: number } | null>(null);
   const findingVideoRef = useRef<HTMLVideoElement | null>(null);
 
   async function load() {
@@ -1110,6 +1111,7 @@ function FindingPage() {
     setReproStarting(false);
     setSelectedEvidenceId("");
     setActiveReproStep(null);
+    setStepOverlay(null);
     void load();
   }, [id]);
 
@@ -1327,6 +1329,7 @@ function FindingPage() {
     if (!video) return;
     video.currentTime = timing.startMs / MILLISECONDS_PER_SECOND;
     setActiveReproStep(timing.index);
+    setStepOverlay((current) => ({ id: (current?.id ?? 0) + 1, index: timing.index }));
   }
 
   return (
@@ -1465,6 +1468,7 @@ function FindingPage() {
                     onSelect={(group) => {
                       setSelectedEvidenceId(group.id);
                       setActiveReproStep(null);
+                      setStepOverlay(null);
                     }}
                   />
                   <FindingVideo
@@ -1475,6 +1479,7 @@ function FindingPage() {
                     onToggleTheater={toggleTheaterMode}
                     videoRef={findingVideoRef}
                     stepTimings={reproStepTimings}
+                    stepOverlay={stepOverlay}
                     onActiveStepChange={setActiveReproStep}
                   />
                   <EvidenceDetails group={selectedEvidence} now={durationNow} />
@@ -1709,6 +1714,7 @@ function FindingVideo({
   onToggleTheater,
   videoRef,
   stepTimings,
+  stepOverlay,
   onActiveStepChange
 }: {
   artifact: Artifact;
@@ -1717,6 +1723,7 @@ function FindingVideo({
   onToggleTheater: () => void;
   videoRef: { current: HTMLVideoElement | null };
   stepTimings: ReproStepTiming[];
+  stepOverlay: { id: number; index: number } | null;
   onActiveStepChange: (index: number | null) => void;
 }) {
   const playerRef = useRef<HTMLDivElement | null>(null);
@@ -1738,7 +1745,6 @@ function FindingVideo({
   const [fullscreen, setFullscreen] = useState(false);
   const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
   const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: VideoFeedbackValue } | null>(null);
-  const [stepOverlay, setStepOverlay] = useState<{ id: number; index: number } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
   const progressHoverTime = progressHoverPercent === null ? null : videoDuration * progressHoverPercent / 100;
   const activeStepIndex = activeReproStepIndex(stepTimings, currentTime);
@@ -2109,7 +2115,6 @@ function FindingVideo({
                   if (videoRef.current) videoRef.current.currentTime = time;
                   setEnded(false);
                   setCurrentTime(time);
-                  setStepOverlay((current) => ({ id: (current?.id ?? 0) + 1, index: timing.index }));
                   showControls();
                 }}
                 aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(time)}`}
