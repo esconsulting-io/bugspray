@@ -221,7 +221,7 @@ try {
   assert.match(preparedCursorSource, /viewportFill: 0\.6/);
   assert.match(preparedCursorSource, /maximumZoom: 3/);
   assert.match(preparedCursorSource, /fadeInDurationMs: 450/);
-  assert.match(preparedCursorSource, /fadeOutDurationMs: 900/);
+  assert.match(preparedCursorSource, /fadeOutDurationMs: 1500/);
   assert.match(preparedCursorSource, /rasterSettleDurationMs: 200/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, config\.evidence\.rasterSettleDurationMs\)/);
   assert.match(preparedCursorSource, /opacity var\(--evidence-fade-duration\) ease-out/);
@@ -313,9 +313,9 @@ try {
   const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
   assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
-  assert.match(finishVideoSource, /const fadeOutDelayMs = VIDEO_CURSOR_CONFIG\.finalHoldDurationMs \/ 3/);
+  assert.match(finishVideoSource, /const fadeOutDelayMs = VIDEO_CURSOR_CONFIG\.finalHoldDurationMs \/ 6/);
   assert.match(finishVideoSource, /await clearEvidence\(VIDEO_CURSOR_CONFIG\.finalHoldDurationMs - fadeOutDelayMs\)/);
-  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence fade-out must start one third through the final hold");
+  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence fade-out must start one sixth through the final hold");
   assert.ok(clearEvidenceIndex < markVideoEndIndex, "video end must include the evidence fade-out");
   assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);

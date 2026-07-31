@@ -85,7 +85,7 @@ const VIDEO_CURSOR_CONFIG = {
     minimumZoom: 1,
     maximumZoom: 3,
     fadeInDurationMs: 450,
-    fadeOutDurationMs: 900,
+    fadeOutDurationMs: 1500,
     rasterSettleDurationMs: 200,
     transitionDurationMs: 1200,
     transitionEasing: "ease-in-out",
@@ -851,7 +851,7 @@ test.beforeEach(async ({ context, page }) => {
         await page.evaluate(async () => {
           await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
         }).catch(() => {});
-        const fadeOutDelayMs = VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 3;
+        const fadeOutDelayMs = VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 6;
         await new Promise((resolve) => setTimeout(resolve, fadeOutDelayMs));
         await clearEvidence(VIDEO_CURSOR_CONFIG.finalHoldDurationMs - fadeOutDelayMs);
       } else {
