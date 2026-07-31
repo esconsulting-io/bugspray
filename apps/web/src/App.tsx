@@ -1836,7 +1836,7 @@ function FindingVideo({
   useEffect(() => {
     if (controlsRequest === handledControlsRequestRef.current) return;
     handledControlsRequestRef.current = controlsRequest;
-    showControls(1000);
+    showControls(1700);
   }, [controlsRequest]);
 
   useEffect(() => {
