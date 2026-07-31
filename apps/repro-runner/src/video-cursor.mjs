@@ -93,7 +93,7 @@ const VIDEO_CURSOR_CONFIG = {
     fill: "rgb(250 204 21 / .2)",
     largeRegionFill: "rgb(250 204 21 / .06)",
     border: "#facc15",
-    shadow: "0 0 0 2px rgb(15 23 42 / .75), 0 0 28px rgb(250 204 21 / .65)",
+    shadow: "0 0 0 1px rgb(15 23 42 / .75), 0 0 28px rgb(250 204 21 / .65)",
     screenshotQuality: 90
   },
   captionDurationMs: 900,

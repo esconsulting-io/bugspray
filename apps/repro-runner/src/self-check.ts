@@ -222,6 +222,7 @@ try {
   assert.match(preparedCursorSource, /transitionEasing: "ease-in-out"/);
   assert.match(preparedCursorSource, /borderWidthPx: 3/);
   assert.match(preparedCursorSource, /border: "#facc15"/);
+  assert.match(preparedCursorSource, /shadow: "0 0 0 1px rgb\(15 23 42 \/ \.75\)/);
   assert.match(preparedCursorSource, /await state\.focusEvidence\(this\)/);
   assert.match(preparedCursorSource, /installNonVisualPressCaptions/);
   assert.match(preparedCursorSource, /Enter: "↵ Enter"/);
