@@ -12,6 +12,10 @@
 - `docs/cloud-agent-instructions.md` is the canonical paste-ready prompt for the scheduled Cursor cloud QA automation against Syncly Next.
 - Update that file when cloud-agent discovery, coverage, evidence, or cleanup guidance changes. Keep README linked to it rather than copying the full prompt elsewhere.
 
+## Bugspray Feedback Audience
+
+- This repository contains Bugspray itself. Do not submit Bugspray MCP feedback from work performed here; diagnose and fix Bugspray issues through the repository workflow. The feedback channel is for Bugspray end users and external consumers.
+
 ## Primary Checkout vs Task Worktrees (Required)
 
 - **Primary checkout** means `/home/pi/sn/qa-suite`. Keep it clean on `main`; opening it in an IDE does not authorize implementation work there.
