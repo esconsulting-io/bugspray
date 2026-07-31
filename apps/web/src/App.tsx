@@ -2103,7 +2103,7 @@ function FindingVideo({
                 key={timing.index}
                 type="button"
                 data-repro-step-marker={timing.index}
-                className="absolute top-1/2 z-10 flex h-7 w-7 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                className="group/marker absolute bottom-1/2 z-10 flex h-8 w-7 -translate-x-1/2 flex-col items-center justify-end rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 style={{ left: `clamp(0.875rem, ${percent}%, calc(100% - 0.875rem))` }}
                 onClick={() => {
                   if (videoRef.current) videoRef.current.currentTime = time;
@@ -2116,10 +2116,17 @@ function FindingVideo({
                 title={`Repro step ${timing.index} · ${formatVideoTime(time)}`}
               >
                 <span className={cn(
-                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full border px-1 text-[9px] font-bold leading-none shadow-[0_1px_4px_rgba(0,0,0,0.8)] transition-all",
+                  "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md border border-white/15 bg-slate-950/95 px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-lg transition duration-150 group-hover/marker:-translate-y-0.5 group-hover/marker:opacity-100 group-focus-visible/marker:-translate-y-0.5 group-focus-visible/marker:opacity-100",
+                  percent < 8 ? "left-0" : percent > 92 ? "right-0" : "left-1/2 -translate-x-1/2"
+                )} aria-hidden="true">
+                  Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
+                </span>
+                <span className={cn(
+                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full border px-1 text-[9px] font-bold leading-none shadow-[0_1px_4px_rgba(0,0,0,0.8)] transition-all group-hover/marker:scale-110",
                   reached ? "border-red-300 bg-red-500 text-white" : "border-white bg-white/95 text-slate-950",
                   activeStepIndex === timing.index && "h-5 min-w-5 border-white ring-2 ring-white/80"
                 )} aria-hidden="true">{timing.index}</span>
+                <span className={cn("h-1.5 w-px", reached ? "bg-red-300" : "bg-white/70")} aria-hidden="true" />
               </button>
             );
           })}
