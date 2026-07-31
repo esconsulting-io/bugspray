@@ -313,7 +313,6 @@ const installVideoCursor = (config) => {
         --evidence-fade-duration: ${config.evidence.fadeInDurationMs}ms;
         opacity: 1;
       }
-      .evidence-ring.pulse { animation: evidence-pulse ${config.ripple.durationMs}ms ease-out; }
       .action-caption {
         position: fixed;
         left: 50%;
@@ -335,10 +334,6 @@ const installVideoCursor = (config) => {
         from { transform: translate(-50%, -50%) scale(${config.ripple.startSizePx / config.ripple.endSizePx}); opacity: ${config.ripple.visibleOpacity}; }
         ${config.ripple.midpoint} { opacity: ${config.ripple.midpointOpacity}; }
         to { transform: translate(-50%, -50%) scale(1); opacity: ${config.ripple.hiddenOpacity}; }
-      }
-      @keyframes evidence-pulse {
-        from { box-shadow: 0 0 0 0 rgb(250 204 21 / .85); }
-        to { box-shadow: ${config.evidence.shadow}; }
       }
       svg { display: block; width: ${config.fullSize}; height: ${config.fullSize}; overflow: visible; }
     </style>
@@ -479,7 +474,6 @@ const installVideoCursor = (config) => {
         width * zoom,
         height * zoom
       );
-      evidenceRing.classList.add("pulse");
       host.dataset.bugsprayVideoFocus = String(++focusCount);
       host.dataset.bugsprayVideoFocusScale = zoom.toFixed(3);
       await new Promise((resolve) => setTimeout(resolve, config.evidence.transitionDurationMs));
@@ -489,7 +483,6 @@ const installVideoCursor = (config) => {
       const wasActive = evidenceFocus.classList.contains("active");
       const fadeOutDurationMs = wasActive ? config.evidence.fadeOutDurationMs : 0;
       evidenceFocus.classList.remove("active");
-      evidenceRing.classList.remove("pulse");
       if (wasActive) {
         await new Promise((resolve) => setTimeout(resolve, fadeOutDurationMs));
       }

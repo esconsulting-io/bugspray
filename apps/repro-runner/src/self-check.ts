@@ -234,6 +234,7 @@ try {
   assert.match(preparedCursorSource, /borderWidthPx: 2/);
   assert.match(preparedCursorSource, /border: "#facc15"/);
   assert.match(preparedCursorSource, /shadow: "0 0 0 1px rgb\(15 23 42 \/ \.75\)/);
+  assert.doesNotMatch(preparedCursorSource, /evidence-pulse|evidenceRing\.classList\.(?:add|remove)\("pulse"\)/);
   assert.match(preparedCursorSource, /await state\.focusEvidence\(this\)/);
   assert.match(preparedCursorSource, /installNonVisualPressCaptions/);
   assert.match(preparedCursorSource, /Enter: "↵ Enter"/);
