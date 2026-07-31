@@ -1504,7 +1504,6 @@ function FindingPage() {
                         <Th>Summary</Th>
                         <Th>Duration</Th>
                         <Th>Exit code</Th>
-                        <Th>Artifacts</Th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1520,7 +1519,6 @@ function FindingPage() {
                           <Td className="max-w-xl">{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</Td>
                           <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
-                          <Td>{run.artifacts?.length || 0}</Td>
                         </tr>
                       ))}
                     </tbody>
