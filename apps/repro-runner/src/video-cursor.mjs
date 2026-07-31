@@ -856,9 +856,17 @@ test.beforeEach(async ({ context, page }) => {
         await page.evaluate(async () => {
           await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
         }).catch(() => {});
-        await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
+        await new Promise((resolve) => setTimeout(
+          resolve,
+          VIDEO_CURSOR_CONFIG.finalHoldDurationMs - VIDEO_CURSOR_CONFIG.evidence.fadeOutDurationMs
+        ));
+        await Promise.all([
+          clearEvidence(),
+          new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.evidence.fadeOutDurationMs))
+        ]);
+      } else {
+        await clearEvidence();
       }
-      await clearEvidence();
       markVideoEnd();
     })();
     return videoFinishing;

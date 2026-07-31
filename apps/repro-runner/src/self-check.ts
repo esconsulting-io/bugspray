@@ -295,12 +295,14 @@ try {
   );
   const markVideoStartIndex = finishVideoSource.indexOf("markVideoStart()");
   const finalHoldIndex = finishVideoSource.indexOf("VIDEO_CURSOR_CONFIG.finalHoldDurationMs");
-  const clearEvidenceIndex = finishVideoSource.indexOf("await clearEvidence()");
+  const clearEvidenceIndex = finishVideoSource.indexOf("clearEvidence()");
   const markVideoEndIndex = finishVideoSource.indexOf("markVideoEnd()");
   const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
   assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
-  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence must remain visible through the final hold");
+  assert.match(finishVideoSource, /finalHoldDurationMs - VIDEO_CURSOR_CONFIG\.evidence\.fadeOutDurationMs/);
+  assert.match(finishVideoSource, /Promise\.all\(\[\s*clearEvidence\(\),\s*new Promise\(\(resolve\) => setTimeout\(resolve, VIDEO_CURSOR_CONFIG\.evidence\.fadeOutDurationMs\)\)/s);
+  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence fade-out must start near the end of the final hold");
   assert.ok(clearEvidenceIndex < markVideoEndIndex, "video end must include the evidence fade-out");
   assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
@@ -315,7 +317,7 @@ try {
   assert.match(preparedCursorSource, /fullscreenSettleDurationMs/);
   assert.doesNotMatch(preparedCursorSource, /actionAnnotationDurationMs/);
   assert.match(preparedCursorSource, /!firstAction \|\| !openingHoldUsed/);
-  assert.match(preparedCursorSource, /setTimeout\(resolve, VIDEO_CURSOR_CONFIG\.finalHoldDurationMs\)/);
+  assert.match(preparedCursorSource, /setTimeout\(\s*resolve,\s*VIDEO_CURSOR_CONFIG\.finalHoldDurationMs - VIDEO_CURSOR_CONFIG\.evidence\.fadeOutDurationMs\s*\)/);
   const cursorImplementation = preparedCursorSource.slice(preparedCursorSource.indexOf("const installVideoCursor"));
   assert.doesNotMatch(cursorImplementation, /\b(?:160|500|600|900|1000|1200|1500|1800|2500)\b/);
   assert.match(preparedCursorSource, /sendActionTarget\(style, true\)/);
