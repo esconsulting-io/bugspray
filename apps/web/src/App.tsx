@@ -1168,7 +1168,7 @@ function FindingPage() {
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const linkedPullRequestUrl = detail.reproRuns.find((run) => run.verificationPullRequestUrl)?.verificationPullRequestUrl;
   const reproRunning = reproStarting || Boolean(activeReproRun);
-  const showFixVerifications = hasFixVerifications(detail.reproRuns);
+  const showFixVerifications = hasFixVerifications(visibleReproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
     integrationSettings?.githubAppAvailable &&
@@ -2355,7 +2355,8 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
 }
 
 export function isVisibleReproRun(run: ReproRun) {
-  return run.validationPurpose !== "submission" || !run.finishedAt || run.outcome === run.validationExpectedOutcome;
+  return !(run.verificationPullRequestUrl && run.outcome === "not_run") &&
+    (run.validationPurpose !== "submission" || !run.finishedAt || run.outcome === run.validationExpectedOutcome);
 }
 
 export function activeReproScript(detail: FindingDetail) {
