@@ -132,7 +132,8 @@ assert.deepEqual(
     "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
     "-framerate", String(REPRO_VIDEO_CONFIG.framesPerSecond),
     "-video_size", `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}`,
-    "-i", ":42.0+0,0", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+    "-i", ":42.0+0,0", "-an", "-vf", "fillborders=left=1:right=1:top=1:bottom=1:mode=smear",
+    "-c:v", "libx264", "-preset", "ultrafast",
     "-tune", "zerolatency", "-crf", "12", "-threads", "2", "-pix_fmt", "yuv420p",
     "-movflags", "+faststart", "-progress", "pipe:1", "-stats_period", "0.1", "-nostats",
     "/tmp/repro.mp4"
@@ -142,6 +143,7 @@ const runnerSource = readFileSync(new URL("./index.ts", import.meta.url), "utf8"
 assert.match(runnerSource, /captureFilename: "repro-video\.mp4"/);
 assert.match(runnerSource, /displayDepth: 24/);
 assert.match(runnerSource, /framesPerSecond: 25/);
+assert.match(runnerSource, /captureBorderPx: 1/);
 assert.match(runnerSource, /spawn\("Xvfb"/);
 assert.match(runnerSource, /spawn\("ffmpeg"/);
 const recorderSpawnIndex = runnerSource.indexOf('ffmpeg = spawn("ffmpeg"');
