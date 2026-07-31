@@ -132,7 +132,8 @@ assert.deepEqual(
     "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
     "-framerate", String(REPRO_VIDEO_CONFIG.framesPerSecond),
     "-video_size", `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}`,
-    "-i", ":42.0+0,0", "-an", "-c:v", "libx264", "-preset", "ultrafast",
+    "-i", ":42.0+0,0", "-an", "-vf", "fillborders=left=1:right=1:top=1:bottom=1:mode=smear",
+    "-c:v", "libx264", "-preset", "ultrafast",
     "-tune", "zerolatency", "-crf", "12", "-threads", "2", "-pix_fmt", "yuv420p",
     "-movflags", "+faststart", "-progress", "pipe:1", "-stats_period", "0.1", "-nostats",
     "/tmp/repro.mp4"
@@ -141,7 +142,9 @@ assert.deepEqual(
 const runnerSource = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 assert.match(runnerSource, /captureFilename: "repro-video\.mp4"/);
 assert.match(runnerSource, /displayDepth: 24/);
-assert.match(runnerSource, /framesPerSecond: 25/);
+assert.match(runnerSource, /framesPerSecond: 30/);
+assert.match(runnerSource, /"-fakescreenfps", String\(REPRO_VIDEO_CONFIG\.framesPerSecond \* 2\)/);
+assert.match(runnerSource, /captureBorderPx: 1/);
 assert.match(runnerSource, /spawn\("Xvfb"/);
 assert.match(runnerSource, /spawn\("ffmpeg"/);
 const recorderSpawnIndex = runnerSource.indexOf('ffmpeg = spawn("ffmpeg"');
@@ -204,12 +207,43 @@ try {
   assert.match(preparedCursorSource, /bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /const VIDEO_CURSOR_CONFIG =/);
   assert.match(preparedCursorSource, /glideDurationMs: 1200/);
+  assert.match(preparedCursorSource, /inactiveOpacity: 0/);
   assert.match(preparedCursorSource, /typing: \{\s+durationMs: 2000/);
   assert.match(preparedCursorSource, /stroke-width="\$\{config\.cursor\.strokeWidth\}"/);
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
   assert.match(preparedCursorSource, /bugsprayVideoTyping/);
   assert.match(preparedCursorSource, /bugsprayVideoCaption/);
+  assert.match(preparedCursorSource, /bugsprayVideoFocus/);
+  assert.match(preparedCursorSource, /bugsprayVideoFocusScale/);
+  assert.match(preparedCursorSource, /installEvidenceFocus/);
+  assert.match(preparedCursorSource, /prototype\.highlight = async function/);
+  assert.match(preparedCursorSource, /viewportFill: 0\.6/);
+  assert.match(preparedCursorSource, /maximumZoom: 3/);
+  assert.match(preparedCursorSource, /fadeInDurationMs: 450/);
+  assert.match(preparedCursorSource, /fadeOutDurationMs: 1500/);
+  assert.match(preparedCursorSource, /rasterSettleDurationMs: 200/);
+  assert.match(preparedCursorSource, /setTimeout\(resolve, config\.evidence\.rasterSettleDurationMs\)/);
+  assert.match(preparedCursorSource, /opacity var\(--evidence-fade-duration\) ease-out/);
+  assert.match(preparedCursorSource, /bugsprayVideoClearFocus = async \(teardownDelayMs = 0\)/);
+  assert.match(preparedCursorSource, /remainingTeardownDelayMs = teardownDelayMs - fadeOutDurationMs/);
+  assert.match(preparedCursorSource, /setTimeout\(resolve, remainingTeardownDelayMs\)/);
+  assert.match(preparedCursorSource, /return document\.querySelector\("\[data-bugspray-video-cursor\]"\)\?\.bugsprayVideoClearFocus\?\.\(delayMs\)/);
+  assert.doesNotMatch(preparedCursorSource, /\.evidence-focus \{[^}]*opacity:/s);
+  assert.match(preparedCursorSource, /transform: translate3d\(0, 0, 0\) scale\(1\)/);
+  assert.match(preparedCursorSource, /transitionDurationMs: 1200/);
+  assert.match(preparedCursorSource, /transitionEasing: "ease-in-out"/);
+  assert.match(preparedCursorSource, /borderWidthPx: 2/);
+  assert.match(preparedCursorSource, /border: "#facc15"/);
+  assert.match(preparedCursorSource, /fill: "rgb\(250 204 21 \/ \.12\)"/);
+  assert.match(preparedCursorSource, /largeRegionFill: "rgb\(250 204 21 \/ \.04\)"/);
+  assert.match(preparedCursorSource, /outlineWidthPx: 1/);
+  assert.match(preparedCursorSource, /glowBlurPx: 28/);
+  assert.match(preparedCursorSource, /const inverseZoom = 1 \/ zoom/);
+  assert.match(preparedCursorSource, /evidence-scene"><img alt=""><div class="evidence-ring"><\/div><\/div>/);
+  assert.doesNotMatch(preparedCursorSource, /left \$\{config\.evidence\.transitionDurationMs\}/);
+  assert.doesNotMatch(preparedCursorSource, /evidence-pulse|evidenceRing\.classList\.(?:add|remove)\("pulse"\)/);
+  assert.match(preparedCursorSource, /await state\.focusEvidence\(this\)/);
   assert.match(preparedCursorSource, /installNonVisualPressCaptions/);
   assert.match(preparedCursorSource, /Enter: "↵ Enter"/);
   assert.match(preparedCursorSource, /Tab: "⇥ Tab"/);
@@ -276,11 +310,15 @@ try {
   );
   const markVideoStartIndex = finishVideoSource.indexOf("markVideoStart()");
   const finalHoldIndex = finishVideoSource.indexOf("VIDEO_CURSOR_CONFIG.finalHoldDurationMs");
+  const clearEvidenceIndex = finishVideoSource.indexOf("clearEvidence()");
   const markVideoEndIndex = finishVideoSource.indexOf("markVideoEnd()");
   const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
   assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
-  assert.ok(finalHoldIndex < markVideoEndIndex, "video end must be marked after the final hold");
+  assert.match(finishVideoSource, /const fadeOutDelayMs = VIDEO_CURSOR_CONFIG\.finalHoldDurationMs \/ 6/);
+  assert.match(finishVideoSource, /await clearEvidence\(VIDEO_CURSOR_CONFIG\.finalHoldDurationMs - fadeOutDelayMs\)/);
+  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence fade-out must start one sixth through the final hold");
+  assert.ok(clearEvidenceIndex < markVideoEndIndex, "video end must include the evidence fade-out");
   assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
@@ -294,7 +332,7 @@ try {
   assert.match(preparedCursorSource, /fullscreenSettleDurationMs/);
   assert.doesNotMatch(preparedCursorSource, /actionAnnotationDurationMs/);
   assert.match(preparedCursorSource, /!firstAction \|\| !openingHoldUsed/);
-  assert.match(preparedCursorSource, /setTimeout\(resolve, VIDEO_CURSOR_CONFIG\.finalHoldDurationMs\)/);
+  assert.match(preparedCursorSource, /setTimeout\(resolve, fadeOutDelayMs\)/);
   const cursorImplementation = preparedCursorSource.slice(preparedCursorSource.indexOf("const installVideoCursor"));
   assert.doesNotMatch(cursorImplementation, /\b(?:160|500|600|900|1000|1200|1500|1800|2500)\b/);
   assert.match(preparedCursorSource, /sendActionTarget\(style, true\)/);

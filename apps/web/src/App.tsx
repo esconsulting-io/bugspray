@@ -1975,7 +1975,7 @@ function FindingVideo({
         </div>
       )}
       <div className={cn(
-        "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
+        "absolute inset-x-0 bottom-0 z-10 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
         <div className="video-progress-shell group relative flex h-7 items-center">

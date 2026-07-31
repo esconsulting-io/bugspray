@@ -41,12 +41,13 @@ if (resultPath) writeFileSync(resultPath, ${JSON.stringify(JSON.stringify({
 export const REPRO_VIDEO_CONFIG = {
   width: 2048,
   height: 1152,
-  framesPerSecond: 25,
+  framesPerSecond: 30,
   displayDepth: 24,
   displayFileDescriptor: 1,
   displayScreenIndex: 0,
   displayOffsetX: 0,
   displayOffsetY: 0,
+  captureBorderPx: 1,
   displayStartTimeoutMs: 5_000,
   recorderStartTimeoutMs: 5_000,
   recorderStopTimeoutMs: 5_000,
@@ -385,7 +386,9 @@ export function reproCaptureArguments(display: string, videoPath: string) {
     "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
     "-framerate", String(REPRO_VIDEO_CONFIG.framesPerSecond),
     "-video_size", `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}`,
-    "-i", input, "-an", "-c:v", captureEncoding.codec, "-preset", captureEncoding.preset,
+    "-i", input, "-an", "-vf",
+    `fillborders=left=${REPRO_VIDEO_CONFIG.captureBorderPx}:right=${REPRO_VIDEO_CONFIG.captureBorderPx}:top=${REPRO_VIDEO_CONFIG.captureBorderPx}:bottom=${REPRO_VIDEO_CONFIG.captureBorderPx}:mode=smear`,
+    "-c:v", captureEncoding.codec, "-preset", captureEncoding.preset,
     "-tune", captureEncoding.tune, "-crf", String(captureEncoding.crf),
     "-threads", String(captureEncoding.threads), "-pix_fmt", captureEncoding.pixelFormat,
     "-movflags", captureEncoding.moveMetadataToStart, "-progress", "pipe:1",
@@ -399,6 +402,7 @@ export async function startReproRecording(captureDir: string): Promise<ReproReco
     "-displayfd", String(REPRO_VIDEO_CONFIG.displayFileDescriptor),
     "-screen", String(REPRO_VIDEO_CONFIG.displayScreenIndex),
     `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}x${REPRO_VIDEO_CONFIG.displayDepth}`,
+    "-fakescreenfps", String(REPRO_VIDEO_CONFIG.framesPerSecond * 2),
     "-nolisten", "tcp", "-ac"
   ], {
     env: childEnvironment(),

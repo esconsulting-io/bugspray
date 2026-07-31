@@ -25,6 +25,7 @@ For each possible bug:
 2. Use Bugspray browser snapshots and actions for authenticated interaction.
 3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when timing or sequence is essential.
 4. Create and attach the shortest deterministic Playwright repro possible.
+   After each conclusive terminal assertion, call `await evidence.highlight()` once on the smallest stable locator that fully contains the visible symptom or healthy result; Bugspray adds adaptive zoom and yellow focus without a presentation wait.
    Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray excludes that step from the retained video.
 5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding.
 6. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs.

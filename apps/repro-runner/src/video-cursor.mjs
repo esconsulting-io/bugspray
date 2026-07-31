@@ -26,6 +26,7 @@ const SHORTCUT_MODIFIER_NAMES = {
   Meta: "Cmd",
   Shift: "Shift"
 };
+const EVIDENCE_FOCUS_PATCH = Symbol("bugsprayEvidenceFocus");
 const NON_VISUAL_PRESS_PATCH = Symbol("bugsprayNonVisualPress");
 const SMOOTH_SCROLL_PATCH = Symbol("bugspraySmoothScroll");
 const CLEANUP_STEP_TITLE = "Cleanup";
@@ -44,7 +45,7 @@ const VIDEO_CURSOR_CONFIG = {
     initialTop: "50vh",
     widthPx: 40,
     heightPx: 49,
-    inactiveOpacity: 0.5,
+    inactiveOpacity: 0,
     activeOpacity: 1,
     fadeDurationMs: 160,
     glideDurationMs: 1200,
@@ -75,6 +76,30 @@ const VIDEO_CURSOR_CONFIG = {
     pastedTextMinimumCharacters: 2,
     minimumVisibleCharacters: 1,
     layer: 0
+  },
+  evidence: {
+    viewportFill: 0.6,
+    paddingRatio: 0.25,
+    minimumPaddingPx: 32,
+    maximumPaddingPx: 160,
+    minimumZoom: 1,
+    maximumZoom: 3,
+    fadeInDurationMs: 450,
+    fadeOutDurationMs: 1500,
+    rasterSettleDurationMs: 200,
+    transitionDurationMs: 1200,
+    transitionEasing: "ease-in-out",
+    borderWidthPx: 2,
+    borderRadiusPx: 12,
+    outlineWidthPx: 1,
+    outlineColor: "rgb(15 23 42 / .75)",
+    glowBlurPx: 28,
+    glowColor: "rgb(250 204 21 / .65)",
+    largeRegionAreaRatio: 0.35,
+    fill: "rgb(250 204 21 / .12)",
+    largeRegionFill: "rgb(250 204 21 / .04)",
+    border: "#facc15",
+    screenshotQuality: 90
   },
   captionDurationMs: 900,
   focus: { syntheticClickDelayMs: NEXT_TASK_DELAY_MS },
@@ -184,6 +209,30 @@ const installNonVisualPressCaptions = async (page) => {
   await rootHandle.dispose();
 };
 
+const installEvidenceFocus = (page) => {
+  const prototype = Object.getPrototypeOf(page.locator("html"));
+  if (prototype[EVIDENCE_FOCUS_PATCH] || typeof prototype.highlight !== "function") return;
+  Object.defineProperty(prototype, EVIDENCE_FOCUS_PATCH, { value: true });
+  const highlight = prototype.highlight;
+  prototype.highlight = async function(...args) {
+    const state = NATIVE_ANNOTATION_MASK_STATES.get(this.page());
+    if (!state?.focusEvidence) return highlight.apply(this, args);
+    try {
+      await state.focusEvidence(this);
+    } catch {
+      // Recording decoration must never change the repro outcome.
+    }
+    const dispose = async () => {
+      try {
+        await state.clearEvidence?.();
+      } catch {
+        // Recording decoration must never change the repro outcome.
+      }
+    };
+    return { dispose, [Symbol.asyncDispose]: dispose };
+  };
+};
+
 const installVideoCursor = (config) => {
   const mount = () => {
     if (!document.documentElement || document.querySelector("[data-bugspray-video-cursor]")) return;
@@ -232,6 +281,36 @@ const installVideoCursor = (config) => {
         z-index: ${config.ripple.layer};
       }
       .typing-overlay { position: fixed; box-sizing: border-box; overflow: hidden; pointer-events: none; z-index: ${config.typing.layer}; }
+      .evidence-focus {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+        pointer-events: none;
+        z-index: 0;
+      }
+      .evidence-scene {
+        position: absolute;
+        inset: 0;
+        transform: translate3d(0, 0, 0) scale(1);
+        transform-origin: 0 0;
+        transition: transform ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing};
+        will-change: transform;
+      }
+      .evidence-scene img { display: block; width: 100vw; height: 100vh; }
+      .evidence-ring {
+        --evidence-fade-duration: ${config.evidence.fadeOutDurationMs}ms;
+        position: absolute;
+        box-sizing: border-box;
+        border: ${config.evidence.borderWidthPx}px solid ${config.evidence.border};
+        border-radius: ${config.evidence.borderRadiusPx}px;
+        opacity: 0;
+        transition: opacity var(--evidence-fade-duration) ease-out;
+        will-change: opacity;
+      }
+      .evidence-focus.active .evidence-ring {
+        --evidence-fade-duration: ${config.evidence.fadeInDurationMs}ms;
+        opacity: 1;
+      }
       .action-caption {
         position: fixed;
         left: 50%;
@@ -256,6 +335,9 @@ const installVideoCursor = (config) => {
       }
       svg { display: block; width: ${config.fullSize}; height: ${config.fullSize}; overflow: visible; }
     </style>
+    <div class="evidence-focus" aria-hidden="true">
+      <div class="evidence-scene"><img alt=""><div class="evidence-ring"></div></div>
+    </div>
     <div class="cursor" aria-hidden="true">
       <svg viewBox="${config.cursor.svgViewBox}">
         <path d="${config.cursor.svgPath}"
@@ -282,6 +364,10 @@ const installVideoCursor = (config) => {
     const cursor = shadow.querySelector(".cursor");
     const ripple = shadow.querySelector(".click-ripple");
     const caption = shadow.querySelector(".action-caption");
+    const evidenceFocus = shadow.querySelector(".evidence-focus");
+    const evidenceScene = shadow.querySelector(".evidence-scene");
+    const evidenceImage = shadow.querySelector(".evidence-scene img");
+    const evidenceRing = shadow.querySelector(".evidence-ring");
     const moveCursor = (x, y) => {
       cursor.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     };
@@ -301,6 +387,7 @@ const installVideoCursor = (config) => {
     let scrollTimer;
     let finishScroll;
     let syntheticClickTimer;
+    let focusCount = 0;
     let rippleCount = 0;
     let typingCount = 0;
     const textBeforeInput = new WeakMap();
@@ -324,6 +411,82 @@ const installVideoCursor = (config) => {
         }, config.captionDurationMs);
       }));
       return visualActions;
+    };
+    host.bugsprayVideoPrepareFocus = async () => {
+      await host.bugsprayVideoClearFocus();
+      cursor.style.opacity = "0";
+      caption.classList.remove("active");
+      ripple.classList.remove("active");
+      await new Promise((resolve) => setTimeout(resolve, config.cursor.fadeDurationMs));
+    };
+    host.bugsprayVideoFocus = async ({ imageUrl, box }) => {
+      const clamp = (value, minimum, maximum) => Math.min(maximum, Math.max(minimum, value));
+      const width = Math.max(1, box.width);
+      const height = Math.max(1, box.height);
+      const padding = clamp(
+        Math.max(width, height) * config.evidence.paddingRatio,
+        config.evidence.minimumPaddingPx,
+        config.evidence.maximumPaddingPx
+      );
+      const zoom = clamp(
+        Math.min(
+          innerWidth * config.evidence.viewportFill / (width + padding * 2),
+          innerHeight * config.evidence.viewportFill / (height + padding * 2)
+        ),
+        config.evidence.minimumZoom,
+        config.evidence.maximumZoom
+      );
+      const translateX = clamp(
+        innerWidth / config.centerDivisor - (box.x + width / config.centerDivisor) * zoom,
+        innerWidth - innerWidth * zoom,
+        0
+      );
+      const translateY = clamp(
+        innerHeight / config.centerDivisor - (box.y + height / config.centerDivisor) * zoom,
+        innerHeight - innerHeight * zoom,
+        0
+      );
+      const positionRing = (left, top, ringWidth, ringHeight) => {
+        evidenceRing.style.left = left + "px";
+        evidenceRing.style.top = top + "px";
+        evidenceRing.style.width = ringWidth + "px";
+        evidenceRing.style.height = ringHeight + "px";
+      };
+
+      evidenceImage.src = imageUrl;
+      await evidenceImage.decode().catch(() => {});
+      const areaRatio = width * height / (innerWidth * innerHeight);
+      evidenceRing.style.background = areaRatio >= config.evidence.largeRegionAreaRatio
+        ? config.evidence.largeRegionFill
+        : config.evidence.fill;
+      const inverseZoom = 1 / zoom;
+      evidenceRing.style.borderWidth = config.evidence.borderWidthPx * inverseZoom + "px";
+      evidenceRing.style.borderRadius = config.evidence.borderRadiusPx * inverseZoom + "px";
+      evidenceRing.style.boxShadow = `0 0 0 ${config.evidence.outlineWidthPx * inverseZoom}px ${config.evidence.outlineColor}, 0 0 ${config.evidence.glowBlurPx * inverseZoom}px ${config.evidence.glowColor}`;
+      positionRing(box.x, box.y, width, height);
+      await new Promise((resolve) => setTimeout(resolve, config.evidence.rasterSettleDurationMs));
+      evidenceFocus.classList.add("active");
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      evidenceScene.style.transform = `translate3d(${translateX}px, ${translateY}px, 0) scale(${zoom})`;
+      host.dataset.bugsprayVideoFocus = String(++focusCount);
+      host.dataset.bugsprayVideoFocusScale = zoom.toFixed(3);
+      await new Promise((resolve) => setTimeout(resolve, config.evidence.transitionDurationMs));
+      return zoom;
+    };
+    host.bugsprayVideoClearFocus = async (teardownDelayMs = 0) => {
+      const wasActive = evidenceFocus.classList.contains("active");
+      const fadeOutDurationMs = wasActive ? config.evidence.fadeOutDurationMs : 0;
+      evidenceFocus.classList.remove("active");
+      if (wasActive) {
+        await new Promise((resolve) => setTimeout(resolve, fadeOutDurationMs));
+      }
+      const remainingTeardownDelayMs = teardownDelayMs - fadeOutDurationMs;
+      if (remainingTeardownDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remainingTeardownDelayMs));
+      }
+      evidenceScene.style.transform = "";
+      evidenceImage.removeAttribute("src");
+      cursor.style.opacity = "";
     };
     const activateCursor = () => {
       cursor.classList.add("active");
@@ -628,6 +791,53 @@ test.beforeEach(async ({ context, page }) => {
       await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoCaption?.(caption);
     }, label).catch(() => {});
   };
+  const clearEvidence = (teardownDelayMs = 0) => page.evaluate((delayMs) => {
+    return document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoClearFocus?.(delayMs);
+  }, teardownDelayMs).catch(() => {});
+  const focusEvidence = async (target) => {
+    await maskState.pending;
+    markVideoStart();
+    preScrolling = true;
+    try {
+      await smoothScrollIntoView(target);
+    } finally {
+      preScrolling = false;
+    }
+    const bounds = await target.boundingBox();
+    const viewport = page.viewportSize();
+    if (!bounds || !viewport) return;
+    const x = Math.max(0, bounds.x);
+    const y = Math.max(0, bounds.y);
+    const box = {
+      x,
+      y,
+      width: Math.min(viewport.width, bounds.x + bounds.width) - x,
+      height: Math.min(viewport.height, bounds.y + bounds.height) - y
+    };
+    if (box.width <= 0 || box.height <= 0) return;
+    let focused = false;
+    try {
+      await page.evaluate(async () => {
+        await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoPrepareFocus?.();
+      });
+      const screenshot = await page.screenshot({
+        type: "jpeg",
+        quality: VIDEO_CURSOR_CONFIG.evidence.screenshotQuality
+      });
+      await page.evaluate(async ({ imageUrl, box: focusBox }) => {
+        await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoFocus?.({
+          imageUrl,
+          box: focusBox
+        });
+      }, {
+        imageUrl: `data:image/jpeg;base64,${screenshot.toString("base64")}`,
+        box
+      });
+      focused = true;
+    } finally {
+      if (!focused) await clearEvidence();
+    }
+  };
   page.once("close", () => {
     if (!context.pages().some((candidate) => !candidate.isClosed())) markVideoEnd();
   });
@@ -641,7 +851,11 @@ test.beforeEach(async ({ context, page }) => {
         await page.evaluate(async () => {
           await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
         }).catch(() => {});
-        await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
+        const fadeOutDelayMs = VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 6;
+        await new Promise((resolve) => setTimeout(resolve, fadeOutDelayMs));
+        await clearEvidence(VIDEO_CURSOR_CONFIG.finalHoldDurationMs - fadeOutDelayMs);
+      } else {
+        await clearEvidence();
       }
       markVideoEnd();
     })();
@@ -652,6 +866,8 @@ test.beforeEach(async ({ context, page }) => {
     error: undefined,
     markVideoStart,
     markVideoEnd,
+    clearEvidence,
+    focusEvidence,
     finishVideo,
     showCaption,
     beforePointerAction: async (target) => {
@@ -672,6 +888,7 @@ test.beforeEach(async ({ context, page }) => {
   activeVideoState = maskState;
   await installSmoothScrollActions(page);
   await installNonVisualPressCaptions(page);
+  installEvidenceFocus(page);
 
   const annotationShadowRoots = (node, roots = []) => {
     if (node.nodeName === "X-PW-GLASS") roots.push(...(node.shadowRoots || []));
