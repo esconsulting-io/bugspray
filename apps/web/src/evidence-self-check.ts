@@ -69,6 +69,8 @@ assert.equal(hasFixVerifications(detail.reproRuns), true);
 const verificationGroups = evidenceGroups(detail);
 assert.deepEqual(verificationGroups.map((group) => group.id), ["run:newer", "run:healthy", "run:newest"]);
 assert.equal(evidenceGroupLabel(verificationGroups[0]!), "Fix verification for PR #123");
+newerRun.outcome = "not_run";
+assert.equal(isVisibleReproRun(newerRun), false);
 
 const screenshot = artifact("final-state", "screenshot", "2026-07-14T13:00:01.000Z");
 assert.deepEqual(evidenceGroups({ id: "finding_2", createdAt: screenshot.createdAt, artifacts: [screenshot], reproRuns: [] } as unknown as FindingDetail), []);

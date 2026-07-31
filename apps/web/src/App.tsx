@@ -1166,8 +1166,9 @@ function FindingPage() {
     : null;
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
+  const linkedPullRequestRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
   const reproRunning = reproStarting || Boolean(activeReproRun);
-  const showFixVerifications = hasFixVerifications(detail.reproRuns);
+  const showFixVerifications = hasFixVerifications(visibleReproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
     integrationSettings?.githubAppAvailable &&
@@ -1349,6 +1350,7 @@ function FindingPage() {
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
+              {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -1497,7 +1499,6 @@ function FindingPage() {
                         <Th>Summary</Th>
                         <Th>Duration</Th>
                         <Th>Exit code</Th>
-                        <Th>Artifacts</Th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1513,7 +1514,6 @@ function FindingPage() {
                           <Td className="max-w-xl">{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</Td>
                           <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
-                          <Td>{run.artifacts?.length || 0}</Td>
                         </tr>
                       ))}
                     </tbody>
@@ -2285,7 +2285,7 @@ function pullRequestLabel(url: string) {
   return number ? `PR #${number}` : "PR";
 }
 
-function PullRequestLink({ run }: { run: ReproRun }) {
+function PullRequestLink({ run, header = false }: { run: ReproRun; header?: boolean }) {
   const [status, setStatus] = useState<GitHubPullRequestStatus | null>(null);
   const url = run.verificationPullRequestUrl!;
   useEffect(() => {
@@ -2312,12 +2312,12 @@ function PullRequestLink({ run }: { run: ReproRun }) {
           target="_blank"
           rel="noreferrer"
         >
-          {pullRequestLabel(url)}
+          {header && "Linked "}{pullRequestLabel(url)}
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </a>
         {status && <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
       </span>
-      {run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
+      {!header && run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
     </>
   );
 }
@@ -2348,7 +2348,8 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
 }
 
 export function isVisibleReproRun(run: ReproRun) {
-  return run.validationPurpose !== "submission" || !run.finishedAt || run.outcome === run.validationExpectedOutcome;
+  return !(run.verificationPullRequestUrl && run.outcome === "not_run") &&
+    (run.validationPurpose !== "submission" || !run.finishedAt || run.outcome === run.validationExpectedOutcome);
 }
 
 export function activeReproScript(detail: FindingDetail) {
