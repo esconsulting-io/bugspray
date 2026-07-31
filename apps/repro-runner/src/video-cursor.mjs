@@ -86,6 +86,7 @@ const VIDEO_CURSOR_CONFIG = {
     maximumZoom: 3,
     fadeInDurationMs: 450,
     fadeOutDurationMs: 900,
+    rasterSettleDurationMs: 200,
     transitionDurationMs: 1200,
     transitionEasing: "ease-in-out",
     borderWidthPx: 2,
@@ -287,6 +288,7 @@ const installVideoCursor = (config) => {
       .evidence-scene {
         position: absolute;
         inset: 0;
+        transform: translate3d(0, 0, 0) scale(1);
         transform-origin: 0 0;
         transition: transform ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing};
         will-change: transform;
@@ -467,6 +469,7 @@ const installVideoCursor = (config) => {
         : config.evidence.fill;
       evidenceRing.style.boxShadow = config.evidence.shadow;
       positionRing(box.x, box.y, width, height);
+      await new Promise((resolve) => setTimeout(resolve, config.evidence.rasterSettleDurationMs));
       evidenceFocus.classList.add("active");
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       evidenceScene.style.transform = `translate3d(${translateX}px, ${translateY}px, 0) scale(${zoom})`;

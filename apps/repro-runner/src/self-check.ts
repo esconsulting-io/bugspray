@@ -220,12 +220,15 @@ try {
   assert.match(preparedCursorSource, /maximumZoom: 3/);
   assert.match(preparedCursorSource, /fadeInDurationMs: 450/);
   assert.match(preparedCursorSource, /fadeOutDurationMs: 900/);
+  assert.match(preparedCursorSource, /rasterSettleDurationMs: 200/);
+  assert.match(preparedCursorSource, /setTimeout\(resolve, config\.evidence\.rasterSettleDurationMs\)/);
   assert.match(preparedCursorSource, /opacity var\(--evidence-fade-duration\) ease-out/);
   assert.match(preparedCursorSource, /bugsprayVideoClearFocus = async \(teardownDelayMs = 0\)/);
   assert.match(preparedCursorSource, /remainingTeardownDelayMs = teardownDelayMs - fadeOutDurationMs/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, remainingTeardownDelayMs\)/);
   assert.match(preparedCursorSource, /return document\.querySelector\("\[data-bugspray-video-cursor\]"\)\?\.bugsprayVideoClearFocus\?\.\(delayMs\)/);
   assert.doesNotMatch(preparedCursorSource, /\.evidence-focus \{[^}]*opacity:/s);
+  assert.match(preparedCursorSource, /transform: translate3d\(0, 0, 0\) scale\(1\)/);
   assert.match(preparedCursorSource, /transitionDurationMs: 1200/);
   assert.match(preparedCursorSource, /transitionEasing: "ease-in-out"/);
   assert.match(preparedCursorSource, /borderWidthPx: 2/);
