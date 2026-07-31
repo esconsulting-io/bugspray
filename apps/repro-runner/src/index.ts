@@ -402,6 +402,7 @@ export async function startReproRecording(captureDir: string): Promise<ReproReco
     "-displayfd", String(REPRO_VIDEO_CONFIG.displayFileDescriptor),
     "-screen", String(REPRO_VIDEO_CONFIG.displayScreenIndex),
     `${REPRO_VIDEO_CONFIG.width}x${REPRO_VIDEO_CONFIG.height}x${REPRO_VIDEO_CONFIG.displayDepth}`,
+    "-fakescreenfps", String(REPRO_VIDEO_CONFIG.framesPerSecond * 2),
     "-nolisten", "tcp", "-ac"
   ], {
     env: childEnvironment(),

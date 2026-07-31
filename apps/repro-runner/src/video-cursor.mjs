@@ -91,11 +91,14 @@ const VIDEO_CURSOR_CONFIG = {
     transitionEasing: "ease-in-out",
     borderWidthPx: 2,
     borderRadiusPx: 12,
+    outlineWidthPx: 1,
+    outlineColor: "rgb(15 23 42 / .75)",
+    glowBlurPx: 28,
+    glowColor: "rgb(250 204 21 / .65)",
     largeRegionAreaRatio: 0.35,
     fill: "rgb(250 204 21 / .2)",
     largeRegionFill: "rgb(250 204 21 / .06)",
     border: "#facc15",
-    shadow: "0 0 0 1px rgb(15 23 42 / .75), 0 0 28px rgb(250 204 21 / .65)",
     screenshotQuality: 90
   },
   captionDurationMs: 900,
@@ -296,18 +299,13 @@ const installVideoCursor = (config) => {
       .evidence-scene img { display: block; width: 100vw; height: 100vh; }
       .evidence-ring {
         --evidence-fade-duration: ${config.evidence.fadeOutDurationMs}ms;
-        position: fixed;
+        position: absolute;
         box-sizing: border-box;
         border: ${config.evidence.borderWidthPx}px solid ${config.evidence.border};
         border-radius: ${config.evidence.borderRadiusPx}px;
         opacity: 0;
-        transition:
-          left ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
-          top ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
-          width ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
-          height ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
-          opacity var(--evidence-fade-duration) ease-out;
-        will-change: left, top, width, height, opacity;
+        transition: opacity var(--evidence-fade-duration) ease-out;
+        will-change: opacity;
       }
       .evidence-focus.active .evidence-ring {
         --evidence-fade-duration: ${config.evidence.fadeInDurationMs}ms;
@@ -338,8 +336,7 @@ const installVideoCursor = (config) => {
       svg { display: block; width: ${config.fullSize}; height: ${config.fullSize}; overflow: visible; }
     </style>
     <div class="evidence-focus" aria-hidden="true">
-      <div class="evidence-scene"><img alt=""></div>
-      <div class="evidence-ring"></div>
+      <div class="evidence-scene"><img alt=""><div class="evidence-ring"></div></div>
     </div>
     <div class="cursor" aria-hidden="true">
       <svg viewBox="${config.cursor.svgViewBox}">
@@ -462,18 +459,15 @@ const installVideoCursor = (config) => {
       evidenceRing.style.background = areaRatio >= config.evidence.largeRegionAreaRatio
         ? config.evidence.largeRegionFill
         : config.evidence.fill;
-      evidenceRing.style.boxShadow = config.evidence.shadow;
+      const inverseZoom = 1 / zoom;
+      evidenceRing.style.borderWidth = config.evidence.borderWidthPx * inverseZoom + "px";
+      evidenceRing.style.borderRadius = config.evidence.borderRadiusPx * inverseZoom + "px";
+      evidenceRing.style.boxShadow = `0 0 0 ${config.evidence.outlineWidthPx * inverseZoom}px ${config.evidence.outlineColor}, 0 0 ${config.evidence.glowBlurPx * inverseZoom}px ${config.evidence.glowColor}`;
       positionRing(box.x, box.y, width, height);
       await new Promise((resolve) => setTimeout(resolve, config.evidence.rasterSettleDurationMs));
       evidenceFocus.classList.add("active");
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       evidenceScene.style.transform = `translate3d(${translateX}px, ${translateY}px, 0) scale(${zoom})`;
-      positionRing(
-        box.x * zoom + translateX,
-        box.y * zoom + translateY,
-        width * zoom,
-        height * zoom
-      );
       host.dataset.bugsprayVideoFocus = String(++focusCount);
       host.dataset.bugsprayVideoFocusScale = zoom.toFixed(3);
       await new Promise((resolve) => setTimeout(resolve, config.evidence.transitionDurationMs));

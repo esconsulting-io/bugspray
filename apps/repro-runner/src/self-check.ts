@@ -143,6 +143,7 @@ const runnerSource = readFileSync(new URL("./index.ts", import.meta.url), "utf8"
 assert.match(runnerSource, /captureFilename: "repro-video\.mp4"/);
 assert.match(runnerSource, /displayDepth: 24/);
 assert.match(runnerSource, /framesPerSecond: 30/);
+assert.match(runnerSource, /"-fakescreenfps", String\(REPRO_VIDEO_CONFIG\.framesPerSecond \* 2\)/);
 assert.match(runnerSource, /captureBorderPx: 1/);
 assert.match(runnerSource, /spawn\("Xvfb"/);
 assert.match(runnerSource, /spawn\("ffmpeg"/);
@@ -234,7 +235,11 @@ try {
   assert.match(preparedCursorSource, /transitionEasing: "ease-in-out"/);
   assert.match(preparedCursorSource, /borderWidthPx: 2/);
   assert.match(preparedCursorSource, /border: "#facc15"/);
-  assert.match(preparedCursorSource, /shadow: "0 0 0 1px rgb\(15 23 42 \/ \.75\)/);
+  assert.match(preparedCursorSource, /outlineWidthPx: 1/);
+  assert.match(preparedCursorSource, /glowBlurPx: 28/);
+  assert.match(preparedCursorSource, /const inverseZoom = 1 \/ zoom/);
+  assert.match(preparedCursorSource, /evidence-scene"><img alt=""><div class="evidence-ring"><\/div><\/div>/);
+  assert.doesNotMatch(preparedCursorSource, /left \$\{config\.evidence\.transitionDurationMs\}/);
   assert.doesNotMatch(preparedCursorSource, /evidence-pulse|evidenceRing\.classList\.(?:add|remove)\("pulse"\)/);
   assert.match(preparedCursorSource, /await state\.focusEvidence\(this\)/);
   assert.match(preparedCursorSource, /installNonVisualPressCaptions/);
