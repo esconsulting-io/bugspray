@@ -1166,6 +1166,7 @@ function FindingPage() {
     : null;
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
+  const linkedPullRequestUrl = detail.reproRuns.find((run) => run.verificationPullRequestUrl)?.verificationPullRequestUrl;
   const reproRunning = reproStarting || Boolean(activeReproRun);
   const showFixVerifications = hasFixVerifications(detail.reproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearApiKeyConfigured && integrationSettings.linearTeamId);
@@ -1347,6 +1348,12 @@ function FindingPage() {
                 <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
                   {detail.url}
                   <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+              {linkedPullRequestUrl && (
+                <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={linkedPullRequestUrl} target="_blank" rel="noreferrer">
+                  Linked {pullRequestLabel(linkedPullRequestUrl)}
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 </a>
               )}
             </div>
