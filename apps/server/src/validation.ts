@@ -104,8 +104,8 @@ export function badRequest(message: string, details?: string[]) {
   return new HttpError(400, message, details);
 }
 
-export function enforceReproScriptPreflight(source: string) {
-  const result = validateReproScript(source);
+export function enforceReproScriptPreflight(source: string, expectedReproStepCount?: number) {
+  const result = validateReproScript(source, expectedReproStepCount);
   if (!result.accepted) {
     throw badRequest("reproScript failed deterministic preflight.", reproScriptErrorDetails(result));
   }

@@ -23,17 +23,23 @@ const validReproScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
-  await page.setContent("<main>Settled state</main>");
-  const terminal = page.getByRole("main");
-  await terminal.scrollIntoViewIfNeeded();
-  await expect(terminal).toBeInViewport({ ratio: 1 });
-  const bugVisible = true;
-  const healthyVisible = false;
-  if (bugVisible) {
-    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
-  } else if (healthyVisible) {
-    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
-  }
+  await test.step("Repro 1", async () => {
+    await page.setContent("<main>Settled state</main>");
+  });
+  await test.step("Repro 2", async () => {
+    const terminal = page.getByRole("main");
+    await terminal.scrollIntoViewIfNeeded();
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+  });
+  await test.step("Repro 3", async () => {
+    const bugVisible = true;
+    const healthyVisible = false;
+    if (bugVisible) {
+      writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+    } else if (healthyVisible) {
+      writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+    }
+  });
 });`;
 await writeFile(reproScriptPath, validReproScript);
 const riskyReproScriptPath = path.join(tempDir, "risky.spec.ts");
@@ -114,6 +120,7 @@ const apiServer = createServer((request, response) => {
       id: "finding_1",
       title: "Existing modal bug",
       status: "open",
+      reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
       reproValidationStatus: "action_required",
       artifacts: [],
       reproRuns: findingReproRuns,
@@ -131,6 +138,18 @@ const apiServer = createServer((request, response) => {
         workerCapacity: 4,
         platformRetry: 1
       }
+    }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/findings/finding_published") {
+    response.end(JSON.stringify({
+      id: "finding_published",
+      title: "Published bug",
+      status: "open",
+      reproValidationStatus: "passed",
+      reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
+      artifacts: [],
+      reproRuns: []
     }));
     return;
   }
@@ -367,6 +386,8 @@ try {
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
   assert.match(preflightTool?.description || "", /absence-only healthy outcomes/i);
   assert.match(preflightTool?.description || "", /aggregate text, opaque predicates, hard-coded counts/i);
+  assert.ok(preflightTool?.inputSchema.required?.includes("reproSteps"));
+  assert.match(JSON.stringify(preflightTool?.inputSchema), /literal await test\.step/);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
   assert.match(fixVerificationTool?.description || "", /structured recommendation to mark it in progress/i);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /pullRequestUrl/);
@@ -392,6 +413,7 @@ try {
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /Never use waitForTimeout/,
     /Assigned reproduction-step style for this UTC day: (?:intent|interaction)-level/,
+    /Repro N/,
     /Do not attach discovery screenshots or video/,
     /Bugspray generates the authoritative visual evidence/,
     /Record only the final deterministic Playwright repro run/,
@@ -614,7 +636,7 @@ try {
 
   const cleanPreflight = await client.callTool({
     name: "validate_repro_script",
-    arguments: { reproScriptPath }
+    arguments: { reproScriptPath, reproSteps: validSubmission().reproSteps }
   });
   assert.deepEqual(cleanPreflight.structuredContent, {
     accepted: true,
@@ -624,13 +646,13 @@ try {
   });
   const riskyPreflight = await client.callTool({
     name: "validate_repro_script",
-    arguments: { reproScriptPath: riskyReproScriptPath }
+    arguments: { reproScriptPath: riskyReproScriptPath, reproSteps: validSubmission().reproSteps }
   });
   assert.match(JSON.stringify(riskyPreflight.content), /list-order-locator/);
   assert.match(JSON.stringify(riskyPreflight.content), /hardcoded-displayed-value/);
   const invalidPreflight = await client.callTool({
     name: "validate_repro_script",
-    arguments: { reproScriptPath: invalidReproScriptPath }
+    arguments: { reproScriptPath: invalidReproScriptPath, reproSteps: validSubmission().reproSteps }
   });
   assert.equal(invalidPreflight.isError, true);
   assert.match(JSON.stringify(invalidPreflight.content), /unsupported-import/);

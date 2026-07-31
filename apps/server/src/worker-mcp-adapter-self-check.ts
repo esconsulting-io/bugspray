@@ -604,17 +604,23 @@ const validValidationScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
-  await page.setContent("<main>Settled state</main>");
-  const terminal = page.getByRole("main");
-  await terminal.scrollIntoViewIfNeeded();
-  await expect(terminal).toBeInViewport({ ratio: 1 });
-  const bugVisible = true;
-  const healthyVisible = false;
-  if (bugVisible) {
-    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
-  } else if (healthyVisible) {
-    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
-  }
+  let reproduced = false;
+  await test.step("Repro 1", async () => {
+    await page.setContent("<main>Settled state</main>");
+    reproduced = true;
+  });
+  await test.step("Repro 2", async () => {
+    const terminal = page.getByRole("main");
+    await terminal.scrollIntoViewIfNeeded();
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+    const bugVisible = reproduced;
+    const healthyVisible = !reproduced;
+    if (bugVisible) {
+      writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+    } else if (healthyVisible) {
+      writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+    }
+  });
 });`;
 const validationFiles = [
   {
@@ -1145,7 +1151,7 @@ const fixVerification = await api(`/findings/${validationDraft.id}/fix-verificat
     targetUrl: "https://pr-123.example.com",
     reproScript: {
       filename: "fix-verification.spec.ts",
-      dataBase64: Buffer.from("// verify proposed fix").toString("base64")
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
     }
   })
 }) as { reproRunId: string; status: string };
@@ -1224,9 +1230,20 @@ try {
   );
   const bundleText = await bundleResponse.text();
   assert.equal(bundleResponse.status, 200, bundleText);
-  const bundle = JSON.parse(bundleText) as { appBaseUrl: string; script: { filename: string } };
+  const bundle = JSON.parse(bundleText) as { appBaseUrl: string; reproStepCount: number; script: { filename: string } };
   assert.equal(bundle.appBaseUrl, "https://pr-123.example.com");
+  assert.equal(bundle.reproStepCount, 2);
   assert.equal(bundle.script.filename, "fix-verification.spec.ts");
+  const timingForm = new FormData();
+  timingForm.set("kind", "repro_step_timing");
+  timingForm.set("file", new Blob([
+    JSON.stringify({ version: 1, steps: [{ index: 1, startMs: 0 }, { index: 2, startMs: 500 }] })
+  ], { type: "application/json" }), "repro-step-timings.json");
+  const timingResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${fixRunnerMessage.jobId}/artifacts`,
+    { method: "POST", headers: runnerHeaders, body: timingForm }
+  );
+  assert.equal(timingResponse.status, 201, await timingResponse.text());
   const startedFixRun = database.prepare(
     "SELECT queued_at, runner_started_at, started_at FROM repro_runs WHERE id = ?"
   ).get(fixVerification.reproRunId);
@@ -1241,6 +1258,13 @@ try {
     }
   );
   assert.equal(completionResponse.status, 200, await completionResponse.text());
+  const completedFixDetail = await api(`/findings/${validationDraft.id}`) as {
+    reproRuns: Array<{ id: string; reproStepTimings?: Array<{ index: number }> }>;
+  };
+  assert.deepEqual(
+    completedFixDetail.reproRuns.find(({ id }) => id === fixVerification.reproRunId)?.reproStepTimings?.map(({ index }) => index),
+    [1, 2]
+  );
 
   const completeRepeatedRun = async (
     runId: string,

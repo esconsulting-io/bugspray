@@ -306,17 +306,25 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
-  await page.setContent("<main>Settled state</main>");
-  const terminal = page.getByRole("main");
-  await terminal.scrollIntoViewIfNeeded();
-  await expect(terminal).toBeInViewport({ ratio: 1 });
-  const bugVisible = true;
-  const healthyVisible = false;
-  if (bugVisible) {
-    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
-  } else if (healthyVisible) {
-    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
-  }
+  let reproduced = false;
+  await test.step("Repro 1", async () => {
+    await page.setContent("<main>Settled state</main>");
+    reproduced = true;
+  });
+  await test.step("Repro 2", async () => {
+    const terminal = page.getByRole("main");
+    await terminal.scrollIntoViewIfNeeded();
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+  });
+  await test.step("Repro 3", async () => {
+    const bugVisible = reproduced;
+    const healthyVisible = !reproduced;
+    if (bugVisible) {
+      writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+    } else if (healthyVisible) {
+      writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+    }
+  });
 });`
       }
     },
