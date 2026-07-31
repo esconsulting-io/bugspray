@@ -25,9 +25,11 @@ For each possible bug:
 2. Use Bugspray browser snapshots and actions for authenticated interaction.
 3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when timing or sequence is essential.
 4. Create and attach the shortest deterministic Playwright repro possible.
+   Before writing a conclusive outcome, scroll the exact bug-or-healthy terminal locator into view and assert `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` alone can pass for evidence outside the recorded viewport.
    Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray excludes that step from the retained video.
 5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding.
 6. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs.
+7. After validation passes, call bugspray.get_finding_video_download and review the retained repro video. If the exact named symptom is not readable in the viewport, replace and revalidate the script before reporting the submission complete.
 
 Do not abandon a candidate solely because a locator is ambiguous. Use snapshots, scoped or CSS locators, direct routes, and observable URL/content state to find another deterministic repro. If direct navigation persistently displays the wrong product surface, investigate and reproduce that behavior independently of the ambiguous control.
 

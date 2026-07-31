@@ -72,7 +72,7 @@ const isolatedFixtureGuidance =
 const reproReliabilityRequirements =
   "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
 const durableOutcomeGuidance =
-  "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Prefer an explicit bug-or-healthy locator race over an opaque boolean predicate.";
+  "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Prefer an explicit bug-or-healthy locator race over an opaque boolean predicate. Before writing either conclusive outcome, scroll the winning terminal locator into view and assert expect(locator).toBeInViewport({ ratio: 1 }); toBeVisible alone does not prove that the retained video shows the evidence.";
 const inconclusiveReasonGuidance =
   "Actionable inconclusive result (required): prefix every inconclusive summary with exactly one reason category: fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed:.";
 const intentLevelReproStepGuidance =
@@ -104,7 +104,7 @@ Use this sequence:
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
-The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Poll get_finding with view "status" until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
+The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Poll get_finding with view "status" until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -126,6 +126,7 @@ Record only the final deterministic Playwright repro run, not discovery, debuggi
 When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
+- Before a conclusive result, scroll the exact terminal locator into view and assert \`expect(locator).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not make the evidence visible in the recording.
 - Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
@@ -176,8 +177,11 @@ test("bug remains after the page settles", async ({ page }, testInfo) => {
     // Perform the repro actions, then wait for either terminal state.
     const bug = page.getByTestId("replace-with-bug-symptom");
     const healthy = page.getByTestId("replace-with-healthy-result");
-    await expect(bug.or(healthy).first()).toBeVisible({ timeout: 30_000 });
-    await page.screenshot({ path: testInfo.outputPath("final-state.png"), fullPage: true });
+    const terminal = bug.or(healthy).first();
+    await expect(terminal).toBeVisible({ timeout: 30_000 });
+    await terminal.scrollIntoViewIfNeeded();
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath("final-state.png") });
     if (await bug.isVisible()) {
       finish("reproduced", "The settled state shows the symptom.");
     } else if (await healthy.isVisible()) {

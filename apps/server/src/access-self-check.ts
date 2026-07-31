@@ -302,10 +302,14 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
       status: "attached",
       reproScript: {
         filename: "remote-repro.spec.ts",
-        source: `import { test } from "@playwright/test";
+        source: `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
-test("checks both outcomes", async () => {
+test("checks both outcomes", async ({ page }) => {
+  await page.setContent("<main>Settled state</main>");
+  const terminal = page.getByRole("main");
+  await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 1 });
   const bugVisible = true;
   const healthyVisible = false;
   if (bugVisible) {

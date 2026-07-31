@@ -955,12 +955,15 @@ test("wait for cancellation", async () => {
   assert.equal(canonicalFixRun.reproScriptArtifactId, canonicalScriptArtifactId);
   assert.deepEqual(await json(`${baseUrl}/api/repro-runs/${canonicalFix.reproRunId}`, { method: "DELETE" }), { cancelled: true });
 
-  const fixScript = `import { test } from "@playwright/test";
+  const fixScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 
 test("verify proposed fix", async ({ page }) => {
   await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
-  await page.locator("body").waitFor();
+  const terminal = page.locator("body");
+  await terminal.waitFor();
+  await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 1 });
   writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
     outcome: "not_reproduced",
     summary: "The proposed fix passed."
@@ -1275,7 +1278,10 @@ void supportedOutcomes;
 
 test("replacement validation", async ({ page }, testInfo) => {
   await page.setContent("<main data-testid='settled'>Settled state</main>");
-  await expect(page.getByTestId("settled")).toBeVisible();
+  const terminal = page.getByTestId("settled");
+  await expect(terminal).toBeVisible();
+  await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 1 });
   await page.screenshot({ path: testInfo.outputPath("final-state.png") });
   ${writeResult}
 });

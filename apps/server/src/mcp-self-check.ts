@@ -19,10 +19,14 @@ assert.match(reproStepGuidanceForTimestamp(86_400_000).guidance, /one coherent u
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
 const reproScriptPath = path.join(tempDir, "repro.spec.ts");
-const validReproScript = `import { test } from "@playwright/test";
+const validReproScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
+  await page.setContent("<main>Settled state</main>");
+  const terminal = page.getByRole("main");
+  await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 1 });
   const bugVisible = true;
   const healthyVisible = false;
   if (bugVisible) {
@@ -407,6 +411,8 @@ try {
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
     /positive visible healthy signal/,
+    /toBeInViewport\(\{ ratio: 1 \}\)/,
+    /review the retained video/,
     /fixture_changed:/,
     /replace-with-healthy-result/,
     /readiness timeout/,
