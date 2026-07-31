@@ -227,7 +227,7 @@ try {
   assert.match(preparedCursorSource, /return document\.querySelector\("\[data-bugspray-video-cursor\]"\)\?\.bugsprayVideoClearFocus\?\.\(delayMs\)/);
   assert.doesNotMatch(preparedCursorSource, /\.evidence-focus \{[^}]*opacity:/s);
   assert.match(preparedCursorSource, /transitionDurationMs: 1200/);
-  assert.match(preparedCursorSource, /transitionEasing: "linear"/);
+  assert.match(preparedCursorSource, /transitionEasing: "ease-in-out"/);
   assert.match(preparedCursorSource, /borderWidthPx: 2/);
   assert.match(preparedCursorSource, /border: "#facc15"/);
   assert.match(preparedCursorSource, /shadow: "0 0 0 1px rgb\(15 23 42 \/ \.75\)/);
