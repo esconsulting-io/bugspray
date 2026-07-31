@@ -214,7 +214,7 @@ const reproTimelineStyles = {
     label: "Inline stripes",
     button: "top-1/2 h-7 w-5 -translate-y-1/2 justify-center",
     marker: "inline-flex rounded-[1px] shadow-[0_0_0_1px_rgba(0,0,0,0.4)] transition-all group-hover:h-2",
-    reached: "h-1 w-1 bg-white",
+    reached: "h-1 w-1.5 bg-white group-hover:w-2",
     future: "h-1 w-1 bg-red-500",
     active: "h-1 w-1.5 bg-white ring-1 ring-red-500 group-hover:w-2",
     content: "none",
