@@ -21,6 +21,10 @@ export function validateReproScript(source: string): ReproScriptPreflight {
     [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}\.getByText\s*\([^;]{0,1000}\bexact\s*:\s*true[^;]{0,1000};/g)]
       .map((match) => match[1])
   );
+  const aggregateTextLocatorNames = new Set(
+    [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}(?:getByRole\s*\(\s*["'](?:dialog|grid|list|main|region|rowgroup|table)["']|locator\s*\(\s*["'](?:body|main|table)["'])[^;]{0,1000};/g)]
+      .map((match) => match[1])
+  );
   const add = (
     severity: ReproScriptIssue["severity"],
     ruleId: string,
@@ -124,6 +128,62 @@ export function validateReproScript(source: string): ReproScriptPreflight {
     );
   }
 
+  for (const match of scannable.matchAll(/\.toContainText\s*\(/g)) {
+    const statementStart = [...scannable.slice(0, match.index).matchAll(/\bexpect\s*\(/g)].at(-1)?.index;
+    if (statementStart === undefined) continue;
+    const statement = scannable.slice(statementStart, match.index);
+    const usesAggregateLocator =
+      /(?:getByRole\s*\(\s*["'](?:dialog|grid|list|main|region|rowgroup|table)["']|locator\s*\(\s*["'](?:body|main|table)["'])/.test(statement) ||
+      [...aggregateTextLocatorNames].some((name) =>
+        new RegExp(`\\bexpect\\s*\\(\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\)`).test(statement)
+      );
+    if (!usesAggregateLocator) continue;
+    add(
+      "warning",
+      "aggregate-text-outcome",
+      statementStart,
+      "Aggregate container text can concatenate unrelated cells or copy. Assert the exact field, row, cell, alert, or status that distinguishes the bug and healthy states."
+    );
+  }
+
+  for (const match of scannable.matchAll(/\?\s*["']reproduced["']\s*:\s*["']not_reproduced["']/g)) {
+    add(
+      "error",
+      "absence-only-healthy-outcome",
+      match.index,
+      "Do not infer not_reproduced only because the bug signal is absent. Select it only after independently verifying a positive visible healthy signal."
+    );
+  }
+
+  const inconclusiveReasonPattern = /^(?:fixture_changed|selector_drift|no_terminal_state|cleanup_failed):\s+\S/i;
+  for (const match of scannable.matchAll(/\b(?:finish|reportOutcome|writeResult|setOutcome)\s*\(\s*["']inconclusive["']\s*,\s*["']([^"']*)["']/g)) {
+    if (inconclusiveReasonPattern.test(match[1])) continue;
+    add(
+      "error",
+      "unclassified-inconclusive",
+      match.index,
+      "Prefix an inconclusive summary with fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed: so drift is actionable."
+    );
+  }
+  for (const match of scannable.matchAll(/\boutcome\s*:\s*["']inconclusive["'][\s\S]{0,300}?\bsummary\s*:\s*["']([^"']*)["']/g)) {
+    if (inconclusiveReasonPattern.test(match[1])) continue;
+    add(
+      "error",
+      "unclassified-inconclusive",
+      match.index,
+      "Prefix an inconclusive summary with fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed: so drift is actionable."
+    );
+  }
+
+  for (const match of scannable.matchAll(/\bexpect\s*\.\s*poll\s*\(|\.waitForFunction\s*\(/g)) {
+    add(
+      "warning",
+      "opaque-terminal-predicate",
+      match.index,
+      "A boolean predicate can hide which terminal signal never appeared. Prefer an explicit bug-or-healthy locator race and verify the winning locator."
+    );
+  }
+
   for (const match of scannable.matchAll(/\b(?:finish|reportOutcome|writeResult|setOutcome)\s*\(\s*["']reproduced["']/g)) {
     if (isConditionallyGuarded(structure, match.index)) continue;
     add(
@@ -142,6 +202,14 @@ export function validateReproScript(source: string): ReproScriptPreflight {
       "list-order-locator",
       match.index,
       `.${match[1]}() can select stale or unrelated shared data; scope the locator to stable identity and behavioral preconditions.`
+    );
+  }
+  for (const match of scannable.matchAll(/\.toHaveCount\s*\(\s*(\d[\d_]*)/g)) {
+    add(
+      "warning",
+      "hardcoded-displayed-count",
+      match.index,
+      `Displayed count ${JSON.stringify(match[1])} may drift; use it only when that exact count is the named symptom, otherwise derive the expected state at runtime.`
     );
   }
 

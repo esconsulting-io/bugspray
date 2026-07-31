@@ -23,14 +23,19 @@ const validReproScript = `import { test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
-  const reproduced = true;
-  writeFileSync(resultPath, JSON.stringify({ outcome: reproduced ? "reproduced" : "not_reproduced" }));
+  const bugVisible = true;
+  const healthyVisible = false;
+  if (bugVisible) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+  } else if (healthyVisible) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+  }
 });`;
 await writeFile(reproScriptPath, validReproScript);
 const riskyReproScriptPath = path.join(tempDir, "risky.spec.ts");
 await writeFile(riskyReproScriptPath, validReproScript.replace(
-  "const reproduced = true;",
-  `const value = page.getByRole("row").first().getByText("$420");\n  const reproduced = await value.isVisible();`
+  "const bugVisible = true;",
+  `const value = page.getByRole("row").first().getByText("$420");\n  const bugVisible = await value.isVisible();`
 ));
 const invalidReproScriptPath = path.join(tempDir, "invalid.spec.ts");
 await writeFile(invalidReproScriptPath, `import helper from "./target-helper";
@@ -340,6 +345,8 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /positive visible healthy signal/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /fixture_changed:/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /failed_to_run is runner-owned/);
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
@@ -354,6 +361,8 @@ try {
   assert.match(JSON.stringify(replacementTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
+  assert.match(preflightTool?.description || "", /absence-only healthy outcomes/i);
+  assert.match(preflightTool?.description || "", /aggregate text, opaque predicates, hard-coded counts/i);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
   assert.match(fixVerificationTool?.description || "", /structured recommendation to mark it in progress/i);
   assert.match(JSON.stringify(fixVerificationTool?.inputSchema), /pullRequestUrl/);
@@ -397,6 +406,8 @@ try {
     /Never sample isVisible immediately after an action/,
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
+    /positive visible healthy signal/,
+    /fixture_changed:/,
     /replace-with-healthy-result/,
     /readiness timeout/,
     /30_000/,

@@ -8,11 +8,15 @@ test("checks both outcomes", async ({ page }) => {
   const bug = page.getByText("Bug");
   const healthy = page.getByText("Healthy");
   await expect(bug.or(healthy).first()).toBeVisible();
-  writeFileSync(resultPath, JSON.stringify({ outcome: await bug.isVisible() ? "reproduced" : "not_reproduced" }));
+  if (await bug.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+  } else if (await healthy.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+  }
 });`;
 assert.deepEqual(validateReproScript(valid), { accepted: true, errors: [], warnings: [] });
 assert.deepEqual(
-  validateReproScript(valid.replace('"reproduced" : ', '"not_reproduced" : ')).errors.map(({ ruleId }) => ruleId),
+  validateReproScript(valid.replace('"reproduced" }', '"not_reproduced" }')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]
 );
 assert.deepEqual(
@@ -55,12 +59,64 @@ assert.deepEqual(superficiallyIsolated.warnings.map(({ ruleId }) => ruleId), [
 ]);
 
 const guardedLiteralOutcome = validateReproScript(valid.replace(
-  'writeFileSync(resultPath, JSON.stringify({ outcome: await bug.isVisible() ? "reproduced" : "not_reproduced" }));',
+  'if (await bug.isVisible()) {',
   `await expect(bug.or(healthy).first()).toBeVisible();
-  if (await bug.isVisible()) finish("reproduced");
-  else finish("not_reproduced");`
+  if (await bug.isVisible()) {`
 ));
 assert.equal(guardedLiteralOutcome.errors.some(({ ruleId }) => ruleId === "unguarded-reproduced-outcome"), false);
+
+const absenceOnlyHealthy = validateReproScript(valid.replace(
+  `if (await bug.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+  } else if (await healthy.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+  }`,
+  'writeFileSync(resultPath, JSON.stringify({ outcome: await bug.isVisible() ? "reproduced" : "not_reproduced" }));'
+));
+assert.ok(absenceOnlyHealthy.errors.some(({ ruleId }) => ruleId === "absence-only-healthy-outcome"));
+
+const classifiedInconclusive = validateReproScript(`${valid}
+function classify() {
+  finish("inconclusive", "selector_drift: The expected field is no longer present.");
+}`);
+assert.equal(classifiedInconclusive.errors.some(({ ruleId }) => ruleId === "unclassified-inconclusive"), false);
+
+const unclassifiedInconclusive = validateReproScript(`${valid}
+function classify() {
+  finish("inconclusive", "Could not verify the settled state.");
+}`);
+assert.ok(unclassifiedInconclusive.errors.some(({ ruleId }) => ruleId === "unclassified-inconclusive"));
+
+const aggregateText = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `const table = page.getByRole("table");
+  await expect(table).toContainText(/Healthy/);
+  const bug = page.getByText("Bug");`
+));
+assert.ok(aggregateText.warnings.some(({ ruleId }) => ruleId === "aggregate-text-outcome"));
+
+const opaquePredicate = validateReproScript(valid.replace(
+  "await expect(bug.or(healthy).first()).toBeVisible();",
+  "await expect.poll(async () => (await bug.count()) > 0 || (await healthy.count()) > 0).toBe(true);"
+));
+assert.ok(opaquePredicate.warnings.some(({ ruleId }) => ruleId === "opaque-terminal-predicate"));
+
+const hardcodedCount = validateReproScript(valid.replace(
+  "await expect(bug.or(healthy).first()).toBeVisible();",
+  "await expect(bug).toHaveCount(2);"
+));
+assert.ok(hardcodedCount.warnings.some(({ ruleId }) => ruleId === "hardcoded-displayed-count"));
+
+const guardedLiteralFinish = validateReproScript(valid.replace(
+  `if (await bug.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+  } else if (await healthy.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+  }`,
+  `if (await bug.isVisible()) finish("reproduced");
+  else if (await healthy.isVisible()) finish("not_reproduced");`
+));
+assert.equal(guardedLiteralFinish.errors.some(({ ruleId }) => ruleId === "unguarded-reproduced-outcome"), false);
 
 const lowQuality = validateReproScript(`${valid}
 async function badOutcome(page: any) {

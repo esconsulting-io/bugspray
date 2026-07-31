@@ -71,6 +71,10 @@ const isolatedFixtureGuidance =
   "When isolated fixture names are user-visible, use a short descriptive label and rely on a product-assigned number for identity when available. Add a suffix only when the product requires unique names, and keep it as short as that constraint allows. Never expose the full QA_REPRO_RUN_ID in a user-visible name.";
 const reproReliabilityRequirements =
   "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
+const durableOutcomeGuidance =
+  "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Prefer an explicit bug-or-healthy locator race over an opaque boolean predicate.";
+const inconclusiveReasonGuidance =
+  "Actionable inconclusive result (required): prefix every inconclusive summary with exactly one reason category: fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed:.";
 const intentLevelReproStepGuidance =
   "Assigned reproduction-step style for this UTC day: intent-level. Write reproduction steps as a flat sequence matching the visible repro from a known starting state. Each step must represent one coherent user intent or one bug-relevant observation. You may combine tightly coupled UI actions that accomplish a single intent, such as opening a menu and choosing its item, configuring and saving a small dialog, or reloading and returning to the same editor. Do not combine independent workflow phases, the operation under test with its resulting observation, or multiple distinct assertions. Keep each immediate and final symptom as a separate step. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 const interactionLevelReproStepGuidance =
@@ -110,6 +114,11 @@ Every submission must attach one .ts, .js, or .mjs Playwright repro. Optional Pl
 
 Run validate_repro_script immediately before submit_finding, retry_repro_validation, or replace_repro_script. Static errors block submission and include rule IDs and line numbers. Warnings identify risks that require judgment but do not reject otherwise valid scripts.
 
+Before submission, satisfy these durability gates:
+- ${durableOutcomeGuidance}
+- Mutable shared fixtures must be established and restored through the supported UI, or have every required configuration value verified at runtime before the repro action.
+- ${inconclusiveReasonGuidance}
+
 ## Readable Playwright video capture
 
 Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
@@ -131,6 +140,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. Wait for the real ready state and the specific final-state signal for each action.
 - Give initial readiness and terminal-state assertions an explicit timeout that tolerates cold starts and deployments; 30 seconds is the default example below.
 - Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
+- ${durableOutcomeGuidance}
 - After the repro action, every assertion that gates outcome selection must be valid in both the bug and healthy states. Put state-specific locators inside one bug-or-healthy terminal race; never first require bug-only, healthy-only, or incidental exact copy and then sample the other branch.
 - Every reproduced branch must prove the exact symptom named by the finding. If only a related invariant or ambiguous fallback state fails, return inconclusive or report it as a separately titled finding; never use reproduced as a catch-all.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
@@ -141,6 +151,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside the script's \`finally\` block so cleanup remains mandatory but is excluded from the retained video.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
 - Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
+- ${inconclusiveReasonGuidance}
 - Use inconclusive when setup, cleanup, or the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
 
 Minimal shape:
@@ -166,13 +177,18 @@ test("bug remains after the page settles", async ({ page }, testInfo) => {
     const bug = page.getByTestId("replace-with-bug-symptom");
     const healthy = page.getByTestId("replace-with-healthy-result");
     await expect(bug.or(healthy).first()).toBeVisible({ timeout: 30_000 });
-    const reproduced = await bug.isVisible();
     await page.screenshot({ path: testInfo.outputPath("final-state.png"), fullPage: true });
-    finish(reproduced ? "reproduced" : "not_reproduced", reproduced ? "The settled state shows the symptom." : "The settled state does not show the symptom.");
+    if (await bug.isVisible()) {
+      finish("reproduced", "The settled state shows the symptom.");
+    } else if (await healthy.isVisible()) {
+      finish("not_reproduced", "The settled state shows the healthy result.");
+    } else {
+      finish("inconclusive", "no_terminal_state: Neither terminal signal remained visible.");
+    }
     await page.waitForTimeout(1000); // Recording legibility only; never use this to determine the outcome.
   } catch (error) {
     await page.screenshot({ path: testInfo.outputPath("inconclusive.png"), fullPage: true }).catch(() => {});
-    finish("inconclusive", "Could not verify the settled final state.", error instanceof Error ? error.message : String(error));
+    finish("inconclusive", "selector_drift: Could not verify the settled final state.", error instanceof Error ? error.message : String(error));
   }
 });
 \`\`\`
@@ -205,7 +221,7 @@ const authenticationSchema = z.discriminatedUnion("mode", [
 ]);
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproReliabilityRequirements} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
+  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproReliabilityRequirements} ${durableOutcomeGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
 const localAutomationSchema = z.object({
   status: z.literal("attached"),
   reproScriptPath: reproScriptPathSchema.describe(
@@ -476,7 +492,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Validate a Playwright repro script",
       description:
-        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Fix every error, review warnings for stale shared data or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
+        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Fix every error, including absence-only healthy outcomes and unclassified inconclusive results. Review warnings for aggregate text, opaque predicates, hard-coded counts, stale shared data, or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
       inputSchema: reproPreflightSchema,
       annotations: readOnlyAnnotations
     },
