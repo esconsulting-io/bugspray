@@ -1738,6 +1738,7 @@ function FindingVideo({
   const [fullscreen, setFullscreen] = useState(false);
   const [speedSliderOpen, setSpeedSliderOpen] = useState(false);
   const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: VideoFeedbackValue } | null>(null);
+  const [stepOverlay, setStepOverlay] = useState<{ id: number; index: number } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
   const progressHoverTime = progressHoverPercent === null ? null : videoDuration * progressHoverPercent / 100;
   const activeStepIndex = activeReproStepIndex(stepTimings, currentTime);
@@ -2108,14 +2109,19 @@ function FindingVideo({
                   if (videoRef.current) videoRef.current.currentTime = time;
                   setEnded(false);
                   setCurrentTime(time);
+                  setStepOverlay((current) => ({ id: (current?.id ?? 0) + 1, index: timing.index }));
                   showControls();
                 }}
                 aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(time)}`}
                 aria-current={activeStepIndex === timing.index ? "step" : undefined}
                 title={`Repro step ${timing.index} · ${formatVideoTime(time)}`}
               >
-                <span className={cn(
+                <span
+                  key={stepOverlay?.index === timing.index ? stepOverlay.id : 0}
+                  data-repro-step-tooltip={timing.index}
+                  className={cn(
                   "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md border border-white/15 bg-slate-950/95 px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-lg transition duration-150 group-hover/marker:-translate-y-0.5 group-hover/marker:opacity-100 group-focus-visible/marker:-translate-y-0.5 group-focus-visible/marker:opacity-100",
+                  stepOverlay?.index === timing.index && "repro-step-tooltip-click",
                   percent < 8 ? "left-0" : percent > 92 ? "right-0" : "left-1/2 -translate-x-1/2"
                 )} aria-hidden="true">
                   Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
