@@ -2305,7 +2305,7 @@ function PullRequestLink({ run, header = false }: { run: ReproRun; header?: bool
   }[status];
   return (
     <>
-      <span className="inline-flex items-center gap-2">
+      <span className={header ? "contents" : "inline-flex items-center gap-2"}>
         <a
           className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
           href={url}
