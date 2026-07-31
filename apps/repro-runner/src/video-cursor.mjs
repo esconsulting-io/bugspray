@@ -857,11 +857,9 @@ test.beforeEach(async ({ context, page }) => {
         await page.evaluate(async () => {
           await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
         }).catch(() => {});
-        await new Promise((resolve) => setTimeout(
-          resolve,
-          VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 2
-        ));
-        await clearEvidence(VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 2);
+        const fadeOutDelayMs = VIDEO_CURSOR_CONFIG.finalHoldDurationMs / 3;
+        await new Promise((resolve) => setTimeout(resolve, fadeOutDelayMs));
+        await clearEvidence(VIDEO_CURSOR_CONFIG.finalHoldDurationMs - fadeOutDelayMs);
       } else {
         await clearEvidence();
       }

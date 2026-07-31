@@ -307,9 +307,9 @@ try {
   const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
   assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
-  assert.equal(finishVideoSource.match(/VIDEO_CURSOR_CONFIG\.finalHoldDurationMs \/ 2/g)?.length, 2);
-  assert.match(finishVideoSource, /await clearEvidence\(VIDEO_CURSOR_CONFIG\.finalHoldDurationMs \/ 2\)/);
-  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence fade-out must start halfway through the final hold");
+  assert.match(finishVideoSource, /const fadeOutDelayMs = VIDEO_CURSOR_CONFIG\.finalHoldDurationMs \/ 3/);
+  assert.match(finishVideoSource, /await clearEvidence\(VIDEO_CURSOR_CONFIG\.finalHoldDurationMs - fadeOutDelayMs\)/);
+  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence fade-out must start one third through the final hold");
   assert.ok(clearEvidenceIndex < markVideoEndIndex, "video end must include the evidence fade-out");
   assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
@@ -324,7 +324,7 @@ try {
   assert.match(preparedCursorSource, /fullscreenSettleDurationMs/);
   assert.doesNotMatch(preparedCursorSource, /actionAnnotationDurationMs/);
   assert.match(preparedCursorSource, /!firstAction \|\| !openingHoldUsed/);
-  assert.match(preparedCursorSource, /setTimeout\(\s*resolve,\s*VIDEO_CURSOR_CONFIG\.finalHoldDurationMs \/ 2\s*\)/);
+  assert.match(preparedCursorSource, /setTimeout\(resolve, fadeOutDelayMs\)/);
   const cursorImplementation = preparedCursorSource.slice(preparedCursorSource.indexOf("const installVideoCursor"));
   assert.doesNotMatch(cursorImplementation, /\b(?:160|500|600|900|1000|1200|1500|1800|2500)\b/);
   assert.match(preparedCursorSource, /sendActionTarget\(style, true\)/);
