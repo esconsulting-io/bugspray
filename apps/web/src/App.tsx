@@ -1740,6 +1740,7 @@ function FindingVideo({
   const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: VideoFeedbackValue } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
   const progressHoverTime = progressHoverPercent === null ? null : videoDuration * progressHoverPercent / 100;
+  const activeStepIndex = activeReproStepIndex(stepTimings, currentTime);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1823,8 +1824,8 @@ function FindingVideo({
   }, [playing]);
 
   useEffect(() => {
-    onActiveStepChange(activeReproStepIndex(stepTimings, currentTime));
-  }, [currentTime, stepTimings, onActiveStepChange]);
+    onActiveStepChange(activeStepIndex);
+  }, [activeStepIndex, onActiveStepChange]);
 
   useEffect(() => {
     const updateFullscreen = () => setFullscreen(document.fullscreenElement === playerRef.current);
@@ -2093,6 +2094,33 @@ function FindingVideo({
             }}
             aria-label="Video progress"
           />
+          {videoDuration > 0 && stepTimings.map((timing) => {
+            const time = timing.startMs / MILLISECONDS_PER_SECOND;
+            const percent = Math.min(100, Math.max(0, time / videoDuration * 100));
+            return (
+              <button
+                key={timing.index}
+                type="button"
+                data-repro-step-marker={timing.index}
+                className="absolute top-1/2 z-10 flex h-7 w-3 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                style={{ left: `clamp(0.375rem, ${percent}%, calc(100% - 0.375rem))` }}
+                onClick={() => {
+                  if (videoRef.current) videoRef.current.currentTime = time;
+                  setEnded(false);
+                  setCurrentTime(time);
+                  showControls();
+                }}
+                aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(time)}`}
+                aria-current={activeStepIndex === timing.index ? "step" : undefined}
+                title={`Repro step ${timing.index} · ${formatVideoTime(time)}`}
+              >
+                <span className={cn(
+                  "h-3 w-0.5 rounded-full bg-white shadow-[0_0_2px_rgba(0,0,0,0.9)]",
+                  activeStepIndex === timing.index && "h-4 w-1 bg-red-400 ring-1 ring-white"
+                )} />
+              </button>
+            );
+          })}
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <button type="button" className={cn(controlButtonClass, "bg-black/50 hover:!bg-black/70")} onClick={togglePlayback} aria-label={playing ? "Pause video" : ended ? "Replay video" : "Play video"} title={playing ? "Pause" : ended ? "Replay" : "Play"}>
