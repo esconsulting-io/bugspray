@@ -1039,7 +1039,7 @@ function FindingPage() {
   const [durationNow, setDurationNow] = useState(() => Date.now());
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
   const [activeReproStep, setActiveReproStep] = useState<number | null>(null);
-  const [stepOverlay, setStepOverlay] = useState<{ id: number; index: number } | null>(null);
+  const [controlsRequest, setControlsRequest] = useState(0);
   const findingVideoRef = useRef<HTMLVideoElement | null>(null);
 
   async function load() {
@@ -1111,7 +1111,6 @@ function FindingPage() {
     setReproStarting(false);
     setSelectedEvidenceId("");
     setActiveReproStep(null);
-    setStepOverlay(null);
     void load();
   }, [id]);
 
@@ -1329,7 +1328,7 @@ function FindingPage() {
     if (!video) return;
     video.currentTime = timing.startMs / MILLISECONDS_PER_SECOND;
     setActiveReproStep(timing.index);
-    setStepOverlay((current) => ({ id: (current?.id ?? 0) + 1, index: timing.index }));
+    setControlsRequest((current) => current + 1);
   }
 
   return (
@@ -1468,7 +1467,6 @@ function FindingPage() {
                     onSelect={(group) => {
                       setSelectedEvidenceId(group.id);
                       setActiveReproStep(null);
-                      setStepOverlay(null);
                     }}
                   />
                   <FindingVideo
@@ -1479,7 +1477,7 @@ function FindingPage() {
                     onToggleTheater={toggleTheaterMode}
                     videoRef={findingVideoRef}
                     stepTimings={reproStepTimings}
-                    stepOverlay={stepOverlay}
+                    controlsRequest={controlsRequest}
                     onActiveStepChange={setActiveReproStep}
                   />
                   <EvidenceDetails group={selectedEvidence} now={durationNow} />
@@ -1714,7 +1712,7 @@ function FindingVideo({
   onToggleTheater,
   videoRef,
   stepTimings,
-  stepOverlay,
+  controlsRequest,
   onActiveStepChange
 }: {
   artifact: Artifact;
@@ -1723,13 +1721,14 @@ function FindingVideo({
   onToggleTheater: () => void;
   videoRef: { current: HTMLVideoElement | null };
   stepTimings: ReproStepTiming[];
-  stepOverlay: { id: number; index: number } | null;
+  controlsRequest: number;
   onActiveStepChange: (index: number | null) => void;
 }) {
   const playerRef = useRef<HTMLDivElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const speedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
+  const handledControlsRequestRef = useRef(controlsRequest);
   const resumeAfterSeekRef = useRef(false);
   const speedSliderOpenRef = useRef(false);
   const [playing, setPlaying] = useState(false);
@@ -1835,6 +1834,12 @@ function FindingVideo({
   }, [activeStepIndex, onActiveStepChange]);
 
   useEffect(() => {
+    if (controlsRequest === handledControlsRequestRef.current) return;
+    handledControlsRequestRef.current = controlsRequest;
+    showControls(1000);
+  }, [controlsRequest]);
+
+  useEffect(() => {
     const updateFullscreen = () => setFullscreen(document.fullscreenElement === playerRef.current);
     const handleShortcut = (event: globalThis.KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -1859,12 +1864,12 @@ function FindingVideo({
     };
   }, []);
 
-  function showControls() {
+  function showControls(durationMs = 3000) {
     setControlsVisible(true);
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
     controlsTimerRef.current = window.setTimeout(() => {
       if (!speedSliderOpenRef.current) setControlsVisible(false);
-    }, 3000);
+    }, durationMs);
   }
 
   function handleSpeedSliderToggle(panel: HTMLDivElement) {
@@ -1973,14 +1978,14 @@ function FindingVideo({
     <div
       ref={playerRef}
       className="relative overflow-hidden rounded-md bg-black"
-      onPointerMove={showControls}
-      onPointerDown={showControls}
+      onPointerMove={() => showControls()}
+      onPointerDown={() => showControls()}
       onPointerLeave={() => {
         if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
         if (!speedSliderOpenRef.current) setControlsVisible(false);
       }}
-      onFocusCapture={showControls}
-      onKeyDownCapture={showControls}
+      onFocusCapture={() => showControls()}
+      onKeyDownCapture={() => showControls()}
     >
       <video
         ref={videoRef}
@@ -2122,11 +2127,9 @@ function FindingVideo({
                 title={`Repro step ${timing.index} · ${formatVideoTime(time)}`}
               >
                 <span
-                  key={stepOverlay?.index === timing.index ? stepOverlay.id : 0}
                   data-repro-step-tooltip={timing.index}
                   className={cn(
                   "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md border border-white/15 bg-slate-950/95 px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-lg transition duration-150 group-hover/marker:-translate-y-0.5 group-hover/marker:opacity-100 group-focus-visible/marker:-translate-y-0.5 group-focus-visible/marker:opacity-100",
-                  stepOverlay?.index === timing.index && "repro-step-tooltip-click",
                   percent < 8 ? "left-0" : percent > 92 ? "right-0" : "left-1/2 -translate-x-1/2"
                 )} aria-hidden="true">
                   Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>

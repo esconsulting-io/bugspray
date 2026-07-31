@@ -284,15 +284,6 @@ pre {
   height: 19.6px;
 }
 
-.repro-step-tooltip-click {
-  animation: repro-step-tooltip-click 1s ease-out;
-}
-
-@keyframes repro-step-tooltip-click {
-  0%, 80% { opacity: 1; }
-  100% { opacity: 0; }
-}
-
 .video-feedback-bubble {
   animation: video-feedback 700ms ease-out both;
 }
