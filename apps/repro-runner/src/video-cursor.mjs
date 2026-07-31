@@ -84,7 +84,8 @@ const VIDEO_CURSOR_CONFIG = {
     maximumPaddingPx: 160,
     minimumZoom: 1,
     maximumZoom: 3,
-    fadeDurationMs: 300,
+    fadeInDurationMs: 450,
+    fadeOutDurationMs: 900,
     transitionDurationMs: 1200,
     transitionEasing: "ease-in-out",
     borderWidthPx: 3,
@@ -292,6 +293,7 @@ const installVideoCursor = (config) => {
       }
       .evidence-scene img { display: block; width: 100vw; height: 100vh; }
       .evidence-ring {
+        --evidence-fade-duration: ${config.evidence.fadeOutDurationMs}ms;
         position: fixed;
         box-sizing: border-box;
         border: ${config.evidence.borderWidthPx}px solid ${config.evidence.border};
@@ -302,10 +304,13 @@ const installVideoCursor = (config) => {
           top ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
           width ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
           height ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
-          opacity ${config.evidence.fadeDurationMs}ms ease-out;
+          opacity var(--evidence-fade-duration) ease-out;
         will-change: left, top, width, height, opacity;
       }
-      .evidence-focus.active .evidence-ring { opacity: 1; }
+      .evidence-focus.active .evidence-ring {
+        --evidence-fade-duration: ${config.evidence.fadeInDurationMs}ms;
+        opacity: 1;
+      }
       .evidence-ring.pulse { animation: evidence-pulse ${config.ripple.durationMs}ms ease-out; }
       .action-caption {
         position: fixed;
@@ -413,15 +418,12 @@ const installVideoCursor = (config) => {
       }));
       return visualActions;
     };
-    host.bugsprayVideoPrepareFocus = () => {
-      evidenceFocus.classList.remove("active");
-      evidenceRing.classList.remove("pulse");
-      evidenceScene.style.transform = "";
-      evidenceImage.removeAttribute("src");
+    host.bugsprayVideoPrepareFocus = async () => {
+      await host.bugsprayVideoClearFocus();
       cursor.style.opacity = "0";
       caption.classList.remove("active");
       ripple.classList.remove("active");
-      return new Promise((resolve) => setTimeout(resolve, config.cursor.fadeDurationMs));
+      await new Promise((resolve) => setTimeout(resolve, config.cursor.fadeDurationMs));
     };
     host.bugsprayVideoFocus = async ({ imageUrl, box }) => {
       const clamp = (value, minimum, maximum) => Math.min(maximum, Math.max(minimum, value));
@@ -480,9 +482,13 @@ const installVideoCursor = (config) => {
       await new Promise((resolve) => setTimeout(resolve, config.evidence.transitionDurationMs));
       return zoom;
     };
-    host.bugsprayVideoClearFocus = () => {
+    host.bugsprayVideoClearFocus = async () => {
+      const wasActive = evidenceFocus.classList.contains("active");
       evidenceFocus.classList.remove("active");
       evidenceRing.classList.remove("pulse");
+      if (wasActive) {
+        await new Promise((resolve) => setTimeout(resolve, config.evidence.fadeOutDurationMs));
+      }
       evidenceScene.style.transform = "";
       evidenceImage.removeAttribute("src");
       cursor.style.opacity = "";
@@ -791,7 +797,7 @@ test.beforeEach(async ({ context, page }) => {
     }, label).catch(() => {});
   };
   const clearEvidence = () => page.evaluate(() => {
-    document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoClearFocus?.();
+    return document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoClearFocus?.();
   }).catch(() => {});
   const focusEvidence = async (target) => {
     await maskState.pending;
@@ -852,8 +858,8 @@ test.beforeEach(async ({ context, page }) => {
         }).catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, VIDEO_CURSOR_CONFIG.finalHoldDurationMs));
       }
-      markVideoEnd();
       await clearEvidence();
+      markVideoEnd();
     })();
     return videoFinishing;
   };

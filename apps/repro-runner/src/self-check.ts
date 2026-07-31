@@ -216,7 +216,10 @@ try {
   assert.match(preparedCursorSource, /prototype\.highlight = async function/);
   assert.match(preparedCursorSource, /viewportFill: 0\.6/);
   assert.match(preparedCursorSource, /maximumZoom: 3/);
-  assert.match(preparedCursorSource, /fadeDurationMs: 300/);
+  assert.match(preparedCursorSource, /fadeInDurationMs: 450/);
+  assert.match(preparedCursorSource, /fadeOutDurationMs: 900/);
+  assert.match(preparedCursorSource, /opacity var\(--evidence-fade-duration\) ease-out/);
+  assert.match(preparedCursorSource, /return document\.querySelector\("\[data-bugspray-video-cursor\]"\)\?\.bugsprayVideoClearFocus\?\.\(\)/);
   assert.doesNotMatch(preparedCursorSource, /\.evidence-focus \{[^}]*opacity:/s);
   assert.match(preparedCursorSource, /transitionDurationMs: 1200/);
   assert.match(preparedCursorSource, /transitionEasing: "ease-in-out"/);
@@ -290,12 +293,13 @@ try {
   );
   const markVideoStartIndex = finishVideoSource.indexOf("markVideoStart()");
   const finalHoldIndex = finishVideoSource.indexOf("VIDEO_CURSOR_CONFIG.finalHoldDurationMs");
+  const clearEvidenceIndex = finishVideoSource.indexOf("await clearEvidence()");
   const markVideoEndIndex = finishVideoSource.indexOf("markVideoEnd()");
   const finalHoldDuration = Number(preparedCursorSource.match(/finalHoldDurationMs:\s*(\d+)/)?.[1]);
   assert.equal(finalHoldDuration, EXPECTED_FINAL_HOLD_DURATION_MS);
   assert.ok(markVideoStartIndex >= 0 && markVideoStartIndex < finalHoldIndex, "actionless videos must start at the final visible hold");
-  assert.ok(finalHoldIndex < markVideoEndIndex, "video end must be marked after the final hold");
-  assert.match(finishVideoSource, /markVideoEnd\(\);\s+await clearEvidence\(\)/);
+  assert.ok(finalHoldIndex < clearEvidenceIndex, "evidence must remain visible through the final hold");
+  assert.ok(clearEvidenceIndex < markVideoEndIndex, "video end must include the evidence fade-out");
   assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
