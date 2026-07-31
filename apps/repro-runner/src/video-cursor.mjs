@@ -88,7 +88,7 @@ const VIDEO_CURSOR_CONFIG = {
     fadeOutDurationMs: 900,
     transitionDurationMs: 1200,
     transitionEasing: "ease-in-out",
-    borderWidthPx: 3,
+    borderWidthPx: 2,
     borderRadiusPx: 12,
     largeRegionAreaRatio: 0.35,
     fill: "rgb(250 204 21 / .2)",
