@@ -959,19 +959,26 @@ test("wait for cancellation", async () => {
 import { writeFileSync } from "node:fs";
 
 test("verify proposed fix", async ({ page }) => {
+  let healthyVisible = false;
   await test.step("Repro 1", async () => {
     await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
-    await page.locator("body").waitFor();
+    const healthySignal = page.locator("body");
+    await healthySignal.waitFor();
+    healthyVisible = await healthySignal.isVisible();
   });
   await test.step("Repro 2", async () => {
     const terminal = page.locator("body");
     await terminal.scrollIntoViewIfNeeded();
     await expect(terminal).toBeInViewport({ ratio: 1 });
-    const reproduced = false;
-    writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
-      outcome: reproduced ? "reproduced" : "not_reproduced",
-      summary: "The proposed fix passed."
-    }));
+    const bugVisible = false;
+    if (bugVisible) {
+      writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({ outcome: "reproduced" }));
+    } else if (healthyVisible) {
+      writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
+        outcome: "not_reproduced",
+        summary: "The proposed fix passed."
+      }));
+    }
   });
 });
 `;

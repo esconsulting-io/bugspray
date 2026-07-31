@@ -318,7 +318,7 @@ test("checks both outcomes", async ({ page }) => {
   });
   await test.step("Repro 3", async () => {
     const bugVisible = reproduced;
-    const healthyVisible = !reproduced;
+    const healthyVisible = true;
     if (bugVisible) {
       writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
     } else if (healthyVisible) {

@@ -614,7 +614,7 @@ test("checks both outcomes", async ({ page }) => {
     await terminal.scrollIntoViewIfNeeded();
     await expect(terminal).toBeInViewport({ ratio: 1 });
     const bugVisible = reproduced;
-    const healthyVisible = !reproduced;
+    const healthyVisible = true;
     if (bugVisible) {
       writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
     } else if (healthyVisible) {
