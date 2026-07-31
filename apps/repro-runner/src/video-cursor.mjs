@@ -86,6 +86,7 @@ const VIDEO_CURSOR_CONFIG = {
     maximumZoom: 3,
     fadeDurationMs: 300,
     transitionDurationMs: 1200,
+    transitionEasing: "ease-in-out",
     borderWidthPx: 3,
     borderRadiusPx: 12,
     largeRegionAreaRatio: 0.35,
@@ -280,16 +281,13 @@ const installVideoCursor = (config) => {
         inset: 0;
         overflow: hidden;
         pointer-events: none;
-        opacity: 0;
-        transition: opacity ${config.evidence.fadeDurationMs}ms ease-out;
         z-index: 0;
       }
-      .evidence-focus.active { opacity: 1; }
       .evidence-scene {
         position: absolute;
         inset: 0;
         transform-origin: 0 0;
-        transition: transform ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing};
+        transition: transform ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing};
         will-change: transform;
       }
       .evidence-scene img { display: block; width: 100vw; height: 100vh; }
@@ -300,10 +298,10 @@ const installVideoCursor = (config) => {
         border-radius: ${config.evidence.borderRadiusPx}px;
         opacity: 0;
         transition:
-          left ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing},
-          top ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing},
-          width ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing},
-          height ${config.evidence.transitionDurationMs}ms ${config.cursor.glideEasing},
+          left ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
+          top ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
+          width ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
+          height ${config.evidence.transitionDurationMs}ms ${config.evidence.transitionEasing},
           opacity ${config.evidence.fadeDurationMs}ms ease-out;
         will-change: left, top, width, height, opacity;
       }
