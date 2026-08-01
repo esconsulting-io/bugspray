@@ -1298,7 +1298,7 @@ try {
   );
   assert.equal(objects.has(firstRepeatedObject.videoObjectKey), true);
   assert.equal(objects.has(firstRepeatedObject.screenshotObjectKey), true);
-  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "open");
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "in_progress");
   const interruptedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };
@@ -1318,7 +1318,7 @@ try {
   assert.equal(interruptedResponse.status, 200, await interruptedResponse.text());
   assert.equal(database.prepare("SELECT outcome FROM repro_runs WHERE id = ?")
     .get(interruptedRun.reproRunId)?.outcome, "failed_to_run");
-  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "open");
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "in_progress");
   const secondRepeatedRun = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };
