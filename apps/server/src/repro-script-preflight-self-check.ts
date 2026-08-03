@@ -142,6 +142,23 @@ const immediateCountOutcome = validateReproScript(valid.replace(
 ));
 assert.ok(immediateCountOutcome.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
 
+for (const countExpression of [
+  'page.getByRole("button"). /* exact target */ count(/* no arguments */)',
+  'page.getByRole("button")["count"]()'
+]) {
+  const disguisedCount = validateReproScript(valid.replace(
+    'const bug = page.getByText("Bug");',
+    `const buttonCount = await ${countExpression};\n  void buttonCount;\n  const bug = page.getByText("Bug");`
+  ));
+  assert.ok(disguisedCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+}
+
+const zeroCountAssertion = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const missing = page.locator("iframe[title=wrong]");\n  await expect(missing).toHaveCount(0);\n  const bug = page.getByText("Bug");'
+));
+assert.ok(zeroCountAssertion.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
+
 const interpolatedCount = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
   'const countText = `${await page.getByRole("button").count()}`;\n  void countText;\n  const bug = page.getByText("Bug");'
@@ -196,6 +213,10 @@ const negatedRegexText = validateReproScript(`${valid}
 function helper(text: string) { return !/Locator.count()/.test(text); }
 void helper;`);
 assert.equal(negatedRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
+const controlledRegexText = validateReproScript(`${valid}
+if (true) /Locator.count()/.test("Locator.count()");`);
+assert.equal(controlledRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
 
 const keywordPropertyCount = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',

@@ -162,7 +162,15 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       "error",
       "nonwaiting-locator-count",
       index,
-      "Locator.count() returns immediately and is not allowed in canonical repro scripts. Use a web-first toHaveCount assertion or an explicit bug-or-healthy locator race."
+      "Locator.count() returns immediately and is not allowed in canonical repro scripts. Use explicit positive bug-or-healthy terminal locators."
+    );
+  }
+  for (const index of executableCounts.zeroAssertionIndexes) {
+    add(
+      "error",
+      "absence-only-count-assertion",
+      index,
+      "toHaveCount(0) can immediately pass for a drifted selector and is not allowed as canonical evidence. Use explicit positive bug-or-healthy terminal locators."
     );
   }
 
@@ -455,7 +463,7 @@ function maskComments(source: string, maskStrings = false) {
 function executableCountIndexes(source: string) {
   // ponytail: keep this streaming lexer bounded for Workers; extend token cases only when repro syntax requires them.
   const indexes: number[] = [];
-  const countCall = /\.\s*count\s*\(\s*\)/y;
+  const zeroAssertionIndexes: number[] = [];
   let nestingExceeded = false;
   const scanQuoted = (start: number, quote: string) => {
     let end = start + 1;
@@ -467,14 +475,45 @@ function executableCountIndexes(source: string) {
     if (end >= source.length) return start;
     return end;
   };
-  type PreviousToken = number | "operand" | "prefix" | "postfix" | null;
+  const skipTrivia = (start: number) => {
+    let index = start;
+    while (index < source.length) {
+      if (/\s/.test(source[index])) index += 1;
+      else if (source[index] === "/" && source[index + 1] === "/") {
+        index += 2;
+        while (index < source.length && source[index] !== "\n") index += 1;
+      } else if (source[index] === "/" && source[index + 1] === "*") {
+        index += 2;
+        while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1;
+        if (index < source.length) index += 2;
+      } else break;
+    }
+    return index;
+  };
+  const directMethodArgumentStart = (start: number, name: string) => {
+    let index = skipTrivia(start + 1);
+    if (source.slice(index, index + name.length) !== name || /[\w$]/.test(source[index + name.length] || "")) return -1;
+    index = skipTrivia(index + name.length);
+    return source[index] === "(" ? skipTrivia(index + 1) : -1;
+  };
+  const computedCountArgumentStart = (start: number) => {
+    let index = skipTrivia(start + 1);
+    if (source[index] !== '"' && source[index] !== "'") return -1;
+    const end = scanQuoted(index, source[index]);
+    if (end <= index || source.slice(index + 1, end) !== "count") return -1;
+    index = skipTrivia(end + 1);
+    if (source[index] !== "]") return -1;
+    index = skipTrivia(index + 1);
+    return source[index] === "(" ? skipTrivia(index + 1) : -1;
+  };
+  type PreviousToken = number | "control" | "operand" | "prefix" | "postfix" | null;
   const endsExpression = (token: PreviousToken) => {
     if (token === "operand" || token === "postfix") return true;
     return typeof token === "number" && /[\w$\])}]/.test(source[token]);
   };
   const canStartRegex = (token: PreviousToken) => {
     if (token === null || token === "prefix") return true;
-    if (token === "operand" || token === "postfix") return false;
+    if (token === "control" || token === "operand" || token === "postfix") return false;
     return "([{=,:;?&|+-*%~<>/".includes(source[token]) || source.slice(token - 1, token + 1) === "=>";
   };
   const regexEnd = (start: number) => {
@@ -496,14 +535,12 @@ function executableCountIndexes(source: string) {
       return source.length;
     }
     let braceDepth = 0;
+    const controlParentheses: boolean[] = [];
     let previousToken: PreviousToken = null;
     for (let index = start; index < source.length; index += 1) {
-      if (source[index] === "/" && source[index + 1] === "/") {
-        while (index < source.length && source[index] !== "\n") index += 1;
-      } else if (source[index] === "/" && source[index + 1] === "*") {
-        index += 2;
-        while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1;
-        index += 1;
+      const codeIndex = skipTrivia(index);
+      if (codeIndex !== index) {
+        index = codeIndex - 1;
       } else if (source[index] === "/") {
         const end: number = canStartRegex(previousToken) ? regexEnd(index) : -1;
         previousToken = end >= 0 ? "operand" : index;
@@ -531,18 +568,32 @@ function executableCountIndexes(source: string) {
         if (braceDepth === 0) return index;
         braceDepth -= 1;
         previousToken = index;
-      } else if (source[index] === ".") {
-        countCall.lastIndex = index;
-        if (countCall.test(source)) indexes.push(index);
+      } else if (source[index] === "(") {
+        controlParentheses.push(previousToken === "control");
+        previousToken = index;
+      } else if (source[index] === ")") {
+        previousToken = controlParentheses.pop() ? "prefix" : index;
+      } else if (source[index] === "." || source[index] === "[") {
+        const argumentStart = source[index] === "."
+          ? directMethodArgumentStart(index, "count")
+          : computedCountArgumentStart(index);
+        if (argumentStart >= 0 && source[argumentStart] === ")") indexes.push(index);
+        if (source[index] === ".") {
+          const zeroArgumentStart = directMethodArgumentStart(index, "toHaveCount");
+          if (zeroArgumentStart >= 0 && source[zeroArgumentStart] === "0") {
+            const afterZero = skipTrivia(zeroArgumentStart + 1);
+            if (source[afterZero] === ")" || source[afterZero] === ",") zeroAssertionIndexes.push(index);
+          }
+        }
         previousToken = index;
       } else if (/[A-Za-z_$]/.test(source[index])) {
         const memberName: boolean = typeof previousToken === "number" && source[previousToken] === ".";
         let end = index + 1;
         while (/[\w$]/.test(source[end] || "")) end += 1;
         const word = source.slice(index, end);
-        previousToken = !memberName && ["await", "case", "delete", "in", "instanceof", "of", "return", "throw", "typeof", "void", "yield"].includes(word)
-          ? "prefix"
-          : "operand";
+        if (!memberName && ["for", "if", "while", "with"].includes(word)) previousToken = "control";
+        else if (!memberName && ["await", "case", "delete", "do", "else", "in", "instanceof", "of", "return", "throw", "typeof", "void", "yield"].includes(word)) previousToken = "prefix";
+        else previousToken = "operand";
         index = end - 1;
       } else if ((source[index] === "+" || source[index] === "-") && source[index + 1] === source[index]) {
         previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
@@ -556,5 +607,5 @@ function executableCountIndexes(source: string) {
     return source.length;
   };
   scanCode(0);
-  return { indexes, nestingExceeded };
+  return { indexes, nestingExceeded, zeroAssertionIndexes };
 }
