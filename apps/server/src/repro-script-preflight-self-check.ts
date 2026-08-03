@@ -136,6 +136,78 @@ const opaquePredicate = validateReproScript(valid.replace(
 ));
 assert.ok(opaquePredicate.warnings.some(({ ruleId }) => ruleId === "opaque-terminal-predicate"));
 
+const immediateCountOutcome = validateReproScript(valid.replace(
+  "if (await bug.isVisible()) {",
+  "if ((await bug. count()) > 0) {"
+));
+assert.ok(immediateCountOutcome.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+
+const interpolatedCount = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const countText = `${await page.getByRole("button").count()}`;\n  void countText;\n  const bug = page.getByText("Bug");'
+));
+assert.ok(interpolatedCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+
+const countText = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const bug = page.getByText("Locator.count() is unsupported");'
+));
+assert.equal(countText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
+const regexThenCount = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `const ready = page.getByText(/It's ready/);
+  void ready;
+  const buttonCount = await page.getByRole("button").count();
+  void buttonCount;
+  const bug = page.getByText("Bug");`
+));
+assert.ok(regexThenCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+
+const regexCountText = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const bug = page.getByText(/Locator.count()/);'
+));
+assert.equal(regexCountText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
+const commentedRegexText = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const bug = page.getByText(/* exact */ /Locator.count()/);'
+));
+assert.equal(commentedRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
+const postfixCount = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const ratio = numerator! / (await page.getByRole("button").count()) / denominator;\n  void ratio;\n  const bug = page.getByText("Bug");'
+));
+assert.ok(postfixCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+
+for (const operator of ["++", "--"]) {
+  const incrementCount = validateReproScript(valid.replace(
+    'const bug = page.getByText("Bug");',
+    `const ratio = numerator${operator} / (await page.getByRole("button").count()) / denominator;
+  void ratio;
+  const bug = page.getByText("Bug");`
+  ));
+  assert.ok(incrementCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+}
+
+const negatedRegexText = validateReproScript(`${valid}
+function helper(text: string) { return !/Locator.count()/.test(text); }
+void helper;`);
+assert.equal(negatedRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
+const keywordPropertyCount = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const ratio = object.return / (await page.getByRole("button").count()) / denominator;\n  void ratio;\n  const bug = page.getByText("Bug");'
+));
+assert.ok(keywordPropertyCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+
+let nestedTemplate = '"value"';
+for (let depth = 0; depth < 66; depth += 1) nestedTemplate = "`${" + nestedTemplate + "}`";
+const excessiveNesting = validateReproScript(`${valid}\nconst nested = ${nestedTemplate};\nvoid nested;`);
+assert.ok(excessiveNesting.errors.some(({ ruleId }) => ruleId === "source-nesting-too-deep"));
+
 const hardcodedCount = validateReproScript(valid.replace(
   "await expect(terminal).toBeVisible();",
   "await expect(bug).toHaveCount(2);"

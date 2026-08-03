@@ -443,6 +443,7 @@ try {
     /handle validation drafts returned by get_reporting_guide/,
     /Only passed findings are published and may be described as submitted/,
     /Never sample isVisible immediately after an action/,
+    /Do not use Locator\.count\(\) in canonical repro scripts/,
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
     /positive visible healthy signal/,
