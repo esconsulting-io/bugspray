@@ -7,6 +7,7 @@ import path from "node:path";
 import {
   MAX_ARTIFACT_BYTES,
   MAX_TOTAL_ARTIFACT_BYTES,
+  REPRO_STEP_TIMING_FILENAME,
   REPRO_VIDEO_CONFIG,
   artifactForFile,
   decorateReproScript,
@@ -18,6 +19,7 @@ import {
   prepareReproScript,
   readReproResult,
   recordVideoEnd,
+  reproStepTimingArtifact,
   reproCaptureArguments,
   runChildProcess,
   validateAuthInChild,
@@ -34,6 +36,7 @@ const repro = parseBundle({
   findingId: "finding-1",
   appBaseUrl: "https://example.com/app",
   timeoutSeconds: 120,
+  reproStepCount: 3,
   script: { filename: "repro.spec.ts", contentBase64: Buffer.from("// repro").toString("base64") },
   storageState: { cookies: [], origins: [] },
   loginUrl: "https://example.com/login",
@@ -45,6 +48,7 @@ const repro = parseBundle({
   }
 });
 assert.equal(repro.mode, "repro");
+assert.equal(repro.reproStepCount, 3);
 assert.equal(repro.script.content.toString(), "// repro");
 assert.equal(repro.automaticReauth?.username, "test@example.com");
 assert.equal(
@@ -114,11 +118,47 @@ assert.throws(
   new RegExp(`${MAX_TOTAL_ARTIFACT_BYTES / 1024 / 1024} MiB`)
 );
 assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, or discovery/);
+assert.throws(() => parseBundle({
+  findingId: "finding-1",
+  appBaseUrl: "",
+  timeoutSeconds: 120,
+  reproStepCount: -1,
+  script: { filename: "repro.spec.ts", contentBase64: Buffer.from("// repro").toString("base64") }
+}), /reproStepCount/);
 assert.equal(videoStartOffset(10_000, { firstActionAt: 15_000 }), 5_000);
 assert.equal(videoStartOffset(20_000, { firstActionAt: 15_000 }), 0);
 assert.equal(videoTrimDuration(10_000, { firstActionAt: 15_000, videoEndedAt: 30_000 }), 15_000);
 assert.equal(videoTrimDuration(10_000, { videoEndedAt: 30_000 }), 20_000);
 assert.equal(videoTrimDuration(10_000, { firstActionAt: 15_000 }), 0);
+assert.deepEqual(reproStepTimingArtifact({
+  captureStartedAt: 11_000,
+  firstActionAt: 12_000,
+  steps: [
+    { index: 1, startedAt: 12_000 },
+    { index: 2, startedAt: 15_250 },
+    { index: 3, startedAt: 18_000 }
+  ]
+}, 3), {
+  version: 1,
+  steps: [
+    { index: 1, startMs: 0 },
+    { index: 2, startMs: 3_250 },
+    { index: 3, startMs: 6_000 }
+  ]
+});
+assert.deepEqual(reproStepTimingArtifact({
+  captureStartedAt: 11_000,
+  firstActionAt: 12_000,
+  steps: [{ index: 1, startedAt: 12_000 }]
+}, 1, false), {
+  version: 1,
+  steps: [{ index: 1, startMs: 1_000 }]
+});
+assert.throws(() => reproStepTimingArtifact({
+  firstActionAt: 12_000,
+  steps: [{ index: 2, startedAt: 12_000 }]
+}, 1), /sequentially/);
+assert.throws(() => reproStepTimingArtifact({ firstActionAt: 12_000, steps: [] }, 1), /Expected 1/);
 assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("missing"), { code: "ENOENT" })), true);
 assert.equal(isMissingCaptureExecutableError(Object.assign(new Error("denied"), { code: "EACCES" })), false);
 assert.equal(missingReproResultError("", ""), "Missing structured result file.");
@@ -228,6 +268,8 @@ try {
   assert.match(preparedCursorSource, /showCaption\("← Back"\)/);
   assert.match(preparedCursorSource, /showCaption\("→ Forward"\)/);
   assert.match(preparedCursorSource, /title === CLEANUP_STEP_TITLE/);
+  assert.match(preparedCursorSource, /\^Repro \(\[1-9\]/);
+  assert.match(preparedCursorSource, /beginReproStep/);
   assert.match(preparedCursorSource, /await activeVideoState\?\.finishVideo\(\)/);
   assert.match(preparedCursorSource, /host\.dataset\.bugsprayVideoTyping = String\(\+\+typingCount\)/);
   assert.match(preparedCursorSource, /document\.addEventListener\("beforeinput"/);
@@ -283,6 +325,9 @@ try {
   assert.ok(finalHoldIndex < markVideoEndIndex, "video end must be marked after the final hold");
   assert.match(preparedCursorSource, /await maskState\?\.finishVideo\(\)/);
   assert.doesNotMatch(preparedCursorSource, /bugsprayVideoCaptureHeartbeat|keepCaptureAwake|paintHeartbeat/);
+  const reproStepTimingPath = path.join(outputDir, REPRO_STEP_TIMING_FILENAME);
+  writeFileSync(reproStepTimingPath, JSON.stringify({ version: 1, steps: [{ index: 1, startMs: 0 }] }));
+  assert.equal(artifactForFile(reproStepTimingPath)?.kind, "repro_step_timing");
   assert.match(preparedCursorSource, /requestAnimationFrame\(typeNext\)/);
   assert.match(preparedCursorSource, /openingHold: interactive \? \$\{openingHold\} : 0/);
   assert.equal(preparedCursorSource.match(/page\.screencast\.showActions/g)?.length, 1);

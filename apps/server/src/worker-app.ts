@@ -30,6 +30,7 @@ import type {
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
 import {
+  parseReproStepTimingArtifact,
   REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
   shouldPauseCanonicalRepro,
   shouldRetainReproVideo
@@ -88,6 +89,7 @@ import {
 } from "./slack.js";
 import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
+import { reproStepNumbers } from "./repro-script-preflight.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 import {
   authenticateManagedServiceToken,
@@ -513,7 +515,7 @@ function ingestionGuide() {
       description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
       url: "string, required, absolute http or https URL",
       severity: "number, required, 1.0 through 10.0",
-      reproSteps: "string[], required, at least one non-empty step",
+      reproSteps: 'string[], required; validated repro scripts must contain one sequential await test.step("Repro N", ...) marker per item',
       tags: "string[], optional, up to 10 unique non-empty tags of 32 characters or fewer",
       agentName: "string | null, optional",
       sourceRunId: "string | null, optional",
@@ -2786,7 +2788,7 @@ async function createFinding(
     throw badRequest("reproValidationRequired requires one reproScript upload.");
   }
   if (metadata.reproValidationRequired && scriptUpload) {
-    await enforceStoredReproScriptPreflight(env, scriptUpload);
+    await enforceStoredReproScriptPreflight(env, scriptUpload, metadata.reproSteps.length);
   }
   if (metadata.reproValidationRequired && !(await getWorkerSettings(env)).trustedReproExecution) {
     throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
@@ -3148,6 +3150,12 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
   const reproRuns = await Promise.all(runRows.map(async (row) => {
     const reproRun = asReproRun(row);
     reproRun.artifacts = await listWorkerArtifacts(env, "repro_run_id = ?", [reproRun.id]);
+    const timingArtifact = reproRun.artifacts.find((artifact) => artifact.kind === "repro_step_timing");
+    if (timingArtifact) {
+      reproRun.reproStepTimings = parseReproStepTimingArtifact(
+        (await readJsonArtifact<unknown>(env, timingArtifact))[0]
+      );
+    }
     return reproRun;
   }));
   await enrichQueuedRuns(env, reproRuns);
@@ -3441,6 +3449,12 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     if (!row) return res.status(404).json({ error: "Repro run not found." });
     const reproRun = asReproRun(row);
     reproRun.artifacts = await listArtifacts("repro_run_id = ?", [reproRun.id]);
+    const timingArtifact = reproRun.artifacts.find((artifact) => artifact.kind === "repro_step_timing");
+    if (timingArtifact) {
+      reproRun.reproStepTimings = parseReproStepTimingArtifact(
+        (await readJsonArtifact<unknown>(env, timingArtifact))[0]
+      );
+    }
     res.json(reproRun);
   }));
 
@@ -3601,6 +3615,7 @@ async function startWorkerFixVerification(env: BugsprayBindings, findingId: stri
         [{ field: "reproScript", ...input.reproScript }],
         uploadedObjectKeys
       );
+      await enforceStoredReproScriptPreflight(env, upload, finding.reproSteps.length);
       scriptArtifactId = makeId("artifact");
       uploadedScriptStatement = statement(env.DB, `INSERT INTO artifacts
         (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
@@ -3723,7 +3738,7 @@ async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string
       [{ field: "reproScript", ...(reproScript as Record<string, unknown>) }],
       uploadedObjectKeys
     );
-    await enforceStoredReproScriptPreflight(env, upload);
+    await enforceStoredReproScriptPreflight(env, upload, finding.reproSteps.length);
     const artifactId = makeId("artifact");
     const reproRunId = makeId("repro");
     const timestamp = nowIso();
@@ -3837,7 +3852,7 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
   let persisted = false;
   try {
     const [upload] = await putInlineUploads(env, [{ field: "reproScript", ...(reproScript as object) }], uploadedObjectKeys);
-    await enforceStoredReproScriptPreflight(env, upload);
+    await enforceStoredReproScriptPreflight(env, upload, finding.reproSteps.length);
     const attemptRow = await first<{ attempt: number }>(
       env.DB,
       `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
@@ -3898,10 +3913,14 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
   }
 }
 
-async function enforceStoredReproScriptPreflight(env: BugsprayBindings, upload: StoredUpload) {
+async function enforceStoredReproScriptPreflight(
+  env: BugsprayBindings,
+  upload: StoredUpload,
+  expectedReproStepCount: number
+) {
   const object = await env.ARTIFACTS.get(upload.objectKey);
   if (!object) throw badRequest("reproScript upload is missing from artifact storage.");
-  return enforceReproScriptPreflight(await object.text());
+  return enforceReproScriptPreflight(await object.text(), expectedReproStepCount);
 }
 
 async function readJsonArtifact<T>(env: BugsprayBindings, artifact: Artifact): Promise<T[]> {
@@ -4137,13 +4156,18 @@ function registerInternalRunnerRoutes(
       "UPDATE repro_runs SET runner_status = 'running', runner_started_at = ? WHERE id = ? AND runner_status IN ('queued', 'starting')",
       [new Date().toISOString(), String(job.repro_run_id)]
     );
+    const scriptContent = Buffer.from(await scriptObject.arrayBuffer());
+    const reproStepCount = reproStepNumbers(scriptContent.toString("utf8")).length
+      ? finding.reproSteps.length
+      : 0;
     res.json({
       mode: "repro",
       findingId: finding.id,
       script: {
         filename: String(scriptRow.filename),
-        contentBase64: Buffer.from(await scriptObject.arrayBuffer()).toString("base64")
+        contentBase64: scriptContent.toString("base64")
       },
+      reproStepCount,
       storageState,
       loginUrl,
       verifyUrl,
@@ -4182,7 +4206,7 @@ function registerInternalRunnerRoutes(
       if (job.kind !== "repro") throw badRequest("Only repro jobs can upload runner artifacts.");
       if (!req.file) throw badRequest("file is required.");
       const kind = String(req.body.kind || "") as ArtifactKind;
-      if (!["video", "trace", "screenshot", "stdout", "stderr", "other"].includes(kind)) {
+      if (!["video", "trace", "screenshot", "stdout", "stderr", "repro_step_timing", "other"].includes(kind)) {
         throw badRequest("Unsupported runner artifact kind.");
       }
       const totals = await first<{ size: number }>(

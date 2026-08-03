@@ -19,6 +19,7 @@ import type {
   ReproRun,
   ReproOutcome,
   ReproRunStatus,
+  ReproStepTiming,
   SlackChannel,
   Settings,
   TenantRole
@@ -59,7 +60,7 @@ import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
-import { formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
+import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
 const theaterModeStorageKey = "bugspray:theater-mode";
@@ -1037,6 +1038,11 @@ function FindingPage() {
   const [reproStopping, setReproStopping] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
+  const [activeReproStep, setActiveReproStep] = useState<number | null>(null);
+  const [reproStepHighlight, setReproStepHighlight] = useState<{ top: number; height: number } | null>(null);
+  const [controlsRequest, setControlsRequest] = useState(0);
+  const findingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const reproStepsListRef = useRef<HTMLOListElement | null>(null);
 
   async function load() {
     if (!id) return;
@@ -1106,6 +1112,7 @@ function FindingPage() {
   useEffect(() => {
     setReproStarting(false);
     setSelectedEvidenceId("");
+    setActiveReproStep(null);
     void load();
   }, [id]);
 
@@ -1125,6 +1132,20 @@ function FindingPage() {
   useEffect(() => {
     localStorage.setItem(theaterModeStorageKey, String(theaterMode));
   }, [theaterMode]);
+
+  useLayoutEffect(() => {
+    const list = reproStepsListRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-repro-step-row="${activeReproStep}"]`);
+    if (!list || !row) {
+      setReproStepHighlight(null);
+      return;
+    }
+    const update = () => setReproStepHighlight({ top: row.offsetTop, height: row.offsetHeight });
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [activeReproStep, detail?.reproSteps.length, id, theaterMode]);
 
   useEffect(() => {
     const latestRunPending = detail?.latestReproRun && !detail.latestReproRun.finishedAt;
@@ -1159,6 +1180,7 @@ function FindingPage() {
   const evidence = evidenceGroups(detail);
   const selectedEvidence = evidence.find((group) => group.id === selectedEvidenceId) || evidence[evidence.length - 1];
   const selectedArtifact = primaryEvidenceArtifact(selectedEvidence);
+  const reproStepTimings = selectedEvidence?.run?.reproStepTimings || [];
   const downloadVideo = selectedArtifact?.kind === "video"
     ? selectedEvidence?.run
       ? selectedArtifact
@@ -1317,6 +1339,14 @@ function FindingPage() {
     ], { duration: 180, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
   }
 
+  function seekToReproStep(timing: ReproStepTiming) {
+    const video = findingVideoRef.current;
+    if (!video) return;
+    video.currentTime = timing.startMs / MILLISECONDS_PER_SECOND;
+    setActiveReproStep(timing.index);
+    setControlsRequest((current) => current + 1);
+  }
+
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
       <FindingsSideNav
@@ -1450,9 +1480,22 @@ function FindingPage() {
                   <EvidenceStrip
                     groups={evidence}
                     selectedId={selectedEvidence.id}
-                    onSelect={(group) => setSelectedEvidenceId(group.id)}
+                    onSelect={(group) => {
+                      setSelectedEvidenceId(group.id);
+                      setActiveReproStep(null);
+                    }}
                   />
-                  <FindingVideo key={selectedArtifact.id} artifact={selectedArtifact} downloadArtifact={downloadVideo!} theaterMode={theaterMode} onToggleTheater={toggleTheaterMode} />
+                  <FindingVideo
+                    key={selectedArtifact.id}
+                    artifact={selectedArtifact}
+                    downloadArtifact={downloadVideo!}
+                    theaterMode={theaterMode}
+                    onToggleTheater={toggleTheaterMode}
+                    videoRef={findingVideoRef}
+                    stepTimings={reproStepTimings}
+                    controlsRequest={controlsRequest}
+                    onActiveStepChange={setActiveReproStep}
+                  />
                   <EvidenceDetails group={selectedEvidence} now={durationNow} />
                 </div>
               )}
@@ -1464,9 +1507,56 @@ function FindingPage() {
             <Card>
               <CardContent>
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
-                <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-slate-700 marker:font-bold">
-                  {detail.reproSteps.map((step, index) => <li key={`${step}-${index}`}>{step}</li>)}
-                </ol>
+                <div className="relative mt-3">
+                  <div
+                    data-repro-step-highlight
+                    className={cn(
+                      "pointer-events-none absolute inset-x-0 top-0 rounded-md bg-red-50 transition-[height,transform,opacity] duration-300 ease-out motion-reduce:transition-none",
+                      reproStepHighlight ? "opacity-100" : "opacity-0"
+                    )}
+                    style={reproStepHighlight ? {
+                      height: reproStepHighlight.height,
+                      transform: `translateY(${reproStepHighlight.top}px)`
+                    } : undefined}
+                    aria-hidden="true"
+                  />
+                  <ol ref={reproStepsListRef} className="relative space-y-2 text-sm text-slate-700">
+                    {detail.reproSteps.map((step, index) => {
+                      const timing = reproStepTimings.find((candidate) => candidate.index === index + 1);
+                      return (
+                        <li
+                          key={`${step}-${index}`}
+                          data-repro-step-row={timing?.index}
+                          className={cn(
+                            "rounded-md transition-colors",
+                            timing?.index === activeReproStep && "text-red-950"
+                          )}
+                        >
+                          {timing ? (
+                            <button
+                              type="button"
+                              className="grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-start gap-2 rounded-md px-2 py-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                              onClick={() => seekToReproStep(timing)}
+                              aria-current={timing.index === activeReproStep ? "step" : undefined}
+                              aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}`}
+                            >
+                              <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
+                              <span>{step}</span>
+                              <span className="shrink-0 font-mono text-xs text-slate-500">
+                                {formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2 px-2 py-1">
+                              <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
+                              <span>{step}</span>
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
               </CardContent>
             </Card>
             <Card>
@@ -1650,18 +1740,26 @@ function FindingVideo({
   artifact,
   downloadArtifact,
   theaterMode,
-  onToggleTheater
+  onToggleTheater,
+  videoRef,
+  stepTimings,
+  controlsRequest,
+  onActiveStepChange
 }: {
   artifact: Artifact;
   downloadArtifact: Artifact;
   theaterMode: boolean;
   onToggleTheater: () => void;
+  videoRef: { current: HTMLVideoElement | null };
+  stepTimings: ReproStepTiming[];
+  controlsRequest: number;
+  onActiveStepChange: (index: number | null) => void;
 }) {
   const playerRef = useRef<HTMLDivElement | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const speedTriggerRef = useRef<HTMLButtonElement | null>(null);
   const controlsTimerRef = useRef<number | null>(null);
+  const handledControlsRequestRef = useRef(controlsRequest);
   const resumeAfterSeekRef = useRef(false);
   const speedSliderOpenRef = useRef(false);
   const [playing, setPlaying] = useState(false);
@@ -1679,6 +1777,7 @@ function FindingVideo({
   const [videoFeedback, setVideoFeedback] = useState<{ id: number; value: VideoFeedbackValue } | null>(null);
   const speedSliderId = `video-speed-${artifact.id}`;
   const progressHoverTime = progressHoverPercent === null ? null : videoDuration * progressHoverPercent / 100;
+  const activeStepIndex = activeReproStepIndex(stepTimings, currentTime);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1762,6 +1861,16 @@ function FindingVideo({
   }, [playing]);
 
   useEffect(() => {
+    onActiveStepChange(activeStepIndex);
+  }, [activeStepIndex, onActiveStepChange]);
+
+  useEffect(() => {
+    if (controlsRequest === handledControlsRequestRef.current) return;
+    handledControlsRequestRef.current = controlsRequest;
+    showControls(1700);
+  }, [controlsRequest]);
+
+  useEffect(() => {
     const updateFullscreen = () => setFullscreen(document.fullscreenElement === playerRef.current);
     const handleShortcut = (event: globalThis.KeyboardEvent) => {
       if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -1786,12 +1895,12 @@ function FindingVideo({
     };
   }, []);
 
-  function showControls() {
+  function showControls(durationMs = 3000) {
     setControlsVisible(true);
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
     controlsTimerRef.current = window.setTimeout(() => {
       if (!speedSliderOpenRef.current) setControlsVisible(false);
-    }, 3000);
+    }, durationMs);
   }
 
   function handleSpeedSliderToggle(panel: HTMLDivElement) {
@@ -1900,14 +2009,14 @@ function FindingVideo({
     <div
       ref={playerRef}
       className="relative overflow-hidden rounded-md bg-black"
-      onPointerMove={showControls}
-      onPointerDown={showControls}
+      onPointerMove={() => showControls()}
+      onPointerDown={() => showControls()}
       onPointerLeave={() => {
         if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
         if (!speedSliderOpenRef.current) setControlsVisible(false);
       }}
-      onFocusCapture={showControls}
-      onKeyDownCapture={showControls}
+      onFocusCapture={() => showControls()}
+      onKeyDownCapture={() => showControls()}
     >
       <video
         ref={videoRef}
@@ -1927,7 +2036,10 @@ function FindingVideo({
           setEnded(true);
           setCurrentTime(event.currentTarget.duration);
         }}
-        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+        onTimeUpdate={(event) => {
+          setCurrentTime(event.currentTarget.currentTime);
+          if (event.currentTarget.currentTime < event.currentTarget.duration) setEnded(false);
+        }}
         onLoadedMetadata={(event) => setVideoDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
         onDurationChange={(event) => setVideoDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
         onVolumeChange={(event) => {
@@ -1999,8 +2111,7 @@ function FindingVideo({
             step="any"
             value={videoDuration ? Math.min(currentTime, videoDuration) : 0}
             style={{
-              backgroundImage: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)`,
-              backgroundSize: progressHoverPercent === null ? "100% 4px" : "100% 8px"
+              backgroundImage: `linear-gradient(to right, #ef4444 ${progressPercent}%, #b8b8b8 ${progressPercent}%, #b8b8b8 ${progressPreviewEnd}%, #8c8b8b ${progressPreviewEnd}%)`
             }}
             disabled={!videoDuration}
             onPointerDown={(event) => {
@@ -2025,6 +2136,44 @@ function FindingVideo({
             }}
             aria-label="Video progress"
           />
+          {videoDuration > 0 && stepTimings.map((timing) => {
+            const time = timing.startMs / MILLISECONDS_PER_SECOND;
+            const percent = Math.min(100, Math.max(0, time / videoDuration * 100));
+            const reached = timing.startMs <= currentTime * MILLISECONDS_PER_SECOND;
+            return (
+              <button
+                key={timing.index}
+                type="button"
+                data-repro-step-marker={timing.index}
+                className="group/marker absolute top-1/2 z-10 flex h-7 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                style={{ left: `clamp(0.875rem, ${percent}%, calc(100% - 0.875rem))` }}
+                onClick={() => {
+                  if (videoRef.current) videoRef.current.currentTime = time;
+                  setEnded(false);
+                  setCurrentTime(time);
+                  showControls();
+                }}
+                aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(time)}`}
+                aria-current={activeStepIndex === timing.index ? "step" : undefined}
+                title={`Repro step ${timing.index} · ${formatVideoTime(time)}`}
+              >
+                <span
+                  data-repro-step-tooltip={timing.index}
+                  className={cn(
+                  "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md border border-white/15 bg-slate-950/95 px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-lg transition duration-150 group-hover/marker:-translate-y-0.5 group-hover/marker:opacity-100 group-focus-visible/marker:-translate-y-0.5 group-focus-visible/marker:opacity-100",
+                  percent < 8 ? "left-0" : percent > 92 ? "right-0" : "left-1/2 -translate-x-1/2"
+                )} aria-hidden="true">
+                  Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
+                </span>
+                <span className={cn(
+                  "inline-flex h-1 rounded-[1px] shadow-[0_0_0_1px_rgba(0,0,0,0.4)] transition-all group-hover:h-2",
+                  activeStepIndex === timing.index
+                    ? "w-1.5 bg-white ring-1 ring-red-500 group-hover:w-2"
+                    : reached ? "w-1.5 bg-white group-hover:w-2" : "w-1 bg-red-500"
+                )} aria-hidden="true" />
+              </button>
+            );
+          })}
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <button type="button" className={cn(controlButtonClass, "bg-black/50 hover:!bg-black/70")} onClick={togglePlayback} aria-label={playing ? "Pause video" : ended ? "Replay video" : "Play video"} title={playing ? "Pause" : ended ? "Replay" : "Play"}>

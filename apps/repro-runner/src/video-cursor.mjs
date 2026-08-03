@@ -575,6 +575,13 @@ const installVideoCursor = (config) => {
 const originalTestStep = test.step;
 const visibleTestStep = async (title, body, options) => {
   if (title === CLEANUP_STEP_TITLE) await activeVideoState?.finishVideo();
+  const reproStep = typeof title === "string" && title.match(/^Repro ([1-9]\d*)$/);
+  if (reproStep) {
+    return originalTestStep(title, async (...args) => {
+      await activeVideoState?.beginReproStep(Number(reproStep[1]));
+      return body(...args);
+    }, options);
+  }
   return originalTestStep(title, body, options);
 };
 Object.assign(visibleTestStep, originalTestStep);
@@ -603,7 +610,7 @@ test.beforeEach(async ({ context, page }) => {
   const annotationNodeIds = new Set();
   let actionTargetSent = false;
   let videoStartMarked = false;
-  const videoTiming = {};
+  const videoTiming = { captureStartedAt: Date.now(), steps: [] };
   let videoFinishing;
   let preScrolling = false;
   const writeVideoTiming = () => {
@@ -627,6 +634,14 @@ test.beforeEach(async ({ context, page }) => {
     await page.evaluate(async (caption) => {
       await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoCaption?.(caption);
     }, label).catch(() => {});
+  };
+  const beginReproStep = async (index) => {
+    await page.evaluate(async () => {
+      await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
+    }).catch(() => {});
+    markVideoStart();
+    videoTiming.steps.push({ index, startedAt: Date.now() });
+    writeVideoTiming();
   };
   page.once("close", () => {
     if (!context.pages().some((candidate) => !candidate.isClosed())) markVideoEnd();
@@ -653,6 +668,7 @@ test.beforeEach(async ({ context, page }) => {
     markVideoStart,
     markVideoEnd,
     finishVideo,
+    beginReproStep,
     showCaption,
     beforePointerAction: async (target) => {
       if (firstAction && !openingHoldUsed) {

@@ -42,6 +42,7 @@ export type ArtifactKind =
   | "console_log"
   | "network_log"
   | "repro_script"
+  | "repro_step_timing"
   | "stdout"
   | "stderr"
   | "other";
@@ -171,7 +172,13 @@ export type ReproRun = {
   verificationPullRequestUrl: string | null;
   verificationCommitSha: string | null;
   verificationTargetUrl: string | null;
+  reproStepTimings?: ReproStepTiming[];
   artifacts?: Artifact[];
+};
+
+export type ReproStepTiming = {
+  index: number;
+  startMs: number;
 };
 
 export type ConsoleLogEntry = {

@@ -959,15 +959,27 @@ test("wait for cancellation", async () => {
 import { writeFileSync } from "node:fs";
 
 test("verify proposed fix", async ({ page }) => {
-  await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
-  const terminal = page.locator("body");
-  await terminal.waitFor();
-  await terminal.scrollIntoViewIfNeeded();
-  await expect(terminal).toBeInViewport({ ratio: 1 });
-  writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
-    outcome: "not_reproduced",
-    summary: "The proposed fix passed."
-  }));
+  let healthyVisible = false;
+  await test.step("Repro 1", async () => {
+    await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
+    const healthySignal = page.locator("body");
+    await healthySignal.waitFor();
+    healthyVisible = await healthySignal.isVisible();
+  });
+  await test.step("Repro 2", async () => {
+    const terminal = page.locator("body");
+    await terminal.scrollIntoViewIfNeeded();
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+    const bugVisible = false;
+    if (bugVisible) {
+      writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({ outcome: "reproduced" }));
+    } else if (healthyVisible) {
+      writeFileSync(process.env.QA_REPRO_RESULT_PATH!, JSON.stringify({
+        outcome: "not_reproduced",
+        summary: "The proposed fix passed."
+      }));
+    }
+  });
 });
 `;
   const submittedFix = await json<{ reproRunId: string; status: string }>(
@@ -995,6 +1007,8 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(completedFix.verificationTargetUrl, baseUrl);
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "video" && artifact.sizeBytes > 0));
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_script" && artifact.findingId === null));
+  assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_step_timing"));
+  assert.deepEqual(completedFix.reproStepTimings?.map(({ index }) => index), [1, 2]);
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: findingBeforeFix.status }));
 
@@ -1277,13 +1291,17 @@ const supportedOutcomes: Outcome[] = ["reproduced", "not_reproduced"];
 void supportedOutcomes;
 
 test("replacement validation", async ({ page }, testInfo) => {
-  await page.setContent("<main data-testid='settled'>Settled state</main>");
-  const terminal = page.getByTestId("settled");
-  await expect(terminal).toBeVisible();
-  await terminal.scrollIntoViewIfNeeded();
-  await expect(terminal).toBeInViewport({ ratio: 1 });
-  await page.screenshot({ path: testInfo.outputPath("final-state.png") });
-  ${writeResult}
+  await test.step("Repro 1", async () => {
+    await page.setContent("<main data-testid='settled'>Settled state</main>");
+  });
+  await test.step("Repro 2", async () => {
+    const terminal = page.getByTestId("settled");
+    await expect(terminal).toBeVisible();
+    await terminal.scrollIntoViewIfNeeded();
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath("final-state.png") });
+    ${writeResult}
+  });
 });
 `;
 }
