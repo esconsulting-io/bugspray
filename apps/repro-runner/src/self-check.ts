@@ -179,6 +179,7 @@ assert.deepEqual(
   ]
 );
 const runnerSource = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+assert.match(runnerSource, /await source\.dragTo\(target, \{ sourcePosition: input\.sourcePosition, targetPosition: input\.targetPosition \}\)/);
 assert.match(runnerSource, /captureFilename: "repro-video\.mp4"/);
 assert.match(runnerSource, /displayDepth: 24/);
 assert.match(runnerSource, /framesPerSecond: 25/);

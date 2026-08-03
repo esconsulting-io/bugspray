@@ -433,7 +433,7 @@ try {
     /smooth jumbo cursor/,
     /2048x1152/,
     /500ms delay between Playwright operations/,
-    /Use Playwright locator actions such as click, fill, check, press, and selectOption/,
+    /Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption/,
     /Do not add waitForTimeout calls between steps just to make the recording readable/,
     /short final pause of at most one second/,
     /browser-tool state as product behavior/,
@@ -852,11 +852,31 @@ try {
     "get_discovery_session",
     "browser_snapshot",
     "browser_click",
+    "browser_drag",
     "browser_take_screenshot",
     "browser_start_recording",
     "browser_stop_recording",
     "stop_discovery_session"
   ]) assert.ok(discoveryTools.tools.some((candidate) => candidate.name === tool), `${tool} is missing`);
+  const drag = await discoveryClient.callTool({
+    name: "browser_drag",
+    arguments: {
+      sessionId: "discovery_inline",
+      source: { by: "testId", value: "card" },
+      target: { by: "testId", value: "dashboard-grid" },
+      sourcePosition: { x: 12, y: 8 },
+      targetPosition: { x: 320, y: 180 }
+    }
+  });
+  assert.equal(drag.isError, undefined);
+  const dragRequest = inlineApiRequests.filter(({ pathname }) => pathname.endsWith("/action")).at(-1);
+  assert.deepEqual(JSON.parse(String(dragRequest?.init?.body)), {
+    action: "drag",
+    source: { by: "testId", value: "card" },
+    target: { by: "testId", value: "dashboard-grid" },
+    sourcePosition: { x: 12, y: 8 },
+    targetPosition: { x: 320, y: 180 }
+  });
   const localVideoDownload = await discoveryClient.callTool({
     name: "get_finding_video_download",
     arguments: { findingId: "finding_inline" }
