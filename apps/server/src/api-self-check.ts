@@ -1030,7 +1030,7 @@ test("verify proposed fix", async ({ page }) => {
     completedReproducedRun = await json<ReproRun>(`${baseUrl}/api/repro-runs/${reproducedRun.reproRunId}`);
   }
   assert.equal(completedReproducedRun.outcome, "reproduced");
-  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "open");
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "in_progress");
 
   const oppositeOutcomeReplacement = await json<{
     candidateReproScriptArtifactId: string;
@@ -1051,7 +1051,7 @@ test("verify proposed fix", async ({ page }) => {
     oppositeOutcomeReplacementDetail.activeReproScriptArtifactId,
     oppositeOutcomeReplacement.candidateReproScriptArtifactId
   );
-  assert.equal(oppositeOutcomeReplacementDetail.status, "open");
+  assert.equal(oppositeOutcomeReplacementDetail.status, "in_progress");
 
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "fixed" }));
   const fixedReplacement = await json<{

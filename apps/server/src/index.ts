@@ -3434,10 +3434,13 @@ function finishRepro(
   const finished = Number(result.changes) > 0;
   if (finished) {
     if (input.outcome === "reproduced" || input.outcome === "not_reproduced") {
-      db.prepare(`UPDATE findings SET status = ?, updated_at = ?
+      db.prepare(`UPDATE findings SET status = CASE
+          WHEN status = 'in_progress' AND ? = 'reproduced' THEN status
+          ELSE ?
+        END, updated_at = ?
         WHERE last_repro_run_id = ?
           AND id = (SELECT finding_id FROM repro_runs WHERE id = ? AND validation_purpose IS NULL)`)
-        .run(input.outcome === "reproduced" ? "open" : "fixed", nowIso(), reproRunId, reproRunId);
+        .run(input.outcome, input.outcome === "reproduced" ? "open" : "fixed", nowIso(), reproRunId, reproRunId);
     }
     completeLocalReproValidation(reproRunId, input.outcome, input.videoProduced);
   }

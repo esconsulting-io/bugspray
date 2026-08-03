@@ -4326,10 +4326,14 @@ function registerInternalRunnerRoutes(
         (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")) {
         updates.push(statement(
           env.DB,
-          `UPDATE findings SET status = ?, updated_at = ?
+          `UPDATE findings SET status = CASE
+             WHEN status = 'in_progress' AND ? = 'reproduced' THEN status
+             ELSE ?
+           END, updated_at = ?
            WHERE id = ? AND last_repro_run_id = ?
              AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')`,
           [
+            completedOutcome,
             completedOutcome === "reproduced" ? "open" : "fixed",
             nowIso(),
             String(runRow.finding_id),
