@@ -153,6 +153,26 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       );
     }
   }
+  const executableCounts = executableCountIndexes(source);
+  if (executableCounts.nestingExceeded) {
+    add("error", "source-nesting-too-deep", 0, "Template interpolation nesting exceeds the deterministic preflight limit.");
+  }
+  for (const index of executableCounts.indexes) {
+    add(
+      "error",
+      "nonwaiting-locator-count",
+      index,
+      "Locator.count() returns immediately and is not allowed in canonical repro scripts. Use explicit positive bug-or-healthy terminal locators."
+    );
+  }
+  for (const index of executableCounts.zeroAssertionIndexes) {
+    add(
+      "error",
+      "absence-only-count-assertion",
+      index,
+      "toHaveCount(0) can immediately pass for a drifted selector and is not allowed as canonical evidence. Use explicit positive bug-or-healthy terminal locators."
+    );
+  }
 
   for (const match of scannable.matchAll(/\bpage\s*\.\s*(?:locator\s*\(\s*["']body["']\s*\)\s*\.\s*(?:innerText|textContent|allInnerTexts)\s*\(|(?:innerText|textContent)\s*\(\s*["']body["'])/g)) {
     add(
@@ -438,4 +458,154 @@ function maskComments(source: string, maskStrings = false) {
     result += character;
   }
   return result;
+}
+
+function executableCountIndexes(source: string) {
+  // ponytail: keep this streaming lexer bounded for Workers; extend token cases only when repro syntax requires them.
+  const indexes: number[] = [];
+  const zeroAssertionIndexes: number[] = [];
+  let nestingExceeded = false;
+  const scanQuoted = (start: number, quote: string) => {
+    let end = start + 1;
+    for (; end < source.length; end += 1) {
+      if (source[end] === "\n") return start;
+      if (source[end] === quote) break;
+      if (source[end] === "\\") end += 1;
+    }
+    if (end >= source.length) return start;
+    return end;
+  };
+  const skipTrivia = (start: number) => {
+    let index = start;
+    while (index < source.length) {
+      if (/\s/.test(source[index])) index += 1;
+      else if (source[index] === "/" && source[index + 1] === "/") {
+        index += 2;
+        while (index < source.length && source[index] !== "\n") index += 1;
+      } else if (source[index] === "/" && source[index + 1] === "*") {
+        index += 2;
+        while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1;
+        if (index < source.length) index += 2;
+      } else break;
+    }
+    return index;
+  };
+  const directMethodArgumentStart = (start: number, name: string) => {
+    let index = skipTrivia(start + 1);
+    if (source.slice(index, index + name.length) !== name || /[\w$]/.test(source[index + name.length] || "")) return -1;
+    index = skipTrivia(index + name.length);
+    return source[index] === "(" ? skipTrivia(index + 1) : -1;
+  };
+  const computedCountArgumentStart = (start: number) => {
+    let index = skipTrivia(start + 1);
+    if (source[index] !== '"' && source[index] !== "'") return -1;
+    const end = scanQuoted(index, source[index]);
+    if (end <= index || source.slice(index + 1, end) !== "count") return -1;
+    index = skipTrivia(end + 1);
+    if (source[index] !== "]") return -1;
+    index = skipTrivia(index + 1);
+    return source[index] === "(" ? skipTrivia(index + 1) : -1;
+  };
+  type PreviousToken = number | "control" | "operand" | "prefix" | "postfix" | null;
+  const endsExpression = (token: PreviousToken) => {
+    if (token === "operand" || token === "postfix") return true;
+    return typeof token === "number" && /[\w$\])}]/.test(source[token]);
+  };
+  const canStartRegex = (token: PreviousToken) => {
+    if (token === null || token === "prefix") return true;
+    if (token === "control" || token === "operand" || token === "postfix") return false;
+    return "([{=,:;?&|+-*%~<>/".includes(source[token]) || source.slice(token - 1, token + 1) === "=>";
+  };
+  const regexEnd = (start: number) => {
+    let inCharacterClass = false;
+    for (let index = start + 1; index < source.length && source[index] !== "\n"; index += 1) {
+      if (source[index] === "\\") index += 1;
+      else if (source[index] === "[") inCharacterClass = true;
+      else if (source[index] === "]") inCharacterClass = false;
+      else if (source[index] === "/" && !inCharacterClass) {
+        while (/[a-z]/i.test(source[index + 1] || "")) index += 1;
+        return index;
+      }
+    }
+    return -1;
+  };
+  const scanCode = (start: number, stopAtTemplateBrace = false, nesting = 0): number => {
+    if (nesting > 64) {
+      nestingExceeded = true;
+      return source.length;
+    }
+    let braceDepth = 0;
+    const controlParentheses: boolean[] = [];
+    let previousToken: PreviousToken = null;
+    for (let index = start; index < source.length; index += 1) {
+      const codeIndex = skipTrivia(index);
+      if (codeIndex !== index) {
+        index = codeIndex - 1;
+      } else if (source[index] === "/") {
+        const end: number = canStartRegex(previousToken) ? regexEnd(index) : -1;
+        previousToken = end >= 0 ? "operand" : index;
+        if (end >= 0) index = end;
+      } else if (source[index] === '"' || source[index] === "'") {
+        const end = scanQuoted(index, source[index]);
+        previousToken = end > index ? "operand" : index;
+        if (end > index) index = end;
+      } else if (source[index] === "`") {
+        for (index += 1; index < source.length; index += 1) {
+          if (source[index] === "\\") {
+            index += 1;
+          } else if (source[index] === "`") {
+            break;
+          } else if (source[index] === "$" && source[index + 1] === "{") {
+            index += 1;
+            index = scanCode(index + 1, true, nesting + 1);
+          }
+        }
+        previousToken = "operand";
+      } else if (stopAtTemplateBrace && source[index] === "{") {
+        braceDepth += 1;
+        previousToken = index;
+      } else if (stopAtTemplateBrace && source[index] === "}") {
+        if (braceDepth === 0) return index;
+        braceDepth -= 1;
+        previousToken = index;
+      } else if (source[index] === "(") {
+        controlParentheses.push(previousToken === "control");
+        previousToken = index;
+      } else if (source[index] === ")") {
+        previousToken = controlParentheses.pop() ? "prefix" : index;
+      } else if (source[index] === "." || source[index] === "[") {
+        const argumentStart = source[index] === "."
+          ? directMethodArgumentStart(index, "count")
+          : computedCountArgumentStart(index);
+        if (argumentStart >= 0 && source[argumentStart] === ")") indexes.push(index);
+        if (source[index] === ".") {
+          const zeroArgumentStart = directMethodArgumentStart(index, "toHaveCount");
+          if (zeroArgumentStart >= 0 && source[zeroArgumentStart] === "0") {
+            const afterZero = skipTrivia(zeroArgumentStart + 1);
+            if (source[afterZero] === ")" || source[afterZero] === ",") zeroAssertionIndexes.push(index);
+          }
+        }
+        previousToken = index;
+      } else if (/[A-Za-z_$]/.test(source[index])) {
+        const memberName: boolean = typeof previousToken === "number" && source[previousToken] === ".";
+        let end = index + 1;
+        while (/[\w$]/.test(source[end] || "")) end += 1;
+        const word = source.slice(index, end);
+        if (!memberName && ["for", "if", "while", "with"].includes(word)) previousToken = "control";
+        else if (!memberName && ["await", "case", "delete", "do", "else", "in", "instanceof", "of", "return", "throw", "typeof", "void", "yield"].includes(word)) previousToken = "prefix";
+        else previousToken = "operand";
+        index = end - 1;
+      } else if ((source[index] === "+" || source[index] === "-") && source[index + 1] === source[index]) {
+        previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
+        index += 1;
+      } else if (source[index] === "!") {
+        previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
+      } else if (!/\s/.test(source[index])) {
+        previousToken = index;
+      }
+    }
+    return source.length;
+  };
+  scanCode(0);
+  return { indexes, nestingExceeded, zeroAssertionIndexes };
 }
