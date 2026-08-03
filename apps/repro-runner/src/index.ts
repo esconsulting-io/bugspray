@@ -1174,10 +1174,16 @@ type DiscoveryLocator = {
   exact?: boolean;
 };
 
+type DiscoveryPosition = { x: number; y: number };
+
 type DiscoveryAction = {
-  action: "snapshot" | "navigate" | "click" | "fill" | "press" | "select" | "check" | "console" | "network";
+  action: "snapshot" | "navigate" | "click" | "drag" | "fill" | "press" | "select" | "check" | "console" | "network";
   url?: string;
   locator?: DiscoveryLocator;
+  source?: DiscoveryLocator;
+  target?: DiscoveryLocator;
+  sourcePosition?: DiscoveryPosition;
+  targetPosition?: DiscoveryPosition;
   value?: string;
   values?: string[];
   checked?: boolean;
@@ -1186,7 +1192,7 @@ type DiscoveryAction = {
 function parseDiscoveryAction(value: unknown): DiscoveryAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Action body must be an object.");
   const input = value as Record<string, unknown>;
-  const supported = new Set(["snapshot", "navigate", "click", "fill", "press", "select", "check", "console", "network"]);
+  const supported = new Set(["snapshot", "navigate", "click", "drag", "fill", "press", "select", "check", "console", "network"]);
   if (typeof input.action !== "string" || !supported.has(input.action)) throw new Error("Unsupported browser action.");
   return input as DiscoveryAction;
 }
@@ -1325,6 +1331,13 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
       const target = new URL(input.url);
       if (!discoveryNavigationAllowed(target.href, allowedOrigin)) throw new Error(`Navigation is limited to ${allowedOrigin}.`);
       await page.goto(target.href, { waitUntil: "domcontentloaded", timeout: DISCOVERY_NAVIGATION_TIMEOUT_MS });
+      return snapshot();
+    }
+    if (input.action === "drag") {
+      const source = await uniqueLocator(page, input.source);
+      const target = await uniqueLocator(page, input.target);
+      await source.dragTo(target, { sourcePosition: input.sourcePosition, targetPosition: input.targetPosition });
+      await page.waitForLoadState("domcontentloaded", { timeout: 5_000 }).catch(() => {});
       return snapshot();
     }
     const locator = await uniqueLocator(page, input.locator);

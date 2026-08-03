@@ -14,6 +14,8 @@ Before investigating:
 
 Page rendering, populated tables, and successful requests do not count as completed workflows. Test at least three non-trivial workflows in one selected area, including one realistic edge case and, when available, one safely reversible state change. Restore the original state before finishing; never alter shared or production-like data merely to satisfy this requirement. Verify resulting state after fresh navigation.
 
+When the selected area offers click-and-drag behavior, exercise it with bugspray.browser_drag. Use source and target locators for reordering, and relative positions for dashboard grids, canvases, or resize handles. Verify the resulting state and restore it when the action changes shared data.
+
 Spend at least 10 minutes actively testing unless authentication, tooling, or application availability blocks meaningful progress. Do not satisfy this minimum with idle waits, repeated snapshots, or passive page browsing.
 
 Finding and submitting a bug does not end the sweep. Continue actively testing until at least 10 minutes have elapsed and three non-trivial workflows have been completed, unless a genuine authentication, tooling, or application blocker prevents further progress. Multiple verified, non-duplicate findings may be submitted during one sweep.

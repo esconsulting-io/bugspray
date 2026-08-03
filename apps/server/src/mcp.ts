@@ -81,7 +81,7 @@ const reproStepMarkerContract =
 const intentLevelReproStepGuidance =
   "Assigned reproduction-step style for this UTC day: intent-level. Write reproduction steps as a flat sequence matching the visible repro from a known starting state. Each step must represent one coherent user intent or one bug-relevant observation. You may combine tightly coupled UI actions that accomplish a single intent, such as opening a menu and choosing its item, configuring and saving a small dialog, or reloading and returning to the same editor. Do not combine independent workflow phases, the operation under test with its resulting observation, or multiple distinct assertions. Keep each immediate and final symptom as a separate step. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 const interactionLevelReproStepGuidance =
-  "Assigned reproduction-step style for this UTC day: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as navigate, click, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
+  "Assigned reproduction-step style for this UTC day: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as navigate, click, drag, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 
 export function reproStepGuidanceForTimestamp(timestamp = Date.now()) {
   const style = Math.floor(timestamp / 86_400_000) % 2 === 0 ? "interaction" : "intent";
@@ -129,7 +129,7 @@ Record only the final deterministic Playwright repro run, not discovery, debuggi
 
 When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
-- Use Playwright locator actions such as click, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
+- Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - ${reproStepMarkerContract}
 - Before a conclusive result, scroll the exact terminal locator into view and assert \`expect(locator).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not make the evidence visible in the recording.
 - Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
@@ -320,6 +320,10 @@ const discoveryLocatorSchema = z.discriminatedUnion("by", [
   z.object({ by: z.literal("text"), value: z.string().min(1), exact: z.boolean().optional() }).strict(),
   z.object({ by: z.literal("css"), value: z.string().min(1) }).strict()
 ]).describe("A locator that must resolve to exactly one element. Prefer role, label, or testId over CSS.");
+const discoveryPositionSchema = z.object({
+  x: z.number().finite().nonnegative(),
+  y: z.number().finite().nonnegative()
+}).strict().describe("A position in CSS pixels relative to the element's top-left padding corner.");
 
 function withFailureToLoadValidation<T extends z.ZodObject>(schema: T) {
   return schema.superRefine((value, context) => {
@@ -804,6 +808,29 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
       async ({ sessionId, locator }) => toolResult(await action(sessionId, { action: "click", locator }))
+    );
+
+    server.registerTool(
+      "browser_drag",
+      {
+        title: "Drag authenticated page element",
+        description: "Drag one uniquely matched source to a uniquely matched target and return the resulting page snapshot. Optional relative positions support grids, canvases, and resize handles.",
+        inputSchema: z.object({
+          ...sessionSchema,
+          source: discoveryLocatorSchema,
+          target: discoveryLocatorSchema,
+          sourcePosition: discoveryPositionSchema.optional(),
+          targetPosition: discoveryPositionSchema.optional()
+        }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      },
+      async ({ sessionId, source, target, sourcePosition, targetPosition }) => toolResult(await action(sessionId, {
+        action: "drag",
+        source,
+        target,
+        sourcePosition,
+        targetPosition
+      }))
     );
 
     server.registerTool(
