@@ -322,6 +322,14 @@ try {
   await client.connect(transport);
   assert.match(client.getInstructions() || "", /never report a transient loading state/i);
   assert.match(client.getInstructions() || "", /minor accessibility or keyboard-navigation gaps/i);
+  assert.match(
+    client.getInstructions() || "",
+    /accessible name.*aria-label.*title.*automation locator text.*visible product label/i
+  );
+  assert.match(
+    client.getInstructions() || "",
+    /passing locator assertion does not establish the reporting bar/i
+  );
   assert.match(client.getInstructions() || "", /every required precondition must be reachable/i);
   assert.match(client.getInstructions() || "", /raw internal GraphQL or API calls/i);
   assert.match(client.getInstructions() || "", /before investigating or collecting evidence/i);
@@ -344,6 +352,9 @@ try {
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
+  assert.match(submitTool?.description || "", /accessible name.*visible product label/i);
+  assert.match(submitTool?.description || "", /rendered and readable in the recorded viewport/i);
+  assert.match(submitTool?.description || "", /passing locator assertion does not establish the reporting bar/i);
   assert.match(submitTool?.description || "", /every required precondition must be reachable/i);
   assert.match(submitTool?.description || "", /hidden fixture, database, DevTools, or raw internal API state/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
@@ -411,6 +422,8 @@ try {
     /raw internal GraphQL or API calls/,
     /Do not spend time collecting evidence for them/,
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
+    /accessible name.*aria-label.*title.*automation locator text.*visible product label/i,
+    /passing locator assertion does not establish the reporting bar/i,
     /Never use waitForTimeout/,
     /Assigned reproduction-step style for this UTC day: (?:intent|interaction)-level/,
     /Repro N/,
