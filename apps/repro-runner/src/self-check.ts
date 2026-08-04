@@ -265,7 +265,7 @@ try {
   assert.match(preparedCursorSource, /const caption = captionForKey\(args\[keyIndex\]\)/);
   assert.match(preparedCursorSource, /await state\?\.showCaption\(caption\)/);
   assert.match(preparedCursorSource, /return press\.apply\(this, args\)/);
-  assert.match(preparedCursorSource, /showCaption\("↗ Direct navigation"\)/);
+  assert.match(preparedCursorSource, /if \(videoTiming\.steps\.length\) await showCaption\("↗ Direct navigation"\)/);
   assert.match(preparedCursorSource, /showCaption\("↻ Refresh"\)/);
   assert.match(preparedCursorSource, /showCaption\("← Back"\)/);
   assert.match(preparedCursorSource, /showCaption\("→ Forward"\)/);

@@ -735,7 +735,7 @@ test.beforeEach(async ({ context, page }) => {
   page.goto = async (...args) => {
     const response = await goto(...args);
     await queueNativeAnnotationMask();
-    await showCaption("↗ Direct navigation");
+    if (videoTiming.steps.length) await showCaption("↗ Direct navigation");
     return response;
   };
   const reload = page.reload.bind(page);
