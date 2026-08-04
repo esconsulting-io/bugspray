@@ -6,7 +6,7 @@ bugspray provides both the self-describing MCP server and HTTP API documented be
 
 ## Deploy
 
-Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and Cloudflare Access application. A shared integration broker enables customer self-service Slack and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md) and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
+Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and Cloudflare Access application. A shared integration broker enables customer self-service Linear, Slack, and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md) and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
 
 ## Run Locally
 
@@ -127,7 +127,9 @@ The original uploaded video is always retained. Local development can use `ffmpe
 
 ## Linear
 
-Enter a Linear personal API key and team ID on the bugspray **Settings** page to enable **Create issue** on finding detail pages. The saved key is never returned by the settings API.
+Connect the Bugspray Linear app on the **Settings** page, then select an available team. The workspace-level OAuth installation uses `actor=app`, while each created issue records the authenticated Bugspray user who initiated it. Bugspray stores the rotating OAuth token set encrypted in the tenant data plane; personal API keys are not supported.
+
+Bugspray engineering registers the distributed Linear OAuth app once with callback URL `https://integrations.bugspray.io/oauth/linear/callback`. Each tenant administrator installs it into that tenant's workspace through Settings. See [the deployment guide](docs/deployment.md#one-time-integration-broker-setup).
 
 Used for links back from Linear to bugspray, and required in production:
 

@@ -32,6 +32,10 @@ export type BugsprayBindings = {
   BUGSPRAY_GITHUB_APP_SLUG?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
   GITHUB_API_URL?: string;
+  BUGSPRAY_LINEAR_CLIENT_ID?: string;
+  BUGSPRAY_LINEAR_CLIENT_SECRET?: string;
+  LINEAR_API_URL?: string;
+  LINEAR_OAUTH_URL?: string;
   BUGSPRAY_SLACK_CLIENT_ID?: string;
   BUGSPRAY_SLACK_CLIENT_SECRET?: string;
   SLACK_API_URL?: string;

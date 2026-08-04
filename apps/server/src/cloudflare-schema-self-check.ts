@@ -39,10 +39,12 @@ const discoveryContainerRecoveryMigration = await readFile(
   path.join(rootDir, "migrations/0017_discovery_container_recovery.sql"),
   "utf8"
 );
+const linearOauthMigration = await readFile(path.join(rootDir, "migrations/0018_linear_oauth.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
 database.prepare("UPDATE settings SET github_token = ? WHERE id = 1").run("legacy-token");
+database.prepare("UPDATE settings SET linear_api_key = ? WHERE id = 1").run("legacy-linear-key");
 database.exec(githubMigration);
 database.exec(slackMigration);
 database.exec(agentFeedbackMigration);
@@ -82,6 +84,7 @@ database.exec(agentFeedbackResolutionMigration);
 database.exec(reproQueueObservabilityMigration);
 database.exec(historicalReproMediaMigration);
 database.exec(discoveryContainerRecoveryMigration);
+database.exec(linearOauthMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -130,7 +133,8 @@ for (const table of [
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM settings WHERE id = 1").get()?.count, 1);
 const settings = database.prepare(
   `SELECT github_token, github_installation_id, github_account, github_repository_id,
-          slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name,
+          slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name, linear_api_key,
+          linear_oauth_tokens, linear_workspace_id, linear_workspace_name, linear_app_user_id, linear_team_name,
           repro_media_backfilled_at
    FROM settings WHERE id = 1`
 ).get();
@@ -143,6 +147,12 @@ assert.equal(settings?.slack_team_id, "");
 assert.equal(settings?.slack_team_name, "");
 assert.equal(settings?.slack_channel_id, null);
 assert.equal(settings?.slack_channel_name, "");
+assert.equal(settings?.linear_api_key, null);
+assert.equal(settings?.linear_oauth_tokens, null);
+assert.equal(settings?.linear_workspace_id, "");
+assert.equal(settings?.linear_workspace_name, "");
+assert.equal(settings?.linear_app_user_id, "");
+assert.equal(settings?.linear_team_name, "");
 assert.equal(settings?.repro_media_backfilled_at, null);
 const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map((row) => String(row.name));
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));

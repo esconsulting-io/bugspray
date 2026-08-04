@@ -40,6 +40,16 @@ assert.equal(issueDescription({
   "- Agent: codex-cli",
   "- URL: http://localhost:3737/settings"
 ].join("\n"));
+assert.match(issueDescription({
+  description: "Save opens an empty modal",
+  reproSteps: ["Click Save"],
+  severity: 7.5,
+  status: "open",
+  tags: [],
+  agentName: null,
+  url: null,
+  sourceRunId: null
+}, "http://localhost:3737/findings/example", "Alice Example"), /- Created by: Alice Example via Bugspray/);
 
 assert.equal(formatVideoTime(65.9), "1:05");
 assert.equal(formatVideoTime(3661), "1:01:01");
