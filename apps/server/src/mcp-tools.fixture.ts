@@ -14,5 +14,6 @@ export const expectedRemoteMcpToolNames = [
   "submit_fix_verification",
   "update_finding_status",
   "validate_repro_script",
+  "wait_for_findings",
   "withdraw_validation_draft"
 ];

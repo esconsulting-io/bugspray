@@ -65,6 +65,7 @@ const activityBodies: string[] = [];
 const searchedStatuses: Array<string | null> = [];
 const searchedSorts: Array<string | null> = [];
 const findingViews: Array<string | null> = [];
+let waitedFindingReads = 0;
 let findingReproRuns: Array<Record<string, unknown>> = [
   { id: "repro_1", outcome: "inconclusive", summary: "The expected locator was missing.", artifacts: [] },
   {
@@ -137,6 +138,21 @@ const apiServer = createServer((request, response) => {
         activeWorkers: 4,
         workerCapacity: 4,
         platformRetry: 1
+      }
+    }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/findings/finding_wait") {
+    waitedFindingReads += 1;
+    const pending = waitedFindingReads === 1;
+    response.end(JSON.stringify({
+      id: "finding_wait",
+      status: pending ? "needs_review" : "open",
+      reproValidationStatus: pending ? "pending" : "passed",
+      latestReproRun: {
+        id: "repro_wait",
+        runnerStatus: pending ? "running" : "finished",
+        outcome: pending ? null : "reproduced"
       }
     }));
     return;
@@ -573,26 +589,47 @@ try {
   assert.equal(findingViews.at(-1), "status");
   assert.match(JSON.stringify(findingStatus.content), /repro_1/);
   assert.match(JSON.stringify(findingStatus.content), /action_required/);
-  assert.match(JSON.stringify(findingStatus.content), /Reading or triaging a finding does not change its status/i);
-  assert.doesNotMatch(JSON.stringify(findingStatus.content), /Existing modal bug|artifacts|reproRuns/);
+  assert.doesNotMatch(
+    JSON.stringify(findingStatus.content),
+    /Existing modal bug|artifacts|reproRuns|remediationGuidance|requiredAction|queuedAt|startedAt|finishedAt/
+  );
   const statusContent = findingStatus.structuredContent as {
-    latestReproRun?: { error?: unknown; queuedAt?: unknown; startedAt?: unknown; queuePosition?: unknown; activeWorkers?: unknown; workerCapacity?: unknown; platformRetry?: unknown };
+    latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown };
   };
   assert.equal(String(statusContent.latestReproRun?.error).length, 500);
   assert.deepEqual(statusContent.latestReproRun, {
     id: "repro_1",
     runnerStatus: "queued",
-    outcome: null,
-    summary: null,
     error: `${"x".repeat(497)}...`,
-    queuedAt: "2026-07-22T00:00:00.000Z",
-    startedAt: null,
-    finishedAt: null,
     queuePosition: 3,
-    activeWorkers: 4,
-    workerCapacity: 4,
     platformRetry: 1
   });
+  const waitedFindings = await client.callTool({
+    name: "wait_for_findings",
+    arguments: { findingIds: ["finding_wait", "finding_published"], timeoutSeconds: 1 }
+  });
+  const waitedContent = waitedFindings.structuredContent as {
+    completed?: unknown;
+    timedOut?: unknown;
+    pendingFindingIds?: unknown;
+    findings?: Array<Record<string, unknown>>;
+  };
+  assert.equal(waitedContent.completed, true);
+  assert.equal(waitedContent.timedOut, false);
+  assert.deepEqual(waitedContent.pendingFindingIds, []);
+  assert.ok(waitedFindingReads >= 2);
+  assert.deepEqual(waitedContent.findings?.find((candidate) => candidate.id === "finding_wait"), {
+    id: "finding_wait",
+    status: "open",
+    reproValidationStatus: "passed",
+    publicationStatus: "published",
+    latestReproRun: {
+      id: "repro_wait",
+      runnerStatus: "finished",
+      outcome: "reproduced"
+    }
+  });
+  assert.doesNotMatch(JSON.stringify(waitedFindings.content), /remediationGuidance|requiredAction|queuedAt/);
   const invalidStatusUpdate = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "dismissed" }
@@ -772,7 +809,7 @@ try {
     arguments: { findingId: "finding_1", reproScriptPath }
   });
   assert.match(JSON.stringify(validationRetry.content), /repro_2/);
-  assert.match(JSON.stringify(validationRetry.content), /Poll get_finding/);
+  assert.match(JSON.stringify(validationRetry.content), /wait_for_findings/);
   assert.match(retriedBodies[0] || "", /repro\.spec\.ts/);
   assert.ok((retriedBodies[0] || "").includes(Buffer.from(validReproScript).toString("base64")));
 

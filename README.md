@@ -69,6 +69,7 @@ Available tools:
 - `get_reporting_guide`
 - `search_findings`
 - `get_finding`
+- `wait_for_findings`
 - `get_ingestion_stats`
 - `list_auth_profiles`
 - `submit_feedback`
