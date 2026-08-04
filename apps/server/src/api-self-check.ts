@@ -1216,8 +1216,9 @@ test("verify proposed fix", async ({ page }) => {
 
   const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" });
   assert.equal(archived.archived, true);
-  const archivedDetail = await json<{ id: string; artifacts: Array<{ id: string }> }>(`${baseUrl}/api/findings/${created.id}`);
+  const archivedDetail = await json<{ id: string; archivedAt: string; artifacts: Array<{ id: string }> }>(`${baseUrl}/api/findings/${created.id}`);
   assert.equal(archivedDetail.id, created.id);
+  assert.equal(typeof archivedDetail.archivedAt, "string");
   assert.equal(archivedDetail.artifacts.length, 5);
   const updatedArchived = await json<{ severity: number }>(
     `${baseUrl}/api/findings/${created.id}`,

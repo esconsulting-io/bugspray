@@ -1426,9 +1426,11 @@ try {
   assert.equal(archivedDetailResponse.status, 200, archivedDetailText);
   const archivedDetail = JSON.parse(archivedDetailText) as {
     id: string;
+    archivedAt: string;
     artifacts: Array<{ filename: string }>;
   };
   assert.equal(archivedDetail.id, validationDraft.id);
+  assert.equal(typeof archivedDetail.archivedAt, "string");
   assert.deepEqual(archivedDetail.artifacts.map(({ filename }) => filename), [
     "first-attempt.spec.ts",
     "second-attempt.spec.ts",

@@ -153,6 +153,15 @@ const apiServer = createServer((request, response) => {
     }));
     return;
   }
+  if (request.method === "GET" && url.pathname === "/api/findings/finding_withdrawn") {
+    response.end(JSON.stringify({
+      id: "finding_withdrawn",
+      status: "needs_review",
+      reproValidationStatus: "action_required",
+      archivedAt: "2026-08-04T18:01:50.784Z"
+    }));
+    return;
+  }
   if (request.method === "DELETE" && url.pathname === "/api/findings/finding_1/validation-draft") {
     withdrawnFindingIds.push("finding_1");
     response.end(JSON.stringify({ id: "finding_1", withdrawn: true }));
@@ -496,6 +505,15 @@ try {
     JSON.stringify(finding.content),
     /Reading or triaging a finding does not change its status.*submit_fix_verification/is
   );
+  const withdrawnFinding = await client.callTool({
+    name: "get_finding",
+    arguments: { id: "finding_withdrawn", view: "status" }
+  });
+  const withdrawnContent = withdrawnFinding.structuredContent as Record<string, unknown>;
+  assert.equal(withdrawnContent.id, "finding_withdrawn");
+  assert.equal(withdrawnContent.publicationStatus, "withdrawn");
+  assert.equal(withdrawnContent.archivedAt, "2026-08-04T18:01:50.784Z");
+  assert.equal(withdrawnContent.requiredAction, undefined);
   const videoDownload = await client.callTool({
     name: "get_finding_video_download",
     arguments: { findingId: "finding_1" }

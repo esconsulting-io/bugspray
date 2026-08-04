@@ -1431,6 +1431,9 @@ function withRemediationGuidance(data: unknown) {
 function decorateValidationState(data: unknown) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return data;
   const finding = data as Record<string, unknown>;
+  if (finding.archivedAt && ["pending", "action_required", "platform_error"].includes(String(finding.reproValidationStatus))) {
+    return { ...finding, publicationStatus: "withdrawn" };
+  }
   const validationAction = finding.reproValidationStatus === "pending"
     ? 'Validation draft only, not a submitted finding. Poll get_finding with view "status" until validation reaches a terminal state.'
     : finding.reproValidationStatus === "action_required"
@@ -1463,6 +1466,7 @@ function findingStatusView(data: unknown) {
     reproValidationStatus: finding.reproValidationStatus,
     reproReplacementStatus: finding.reproReplacementStatus,
     publicationStatus: finding.publicationStatus,
+    archivedAt: finding.archivedAt,
     activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
     lastReproRunId: finding.lastReproRunId,
     latestReproRun: compactReproRun(finding.latestReproRun),
