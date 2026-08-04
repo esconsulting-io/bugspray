@@ -89,7 +89,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     }
   }
   if (["reproduced", "not_reproduced"].every((outcome) => new RegExp(`\\b${outcome}\\b`).test(scannable)) &&
-      !terminalViewportProofPattern.test(structure)) {
+      executableCounts.terminalViewportProofs.length === 0) {
     add(
       "error",
       "missing-terminal-viewport-proof",
@@ -180,11 +180,13 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   for (const assertion of executableCounts.countAssertions) {
     const phaseContainsOutcome = assertion.stepContext !== null &&
       /\b(?:not_reproduced|outcome|reproduced)\b/.test(
-        scannable.slice(assertion.index, assertion.stepContext.endIndex)
+        scannable.slice(assertion.stepContext.startIndex, assertion.stepContext.endIndex)
       );
     const isSetup = assertion.stepContext?.phase === "setup" && assertion.stepContext.directStatement &&
       reproMarkers[0] !== undefined && assertion.index < reproMarkers[0].index &&
-      assertion.stepContext.ownerBlockId === reproMarkers[0].blockId && !phaseContainsOutcome;
+      assertion.stepContext.ownerBlockId === reproMarkers[0].blockId &&
+      assertion.executionScopeId === assertion.stepContext.ownerExecutionScopeId &&
+      assertion.directlyAwaited && !assertion.deferredConciseArrow && !phaseContainsOutcome;
     const hasTerminalViewportProof = assertion.stepContext !== null &&
       executableCounts.terminalViewportProofs.some((proof) =>
         proof.index < assertion.index &&
@@ -192,6 +194,8 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       );
     const isCleanup = assertion.stepContext?.phase === "cleanup" && assertion.stepContext.directStatement &&
       assertion.finallyBlockId !== null && assertion.stepContext.ownerBlockId === assertion.finallyBlockId &&
+      assertion.executionScopeId === assertion.stepContext.ownerExecutionScopeId &&
+      assertion.directlyAwaited && !assertion.deferredConciseArrow &&
       hasTerminalViewportProof && !phaseContainsOutcome;
     if (assertion.positiveInteger || isCleanup || isSetup) continue;
     add(
@@ -497,12 +501,17 @@ function executableCountIndexes(source: string) {
     ownerBlockId: number | null;
     ownerExecutionScopeId: number | null;
     phase: Exclude<StepPhase, null>;
+    startIndex: number;
   };
   const commentsMasked = maskComments(source);
+  const structureMasked = maskComments(source, true);
   const awaitTokens: Array<{ blockId: number | null; index: number }> = [];
   const indexes: number[] = [];
   const terminalViewportProofs: Array<{ executionScopeId: number | null; index: number }> = [];
   const countAssertions: Array<{
+    deferredConciseArrow: boolean;
+    directlyAwaited: boolean;
+    executionScopeId: number | null;
     finallyBlockId: number | null;
     index: number;
     positiveInteger: boolean;
@@ -558,13 +567,13 @@ function executableCountIndexes(source: string) {
     index = skipTrivia(index + 1);
     return source[index] === "(" ? skipTrivia(index + 1) : -1;
   };
-  type PreviousToken = number | "control" | "controlEnd" | "declarationPrefix" | "finally" | "functionEnd" | "operand" | "prefix" | "postfix" | "statementEnd" | null;
+  type PreviousToken = number | "conditionalEnd" | "control" | "declarationPrefix" | "finally" | "functionEnd" | "operand" | "prefix" | "postfix" | "statementEnd" | "try" | null;
   const endsExpression = (token: PreviousToken) => {
     if (token === "operand" || token === "postfix") return true;
     return typeof token === "number" && /[\w$\])}]/.test(source[token]);
   };
   const canStartRegex = (token: PreviousToken) => {
-    if (token === null || token === "controlEnd" || token === "finally" || token === "prefix" || token === "statementEnd") return true;
+    if (token === null || token === "conditionalEnd" || token === "finally" || token === "prefix" || token === "statementEnd" || token === "try") return true;
     if (token === "control" || token === "declarationPrefix" || token === "functionEnd" || token === "operand" || token === "postfix") return false;
     return "([{=,:;?&|+-*%~<>/".includes(source[token]) || source.slice(token - 1, token + 1) === "=>";
   };
@@ -581,9 +590,25 @@ function executableCountIndexes(source: string) {
     }
     return -1;
   };
+  const isDeferredConciseArrow = (statementPrefix: string) => {
+    const arrowIndex = statementPrefix.indexOf("=>");
+    if (arrowIndex < 0) return false;
+    const awaitedStepIndex = statementPrefix.search(/\bawait\s+test\s*\.\s*step\s*\(/);
+    return awaitedStepIndex < 0 || arrowIndex < awaitedStepIndex;
+  };
+  const directlyAwaitsExpect = (statementPrefix: string) => {
+    const expectCall = [...statementPrefix.matchAll(/\bexpect\s*\(/g)].at(-1);
+    return expectCall?.index !== undefined &&
+      /^\s*await\s*$/.test(statementPrefix.slice(0, expectCall.index));
+  };
+  const statementPrefixAt = (index: number) => structureMasked.slice(Math.max(
+    structureMasked.lastIndexOf(";", index),
+    structureMasked.lastIndexOf("{", index),
+    structureMasked.lastIndexOf("}", index)
+  ) + 1, index);
   const awaitedTestStepAtBrace = (index: number) => {
     const prefix = commentsMasked.slice(Math.max(0, index - 300), index);
-    return /\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])[^"'`\r\n]+\1\s*,\s*[\s\S]{0,200}?=>\s*$/.test(prefix);
+    return /\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])[^"'`\r\n]+\1\s*,\s*(?:async\s*)?\([^()]*\)\s*=>\s*$/.test(prefix);
   };
   const stepContextAtBrace = (
     index: number,
@@ -592,21 +617,23 @@ function executableCountIndexes(source: string) {
   ): StepContext | null => {
     const prefixStart = Math.max(0, index - 300);
     const prefix = commentsMasked.slice(prefixStart, index);
-    const match = prefix.match(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])(Setup|Cleanup)\1\s*,\s*[\s\S]{0,200}?=>\s*$/);
+    const match = prefix.match(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])(Setup|Cleanup)\1\s*,\s*(?:async\s*)?\([^()]*\)\s*=>\s*$/);
     if (!match || match.index === undefined) return null;
     const awaitIndex = prefixStart + match.index;
     const precedingSource = commentsMasked.slice(0, awaitIndex);
+    const precedingStructure = structureMasked.slice(0, awaitIndex);
     const statementBoundary = Math.max(
-      precedingSource.lastIndexOf(";"),
-      precedingSource.lastIndexOf("{"),
-      precedingSource.lastIndexOf("}")
+      precedingStructure.lastIndexOf(";"),
+      precedingStructure.lastIndexOf("{"),
+      precedingStructure.lastIndexOf("}")
     );
     return {
       directStatement: precedingSource.slice(statementBoundary + 1).trim() === "",
       endIndex: source.length,
       ownerBlockId,
       ownerExecutionScopeId,
-      phase: match[2].toLowerCase() as Exclude<StepPhase, null>
+      phase: match[2].toLowerCase() as Exclude<StepPhase, null>,
+      startIndex: index
     };
   };
   const scanCode = (
@@ -700,7 +727,15 @@ function executableCountIndexes(source: string) {
         const startsFunctionBody = pendingFunctionScopeBody &&
           !nestedDeclarationHeader && !startsFunctionTypeLiteral;
         const continuesDeclarationHeader = nestedDeclarationHeader || startsFunctionTypeLiteral;
-        const startsExecutionScope = (startsFunctionBody ||
+        const blockPrefix = structureMasked.slice(Math.max(
+          structureMasked.lastIndexOf(";", index - 1),
+          structureMasked.lastIndexOf("{", index - 1),
+          structureMasked.lastIndexOf("}", index - 1)
+        ) + 1, index);
+        const startsMethodBody = previousToken !== "conditionalEnd" && previousToken !== "try" &&
+          /\)\s*(?::\s*[^{};=]+)?\s*$/.test(blockPrefix);
+        const startsExecutionScope = (previousToken === "conditionalEnd" || startsDeclarationBody || startsFunctionBody ||
+          startsMethodBody ||
           (typeof previousToken === "number" && source.slice(previousToken - 1, previousToken + 1) === "=>")) &&
           !startsAwaitedTestStep;
         blockBraces.push(blockId);
@@ -714,7 +749,7 @@ function executableCountIndexes(source: string) {
         if (startsStepContext) activeStepContext = startsStepContext;
         statementBraces.push(
           startsFinally || startsDeclarationBody || (startsFunctionBody && pendingFunctionBody) ||
-          previousToken === "controlEnd"
+          previousToken === "conditionalEnd" || previousToken === "try"
         );
         if (startsDeclarationBody) pendingDeclarationBody = false;
         if (startsFunctionBody) {
@@ -786,22 +821,16 @@ function executableCountIndexes(source: string) {
           pendingFunctionReturnType = false;
           pendingFunctionScopeBody = true;
         }
-        previousToken = endsControl ? "controlEnd" : endsFunction ? "functionEnd" : index;
+        previousToken = endsControl ? "conditionalEnd" : endsFunction ? "functionEnd" : index;
       } else if (source[index] === "." || source[index] === "[") {
         if (source[index] === "[" && (pendingDeclarationBody || pendingFunctionScopeBody)) {
           declarationHeaderBracketDepth += 1;
         }
         const viewportProof = source.slice(index).match(terminalViewportProofPattern);
         if (viewportProof?.index === 0) {
-          const statementStart = Math.max(
-            commentsMasked.lastIndexOf(";", index),
-            commentsMasked.lastIndexOf("{", index),
-            commentsMasked.lastIndexOf("}", index)
-          );
-          const statementPrefix = commentsMasked.slice(statementStart + 1, index);
-          const deferredConciseArrow = statementPrefix.includes("=>") &&
-            !/\bawait\s+test\s*\.\s*step\s*\(/.test(statementPrefix);
-          if (!deferredConciseArrow) {
+          const statementPrefix = statementPrefixAt(index);
+          const deferredConciseArrow = isDeferredConciseArrow(statementPrefix);
+          if (!deferredConciseArrow && directlyAwaitsExpect(statementPrefix)) {
             terminalViewportProofs.push({ executionScopeId: activeExecutionScopeId, index });
           }
         }
@@ -813,7 +842,11 @@ function executableCountIndexes(source: string) {
           ? directMethodArgumentStart(index, "toHaveCount")
           : computedMethodArgumentStart(index, "toHaveCount");
         if (countAssertionArgument >= 0) {
+          const statementPrefix = statementPrefixAt(index);
           countAssertions.push({
+            deferredConciseArrow: isDeferredConciseArrow(statementPrefix),
+            directlyAwaited: directlyAwaitsExpect(statementPrefix),
+            executionScopeId: activeExecutionScopeId,
             finallyBlockId: activeFinallyBlockId,
             index,
             positiveInteger: isPositiveIntegerArgument(countAssertionArgument),
@@ -847,7 +880,8 @@ function executableCountIndexes(source: string) {
           previousToken = "declarationPrefix";
         } else if (!memberName && ["catch", "for", "if", "switch", "while", "with"].includes(word)) previousToken = "control";
         else if (!memberName && word === "finally") previousToken = "finally";
-        else if (!memberName && ["do", "else", "try"].includes(word)) previousToken = "controlEnd";
+        else if (!memberName && ["do", "else"].includes(word)) previousToken = "conditionalEnd";
+        else if (!memberName && word === "try") previousToken = "try";
         else if (!memberName && ["await", "case", "delete", "in", "instanceof", "of", "return", "throw", "typeof", "void", "yield"].includes(word)) previousToken = "prefix";
         else previousToken = "operand";
         index = end - 1;
@@ -866,7 +900,7 @@ function executableCountIndexes(source: string) {
         declarationHeaderAngleDepth += 1;
         previousToken = index;
       } else if (source[index] === ">" && (pendingDeclarationBody || pendingFunctionScopeBody) &&
-                 declarationHeaderAngleDepth > 0) {
+                 declarationHeaderAngleDepth > 0 && source[index - 1] !== "=") {
         declarationHeaderAngleDepth -= 1;
         previousToken = index;
       } else if (source[index] === ":" && pendingFunctionScopeBody) {
