@@ -12,12 +12,17 @@ export type ReproScriptPreflight = {
 };
 
 const allowedImports = new Set(["@playwright/test"]);
+const terminalViewportProofPattern = /\.toBeInViewport\s*\(\s*\{[^}]*\bratio\s*:\s*1(?:\.0+)?\s*(?:,[^}]*)?\}\s*\)/;
 
 export function reproStepNumbers(source: string) {
+  return reproStepNumbersFromExecutableAwaits(source, executableCountIndexes(source).awaitIndexes);
+}
+
+function reproStepNumbersFromExecutableAwaits(source: string, awaitIndexes: number[]) {
   const scannable = maskComments(source);
-  const structure = maskComments(source, true);
+  const executableAwaits = new Set(awaitIndexes);
   return [...scannable.matchAll(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])Repro ([1-9]\d*)\1\s*,/g)]
-    .filter((match) => structure.startsWith("await", match.index))
+    .filter((match) => match.index !== undefined && executableAwaits.has(match.index))
     .map((match) => ({ number: Number(match[2]), index: match.index ?? 0 }));
 }
 
@@ -25,7 +30,8 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   const issues: ReproScriptIssue[] = [];
   const scannable = maskComments(source);
   const structure = maskComments(source, true);
-  const reproMarkers = reproStepNumbers(source);
+  const executableCounts = executableCountIndexes(source);
+  const reproMarkers = reproStepNumbersFromExecutableAwaits(source, executableCounts.awaitIndexes);
   const exactTextLocatorNames = new Set(
     [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}\.getByText\s*\([^;]{0,1000}\bexact\s*:\s*true[^;]{0,1000};/g)]
       .map((match) => match[1])
@@ -78,7 +84,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     }
   }
   if (["reproduced", "not_reproduced"].every((outcome) => new RegExp(`\\b${outcome}\\b`).test(scannable)) &&
-      !/\.toBeInViewport\s*\(\s*\{[^}]*\bratio\s*:\s*1(?:\.0+)?\s*(?:,[^}]*)?\}\s*\)/.test(structure)) {
+      !terminalViewportProofPattern.test(structure)) {
     add(
       "error",
       "missing-terminal-viewport-proof",
@@ -155,7 +161,6 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       );
     }
   }
-  const executableCounts = executableCountIndexes(source);
   if (executableCounts.nestingExceeded) {
     add("error", "source-nesting-too-deep", 0, "Template interpolation nesting exceeds the deterministic preflight limit.");
   }
@@ -168,13 +173,16 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     );
   }
   for (const assertion of executableCounts.countAssertions) {
-    const isSetup = reproMarkers[0] !== undefined && assertion.index < reproMarkers[0].index;
-    if (assertion.positiveInteger || assertion.inCleanup || isSetup) continue;
+    const isSetup = assertion.stepPhase === "setup" &&
+      reproMarkers[0] !== undefined && assertion.index < reproMarkers[0].index;
+    const isCleanup = assertion.stepPhase === "cleanup" && assertion.inCleanup &&
+      terminalViewportProofPattern.test(structure.slice(0, assertion.index));
+    if (assertion.positiveInteger || isCleanup || isSetup) continue;
     add(
       "error",
       "absence-only-count-assertion",
       assertion.index,
-      "Non-positive or dynamic toHaveCount assertions are allowed only before Repro 1 for setup or inside finally for cleanup. Use explicit positive bug-or-healthy terminal locators for outcome evidence."
+      "Non-positive or dynamic toHaveCount assertions are allowed only inside a literal Setup step before Repro 1, or inside a literal Cleanup step in finally after terminal viewport proof. Use explicit positive bug-or-healthy terminal locators for outcome evidence."
     );
   }
 
@@ -466,8 +474,11 @@ function maskComments(source: string, maskStrings = false) {
 
 function executableCountIndexes(source: string) {
   // ponytail: keep this streaming lexer bounded for Workers; extend token cases only when repro syntax requires them.
+  type StepPhase = "cleanup" | "setup" | null;
+  const commentsMasked = maskComments(source);
+  const awaitIndexes: number[] = [];
   const indexes: number[] = [];
-  const countAssertions: Array<{ inCleanup: boolean; index: number; positiveInteger: boolean }> = [];
+  const countAssertions: Array<{ inCleanup: boolean; index: number; positiveInteger: boolean; stepPhase: StepPhase }> = [];
   let nestingExceeded = false;
   const scanQuoted = (start: number, quote: string) => {
     let end = start + 1;
@@ -540,7 +551,18 @@ function executableCountIndexes(source: string) {
     }
     return -1;
   };
-  const scanCode = (start: number, stopAtTemplateBrace = false, nesting = 0, inheritedCleanup = false): number => {
+  const stepPhaseAtBrace = (index: number): StepPhase => {
+    const prefix = commentsMasked.slice(Math.max(0, index - 300), index);
+    const match = prefix.match(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])(Setup|Cleanup)\1\s*,\s*[\s\S]{0,200}?=>\s*$/);
+    return match ? match[2].toLowerCase() as Exclude<StepPhase, null> : null;
+  };
+  const scanCode = (
+    start: number,
+    stopAtTemplateBrace = false,
+    nesting = 0,
+    inheritedCleanup = false,
+    inheritedStepPhase: StepPhase = null
+  ): number => {
     if (nesting > 64) {
       nestingExceeded = true;
       return source.length;
@@ -550,13 +572,19 @@ function executableCountIndexes(source: string) {
     const finallyBraces: boolean[] = [];
     const functionParentheses: boolean[] = [];
     const statementBraces: boolean[] = [];
+    const stepPhaseBraces: StepPhase[] = [];
+    let activeStepPhase = inheritedStepPhase;
     let finallyDepth = inheritedCleanup ? 1 : 0;
+    let lineBreakBeforeToken = false;
     let pendingFunctionBody = false;
     let pendingFunctionDeclaration = false;
     let previousToken: PreviousToken = null;
     for (let index = start; index < source.length; index += 1) {
       const codeIndex = skipTrivia(index);
+      const followsLineBreak = codeIndex === index && lineBreakBeforeToken;
+      if (codeIndex === index) lineBreakBeforeToken = false;
       if (codeIndex !== index) {
+        if (/[\r\n]/.test(source.slice(index, codeIndex))) lineBreakBeforeToken = true;
         index = codeIndex - 1;
       } else if (source[index] === "/") {
         const end: number = canStartRegex(previousToken) ? regexEnd(index) : -1;
@@ -574,15 +602,18 @@ function executableCountIndexes(source: string) {
             break;
           } else if (source[index] === "$" && source[index + 1] === "{") {
             index += 1;
-            index = scanCode(index + 1, true, nesting + 1, finallyDepth > 0);
+            index = scanCode(index + 1, true, nesting + 1, finallyDepth > 0, activeStepPhase);
           }
         }
         previousToken = "operand";
       } else if (source[index] === "{") {
         if (stopAtTemplateBrace) braceDepth += 1;
         const startsFinally = previousToken === "finally";
+        const startsStepPhase = stepPhaseAtBrace(index);
         finallyBraces.push(startsFinally);
         if (startsFinally) finallyDepth += 1;
+        stepPhaseBraces.push(startsStepPhase);
+        if (startsStepPhase) activeStepPhase = startsStepPhase;
         statementBraces.push(startsFinally || pendingFunctionBody || previousToken === "controlEnd");
         pendingFunctionBody = false;
         previousToken = index;
@@ -590,6 +621,15 @@ function executableCountIndexes(source: string) {
         if (stopAtTemplateBrace && braceDepth === 0) return index;
         if (stopAtTemplateBrace) braceDepth -= 1;
         if (finallyBraces.pop()) finallyDepth -= 1;
+        if (stepPhaseBraces.pop()) {
+          activeStepPhase = inheritedStepPhase;
+          for (let phaseIndex = stepPhaseBraces.length - 1; phaseIndex >= 0; phaseIndex -= 1) {
+            if (stepPhaseBraces[phaseIndex]) {
+              activeStepPhase = stepPhaseBraces[phaseIndex];
+              break;
+            }
+          }
+        }
         previousToken = statementBraces.pop() ? "statementEnd" : index;
       } else if (source[index] === "(") {
         controlParentheses.push(previousToken === "control");
@@ -613,7 +653,8 @@ function executableCountIndexes(source: string) {
           countAssertions.push({
             inCleanup: finallyDepth > 0,
             index,
-            positiveInteger: isPositiveIntegerArgument(countAssertionArgument)
+            positiveInteger: isPositiveIntegerArgument(countAssertionArgument),
+            stepPhase: activeStepPhase
           });
         }
         previousToken = index;
@@ -622,8 +663,10 @@ function executableCountIndexes(source: string) {
         let end = index + 1;
         while (/[\w$]/.test(source[end] || "")) end += 1;
         const word = source.slice(index, end);
+        if (!memberName && word === "await") awaitIndexes.push(index);
         const startsStatement = previousToken === null || previousToken === "statementEnd" ||
-          (typeof previousToken === "number" && [";", "{"].includes(source[previousToken]));
+          (typeof previousToken === "number" && [";", "{"].includes(source[previousToken])) ||
+          (followsLineBreak && endsExpression(previousToken));
         if (!memberName && word === "function" && (startsStatement || previousToken === "declarationPrefix")) {
           pendingFunctionDeclaration = true;
           previousToken = "operand";
@@ -651,5 +694,5 @@ function executableCountIndexes(source: string) {
     return source.length;
   };
   scanCode(0);
-  return { countAssertions, indexes, nestingExceeded };
+  return { awaitIndexes, countAssertions, indexes, nestingExceeded };
 }
