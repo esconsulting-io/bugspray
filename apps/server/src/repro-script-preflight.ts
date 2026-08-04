@@ -178,18 +178,27 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     );
   }
   for (const assertion of executableCounts.countAssertions) {
+    const phaseContainsOutcome = assertion.stepContext !== null &&
+      /\b(?:not_reproduced|outcome|reproduced)\b/.test(
+        scannable.slice(assertion.index, assertion.stepContext.endIndex)
+      );
     const isSetup = assertion.stepContext?.phase === "setup" && assertion.stepContext.directStatement &&
       reproMarkers[0] !== undefined && assertion.index < reproMarkers[0].index &&
-      assertion.stepContext.ownerBlockId === reproMarkers[0].blockId;
+      assertion.stepContext.ownerBlockId === reproMarkers[0].blockId && !phaseContainsOutcome;
+    const hasTerminalViewportProof = assertion.stepContext !== null &&
+      executableCounts.terminalViewportProofs.some((proof) =>
+        proof.index < assertion.index &&
+        proof.executionScopeId === assertion.stepContext?.ownerExecutionScopeId
+      );
     const isCleanup = assertion.stepContext?.phase === "cleanup" && assertion.stepContext.directStatement &&
       assertion.finallyBlockId !== null && assertion.stepContext.ownerBlockId === assertion.finallyBlockId &&
-      terminalViewportProofPattern.test(structure.slice(0, assertion.index));
+      hasTerminalViewportProof && !phaseContainsOutcome;
     if (assertion.positiveInteger || isCleanup || isSetup) continue;
     add(
       "error",
       "absence-only-count-assertion",
       assertion.index,
-      "Non-positive or dynamic toHaveCount assertions are allowed only inside a literal Setup step before Repro 1, or inside a literal Cleanup step in finally after terminal viewport proof. Use explicit positive bug-or-healthy terminal locators for outcome evidence."
+      "Non-positive or dynamic toHaveCount assertions are allowed only inside a literal Setup step before Repro 1, or inside a literal Cleanup step in finally after terminal viewport proof; those phase steps must not select an outcome. Use explicit positive bug-or-healthy terminal locators for outcome evidence."
     );
   }
 
@@ -482,10 +491,17 @@ function maskComments(source: string, maskStrings = false) {
 function executableCountIndexes(source: string) {
   // ponytail: keep this streaming lexer bounded for Workers; extend token cases only when repro syntax requires them.
   type StepPhase = "cleanup" | "setup" | null;
-  type StepContext = { directStatement: boolean; ownerBlockId: number | null; phase: Exclude<StepPhase, null> };
+  type StepContext = {
+    directStatement: boolean;
+    endIndex: number;
+    ownerBlockId: number | null;
+    ownerExecutionScopeId: number | null;
+    phase: Exclude<StepPhase, null>;
+  };
   const commentsMasked = maskComments(source);
   const awaitTokens: Array<{ blockId: number | null; index: number }> = [];
   const indexes: number[] = [];
+  const terminalViewportProofs: Array<{ executionScopeId: number | null; index: number }> = [];
   const countAssertions: Array<{
     finallyBlockId: number | null;
     index: number;
@@ -565,7 +581,15 @@ function executableCountIndexes(source: string) {
     }
     return -1;
   };
-  const stepContextAtBrace = (index: number, ownerBlockId: number | null): StepContext | null => {
+  const awaitedTestStepAtBrace = (index: number) => {
+    const prefix = commentsMasked.slice(Math.max(0, index - 300), index);
+    return /\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])[^"'`\r\n]+\1\s*,\s*[\s\S]{0,200}?=>\s*$/.test(prefix);
+  };
+  const stepContextAtBrace = (
+    index: number,
+    ownerBlockId: number | null,
+    ownerExecutionScopeId: number | null
+  ): StepContext | null => {
     const prefixStart = Math.max(0, index - 300);
     const prefix = commentsMasked.slice(prefixStart, index);
     const match = prefix.match(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])(Setup|Cleanup)\1\s*,\s*[\s\S]{0,200}?=>\s*$/);
@@ -579,7 +603,9 @@ function executableCountIndexes(source: string) {
     );
     return {
       directStatement: precedingSource.slice(statementBoundary + 1).trim() === "",
+      endIndex: source.length,
       ownerBlockId,
+      ownerExecutionScopeId,
       phase: match[2].toLowerCase() as Exclude<StepPhase, null>
     };
   };
@@ -589,7 +615,8 @@ function executableCountIndexes(source: string) {
     nesting = 0,
     inheritedBlockId: number | null = null,
     inheritedFinallyBlockId: number | null = null,
-    inheritedStepContext: StepContext | null = null
+    inheritedStepContext: StepContext | null = null,
+    inheritedExecutionScopeId: number | null = null
   ): number => {
     if (nesting > 64) {
       nestingExceeded = true;
@@ -598,17 +625,28 @@ function executableCountIndexes(source: string) {
     let braceDepth = 0;
     const blockBraces: number[] = [];
     const controlParentheses: boolean[] = [];
+    const declarationHeaderBraces: boolean[] = [];
+    const executionScopeBraces: Array<number | null> = [];
     const finallyBraces: Array<number | null> = [];
     const functionParentheses: boolean[] = [];
+    const functionScopeParentheses: boolean[] = [];
     const statementBraces: boolean[] = [];
     const stepContextBraces: Array<StepContext | null> = [];
     let activeFinallyBlockId = inheritedFinallyBlockId;
     let activeStepContext = inheritedStepContext;
+    let activeExecutionScopeId = inheritedExecutionScopeId;
     let currentBlockId = inheritedBlockId;
+    let declarationHeaderAngleDepth = 0;
+    let declarationHeaderBraceDepth = 0;
+    let declarationHeaderBracketDepth = 0;
+    let declarationHeaderParenthesisDepth = 0;
     let lineBreakBeforeToken = false;
     let pendingDeclarationBody = false;
     let pendingFunctionBody = false;
     let pendingFunctionDeclaration = false;
+    let pendingFunctionReturnType = false;
+    let pendingFunctionScopeBody = false;
+    let pendingFunctionScopeStart = false;
     let previousToken: PreviousToken = null;
     for (let index = start; index < source.length; index += 1) {
       const codeIndex = skipTrivia(index);
@@ -639,7 +677,8 @@ function executableCountIndexes(source: string) {
               nesting + 1,
               currentBlockId,
               activeFinallyBlockId,
-              activeStepContext
+              activeStepContext,
+              activeExecutionScopeId
             );
           }
         }
@@ -648,22 +687,47 @@ function executableCountIndexes(source: string) {
         if (stopAtTemplateBrace) braceDepth += 1;
         const blockId = ++nextBlockId;
         const startsFinally = previousToken === "finally";
-        const startsStepContext = stepContextAtBrace(index, currentBlockId);
+        const startsAwaitedTestStep = awaitedTestStepAtBrace(index);
+        const startsStepContext = stepContextAtBrace(index, currentBlockId, activeExecutionScopeId);
+        const nestedDeclarationHeader = (pendingDeclarationBody || pendingFunctionScopeBody) &&
+          (declarationHeaderAngleDepth > 0 || declarationHeaderBraceDepth > 0 ||
+           declarationHeaderBracketDepth > 0 || declarationHeaderParenthesisDepth > 0);
+        const startsFunctionTypeLiteral = pendingFunctionScopeBody && pendingFunctionReturnType &&
+          !nestedDeclarationHeader && typeof previousToken === "number" &&
+          (":|&?([<,=".includes(source[previousToken]) ||
+           source.slice(previousToken - 1, previousToken + 1) === "=>");
+        const startsDeclarationBody = pendingDeclarationBody && !nestedDeclarationHeader;
+        const startsFunctionBody = pendingFunctionScopeBody &&
+          !nestedDeclarationHeader && !startsFunctionTypeLiteral;
+        const continuesDeclarationHeader = nestedDeclarationHeader || startsFunctionTypeLiteral;
+        const startsExecutionScope = (startsFunctionBody ||
+          (typeof previousToken === "number" && source.slice(previousToken - 1, previousToken + 1) === "=>")) &&
+          !startsAwaitedTestStep;
         blockBraces.push(blockId);
+        declarationHeaderBraces.push(continuesDeclarationHeader);
+        if (continuesDeclarationHeader) declarationHeaderBraceDepth += 1;
+        executionScopeBraces.push(startsExecutionScope ? blockId : null);
+        if (startsExecutionScope) activeExecutionScopeId = blockId;
         finallyBraces.push(startsFinally ? blockId : null);
         if (startsFinally) activeFinallyBlockId = blockId;
         stepContextBraces.push(startsStepContext);
         if (startsStepContext) activeStepContext = startsStepContext;
         statementBraces.push(
-          startsFinally || pendingDeclarationBody || pendingFunctionBody || previousToken === "controlEnd"
+          startsFinally || startsDeclarationBody || (startsFunctionBody && pendingFunctionBody) ||
+          previousToken === "controlEnd"
         );
-        pendingDeclarationBody = false;
-        pendingFunctionBody = false;
+        if (startsDeclarationBody) pendingDeclarationBody = false;
+        if (startsFunctionBody) {
+          pendingFunctionBody = false;
+          pendingFunctionReturnType = false;
+          pendingFunctionScopeBody = false;
+        }
         currentBlockId = blockId;
         previousToken = index;
       } else if (source[index] === "}") {
         if (stopAtTemplateBrace && braceDepth === 0) return index;
         if (stopAtTemplateBrace) braceDepth -= 1;
+        if (declarationHeaderBraces.pop()) declarationHeaderBraceDepth -= 1;
         const endedFinallyBlock = finallyBraces.pop();
         if (endedFinallyBlock !== null && endedFinallyBlock !== undefined) {
           activeFinallyBlockId = inheritedFinallyBlockId;
@@ -674,7 +738,9 @@ function executableCountIndexes(source: string) {
             }
           }
         }
-        if (stepContextBraces.pop()) {
+        const endedStepContext = stepContextBraces.pop();
+        if (endedStepContext) {
+          endedStepContext.endIndex = index;
           activeStepContext = inheritedStepContext;
           for (let contextIndex = stepContextBraces.length - 1; contextIndex >= 0; contextIndex -= 1) {
             if (stepContextBraces[contextIndex]) {
@@ -683,20 +749,62 @@ function executableCountIndexes(source: string) {
             }
           }
         }
+        const endedExecutionScope = executionScopeBraces.pop();
+        if (endedExecutionScope !== null && endedExecutionScope !== undefined) {
+          activeExecutionScopeId = inheritedExecutionScopeId;
+          for (let scopeIndex = executionScopeBraces.length - 1; scopeIndex >= 0; scopeIndex -= 1) {
+            if (executionScopeBraces[scopeIndex] !== null) {
+              activeExecutionScopeId = executionScopeBraces[scopeIndex];
+              break;
+            }
+          }
+        }
         blockBraces.pop();
         currentBlockId = blockBraces.at(-1) ?? inheritedBlockId;
         previousToken = statementBraces.pop() ? "statementEnd" : index;
       } else if (source[index] === "(") {
+        if (pendingDeclarationBody || pendingFunctionScopeBody) declarationHeaderParenthesisDepth += 1;
         controlParentheses.push(previousToken === "control");
         functionParentheses.push(pendingFunctionDeclaration);
+        functionScopeParentheses.push(pendingFunctionScopeStart);
         pendingFunctionDeclaration = false;
+        pendingFunctionScopeStart = false;
         previousToken = index;
       } else if (source[index] === ")") {
+        if ((pendingDeclarationBody || pendingFunctionScopeBody) && declarationHeaderParenthesisDepth > 0) {
+          declarationHeaderParenthesisDepth -= 1;
+        }
         const endsControl = controlParentheses.pop();
         const endsFunction = functionParentheses.pop();
+        const endsFunctionScope = functionScopeParentheses.pop();
         if (endsFunction) pendingFunctionBody = true;
+        if (endsFunctionScope) {
+          declarationHeaderAngleDepth = 0;
+          declarationHeaderBraceDepth = 0;
+          declarationHeaderBracketDepth = 0;
+          declarationHeaderParenthesisDepth = 0;
+          pendingFunctionReturnType = false;
+          pendingFunctionScopeBody = true;
+        }
         previousToken = endsControl ? "controlEnd" : endsFunction ? "functionEnd" : index;
       } else if (source[index] === "." || source[index] === "[") {
+        if (source[index] === "[" && (pendingDeclarationBody || pendingFunctionScopeBody)) {
+          declarationHeaderBracketDepth += 1;
+        }
+        const viewportProof = source.slice(index).match(terminalViewportProofPattern);
+        if (viewportProof?.index === 0) {
+          const statementStart = Math.max(
+            commentsMasked.lastIndexOf(";", index),
+            commentsMasked.lastIndexOf("{", index),
+            commentsMasked.lastIndexOf("}", index)
+          );
+          const statementPrefix = commentsMasked.slice(statementStart + 1, index);
+          const deferredConciseArrow = statementPrefix.includes("=>") &&
+            !/\bawait\s+test\s*\.\s*step\s*\(/.test(statementPrefix);
+          if (!deferredConciseArrow) {
+            terminalViewportProofs.push({ executionScopeId: activeExecutionScopeId, index });
+          }
+        }
         const argumentStart = source[index] === "."
           ? directMethodArgumentStart(index, "count")
           : computedMethodArgumentStart(index, "count");
@@ -719,6 +827,7 @@ function executableCountIndexes(source: string) {
         while (/[\w$]/.test(source[end] || "")) end += 1;
         const word = source.slice(index, end);
         if (!memberName && word === "await") awaitTokens.push({ blockId: currentBlockId, index });
+        if (!memberName && word === "function") pendingFunctionScopeStart = true;
         const startsStatement = previousToken === null || previousToken === "statementEnd" ||
           (typeof previousToken === "number" && [";", "{"].includes(source[previousToken])) ||
           (followsLineBreak && endsExpression(previousToken));
@@ -727,6 +836,10 @@ function executableCountIndexes(source: string) {
           previousToken = "operand";
         } else if (!memberName && ["class", "enum", "interface", "namespace"].includes(word) &&
                    (startsStatement || previousToken === "declarationPrefix")) {
+          declarationHeaderAngleDepth = 0;
+          declarationHeaderBraceDepth = 0;
+          declarationHeaderBracketDepth = 0;
+          declarationHeaderParenthesisDepth = 0;
           pendingDeclarationBody = true;
           previousToken = "operand";
         } else if (!memberName && ["abstract", "async", "declare", "default", "export"].includes(word) &&
@@ -743,9 +856,30 @@ function executableCountIndexes(source: string) {
         index += 1;
       } else if (source[index] === "!") {
         previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
+      } else if (source[index] === "]") {
+        if ((pendingDeclarationBody || pendingFunctionScopeBody) && declarationHeaderBracketDepth > 0) {
+          declarationHeaderBracketDepth -= 1;
+        }
+        previousToken = index;
+      } else if (source[index] === "<" && (pendingDeclarationBody || pendingFunctionScopeBody) &&
+                 declarationHeaderParenthesisDepth === 0) {
+        declarationHeaderAngleDepth += 1;
+        previousToken = index;
+      } else if (source[index] === ">" && (pendingDeclarationBody || pendingFunctionScopeBody) &&
+                 declarationHeaderAngleDepth > 0) {
+        declarationHeaderAngleDepth -= 1;
+        previousToken = index;
+      } else if (source[index] === ":" && pendingFunctionScopeBody) {
+        pendingFunctionReturnType = true;
+        previousToken = index;
       } else if (source[index] === ";") {
-        pendingDeclarationBody = false;
-        pendingFunctionBody = false;
+        if (declarationHeaderBraceDepth === 0) {
+          pendingDeclarationBody = false;
+          pendingFunctionBody = false;
+          pendingFunctionReturnType = false;
+          pendingFunctionScopeBody = false;
+          pendingFunctionScopeStart = false;
+        }
         previousToken = index;
       } else if (!/\s/.test(source[index])) {
         previousToken = index;
@@ -754,5 +888,5 @@ function executableCountIndexes(source: string) {
     return source.length;
   };
   scanCode(0);
-  return { awaitTokens, countAssertions, indexes, nestingExceeded };
+  return { awaitTokens, countAssertions, indexes, nestingExceeded, terminalViewportProofs };
 }

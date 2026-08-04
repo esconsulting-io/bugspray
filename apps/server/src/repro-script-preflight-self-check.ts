@@ -51,9 +51,16 @@ assert.ok(
 );
 assert.ok(validateReproScript(valid, 1).errors.some(({ ruleId }) => ruleId === "repro-step-count"));
 assert.deepEqual(reproStepNumbers('const fake = `await test.step("Repro 1",`;'), []);
-assert.deepEqual(reproStepNumbers('const fake = /await test.step("Repro 1",/;'), []);
-for (const declaration of ["class Helper {}", "interface Helper {}"]) {
-  assert.deepEqual(reproStepNumbers(`${declaration}\n/await test.step("Repro 1",/.test("marker");`), []);
+assert.deepEqual(reproStepNumbers('const fake = /await test.step("Repro 1",)/;'), []);
+const declarationsBeforeRegex = [
+  "class Helper {}",
+  "interface Helper {}",
+  "class Helper extends (class { static options = { option: true }; }) {}",
+  "interface Helper<T extends { value: string }> { item: T }",
+  'function helper(): { value: string } { return { value: "x" }; }'
+];
+for (const declaration of declarationsBeforeRegex) {
+  assert.deepEqual(reproStepNumbers(`${declaration}\n/await test.step("Repro 1",)/.test("marker");`), []);
 }
 assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" }', '"not_reproduced" }')).errors.map(({ ruleId }) => ruleId),
@@ -178,7 +185,7 @@ for (const countAssertion of [
   assert.ok(terminalCountAssertion.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
 }
 
-const setupCountAssertion = validateReproScript(valid.replace(
+const setupCountSource = valid.replace(
   'const bug = page.getByText("Bug");',
   `await test.step("Setup", async () => {
     await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);
@@ -187,8 +194,16 @@ const setupCountAssertion = validateReproScript(valid.replace(
     await page.getByRole("button", { name: "Check" }).click();
   });
   const bug = page.getByText("Bug");`
-));
+);
+const setupCountAssertion = validateReproScript(setupCountSource);
 assert.equal(setupCountAssertion.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"), false);
+
+const setupOutcomeGate = validateReproScript(setupCountSource.replace(
+  '    await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);',
+  `    await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);
+    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));`
+));
+assert.ok(setupOutcomeGate.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
 
 const unscopedCountBeforeAction = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
@@ -231,7 +246,7 @@ for (const lateSetupHelper of [
   assert.ok(wrappedSetupCountAfterRepro.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
 }
 
-const cleanupCountAssertion = validateReproScript(valid.replace(
+const cleanupCountSource = valid.replace(
   "  if (await bug.isVisible()) {",
   `  try {
     // Outcome reporting intentionally follows cleanup.
@@ -241,8 +256,40 @@ const cleanupCountAssertion = validateReproScript(valid.replace(
     });
   }
   if (await bug.isVisible()) {`
-));
+);
+const cleanupCountAssertion = validateReproScript(cleanupCountSource);
 assert.equal(cleanupCountAssertion.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"), false);
+
+const cleanupOutcomeGate = validateReproScript(cleanupCountSource.replace(
+  '      await expect(page.getByRole("dialog")).toHaveCount(0);',
+  `      await expect(page.getByRole("dialog")).toHaveCount(0);
+      writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));`
+));
+assert.ok(cleanupOutcomeGate.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
+
+for (const unusedViewportProof of [
+  `async function unusedViewportProof() {
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+  }`,
+  `const unusedViewportProof = async () => {
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+  };`,
+  "const unusedViewportProof = async () => await expect(terminal).toBeInViewport({ ratio: 1 });"
+]) {
+  const unusedCleanupProof = validateReproScript(cleanupCountSource.replace(
+    "  await expect(terminal).toBeInViewport({ ratio: 1 });",
+    `  ${unusedViewportProof}`
+  ));
+  assert.ok(unusedCleanupProof.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
+}
+
+const awaitedReproViewportProof = validateReproScript(cleanupCountSource.replace(
+  "  await expect(terminal).toBeInViewport({ ratio: 1 });",
+  `  await test.step("Repro 1", async () => {
+    await expect(terminal).toBeInViewport({ ratio: 1 });
+  });`
+));
+assert.equal(awaitedReproViewportProof.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"), false);
 
 const bareFinallyCountAssertion = validateReproScript(valid.replace(
   "  if (await bug.isVisible()) {",
@@ -361,10 +408,12 @@ function helper() {}
 /Locator.count()/.test("Locator.count()");`);
 assert.equal(asiFunctionBlockRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
 
-const classBlockRegexText = validateReproScript(`${valid}
-class Helper {}
+for (const declaration of declarationsBeforeRegex) {
+  const declarationBlockRegexText = validateReproScript(`${valid}
+${declaration}
 /Locator.count()/.test("Locator.count()");`);
-assert.equal(classBlockRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+  assert.equal(declarationBlockRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+}
 
 const functionExpressionDivisionCount = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
