@@ -6,7 +6,7 @@ import { activeReproScript, evidenceGroupLabel, evidenceGroups, hasFixVerificati
 
 assert.equal(
   renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save` on `/settings`." })),
-  'Click <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.9em] text-slate-900">Save</code> on <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.9em] text-slate-900">/settings</code>.'
+  'Click <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">Save</code> on <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">/settings</code>.'
 );
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save." })), "Click `Save.");
 

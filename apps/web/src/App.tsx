@@ -1652,7 +1652,7 @@ function FindingDescription({ description }: { description: string }) {
 
 export function InlineCodeText({ children }: { children: string }) {
   return children.split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
-    ? <code key={index} className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.9em] text-slate-900">{part.slice(1, -1)}</code>
+    ? <code key={index} className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">{part.slice(1, -1)}</code>
     : part);
 }
 
