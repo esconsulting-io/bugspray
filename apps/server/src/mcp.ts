@@ -102,7 +102,7 @@ Use this sequence:
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
-Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
+Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. In descriptions and repro steps, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
 ${severityRubric}
 
@@ -148,7 +148,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Run the repro before attaching it when the environment supports the runner. Bugspray then runs publication and replacement validation twice sequentially so the second run verifies that setup and cleanup are rerunnable. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside the script's \`finally\` block so cleanup remains mandatory but is excluded from the retained video.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
-- Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
+- Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. In summaries, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
 - ${inconclusiveReasonGuidance}
 - Use inconclusive when setup, cleanup, or the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
 
@@ -260,11 +260,11 @@ const submitBaseSchema = z.object({
       (description) => missingDescriptionSections(description).length === 0,
       `Must include these labeled sections: ${DESCRIPTION_SECTION_LABELS.join(", ")}.`
     )
-    .describe("Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections."),
+    .describe("Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections. Use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning."),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: reproStepsSchema.describe(
-    `A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup. ${reproStepMarkerContract}`
+    `A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup. ${reproStepMarkerContract}`
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")

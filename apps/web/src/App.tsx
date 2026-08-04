@@ -1542,7 +1542,7 @@ function FindingPage() {
                               aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}`}
                             >
                               <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
-                              <span>{step}</span>
+                              <span><InlineCodeText>{step}</InlineCodeText></span>
                               <span className="shrink-0 font-mono text-xs text-slate-500">
                                 {formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}
                               </span>
@@ -1550,7 +1550,7 @@ function FindingPage() {
                           ) : (
                             <span className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2 px-2 py-1">
                               <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
-                              <span>{step}</span>
+                              <span><InlineCodeText>{step}</InlineCodeText></span>
                             </span>
                           )}
                         </li>
@@ -1602,7 +1602,7 @@ function FindingPage() {
                               <PullRequestLink run={run} />
                             ) : "—"}
                           </Td>}
-                          <Td className="max-w-xl">{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</Td>
+                          <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
                           <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
                         </tr>
@@ -1640,14 +1640,20 @@ function FindingDescription({ description }: { description: string }) {
               <>
                 {line.slice(0, sectionStart)}
                 <strong className="font-semibold text-slate-950">{line.slice(sectionStart, sectionEnd)}</strong>
-                {line.slice(sectionEnd)}
+                <InlineCodeText>{line.slice(sectionEnd)}</InlineCodeText>
               </>
-            ) : line}
+            ) : <InlineCodeText>{line}</InlineCodeText>}
           </span>
         );
       })}
     </p>
   );
+}
+
+export function InlineCodeText({ children }: { children: string }) {
+  return children.split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
+    ? <code key={index} className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">{part.slice(1, -1)}</code>
+    : part);
 }
 
 function FalsePositiveDialog({
@@ -2412,7 +2418,7 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
       )}
       <EvidenceDetail label="Queued / started">{formatDate(run?.startedAt || run?.queuedAt || group.timestamp)}</EvidenceDetail>
       <EvidenceDetail label="Outcome">{run ? (run.outcome ? <OutcomeBadge outcome={run.outcome} /> : pendingReproLabel(run.runnerStatus)) : "Original upload"}</EvidenceDetail>
-      <EvidenceDetail label="Summary">{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</EvidenceDetail>
+      <EvidenceDetail label="Summary"><InlineCodeText>{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</InlineCodeText></EvidenceDetail>
       <EvidenceDetail label="Duration">{run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
       <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
     </dl>
