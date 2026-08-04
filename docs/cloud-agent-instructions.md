@@ -27,7 +27,7 @@ For each possible bug:
 2. Use Bugspray browser snapshots and actions for authenticated interaction.
 3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when timing or sequence is essential.
 4. Create and attach the shortest deterministic Playwright repro possible.
-   Wrap each submitted reproduction step in exactly one literal `await test.step("Repro N", async () => { ... })` block, numbered from 1 in the same order. A block may contain one action, several actions that belong to that step, or its observation.
+   Wrap each submitted reproduction step in exactly one literal `await test.step("Repro N", async () => { ... })` block, numbered from 1 in the same order. A block may contain one action, several actions that belong to that step, or its observation. Every navigation, interaction, or observation described by a reproduction step must execute inside its matching `Repro N` block. Enter the block before the first described action so its timestamp seeks to the start of the step. Only prerequisites omitted from the submitted reproduction steps may run outside those blocks; do not relabel required repro actions or observations as setup.
    Before writing a conclusive outcome, scroll the exact bug-or-healthy terminal locator into view and assert `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` alone can pass for evidence outside the recorded viewport.
    Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray excludes that step from the retained video.
 5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding.
