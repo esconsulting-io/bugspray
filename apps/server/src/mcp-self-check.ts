@@ -8,13 +8,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createBugsprayMcpServer, reproStepGuidanceForTimestamp } from "./mcp.js";
+import { createBugsprayMcpServer } from "./mcp.js";
 import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
-
-assert.equal(reproStepGuidanceForTimestamp(0).style, "interaction");
-assert.match(reproStepGuidanceForTimestamp(0).guidance, /exactly one required visible user action/);
-assert.equal(reproStepGuidanceForTimestamp(86_400_000).style, "intent");
-assert.match(reproStepGuidanceForTimestamp(86_400_000).guidance, /one coherent user intent/);
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
@@ -450,7 +445,7 @@ try {
     /accessible name.*aria-label.*title.*automation locator text.*visible product label/i,
     /passing locator assertion does not establish the reporting bar/i,
     /Never use waitForTimeout/,
-    /Assigned reproduction-step style for this UTC day: (?:intent|interaction)-level/,
+    /Assigned reproduction-step style: interaction-level/,
     /Repro N/,
     /Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block/,
     /Do not attach discovery screenshots or video/,
@@ -694,7 +689,8 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
   assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
-  assert.match(JSON.stringify(reportingGuide.content), /reproStepStyle/);
+  assert.equal((reportingGuide.structuredContent as { reproStepStyle?: string }).reproStepStyle, "interaction");
+  assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
