@@ -28,6 +28,7 @@ const MAX_INLINE_ARTIFACT_BYTES = 25 * 1024 * 1024;
 const MAX_INLINE_ARTIFACT_BASE64_LENGTH = Math.ceil(MAX_INLINE_ARTIFACT_BYTES / 3) * 4;
 const API_REQUEST_TIMEOUT_MS = 120_000;
 const MCP_ACTIVITY_REQUEST_TIMEOUT_MS = 2_000;
+const FINDING_WAIT_POLL_INTERVAL_MS = 2_000;
 
 type ArtifactMode = "path" | "inline";
 
@@ -97,7 +98,7 @@ ${findingBar}
 
 Use this sequence:
 
-1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. Poll pending drafts; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. Report platform_error as infrastructure failure without changing the script, or withdraw it if the claimed bug is invalid. A validation draft is not a submitted finding.
+1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. Report platform_error as infrastructure failure without changing the script, or withdraw it if the claimed bug is invalid. A validation draft is not a submitted finding.
 2. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
@@ -108,7 +109,7 @@ Use this sequence:
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
-The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Poll get_finding with view "status" until reproValidationStatus changes from pending. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
+The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -208,9 +209,9 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 
 ## Existing findings and fix verification
 
-- Call run_finding_repro to rerun the finding's canonical attached script. Poll get_finding with view "status" for the new repro run.
+- Call run_finding_repro to rerun the finding's canonical attached script. Call wait_for_findings for the new repro run.
 - Call withdraw_validation_draft when an action_required or platform_error draft is no longer a valid bug. This archives the draft and retains its evidence; it cannot withdraw published findings or running validation.
-- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate twice sequentially while keeping the current script active. Poll get_finding with view "status" until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Updating the script never changes the finding status. Inconclusive, failed, cancelled, or inconsistent results leave the current script active. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
+- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate twice sequentially while keeping the current script active. Call wait_for_findings until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Updating the script never changes the finding status. Inconclusive, failed, cancelled, or inconsistent results leave the current script active. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
 - ${remediationLifecycleGuidance}
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
 - Fix verification does not replace the canonical finding repro. A conclusive result updates the finding status: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress. A conclusive result is retained only when the runner produced a non-empty video.
@@ -535,7 +536,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Get bugspray finding",
       description:
-        'Get one finding. Use view "status" for compact repro polling; omit it for artifacts, logs, full repro history, duplicate inspection, or validation repair.',
+        'Get one finding. Use view "status" for one compact status check; use wait_for_findings instead of repeatedly polling. Omit view for artifacts, logs, full repro history, duplicate inspection, or validation repair.',
       inputSchema: z.object({
         id: z.string().trim().min(1),
         view: z.enum(["full", "status"]).default("full")
@@ -545,9 +546,45 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     async ({ id, view }) => {
       const suffix = view === "status" ? "?view=status" : "";
       const finding = decorateValidationState(await api(`/findings/${encodeURIComponent(id)}${suffix}`));
-      return toolResult(withRemediationGuidance(view === "status" ? findingStatusView(finding) : finding));
+      return toolResult(view === "status" ? findingStatusView(finding) : withRemediationGuidance(finding));
     }
   );
+
+  server.registerTool(
+    "wait_for_findings",
+    {
+      title: "Wait for bugspray findings",
+      description:
+        "Wait for one or more queued finding validations, repro replacements, or canonical repro runs. Returns compact statuses when every finding is terminal or the bounded timeout expires. Prefer this batch wait over repeated get_finding calls.",
+      inputSchema: z.object({
+        findingIds: z.array(z.string().trim().min(1)).min(1).max(25),
+        timeoutSeconds: z.number().int().min(1).max(55).default(45)
+      }).strict(),
+      annotations: readOnlyAnnotations
+    },
+    async ({ findingIds, timeoutSeconds }) => toolResult(await waitForFindingStatuses(
+      [...new Set(findingIds)],
+      timeoutSeconds
+    ))
+  );
+
+  async function waitForFindingStatuses(findingIds: string[], timeoutSeconds: number) {
+    const deadline = Date.now() + timeoutSeconds * 1_000;
+    while (true) {
+      const findings = await Promise.all(findingIds.map(async (id) => findingStatusView(
+        decorateValidationState(await api(`/findings/${encodeURIComponent(id)}?view=status`))
+      ) as Record<string, unknown>));
+      const pendingFindingIds = findings.filter(findingStatusIsPending).map((finding) => String(finding.id));
+      if (!pendingFindingIds.length) {
+        return { completed: true, timedOut: false, pendingFindingIds, findings };
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        return { completed: false, timedOut: true, pendingFindingIds, findings };
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(FINDING_WAIT_POLL_INTERVAL_MS, remainingMs)));
+    }
+  }
 
   server.registerTool(
     "get_finding_video_download",
@@ -624,7 +661,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Run a finding's canonical repro",
       description:
-        'Run the finding\'s existing canonical Playwright repro in Bugspray. Poll get_finding with view "status" for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress; other outcomes leave status unchanged.',
+        'Run the finding\'s existing canonical Playwright repro in Bugspray. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress; other outcomes leave status unchanged.',
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -686,7 +723,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         } : {}),
         interpretation: resultRecord.status === "not_run"
           ? "The PR is linked but not verified. Add a reachable target URL later to run the canonical repro. Finding status is unchanged."
-          : 'Poll get_finding with view "status". not_reproduced means the fix passed and sets fixed; reproduced means the bug persists and preserves in_progress remediation, otherwise setting open.'
+          : 'Call wait_for_findings. not_reproduced means the fix passed and sets fixed; reproduced means the bug persists and preserves in_progress remediation, otherwise setting open.'
       });
     }
   );
@@ -1061,7 +1098,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until get_finding reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1122,7 +1159,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Replace a published finding's repro script",
       description:
-        'Stage and validate a revised canonical Playwright script for a published finding without changing its claim or status. Run validate_repro_script first. The current script stays active while the candidate runs and remains active after inconclusive, failed, cancelled, or inconsistent results. Poll get_finding with view "status" until reproReplacementStatus is terminal; activation requires two matching conclusive outcomes and non-empty runner video.',
+        'Stage and validate a revised canonical Playwright script for a published finding without changing its claim or status. Run validate_repro_script first. The current script stays active while the candidate runs and remains active after inconclusive, failed, cancelled, or inconsistent results. Call wait_for_findings until reproReplacementStatus is terminal; activation requires two matching conclusive outcomes and non-empty runner video.',
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -1147,7 +1184,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       return toolResult(withReproPreflight({
         ...queued,
         requiredAction:
-          `The candidate is staged and the current canonical script remains active. Poll get_finding with view "status" for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates after two matching conclusive outcomes with non-empty video; updating it never changes the finding status.`
+          `The candidate is staged and the current canonical script remains active. Call wait_for_findings for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates after two matching conclusive outcomes with non-empty video; updating it never changes the finding status.`
       }, preflight));
     }
   );
@@ -1157,7 +1194,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        'Replace the attached Playwright script after validation returned action_required. Run validate_repro_script first; static errors block retry and warnings require review. Then poll get_finding with view "status" until passed or another terminal result. Keep repairing action_required drafts before new discovery. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.',
+        'Replace the attached Playwright script after validation returned action_required. Run validate_repro_script first; static errors block retry and warnings require review. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.',
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1435,7 +1472,7 @@ function decorateValidationState(data: unknown) {
     return { ...finding, publicationStatus: "withdrawn" };
   }
   const validationAction = finding.reproValidationStatus === "pending"
-    ? 'Validation draft only, not a submitted finding. Poll get_finding with view "status" until validation reaches a terminal state.'
+    ? 'Validation draft only, not a submitted finding. Call wait_for_findings until validation reaches a terminal state.'
     : finding.reproValidationStatus === "action_required"
       ? "Unresolved validation draft, not a submitted finding. Inspect the repro history, then call retry_repro_validation for a valid claim or withdraw_validation_draft if evidence shows the bug is invalid."
       : finding.reproValidationStatus === "platform_error"
@@ -1446,7 +1483,7 @@ function decorateValidationState(data: unknown) {
   }
   if (finding.reproValidationStatus !== "passed" && finding.reproValidationStatus !== "not_required") return data;
   const replacementAction = finding.reproReplacementStatus === "pending"
-    ? 'A candidate repro replacement is still validating. The current canonical script remains active; poll get_finding with view "status" until reproReplacementStatus is terminal.'
+    ? 'A candidate repro replacement is still validating. The current canonical script remains active; call wait_for_findings until reproReplacementStatus is terminal.'
     : finding.reproReplacementStatus === "action_required"
       ? "The candidate repro replacement was not activated. The current canonical script remains active; inspect latestReproReplacementRun, repair the candidate without changing the finding's claim, and call replace_repro_script again. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead; archiving preserves its evidence."
       : finding.reproReplacementStatus === "platform_error"
@@ -1464,15 +1501,15 @@ function findingStatusView(data: unknown) {
     id: finding.id,
     status: finding.status,
     reproValidationStatus: finding.reproValidationStatus,
-    reproReplacementStatus: finding.reproReplacementStatus,
     publicationStatus: finding.publicationStatus,
-    archivedAt: finding.archivedAt,
-    activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
-    lastReproRunId: finding.lastReproRunId,
-    latestReproRun: compactReproRun(finding.latestReproRun),
-    latestReproReplacementRun: compactReproRun(finding.latestReproReplacementRun),
-    requiredAction: finding.requiredAction,
-    updatedAt: finding.updatedAt
+    ...(finding.archivedAt ? { archivedAt: finding.archivedAt } : {}),
+    ...(finding.reproReplacementStatus && finding.reproReplacementStatus !== "not_requested"
+      ? { reproReplacementStatus: finding.reproReplacementStatus }
+      : {}),
+    ...(finding.latestReproRun ? { latestReproRun: compactReproRun(finding.latestReproRun) } : {}),
+    ...(finding.latestReproReplacementRun
+      ? { latestReproReplacementRun: compactReproRun(finding.latestReproReplacementRun) }
+      : {})
   };
 }
 
@@ -1482,19 +1519,19 @@ function compactReproRun(data: unknown) {
   return {
     id: run.id,
     runnerStatus: run.runnerStatus,
-    outcome: run.outcome,
-    summary: compactText(run.summary),
-    error: compactText(run.error),
-    queuedAt: run.queuedAt,
-    startedAt: run.startedAt,
-    finishedAt: run.finishedAt,
-    queuePosition: run.queuePosition,
-    activeWorkers: run.activeWorkers,
-    workerCapacity: run.workerCapacity,
-    platformRetry: run.platformRetry,
-    validationPurpose: run.validationPurpose,
-    validationExpectedOutcome: run.validationExpectedOutcome
+    ...(run.outcome ? { outcome: run.outcome } : {}),
+    ...(run.summary ? { summary: compactText(run.summary) } : {}),
+    ...(run.error ? { error: compactText(run.error) } : {}),
+    ...(typeof run.queuePosition === "number" ? { queuePosition: run.queuePosition } : {}),
+    ...(Number(run.platformRetry) > 0 ? { platformRetry: run.platformRetry } : {})
   };
+}
+
+function findingStatusIsPending(finding: Record<string, unknown>) {
+  if (finding.publicationStatus === "withdrawn") return false;
+  if (finding.reproValidationStatus === "pending" || finding.reproReplacementStatus === "pending") return true;
+  const run = finding.latestReproRun as Record<string, unknown> | null | undefined;
+  return run ? ["queued", "starting", "running"].includes(String(run.runnerStatus)) : false;
 }
 
 function compactText(value: unknown) {

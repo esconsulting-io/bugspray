@@ -32,7 +32,8 @@ For each possible bug:
    Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray excludes that step from the retained video.
 5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding.
 6. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs.
-7. After validation passes, call bugspray.get_finding_video_download and review the retained repro video. If the exact named symptom is not readable in the viewport, replace and revalidate the script before reporting the submission complete.
+7. Pass all submitted finding IDs to bugspray.wait_for_findings instead of polling each finding separately.
+8. After validation passes, call bugspray.get_finding_video_download and review the retained repro video. If the exact named symptom is not readable in the viewport, replace and revalidate the script before reporting the submission complete.
 
 Do not abandon a candidate solely because a locator is ambiguous. Use snapshots, scoped or CSS locators, direct routes, and observable URL/content state to find another deterministic repro. If direct navigation persistently displays the wrong product surface, investigate and reproduce that behavior independently of the ambiguous control.
 
