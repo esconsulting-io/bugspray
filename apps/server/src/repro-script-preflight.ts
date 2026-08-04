@@ -15,7 +15,9 @@ const allowedImports = new Set(["@playwright/test"]);
 
 export function reproStepNumbers(source: string) {
   const scannable = maskComments(source);
+  const structure = maskComments(source, true);
   return [...scannable.matchAll(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])Repro ([1-9]\d*)\1\s*,/g)]
+    .filter((match) => structure.startsWith("await", match.index))
     .map((match) => ({ number: Number(match[2]), index: match.index ?? 0 }));
 }
 
@@ -23,6 +25,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   const issues: ReproScriptIssue[] = [];
   const scannable = maskComments(source);
   const structure = maskComments(source, true);
+  const reproMarkers = reproStepNumbers(source);
   const exactTextLocatorNames = new Set(
     [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}\.getByText\s*\([^;]{0,1000}\bexact\s*:\s*true[^;]{0,1000};/g)]
       .map((match) => match[1])
@@ -51,22 +54,21 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     add("error", "missing-result-path", 0, "Read QA_REPRO_RESULT_PATH and write the final JSON outcome there.");
   }
   if (expectedReproStepCount !== undefined) {
-    const markers = reproStepNumbers(source);
-    if (markers.length !== expectedReproStepCount) {
+    if (reproMarkers.length !== expectedReproStepCount) {
       add(
         "error",
         "repro-step-count",
-        markers.at(-1)?.index ?? 0,
-        `Expected ${expectedReproStepCount} literal await test.step("Repro N", ...) marker${expectedReproStepCount === 1 ? "" : "s"} to match reproSteps, but found ${markers.length}.`
+        reproMarkers.at(-1)?.index ?? 0,
+        `Expected ${expectedReproStepCount} literal await test.step("Repro N", ...) marker${expectedReproStepCount === 1 ? "" : "s"} to match reproSteps, but found ${reproMarkers.length}.`
       );
     }
-    const invalidMarker = markers.find((marker, index) => marker.number !== index + 1);
+    const invalidMarker = reproMarkers.find((marker, index) => marker.number !== index + 1);
     if (invalidMarker) {
       add(
         "error",
         "repro-step-order",
         invalidMarker.index,
-        `Repro step markers must be sequential from Repro 1; expected Repro ${markers.indexOf(invalidMarker) + 1} but found Repro ${invalidMarker.number}.`
+        `Repro step markers must be sequential from Repro 1; expected Repro ${reproMarkers.indexOf(invalidMarker) + 1} but found Repro ${invalidMarker.number}.`
       );
     }
   }
@@ -166,15 +168,13 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     );
   }
   for (const assertion of executableCounts.countAssertions) {
-    const remainingSource = scannable.slice(assertion.index);
-    const nextOutcome = remainingSource.search(/\b(?:finish|reportOutcome|writeResult|setOutcome)\s*\(\s*["'](?:reproduced|not_reproduced)["']|\boutcome\s*:\s*["'](?:reproduced|not_reproduced)["']/);
-    const nextAction = remainingSource.search(/\.(?:goto|reload|click|dblclick|fill|press|selectOption|check|uncheck|setInputFiles|dragTo)\s*\(/);
-    if (assertion.positiveInteger || nextOutcome < 0 || (nextAction >= 0 && nextAction < nextOutcome)) continue;
+    const isSetup = reproMarkers[0] !== undefined && assertion.index < reproMarkers[0].index;
+    if (assertion.positiveInteger || assertion.inCleanup || isSetup) continue;
     add(
       "error",
       "absence-only-count-assertion",
       assertion.index,
-      "Terminal toHaveCount evidence must use a positive integer literal; zero or dynamic counts can turn selector drift into false absence evidence. Use explicit positive bug-or-healthy terminal locators."
+      "Non-positive or dynamic toHaveCount assertions are allowed only before Repro 1 for setup or inside finally for cleanup. Use explicit positive bug-or-healthy terminal locators for outcome evidence."
     );
   }
 
@@ -467,7 +467,7 @@ function maskComments(source: string, maskStrings = false) {
 function executableCountIndexes(source: string) {
   // ponytail: keep this streaming lexer bounded for Workers; extend token cases only when repro syntax requires them.
   const indexes: number[] = [];
-  const countAssertions: Array<{ index: number; positiveInteger: boolean }> = [];
+  const countAssertions: Array<{ inCleanup: boolean; index: number; positiveInteger: boolean }> = [];
   let nestingExceeded = false;
   const scanQuoted = (start: number, quote: string) => {
     let end = start + 1;
@@ -517,14 +517,14 @@ function executableCountIndexes(source: string) {
     index = skipTrivia(index + 1);
     return source[index] === "(" ? skipTrivia(index + 1) : -1;
   };
-  type PreviousToken = number | "control" | "controlEnd" | "operand" | "prefix" | "postfix" | null;
+  type PreviousToken = number | "control" | "controlEnd" | "declarationPrefix" | "finally" | "functionEnd" | "operand" | "prefix" | "postfix" | "statementEnd" | null;
   const endsExpression = (token: PreviousToken) => {
     if (token === "operand" || token === "postfix") return true;
     return typeof token === "number" && /[\w$\])}]/.test(source[token]);
   };
   const canStartRegex = (token: PreviousToken) => {
-    if (token === null || token === "controlEnd" || token === "prefix") return true;
-    if (token === "control" || token === "operand" || token === "postfix") return false;
+    if (token === null || token === "controlEnd" || token === "finally" || token === "prefix" || token === "statementEnd") return true;
+    if (token === "control" || token === "declarationPrefix" || token === "functionEnd" || token === "operand" || token === "postfix") return false;
     return "([{=,:;?&|+-*%~<>/".includes(source[token]) || source.slice(token - 1, token + 1) === "=>";
   };
   const regexEnd = (start: number) => {
@@ -540,14 +540,19 @@ function executableCountIndexes(source: string) {
     }
     return -1;
   };
-  const scanCode = (start: number, stopAtTemplateBrace = false, nesting = 0): number => {
+  const scanCode = (start: number, stopAtTemplateBrace = false, nesting = 0, inheritedCleanup = false): number => {
     if (nesting > 64) {
       nestingExceeded = true;
       return source.length;
     }
     let braceDepth = 0;
     const controlParentheses: boolean[] = [];
+    const finallyBraces: boolean[] = [];
+    const functionParentheses: boolean[] = [];
     const statementBraces: boolean[] = [];
+    let finallyDepth = inheritedCleanup ? 1 : 0;
+    let pendingFunctionBody = false;
+    let pendingFunctionDeclaration = false;
     let previousToken: PreviousToken = null;
     for (let index = start; index < source.length; index += 1) {
       const codeIndex = skipTrivia(index);
@@ -569,23 +574,33 @@ function executableCountIndexes(source: string) {
             break;
           } else if (source[index] === "$" && source[index + 1] === "{") {
             index += 1;
-            index = scanCode(index + 1, true, nesting + 1);
+            index = scanCode(index + 1, true, nesting + 1, finallyDepth > 0);
           }
         }
         previousToken = "operand";
       } else if (source[index] === "{") {
         if (stopAtTemplateBrace) braceDepth += 1;
-        statementBraces.push(previousToken === "controlEnd");
+        const startsFinally = previousToken === "finally";
+        finallyBraces.push(startsFinally);
+        if (startsFinally) finallyDepth += 1;
+        statementBraces.push(startsFinally || pendingFunctionBody || previousToken === "controlEnd");
+        pendingFunctionBody = false;
         previousToken = index;
       } else if (source[index] === "}") {
         if (stopAtTemplateBrace && braceDepth === 0) return index;
         if (stopAtTemplateBrace) braceDepth -= 1;
-        previousToken = statementBraces.pop() ? "prefix" : index;
+        if (finallyBraces.pop()) finallyDepth -= 1;
+        previousToken = statementBraces.pop() ? "statementEnd" : index;
       } else if (source[index] === "(") {
         controlParentheses.push(previousToken === "control");
+        functionParentheses.push(pendingFunctionDeclaration);
+        pendingFunctionDeclaration = false;
         previousToken = index;
       } else if (source[index] === ")") {
-        previousToken = controlParentheses.pop() ? "controlEnd" : index;
+        const endsControl = controlParentheses.pop();
+        const endsFunction = functionParentheses.pop();
+        if (endsFunction) pendingFunctionBody = true;
+        previousToken = endsControl ? "controlEnd" : endsFunction ? "functionEnd" : index;
       } else if (source[index] === "." || source[index] === "[") {
         const argumentStart = source[index] === "."
           ? directMethodArgumentStart(index, "count")
@@ -596,6 +611,7 @@ function executableCountIndexes(source: string) {
           : computedMethodArgumentStart(index, "toHaveCount");
         if (countAssertionArgument >= 0) {
           countAssertions.push({
+            inCleanup: finallyDepth > 0,
             index,
             positiveInteger: isPositiveIntegerArgument(countAssertionArgument)
           });
@@ -606,8 +622,17 @@ function executableCountIndexes(source: string) {
         let end = index + 1;
         while (/[\w$]/.test(source[end] || "")) end += 1;
         const word = source.slice(index, end);
-        if (!memberName && ["catch", "for", "if", "switch", "while", "with"].includes(word)) previousToken = "control";
-        else if (!memberName && ["do", "else", "finally", "try"].includes(word)) previousToken = "controlEnd";
+        const startsStatement = previousToken === null || previousToken === "statementEnd" ||
+          (typeof previousToken === "number" && [";", "{"].includes(source[previousToken]));
+        if (!memberName && word === "function" && (startsStatement || previousToken === "declarationPrefix")) {
+          pendingFunctionDeclaration = true;
+          previousToken = "operand";
+        } else if (!memberName && ["async", "default", "export"].includes(word) &&
+                   (startsStatement || previousToken === "declarationPrefix")) {
+          previousToken = "declarationPrefix";
+        } else if (!memberName && ["catch", "for", "if", "switch", "while", "with"].includes(word)) previousToken = "control";
+        else if (!memberName && word === "finally") previousToken = "finally";
+        else if (!memberName && ["do", "else", "try"].includes(word)) previousToken = "controlEnd";
         else if (!memberName && ["await", "case", "delete", "in", "instanceof", "of", "return", "throw", "typeof", "void", "yield"].includes(word)) previousToken = "prefix";
         else previousToken = "operand";
         index = end - 1;
@@ -616,6 +641,9 @@ function executableCountIndexes(source: string) {
         index += 1;
       } else if (source[index] === "!") {
         previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
+      } else if (source[index] === ";") {
+        pendingFunctionBody = false;
+        previousToken = index;
       } else if (!/\s/.test(source[index])) {
         previousToken = index;
       }

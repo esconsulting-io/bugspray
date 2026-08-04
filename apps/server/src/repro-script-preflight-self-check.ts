@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { validateReproScript } from "./repro-script-preflight.js";
+import { reproStepNumbers, validateReproScript } from "./repro-script-preflight.js";
 
 const valid = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
@@ -50,6 +50,7 @@ assert.ok(
     .errors.some(({ ruleId }) => ruleId === "repro-step-count")
 );
 assert.ok(validateReproScript(valid, 1).errors.some(({ ruleId }) => ruleId === "repro-step-count"));
+assert.deepEqual(reproStepNumbers('const fake = `await test.step("Repro 1",`;'), []);
 assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" }', '"not_reproduced" }')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]
@@ -175,15 +176,51 @@ for (const countAssertion of [
 
 const setupCountAssertion = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
-  'const missing = page.locator("iframe[title=wrong]");\n  await expect(missing).toHaveCount(0);\n  await page.getByRole("button", { name: "Check" }).click();\n  const bug = page.getByText("Bug");'
+  `await test.step("Setup", async () => {
+    await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);
+  });
+  await test.step("Repro 1", async () => {
+    await page.getByRole("button", { name: "Check" }).click();
+  });
+  const bug = page.getByText("Bug");`
 ));
 assert.equal(setupCountAssertion.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"), false);
 
+const unscopedCountBeforeAction = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);\n  await page.getByRole("button", { name: "Check" }).click();\n  const bug = page.getByText("Bug");'
+));
+assert.ok(unscopedCountBeforeAction.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
+
 const cleanupCountAssertion = validateReproScript(valid.replace(
-  "  }\n});",
-  '  }\n  await expect(page.getByRole("dialog")).toHaveCount(0);\n});'
+  "  if (await bug.isVisible()) {",
+  `  try {
+    // Outcome reporting intentionally follows cleanup.
+  } finally {
+    await test.step("Cleanup", async () => {
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    });
+  }
+  if (await bug.isVisible()) {`
 ));
 assert.equal(cleanupCountAssertion.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"), false);
+
+const variableOutcomeCountAssertion = validateReproScript(valid
+  .replace(
+    'const bug = page.getByText("Bug");',
+    'await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);\n  const bug = page.getByText("Bug");'
+  )
+  .replace(
+    `if (await bug.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
+  } else if (await healthy.isVisible()) {
+    writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));
+  }`,
+    `let outcome = "reproduced";
+  if (await healthy.isVisible()) outcome = "not_reproduced";
+  writeFileSync(resultPath, JSON.stringify({ outcome }));`
+  ));
+assert.ok(variableOutcomeCountAssertion.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
 
 const interpolatedCount = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
@@ -247,6 +284,16 @@ assert.equal(controlledRegexText.errors.some(({ ruleId }) => ruleId === "nonwait
 const bracedControlledRegexText = validateReproScript(`${valid}
 if (true) {} /Locator.count()/.test("Locator.count()");`);
 assert.equal(bracedControlledRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
+const functionBlockRegexText = validateReproScript(`${valid}
+async function helper(): Promise<void> {} /Locator.count()/.test("Locator.count()");`);
+assert.equal(functionBlockRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
+const functionExpressionDivisionCount = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const ratio = function () {} / (await page.getByRole("button").count()) / denominator;\n  void ratio;\n  const bug = page.getByText("Bug");'
+));
+assert.ok(functionExpressionDivisionCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
 
 const objectDivisionCount = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
