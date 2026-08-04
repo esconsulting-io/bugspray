@@ -78,21 +78,12 @@ const durableOutcomeGuidance =
 const inconclusiveReasonGuidance =
   "Actionable inconclusive result (required): prefix every inconclusive summary with exactly one reason category: fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed:.";
 const reproStepMarkerContract =
-  'Wrap each submitted reproSteps item in exactly one literal await test.step("Repro N", async () => { ... }) Playwright block, numbered sequentially from 1 in the same order. A block may contain one action, several tightly related actions, or the step observation. Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block. Enter the block before the first described action so its timestamp seeks to the start of the step. Only prerequisites omitted from reproSteps may run outside those blocks; do not relabel required repro actions or observations as setup. Setup stays before Repro 1 and cleanup stays in await test.step("Cleanup"). Bugspray rejects scripts whose marker count or order differs from reproSteps and rejects conclusive runs that do not execute every marker.';
-const intentLevelReproStepGuidance =
-  "Assigned reproduction-step style for this UTC day: intent-level. Write reproduction steps as a flat sequence matching the visible repro from a known starting state. Each step must represent one coherent user intent or one bug-relevant observation. You may combine tightly coupled UI actions that accomplish a single intent, such as opening a menu and choosing its item, configuring and saving a small dialog, or reloading and returning to the same editor. Do not combine independent workflow phases, the operation under test with its resulting observation, or multiple distinct assertions. Keep each immediate and final symptom as a separate step. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
-const interactionLevelReproStepGuidance =
-  "Assigned reproduction-step style for this UTC day: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as navigate, click, drag, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
+  'Wrap each submitted reproSteps item in exactly one literal await test.step("Repro N", async () => { ... }) Playwright block, numbered sequentially from 1 in the same order. A block must contain exactly one required visible user action or exactly one bug-relevant observation. Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block. Enter the block before the first described action so its timestamp seeks to the start of the step. Only prerequisites omitted from reproSteps may run outside those blocks; do not relabel required repro actions or observations as setup. Setup stays before Repro 1 and cleanup stays in await test.step("Cleanup"). Bugspray rejects scripts whose marker count or order differs from reproSteps and rejects conclusive runs that do not execute every marker.';
+const reproStepStyle = "interaction";
+const reproStepGuidance =
+  "Assigned reproduction-step style: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as navigate, click, drag, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 
-export function reproStepGuidanceForTimestamp(timestamp = Date.now()) {
-  const style = Math.floor(timestamp / 86_400_000) % 2 === 0 ? "interaction" : "intent";
-  return {
-    style,
-    guidance: style === "interaction" ? interactionLevelReproStepGuidance : intentLevelReproStepGuidance
-  };
-}
-
-const reportingGuide = (timestamp = Date.now()) => `# Reporting findings with bugspray
+const reportingGuide = () => `# Reporting findings with bugspray
 
 ${findingBar}
 
@@ -103,7 +94,7 @@ Use this sequence:
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
 5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
-6. ${reproStepGuidanceForTimestamp(timestamp).guidance}
+6. ${reproStepGuidance}
    ${reproStepMarkerContract}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
@@ -463,9 +454,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       annotations: readOnlyAnnotations
     },
     async () => {
-      const timestamp = Date.now();
-      const { style: reproStepStyle } = reproStepGuidanceForTimestamp(timestamp);
-      const guide = reportingGuide(timestamp);
+      const guide = reportingGuide();
       try {
         const [schema, findings] = await Promise.all([
           api("/findings/schema"),
