@@ -452,6 +452,7 @@ try {
     /Never use waitForTimeout/,
     /Assigned reproduction-step style for this UTC day: (?:intent|interaction)-level/,
     /Repro N/,
+    /Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block/,
     /Do not attach discovery screenshots or video/,
     /Bugspray generates the authoritative visual evidence/,
     /Record only the final deterministic Playwright repro run/,
