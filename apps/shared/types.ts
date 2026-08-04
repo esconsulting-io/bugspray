@@ -66,6 +66,7 @@ export type Finding = {
   authProfileId: string | null;
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string | null;
   lastReproRunId: string | null;
   linearIssueId: string | null;
   linearIssueIdentifier: string | null;

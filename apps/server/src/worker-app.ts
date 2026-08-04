@@ -298,6 +298,7 @@ function asFinding(row: Record<string, unknown>): Finding {
     authProfileId: row.auth_profile_id ? String(row.auth_profile_id) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+    archivedAt: row.archived_at ? String(row.archived_at) : null,
     lastReproRunId: row.last_repro_run_id ? String(row.last_repro_run_id) : null,
     linearIssueId: row.linear_issue_id ? String(row.linear_issue_id) : null,
     linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
@@ -3395,6 +3396,7 @@ async function getWorkerFindingStatus(env: BugsprayBindings, id: string) {
     latestReproRun,
     reproReplacementStatus: workerReplacementStatus(finding, latestReproReplacementRun),
     latestReproReplacementRun,
+    archivedAt: finding.archivedAt,
     updatedAt: finding.updatedAt
   };
 }
