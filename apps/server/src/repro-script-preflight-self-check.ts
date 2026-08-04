@@ -52,6 +52,9 @@ assert.ok(
 assert.ok(validateReproScript(valid, 1).errors.some(({ ruleId }) => ruleId === "repro-step-count"));
 assert.deepEqual(reproStepNumbers('const fake = `await test.step("Repro 1",`;'), []);
 assert.deepEqual(reproStepNumbers('const fake = /await test.step("Repro 1",/;'), []);
+for (const declaration of ["class Helper {}", "interface Helper {}"]) {
+  assert.deepEqual(reproStepNumbers(`${declaration}\n/await test.step("Repro 1",/.test("marker");`), []);
+}
 assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" }', '"not_reproduced" }')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]
@@ -206,6 +209,28 @@ const helperCountAfterRepro = validateReproScript(valid.replace(
 ));
 assert.ok(helperCountAfterRepro.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
 
+for (const lateSetupHelper of [
+  `async function runLateSetup() {
+    await test.step("Setup", async () => {
+      await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);
+    });
+  }`,
+  `const runLateSetup = async () => await test.step("Setup", async () => {
+    await expect(page.locator("iframe[title=wrong]")).toHaveCount(0);
+  });`
+]) {
+  const wrappedSetupCountAfterRepro = validateReproScript(valid.replace(
+    'const bug = page.getByText("Bug");',
+    `${lateSetupHelper}
+  await test.step("Repro 1", async () => {
+    await page.getByRole("button", { name: "Check" }).click();
+  });
+  await runLateSetup();
+  const bug = page.getByText("Bug");`
+  ));
+  assert.ok(wrappedSetupCountAfterRepro.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"));
+}
+
 const cleanupCountAssertion = validateReproScript(valid.replace(
   "  if (await bug.isVisible()) {",
   `  try {
@@ -336,11 +361,22 @@ function helper() {}
 /Locator.count()/.test("Locator.count()");`);
 assert.equal(asiFunctionBlockRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
 
+const classBlockRegexText = validateReproScript(`${valid}
+class Helper {}
+/Locator.count()/.test("Locator.count()");`);
+assert.equal(classBlockRegexText.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"), false);
+
 const functionExpressionDivisionCount = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
   'const ratio = function () {} / (await page.getByRole("button").count()) / denominator;\n  void ratio;\n  const bug = page.getByText("Bug");'
 ));
 assert.ok(functionExpressionDivisionCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
+
+const classExpressionDivisionCount = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const ratio = class {} / (await page.getByRole("button").count()) / denominator;\n  void ratio;\n  const bug = page.getByText("Bug");'
+));
+assert.ok(classExpressionDivisionCount.errors.some(({ ruleId }) => ruleId === "nonwaiting-locator-count"));
 
 const objectDivisionCount = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',

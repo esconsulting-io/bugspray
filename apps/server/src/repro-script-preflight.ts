@@ -15,15 +15,20 @@ const allowedImports = new Set(["@playwright/test"]);
 const terminalViewportProofPattern = /\.toBeInViewport\s*\(\s*\{[^}]*\bratio\s*:\s*1(?:\.0+)?\s*(?:,[^}]*)?\}\s*\)/;
 
 export function reproStepNumbers(source: string) {
-  return reproStepNumbersFromExecutableAwaits(source, executableCountIndexes(source).awaitIndexes);
+  return reproStepMarkers(source, executableCountIndexes(source).awaitTokens)
+    .map(({ index, number }) => ({ index, number }));
 }
 
-function reproStepNumbersFromExecutableAwaits(source: string, awaitIndexes: number[]) {
+function reproStepMarkers(source: string, awaitTokens: Array<{ blockId: number | null; index: number }>) {
   const scannable = maskComments(source);
-  const executableAwaits = new Set(awaitIndexes);
+  const executableAwaits = new Map(awaitTokens.map((token) => [token.index, token]));
   return [...scannable.matchAll(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])Repro ([1-9]\d*)\1\s*,/g)]
     .filter((match) => match.index !== undefined && executableAwaits.has(match.index))
-    .map((match) => ({ number: Number(match[2]), index: match.index ?? 0 }));
+    .map((match) => ({
+      blockId: executableAwaits.get(match.index!)?.blockId ?? null,
+      number: Number(match[2]),
+      index: match.index ?? 0
+    }));
 }
 
 export function validateReproScript(source: string, expectedReproStepCount?: number): ReproScriptPreflight {
@@ -31,7 +36,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   const scannable = maskComments(source);
   const structure = maskComments(source, true);
   const executableCounts = executableCountIndexes(source);
-  const reproMarkers = reproStepNumbersFromExecutableAwaits(source, executableCounts.awaitIndexes);
+  const reproMarkers = reproStepMarkers(source, executableCounts.awaitTokens);
   const exactTextLocatorNames = new Set(
     [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}\.getByText\s*\([^;]{0,1000}\bexact\s*:\s*true[^;]{0,1000};/g)]
       .map((match) => match[1])
@@ -173,9 +178,11 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     );
   }
   for (const assertion of executableCounts.countAssertions) {
-    const isSetup = assertion.stepPhase === "setup" &&
-      reproMarkers[0] !== undefined && assertion.index < reproMarkers[0].index;
-    const isCleanup = assertion.stepPhase === "cleanup" && assertion.inCleanup &&
+    const isSetup = assertion.stepContext?.phase === "setup" && assertion.stepContext.directStatement &&
+      reproMarkers[0] !== undefined && assertion.index < reproMarkers[0].index &&
+      assertion.stepContext.ownerBlockId === reproMarkers[0].blockId;
+    const isCleanup = assertion.stepContext?.phase === "cleanup" && assertion.stepContext.directStatement &&
+      assertion.finallyBlockId !== null && assertion.stepContext.ownerBlockId === assertion.finallyBlockId &&
       terminalViewportProofPattern.test(structure.slice(0, assertion.index));
     if (assertion.positiveInteger || isCleanup || isSetup) continue;
     add(
@@ -475,11 +482,18 @@ function maskComments(source: string, maskStrings = false) {
 function executableCountIndexes(source: string) {
   // ponytail: keep this streaming lexer bounded for Workers; extend token cases only when repro syntax requires them.
   type StepPhase = "cleanup" | "setup" | null;
+  type StepContext = { directStatement: boolean; ownerBlockId: number | null; phase: Exclude<StepPhase, null> };
   const commentsMasked = maskComments(source);
-  const awaitIndexes: number[] = [];
+  const awaitTokens: Array<{ blockId: number | null; index: number }> = [];
   const indexes: number[] = [];
-  const countAssertions: Array<{ inCleanup: boolean; index: number; positiveInteger: boolean; stepPhase: StepPhase }> = [];
+  const countAssertions: Array<{
+    finallyBlockId: number | null;
+    index: number;
+    positiveInteger: boolean;
+    stepContext: StepContext | null;
+  }> = [];
   let nestingExceeded = false;
+  let nextBlockId = 0;
   const scanQuoted = (start: number, quote: string) => {
     let end = start + 1;
     for (; end < source.length; end += 1) {
@@ -551,31 +565,48 @@ function executableCountIndexes(source: string) {
     }
     return -1;
   };
-  const stepPhaseAtBrace = (index: number): StepPhase => {
-    const prefix = commentsMasked.slice(Math.max(0, index - 300), index);
+  const stepContextAtBrace = (index: number, ownerBlockId: number | null): StepContext | null => {
+    const prefixStart = Math.max(0, index - 300);
+    const prefix = commentsMasked.slice(prefixStart, index);
     const match = prefix.match(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])(Setup|Cleanup)\1\s*,\s*[\s\S]{0,200}?=>\s*$/);
-    return match ? match[2].toLowerCase() as Exclude<StepPhase, null> : null;
+    if (!match || match.index === undefined) return null;
+    const awaitIndex = prefixStart + match.index;
+    const precedingSource = commentsMasked.slice(0, awaitIndex);
+    const statementBoundary = Math.max(
+      precedingSource.lastIndexOf(";"),
+      precedingSource.lastIndexOf("{"),
+      precedingSource.lastIndexOf("}")
+    );
+    return {
+      directStatement: precedingSource.slice(statementBoundary + 1).trim() === "",
+      ownerBlockId,
+      phase: match[2].toLowerCase() as Exclude<StepPhase, null>
+    };
   };
   const scanCode = (
     start: number,
     stopAtTemplateBrace = false,
     nesting = 0,
-    inheritedCleanup = false,
-    inheritedStepPhase: StepPhase = null
+    inheritedBlockId: number | null = null,
+    inheritedFinallyBlockId: number | null = null,
+    inheritedStepContext: StepContext | null = null
   ): number => {
     if (nesting > 64) {
       nestingExceeded = true;
       return source.length;
     }
     let braceDepth = 0;
+    const blockBraces: number[] = [];
     const controlParentheses: boolean[] = [];
-    const finallyBraces: boolean[] = [];
+    const finallyBraces: Array<number | null> = [];
     const functionParentheses: boolean[] = [];
     const statementBraces: boolean[] = [];
-    const stepPhaseBraces: StepPhase[] = [];
-    let activeStepPhase = inheritedStepPhase;
-    let finallyDepth = inheritedCleanup ? 1 : 0;
+    const stepContextBraces: Array<StepContext | null> = [];
+    let activeFinallyBlockId = inheritedFinallyBlockId;
+    let activeStepContext = inheritedStepContext;
+    let currentBlockId = inheritedBlockId;
     let lineBreakBeforeToken = false;
+    let pendingDeclarationBody = false;
     let pendingFunctionBody = false;
     let pendingFunctionDeclaration = false;
     let previousToken: PreviousToken = null;
@@ -602,34 +633,58 @@ function executableCountIndexes(source: string) {
             break;
           } else if (source[index] === "$" && source[index + 1] === "{") {
             index += 1;
-            index = scanCode(index + 1, true, nesting + 1, finallyDepth > 0, activeStepPhase);
+            index = scanCode(
+              index + 1,
+              true,
+              nesting + 1,
+              currentBlockId,
+              activeFinallyBlockId,
+              activeStepContext
+            );
           }
         }
         previousToken = "operand";
       } else if (source[index] === "{") {
         if (stopAtTemplateBrace) braceDepth += 1;
+        const blockId = ++nextBlockId;
         const startsFinally = previousToken === "finally";
-        const startsStepPhase = stepPhaseAtBrace(index);
-        finallyBraces.push(startsFinally);
-        if (startsFinally) finallyDepth += 1;
-        stepPhaseBraces.push(startsStepPhase);
-        if (startsStepPhase) activeStepPhase = startsStepPhase;
-        statementBraces.push(startsFinally || pendingFunctionBody || previousToken === "controlEnd");
+        const startsStepContext = stepContextAtBrace(index, currentBlockId);
+        blockBraces.push(blockId);
+        finallyBraces.push(startsFinally ? blockId : null);
+        if (startsFinally) activeFinallyBlockId = blockId;
+        stepContextBraces.push(startsStepContext);
+        if (startsStepContext) activeStepContext = startsStepContext;
+        statementBraces.push(
+          startsFinally || pendingDeclarationBody || pendingFunctionBody || previousToken === "controlEnd"
+        );
+        pendingDeclarationBody = false;
         pendingFunctionBody = false;
+        currentBlockId = blockId;
         previousToken = index;
       } else if (source[index] === "}") {
         if (stopAtTemplateBrace && braceDepth === 0) return index;
         if (stopAtTemplateBrace) braceDepth -= 1;
-        if (finallyBraces.pop()) finallyDepth -= 1;
-        if (stepPhaseBraces.pop()) {
-          activeStepPhase = inheritedStepPhase;
-          for (let phaseIndex = stepPhaseBraces.length - 1; phaseIndex >= 0; phaseIndex -= 1) {
-            if (stepPhaseBraces[phaseIndex]) {
-              activeStepPhase = stepPhaseBraces[phaseIndex];
+        const endedFinallyBlock = finallyBraces.pop();
+        if (endedFinallyBlock !== null && endedFinallyBlock !== undefined) {
+          activeFinallyBlockId = inheritedFinallyBlockId;
+          for (let blockIndex = finallyBraces.length - 1; blockIndex >= 0; blockIndex -= 1) {
+            if (finallyBraces[blockIndex] !== null) {
+              activeFinallyBlockId = finallyBraces[blockIndex];
               break;
             }
           }
         }
+        if (stepContextBraces.pop()) {
+          activeStepContext = inheritedStepContext;
+          for (let contextIndex = stepContextBraces.length - 1; contextIndex >= 0; contextIndex -= 1) {
+            if (stepContextBraces[contextIndex]) {
+              activeStepContext = stepContextBraces[contextIndex];
+              break;
+            }
+          }
+        }
+        blockBraces.pop();
+        currentBlockId = blockBraces.at(-1) ?? inheritedBlockId;
         previousToken = statementBraces.pop() ? "statementEnd" : index;
       } else if (source[index] === "(") {
         controlParentheses.push(previousToken === "control");
@@ -651,10 +706,10 @@ function executableCountIndexes(source: string) {
           : computedMethodArgumentStart(index, "toHaveCount");
         if (countAssertionArgument >= 0) {
           countAssertions.push({
-            inCleanup: finallyDepth > 0,
+            finallyBlockId: activeFinallyBlockId,
             index,
             positiveInteger: isPositiveIntegerArgument(countAssertionArgument),
-            stepPhase: activeStepPhase
+            stepContext: activeStepContext
           });
         }
         previousToken = index;
@@ -663,14 +718,18 @@ function executableCountIndexes(source: string) {
         let end = index + 1;
         while (/[\w$]/.test(source[end] || "")) end += 1;
         const word = source.slice(index, end);
-        if (!memberName && word === "await") awaitIndexes.push(index);
+        if (!memberName && word === "await") awaitTokens.push({ blockId: currentBlockId, index });
         const startsStatement = previousToken === null || previousToken === "statementEnd" ||
           (typeof previousToken === "number" && [";", "{"].includes(source[previousToken])) ||
           (followsLineBreak && endsExpression(previousToken));
         if (!memberName && word === "function" && (startsStatement || previousToken === "declarationPrefix")) {
           pendingFunctionDeclaration = true;
           previousToken = "operand";
-        } else if (!memberName && ["async", "default", "export"].includes(word) &&
+        } else if (!memberName && ["class", "enum", "interface", "namespace"].includes(word) &&
+                   (startsStatement || previousToken === "declarationPrefix")) {
+          pendingDeclarationBody = true;
+          previousToken = "operand";
+        } else if (!memberName && ["abstract", "async", "declare", "default", "export"].includes(word) &&
                    (startsStatement || previousToken === "declarationPrefix")) {
           previousToken = "declarationPrefix";
         } else if (!memberName && ["catch", "for", "if", "switch", "while", "with"].includes(word)) previousToken = "control";
@@ -685,6 +744,7 @@ function executableCountIndexes(source: string) {
       } else if (source[index] === "!") {
         previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
       } else if (source[index] === ";") {
+        pendingDeclarationBody = false;
         pendingFunctionBody = false;
         previousToken = index;
       } else if (!/\s/.test(source[index])) {
@@ -694,5 +754,5 @@ function executableCountIndexes(source: string) {
     return source.length;
   };
   scanCode(0);
-  return { awaitIndexes, countAssertions, indexes, nestingExceeded };
+  return { awaitTokens, countAssertions, indexes, nestingExceeded };
 }
