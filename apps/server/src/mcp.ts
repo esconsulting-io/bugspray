@@ -404,7 +404,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     { name: "bugspray", version: "0.1.0" },
     {
       instructions:
-        `${findingBar}\n\nApply this bar before investigating or collecting evidence. Call get_reporting_guide first and handle its validationDrafts before new discovery. ${remediationLifecycleGuidance} Search for duplicates before submitting and inspect candidates with get_finding. ${reproStepMarkerContract} Run validate_repro_script on the final script with the same reproSteps, fix errors, and review warnings before submission, retry, or replacement. A pending or action_required validation draft is not a submitted finding; use withdraw_validation_draft when a terminal draft is no longer valid. submit_finding requires a verified settled state and a deterministic Playwright repro; Bugspray records the validation run as visual evidence. Use replace_repro_script to repair a drifted published repro without changing the finding's claim; the current script stays active until the candidate passes recorded validation. Never report a transient loading state or browser-tool state such as about:blank. If bugspray itself is confusing, unreliable, or blocks reporting, call submit_feedback with concise actionable feedback.`
+        "Call get_reporting_guide before new discovery; its complete workflow and finding bar apply to every Bugspray tool. Handle its validationDrafts before submitting, use wait_for_findings for queued results, and call submit_feedback when Bugspray itself blocks reporting."
     }
   );
 

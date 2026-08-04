@@ -340,27 +340,13 @@ const client = new Client({ name: "bugspray-mcp-self-check", version: "1.0.0" })
 
 try {
   await client.connect(transport);
-  assert.match(client.getInstructions() || "", /never report a transient loading state/i);
-  assert.match(client.getInstructions() || "", /minor accessibility or keyboard-navigation gaps/i);
-  assert.match(
-    client.getInstructions() || "",
-    /accessible name.*aria-label.*title.*automation locator text.*visible product label/i
-  );
-  assert.match(
-    client.getInstructions() || "",
-    /passing locator assertion does not establish the reporting bar/i
-  );
-  assert.match(client.getInstructions() || "", /every required precondition must be reachable/i);
-  assert.match(client.getInstructions() || "", /raw internal GraphQL or API calls/i);
-  assert.match(client.getInstructions() || "", /before investigating or collecting evidence/i);
-  assert.match(client.getInstructions() || "", /handle its validationDrafts before new discovery\./i);
-  assert.match(
-    client.getInstructions() || "",
-    /Reading or triaging a finding does not change its status.*remediation.*in_progress/is
-  );
-  assert.match(client.getInstructions() || "", /not a submitted finding/i);
-  assert.match(client.getInstructions() || "", /current script stays active/i);
-  assert.match(client.getInstructions() || "", /withdraw_validation_draft/i);
+  const instructions = client.getInstructions() || "";
+  assert.ok(Buffer.byteLength(instructions, "utf8") < 300, "MCP instructions must stay concise because clients repeat them per tool.");
+  assert.match(instructions, /get_reporting_guide before new discovery/i);
+  assert.match(instructions, /complete workflow and finding bar apply to every Bugspray tool/i);
+  assert.match(instructions, /validationDrafts/);
+  assert.match(instructions, /wait_for_findings/);
+  assert.match(instructions, /submit_feedback/);
 
   const tools = await client.listTools();
   assert.deepEqual(
