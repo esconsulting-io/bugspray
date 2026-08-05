@@ -36,7 +36,7 @@ const VIDEO_CURSOR_CONFIG = {
   centerDivisor: 2,
   fullSize: "100%",
   browser: {
-    fullscreenSettleDurationMs: 3500
+    fullscreenSettleDurationMs: 5000
   },
   overlay: { zIndex: 2147483647, focusBorderMix: "25%" },
   cursor: {

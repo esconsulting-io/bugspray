@@ -339,7 +339,7 @@ try {
   assert.match(preparedCursorSource, /Browser\.getWindowForTarget/);
   assert.match(preparedCursorSource, /Browser\.setWindowBounds/);
   assert.match(preparedCursorSource, /windowState: "fullscreen"/);
-  assert.match(preparedCursorSource, /fullscreenSettleDurationMs/);
+  assert.match(preparedCursorSource, /fullscreenSettleDurationMs: 5000/);
   assert.doesNotMatch(preparedCursorSource, /actionAnnotationDurationMs/);
   assert.match(preparedCursorSource, /!firstAction \|\| !openingHoldUsed/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, VIDEO_CURSOR_CONFIG\.finalHoldDurationMs\)/);
