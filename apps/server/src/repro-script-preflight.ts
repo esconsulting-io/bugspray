@@ -153,28 +153,22 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       );
     }
   }
-  const executableCounts = executableCountIndexes(source);
-  if (executableCounts.nestingExceeded) {
-    add("error", "source-nesting-too-deep", 0, "Template interpolation nesting exceeds the deterministic preflight limit.");
-  }
-  for (const index of executableCounts.indexes) {
+  // ponytail: canonical repros use direct Playwright methods; add a real parser only if computed or template access becomes supported.
+  for (const match of structure.matchAll(/\.\s*count\s*\(/g)) {
     add(
       "error",
       "nonwaiting-locator-count",
-      index,
+      match.index,
       "Locator.count() returns immediately and is not allowed in canonical repro scripts. Use explicit positive bug-or-healthy terminal locators."
     );
   }
-  for (const assertion of executableCounts.countAssertions) {
-    const remainingSource = scannable.slice(assertion.index);
-    const nextOutcome = remainingSource.search(/\b(?:finish|reportOutcome|writeResult|setOutcome)\s*\(\s*["'](?:reproduced|not_reproduced)["']|\boutcome\s*:\s*["'](?:reproduced|not_reproduced)["']/);
-    const nextAction = remainingSource.search(/\.(?:goto|reload|click|dblclick|fill|press|selectOption|check|uncheck|setInputFiles|dragTo)\s*\(/);
-    if (assertion.positiveInteger || nextOutcome < 0 || (nextAction >= 0 && nextAction < nextOutcome)) continue;
+  for (const match of structure.matchAll(/\.\s*toHaveCount\s*\(\s*([^,)]*)/g)) {
+    if (/^[1-9](?:_?\d)*$/.test(match[1].trim())) continue;
     add(
       "error",
       "absence-only-count-assertion",
-      assertion.index,
-      "Terminal toHaveCount evidence must use a positive integer literal; zero or dynamic counts can turn selector drift into false absence evidence. Use explicit positive bug-or-healthy terminal locators."
+      match.index,
+      "toHaveCount requires a positive integer literal in canonical repro scripts; use locator.waitFor({ state: \"detached\" }) for setup or cleanup absence checks, and explicit positive bug-or-healthy terminal locators for outcome evidence."
     );
   }
 
@@ -462,166 +456,4 @@ function maskComments(source: string, maskStrings = false) {
     result += character;
   }
   return result;
-}
-
-function executableCountIndexes(source: string) {
-  // ponytail: keep this streaming lexer bounded for Workers; extend token cases only when repro syntax requires them.
-  const indexes: number[] = [];
-  const countAssertions: Array<{ index: number; positiveInteger: boolean }> = [];
-  let nestingExceeded = false;
-  const scanQuoted = (start: number, quote: string) => {
-    let end = start + 1;
-    for (; end < source.length; end += 1) {
-      if (source[end] === "\n") return start;
-      if (source[end] === quote) break;
-      if (source[end] === "\\") end += 1;
-    }
-    if (end >= source.length) return start;
-    return end;
-  };
-  const skipTrivia = (start: number) => {
-    let index = start;
-    while (index < source.length) {
-      if (/\s/.test(source[index])) index += 1;
-      else if (source[index] === "/" && source[index + 1] === "/") {
-        index += 2;
-        while (index < source.length && source[index] !== "\n") index += 1;
-      } else if (source[index] === "/" && source[index + 1] === "*") {
-        index += 2;
-        while (index < source.length && !(source[index] === "*" && source[index + 1] === "/")) index += 1;
-        if (index < source.length) index += 2;
-      } else break;
-    }
-    return index;
-  };
-  const directMethodArgumentStart = (start: number, name: string) => {
-    let index = skipTrivia(start + 1);
-    if (source.slice(index, index + name.length) !== name || /[\w$]/.test(source[index + name.length] || "")) return -1;
-    index = skipTrivia(index + name.length);
-    return source[index] === "(" ? skipTrivia(index + 1) : -1;
-  };
-  const isPositiveIntegerArgument = (start: number) => {
-    if (!/[1-9]/.test(source[start] || "")) return false;
-    let end = start + 1;
-    while (/[\d_]/.test(source[end] || "")) end += 1;
-    end = skipTrivia(end);
-    return source[end] === "," || source[end] === ")";
-  };
-  const computedMethodArgumentStart = (start: number, name: string) => {
-    let index = skipTrivia(start + 1);
-    if (source[index] !== '"' && source[index] !== "'") return -1;
-    const end = scanQuoted(index, source[index]);
-    if (end <= index || source.slice(index + 1, end) !== name) return -1;
-    index = skipTrivia(end + 1);
-    if (source[index] !== "]") return -1;
-    index = skipTrivia(index + 1);
-    return source[index] === "(" ? skipTrivia(index + 1) : -1;
-  };
-  type PreviousToken = number | "control" | "controlEnd" | "operand" | "prefix" | "postfix" | null;
-  const endsExpression = (token: PreviousToken) => {
-    if (token === "operand" || token === "postfix") return true;
-    return typeof token === "number" && /[\w$\])}]/.test(source[token]);
-  };
-  const canStartRegex = (token: PreviousToken) => {
-    if (token === null || token === "controlEnd" || token === "prefix") return true;
-    if (token === "control" || token === "operand" || token === "postfix") return false;
-    return "([{=,:;?&|+-*%~<>/".includes(source[token]) || source.slice(token - 1, token + 1) === "=>";
-  };
-  const regexEnd = (start: number) => {
-    let inCharacterClass = false;
-    for (let index = start + 1; index < source.length && source[index] !== "\n"; index += 1) {
-      if (source[index] === "\\") index += 1;
-      else if (source[index] === "[") inCharacterClass = true;
-      else if (source[index] === "]") inCharacterClass = false;
-      else if (source[index] === "/" && !inCharacterClass) {
-        while (/[a-z]/i.test(source[index + 1] || "")) index += 1;
-        return index;
-      }
-    }
-    return -1;
-  };
-  const scanCode = (start: number, stopAtTemplateBrace = false, nesting = 0): number => {
-    if (nesting > 64) {
-      nestingExceeded = true;
-      return source.length;
-    }
-    let braceDepth = 0;
-    const controlParentheses: boolean[] = [];
-    const statementBraces: boolean[] = [];
-    let previousToken: PreviousToken = null;
-    for (let index = start; index < source.length; index += 1) {
-      const codeIndex = skipTrivia(index);
-      if (codeIndex !== index) {
-        index = codeIndex - 1;
-      } else if (source[index] === "/") {
-        const end: number = canStartRegex(previousToken) ? regexEnd(index) : -1;
-        previousToken = end >= 0 ? "operand" : index;
-        if (end >= 0) index = end;
-      } else if (source[index] === '"' || source[index] === "'") {
-        const end = scanQuoted(index, source[index]);
-        previousToken = end > index ? "operand" : index;
-        if (end > index) index = end;
-      } else if (source[index] === "`") {
-        for (index += 1; index < source.length; index += 1) {
-          if (source[index] === "\\") {
-            index += 1;
-          } else if (source[index] === "`") {
-            break;
-          } else if (source[index] === "$" && source[index + 1] === "{") {
-            index += 1;
-            index = scanCode(index + 1, true, nesting + 1);
-          }
-        }
-        previousToken = "operand";
-      } else if (source[index] === "{") {
-        if (stopAtTemplateBrace) braceDepth += 1;
-        statementBraces.push(previousToken === "controlEnd");
-        previousToken = index;
-      } else if (source[index] === "}") {
-        if (stopAtTemplateBrace && braceDepth === 0) return index;
-        if (stopAtTemplateBrace) braceDepth -= 1;
-        previousToken = statementBraces.pop() ? "prefix" : index;
-      } else if (source[index] === "(") {
-        controlParentheses.push(previousToken === "control");
-        previousToken = index;
-      } else if (source[index] === ")") {
-        previousToken = controlParentheses.pop() ? "controlEnd" : index;
-      } else if (source[index] === "." || source[index] === "[") {
-        const argumentStart = source[index] === "."
-          ? directMethodArgumentStart(index, "count")
-          : computedMethodArgumentStart(index, "count");
-        if (argumentStart >= 0 && source[argumentStart] === ")") indexes.push(index);
-        const countAssertionArgument = source[index] === "."
-          ? directMethodArgumentStart(index, "toHaveCount")
-          : computedMethodArgumentStart(index, "toHaveCount");
-        if (countAssertionArgument >= 0) {
-          countAssertions.push({
-            index,
-            positiveInteger: isPositiveIntegerArgument(countAssertionArgument)
-          });
-        }
-        previousToken = index;
-      } else if (/[A-Za-z_$]/.test(source[index])) {
-        const memberName: boolean = typeof previousToken === "number" && source[previousToken] === ".";
-        let end = index + 1;
-        while (/[\w$]/.test(source[end] || "")) end += 1;
-        const word = source.slice(index, end);
-        if (!memberName && ["catch", "for", "if", "switch", "while", "with"].includes(word)) previousToken = "control";
-        else if (!memberName && ["do", "else", "finally", "try"].includes(word)) previousToken = "controlEnd";
-        else if (!memberName && ["await", "case", "delete", "in", "instanceof", "of", "return", "throw", "typeof", "void", "yield"].includes(word)) previousToken = "prefix";
-        else previousToken = "operand";
-        index = end - 1;
-      } else if ((source[index] === "+" || source[index] === "-") && source[index + 1] === source[index]) {
-        previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
-        index += 1;
-      } else if (source[index] === "!") {
-        previousToken = endsExpression(previousToken) ? "postfix" : "prefix";
-      } else if (!/\s/.test(source[index])) {
-        previousToken = index;
-      }
-    }
-    return source.length;
-  };
-  scanCode(0);
-  return { countAssertions, indexes, nestingExceeded };
 }
