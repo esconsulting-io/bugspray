@@ -235,19 +235,24 @@ const installVideoCursor = (config) => {
       .action-caption {
         position: fixed;
         left: 50%;
-        top: 28px;
-        padding: 10px 16px;
-        border-radius: 999px;
-        background: rgb(15 23 42 / .9);
-        color: white;
-        font: bold 18px/1.2 system-ui, sans-serif;
-        letter-spacing: .01em;
+        top: 24px;
+        padding: 12px 18px;
+        border: 1px solid rgb(255 255 255 / .18);
+        border-radius: 14px;
+        background: linear-gradient(135deg, rgb(15 23 42 / .97), rgb(30 41 59 / .95));
+        box-shadow: 0 12px 28px rgb(15 23 42 / .24), inset 0 1px rgb(255 255 255 / .12);
+        color: #f8fafc;
+        font: 650 17px/1.2 system-ui, sans-serif;
+        max-width: calc(100vw - 48px);
+        overflow-wrap: anywhere;
+        text-align: center;
+        backdrop-filter: blur(10px);
         opacity: 0;
-        transform: translate(-50%, -8px);
-        transition: opacity 120ms ease, transform 120ms ease;
+        transform: translate(-50%, -10px) scale(.98);
+        transition: opacity 160ms ease, transform 180ms cubic-bezier(.22,.8,.32,1);
         z-index: 3;
       }
-      .action-caption.active { opacity: 1; transform: translate(-50%, 0); }
+      .action-caption.active { opacity: 1; transform: translate(-50%, 0) scale(1); }
       .click-ripple.active { animation: click-ripple ${config.ripple.durationMs}ms ease-out; }
       @keyframes click-ripple {
         from { transform: translate(-50%, -50%) scale(${config.ripple.startSizePx / config.ripple.endSizePx}); opacity: ${config.ripple.visibleOpacity}; }
@@ -735,7 +740,10 @@ test.beforeEach(async ({ context, page }) => {
   page.goto = async (...args) => {
     const response = await goto(...args);
     await queueNativeAnnotationMask();
-    if (videoTiming.steps.length) await showCaption("↗ Direct navigation");
+    const destination = new URL(page.url());
+    if (videoTiming.steps.length) {
+      await showCaption(`↗ Navigated to ${destination.origin}${destination.pathname}`);
+    }
     return response;
   };
   const reload = page.reload.bind(page);
