@@ -265,6 +265,8 @@ try {
   assert.match(preparedCursorSource, /const caption = captionForKey\(args\[keyIndex\]\)/);
   assert.match(preparedCursorSource, /await state\?\.showCaption\(caption\)/);
   assert.match(preparedCursorSource, /return press\.apply\(this, args\)/);
+  assert.match(preparedCursorSource, /const destination = new URL\(page\.url\(\)\)/);
+  assert.match(preparedCursorSource, /showCaption\(`↗ Navigated to \$\{destination\.origin\}\$\{destination\.pathname\}`\)/);
   assert.match(preparedCursorSource, /showCaption\("↻ Refresh"\)/);
   assert.match(preparedCursorSource, /showCaption\("← Back"\)/);
   assert.match(preparedCursorSource, /showCaption\("→ Forward"\)/);
