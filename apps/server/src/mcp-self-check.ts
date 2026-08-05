@@ -341,12 +341,8 @@ const client = new Client({ name: "bugspray-mcp-self-check", version: "1.0.0" })
 try {
   await client.connect(transport);
   const instructions = client.getInstructions() || "";
-  assert.ok(Buffer.byteLength(instructions, "utf8") < 300, "MCP instructions must stay concise because clients repeat them per tool.");
-  assert.match(instructions, /get_reporting_guide before new discovery/i);
-  assert.match(instructions, /complete workflow and finding bar apply to every Bugspray tool/i);
-  assert.match(instructions, /validationDrafts/);
-  assert.match(instructions, /wait_for_findings/);
-  assert.match(instructions, /submit_feedback/);
+  assert.equal(instructions, "Call get_reporting_guide before using Bugspray.");
+  assert.ok(Buffer.byteLength(instructions, "utf8") < 64, "MCP instructions must stay tiny because clients repeat them per tool.");
 
   const tools = await client.listTools();
   assert.deepEqual(
@@ -354,7 +350,9 @@ try {
     [...expectedRemoteMcpToolNames, "authenticate_profile"].sort()
   );
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
+  const reportingGuideTool = tools.tools.find((tool) => tool.name === "get_reporting_guide");
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
+  assert.match(reportingGuideTool?.description || "", /call this before new discovery/i);
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
