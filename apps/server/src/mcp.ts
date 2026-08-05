@@ -402,10 +402,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
   const server = new McpServer(
     { name: "bugspray", version: "0.1.0" },
-    {
-      instructions:
-        "Call get_reporting_guide before new discovery; its complete workflow and finding bar apply to every Bugspray tool. Handle its validationDrafts before submitting, use wait_for_findings for queued results, and call submit_feedback when Bugspray itself blocks reporting."
-    }
+    { instructions: "Call get_reporting_guide before using Bugspray." }
   );
 
   // McpServer installs tools/call on the first registerTool call, so wrap its public setter before registration.
