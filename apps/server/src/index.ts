@@ -54,6 +54,7 @@ import {
   recordVideoEnd,
   startReproRecording,
   trimRecordedVideos,
+  withReproStepTimingError,
   writeReproStepTimingArtifact
 } from "../../repro-runner/src/index.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
@@ -147,6 +148,7 @@ const AUTH_VERIFY_TIMEOUT_MS = 15_000;
 const authProcesses = new Map<string, ChildProcess>();
 const reproProcesses = new Map<string, ChildProcess>();
 const reproProcessBeforeStop = new WeakMap<ChildProcess, () => void>();
+type ExecutedReproOutcome = Exclude<ReproOutcome, "cancelled" | "not_run">;
 
 validateRuntimeConfiguration();
 
@@ -158,7 +160,7 @@ const statuses = new Set<FindingStatus>([
   "duplicate",
   "needs_review"
 ]);
-const scriptOutcomes = new Set<ReproOutcome>([
+const scriptOutcomes = new Set<ExecutedReproOutcome>([
   "reproduced",
   "not_reproduced",
   "inconclusive"
@@ -3378,13 +3380,7 @@ async function runRepro(reproRunId: string) {
     }
 
     let result = readReproResult(resultPath, stdout, stderr);
-    if (stepTimingError && result.outcome !== "failed_to_run") {
-      result = {
-        outcome: "inconclusive",
-        summary: "Repro steps did not produce complete video timestamps.",
-        error: stepTimingError
-      };
-    }
+    result = withReproStepTimingError(result, stepTimingError);
     const previousVideoRunRow = db.prepare(`SELECT previous.* FROM repro_runs previous
       WHERE previous.finding_id = ? AND previous.id != ? AND previous.finished_at IS NOT NULL
         AND EXISTS (SELECT 1 FROM artifacts
@@ -3451,7 +3447,7 @@ function missingReproResultError(stdout: string, stderr: string) {
     : "Missing structured result file.";
 }
 
-function readReproResult(resultPath: string, stdout = "", stderr = ""): { outcome: ReproOutcome; summary: string; error: string | null } {
+function readReproResult(resultPath: string, stdout = "", stderr = ""): { outcome: ExecutedReproOutcome; summary: string; error: string | null } {
   if (!fs.existsSync(resultPath)) {
     return {
       outcome: "failed_to_run",
@@ -3475,7 +3471,7 @@ function readReproResult(resultPath: string, stdout = "", stderr = ""): { outcom
         ].filter(Boolean).join("\n")
       };
     }
-    if (!parsed.outcome || !scriptOutcomes.has(parsed.outcome as ReproOutcome)) {
+    if (!parsed.outcome || !scriptOutcomes.has(parsed.outcome as ExecutedReproOutcome)) {
       return {
         outcome: "failed_to_run",
         summary: "Repro result used an unsupported outcome.",
@@ -3483,7 +3479,7 @@ function readReproResult(resultPath: string, stdout = "", stderr = ""): { outcom
       };
     }
     return {
-      outcome: parsed.outcome as ReproOutcome,
+      outcome: parsed.outcome as ExecutedReproOutcome,
       summary: parsed.summary || "Repro run finished.",
       error: parsed.error || null
     };

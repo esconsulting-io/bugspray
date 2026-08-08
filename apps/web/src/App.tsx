@@ -2419,6 +2419,7 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
       <EvidenceDetail label="Queued / started">{formatDate(run?.startedAt || run?.queuedAt || group.timestamp)}</EvidenceDetail>
       <EvidenceDetail label="Outcome">{run ? (run.outcome ? <OutcomeBadge outcome={run.outcome} /> : pendingReproLabel(run.runnerStatus)) : "Original upload"}</EvidenceDetail>
       <EvidenceDetail label="Summary"><InlineCodeText>{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</InlineCodeText></EvidenceDetail>
+      {run?.summary && run.error && <EvidenceDetail label="Error"><InlineCodeText>{run.error}</InlineCodeText></EvidenceDetail>}
       <EvidenceDetail label="Duration">{run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
       <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
     </dl>
