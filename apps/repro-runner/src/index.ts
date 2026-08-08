@@ -132,6 +132,8 @@ type Completion = {
   artifactIds: string[];
 };
 
+type ReproResult = Pick<Completion, "outcome" | "summary" | "error">;
+
 type OutputArtifact = {
   kind: ArtifactKind;
   filename: string;
@@ -749,7 +751,7 @@ function runnerDiagnostics(stdout: string, stderr: string) {
   return [stdout, stderr].map((value) => value.trim()).filter(Boolean).join("\n\n");
 }
 
-export function readReproResult(resultPath: string, stdout = "", stderr = ""): Pick<Completion, "outcome" | "summary" | "error"> {
+export function readReproResult(resultPath: string, stdout = "", stderr = ""): ReproResult {
   if (!fs.existsSync(resultPath)) {
     return {
       outcome: "failed_to_run",
@@ -800,6 +802,17 @@ export function readReproResult(resultPath: string, stdout = "", stderr = ""): P
       error: error instanceof Error ? error.message : String(error)
     };
   }
+}
+
+export function withReproStepTimingError(result: ReproResult, stepTimingError: string): ReproResult {
+  if (!stepTimingError || result.outcome === "failed_to_run") return result;
+  return {
+    outcome: "inconclusive",
+    summary: result.summary,
+    error: result.error?.includes(stepTimingError)
+      ? result.error
+      : [result.error, `Repro step timing failed: ${stepTimingError}`].filter(Boolean).join("\n\n")
+  };
 }
 
 async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: OutputArtifact) => Promise<string>) {
@@ -891,13 +904,7 @@ async function runRepro(runId: string, bundle: ReproBundle, upload: (artifact: O
   for (const artifact of artifacts) artifactIds.push(await upload(artifact));
   const result = readReproResult(resultPath, stdout, stderr);
   return {
-    ...(stepTimingError && result.outcome !== "failed_to_run"
-      ? {
-          outcome: "inconclusive" as const,
-          summary: "Repro steps did not produce complete video timestamps.",
-          error: stepTimingError
-        }
-      : result),
+    ...withReproStepTimingError(result, stepTimingError),
     exitCode,
     artifactIds
   } satisfies Completion;

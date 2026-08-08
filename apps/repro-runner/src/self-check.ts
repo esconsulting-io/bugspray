@@ -24,7 +24,8 @@ import {
   runChildProcess,
   validateAuthInChild,
   videoTrimDuration,
-  videoStartOffset
+  videoStartOffset,
+  withReproStepTimingError
 } from "./index.js";
 
 const CHILD_PROCESS_TIMEOUT_MS = 500;
@@ -226,6 +227,24 @@ try {
     outcome: "reproduced",
     summary: "Final result.",
     error: null
+  });
+  assert.deepEqual(withReproStepTimingError({
+    outcome: "inconclusive",
+    summary: "selector_drift: The expected control was missing.",
+    error: "Could not find the dropdown."
+  }, "Expected 3 repro step markers to execute, but recorded 1."), {
+    outcome: "inconclusive",
+    summary: "selector_drift: The expected control was missing.",
+    error: "Could not find the dropdown.\n\nRepro step timing failed: Expected 3 repro step markers to execute, but recorded 1."
+  });
+  assert.deepEqual(withReproStepTimingError({
+    outcome: "reproduced",
+    summary: "The bug remained visible.",
+    error: null
+  }, "Expected 3 repro step markers to execute, but recorded 2."), {
+    outcome: "inconclusive",
+    summary: "The bug remained visible.",
+    error: "Repro step timing failed: Expected 3 repro step markers to execute, but recorded 2."
   });
   writeFileSync(provisionalResultPath, JSON.stringify({
     outcome: "failed_to_run",
