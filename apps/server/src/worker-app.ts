@@ -4031,13 +4031,52 @@ async function withdrawWorkerValidationDraft(env: BugsprayBindings, findingId: s
 async function retryWorkerReproValidation(env: BugsprayBindings, findingId: string, reproScript: unknown) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
-  if (finding.reproValidationStatus !== "action_required") {
-    throw new HttpError(409, "A revised script can only be submitted after validation requires agent action.");
+  if (!["action_required", "platform_error"].includes(finding.reproValidationStatus)) {
+    throw new HttpError(409, "Only an action_required or platform_error validation draft can be retried.");
   }
   if (!(await getWorkerSettings(env)).trustedReproExecution) {
     throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
   }
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
+  if (finding.reproValidationStatus === "platform_error") {
+    if (reproScript !== undefined) {
+      throw badRequest("A platform_error retry must reuse the existing repro script.");
+    }
+    const previousRun = await first(env.DB, `SELECT * FROM repro_runs
+      WHERE finding_id = ? AND validation_purpose = 'submission' AND repro_script_artifact_id IS NOT NULL
+      ORDER BY started_at DESC LIMIT 1`, [finding.id]);
+    if (!previousRun) throw new HttpError(409, "No submitted repro script is available to retry.");
+    const claimed = await run(
+      env.DB,
+      "UPDATE findings SET repro_validation_status = 'pending', updated_at = ? WHERE id = ? AND repro_validation_status = 'platform_error'",
+      [nowIso(), finding.id]
+    );
+    if (!Number(claimed.meta.changes || 0)) {
+      throw new HttpError(409, "Another validation attempt has already been queued.");
+    }
+    try {
+      const reproRunId = await queueWorkerValidationRun(env, previousRun, { platformRetry: true });
+      const status = await first<{ repro_validation_status: string }>(
+        env.DB,
+        "SELECT repro_validation_status FROM findings WHERE id = ?",
+        [finding.id]
+      );
+      return {
+        id: finding.id,
+        reproValidationStatus: status?.repro_validation_status || "platform_error",
+        reproRunId,
+        validationAttempt: Number(previousRun.validation_attempt || 1)
+      };
+    } catch (error) {
+      await run(
+        env.DB,
+        "UPDATE findings SET repro_validation_status = 'platform_error', updated_at = ? WHERE id = ? AND repro_validation_status = 'pending'",
+        [nowIso(), finding.id]
+      ).catch(() => {});
+      throw error;
+    }
+  }
+  if (reproScript === undefined) throw badRequest("A revised repro script is required after action_required validation.");
   const claimed = await run(
     env.DB,
     "UPDATE findings SET repro_validation_status = 'pending', updated_at = ? WHERE id = ? AND repro_validation_status = 'action_required'",
@@ -4797,6 +4836,7 @@ async function queueWorkerValidationRun(
       ])
     ]);
   }
+  return reproRunId;
 }
 
 async function verifyRunnerRequest(env: BugsprayBindings, req: express.Request) {

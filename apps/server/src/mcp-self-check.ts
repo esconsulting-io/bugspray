@@ -51,6 +51,7 @@ test("invalid", async ({ page }) => {
 
 const submittedBodies: string[] = [];
 const retriedBodies: string[] = [];
+const platformRetriedBodies: string[] = [];
 const replacementBodies: string[] = [];
 const fixVerificationBodies: string[] = [];
 const submittedFeedbackBodies: string[] = [];
@@ -281,6 +282,21 @@ const apiServer = createServer((request, response) => {
     });
     return;
   }
+  if (request.method === "POST" && url.pathname === "/api/findings/finding_platform/repro-validation") {
+    let submittedBody = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { submittedBody += chunk; });
+    request.on("end", () => {
+      platformRetriedBodies.push(submittedBody);
+      response.writeHead(202).end(JSON.stringify({
+        id: "finding_platform",
+        reproValidationStatus: "pending",
+        reproRunId: "repro_platform_retry",
+        validationAttempt: 1
+      }));
+    });
+    return;
+  }
   if (request.method === "POST" && url.pathname === "/api/findings/finding_published/repro-script") {
     let submittedBody = "";
     request.setEncoding("utf8");
@@ -388,8 +404,9 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /not_reproduced/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /failed_to_run is runner-owned/);
   const retryTool = tools.tools.find((tool) => tool.name === "retry_repro_validation");
-  assert.match(retryTool?.description || "", /without counting it as an agent attempt/i);
+  assert.match(retryTool?.description || "", /reuse the existing script/i);
   assert.match(retryTool?.description || "", /Keep repairing action_required drafts before new discovery/i);
+  assert.ok(!retryTool?.inputSchema.required?.includes("reproScriptPath"));
   assert.match(JSON.stringify(retryTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
@@ -794,6 +811,13 @@ try {
   assert.match(JSON.stringify(validationRetry.content), /wait_for_findings/);
   assert.match(retriedBodies[0] || "", /repro\.spec\.ts/);
   assert.ok((retriedBodies[0] || "").includes(Buffer.from(validReproScript).toString("base64")));
+
+  const platformValidationRetry = await client.callTool({
+    name: "retry_repro_validation",
+    arguments: { findingId: "finding_platform" }
+  });
+  assert.match(JSON.stringify(platformValidationRetry.content), /repro_platform_retry/);
+  assert.deepEqual(JSON.parse(platformRetriedBodies[0]), {});
 
   const replacement = await client.callTool({
     name: "replace_repro_script",
