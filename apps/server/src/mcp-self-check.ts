@@ -18,11 +18,14 @@ const validReproScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
+  const bug = page.getByText("Bug");
+  const healthy = page.getByText("Healthy");
   await test.step("Repro 1", async () => {
-    await page.setContent("<main>Settled state</main>");
+    await page.setContent("<main>Bug</main>");
   });
   await test.step("Repro 2", async () => {
-    const terminal = page.getByRole("main");
+    const terminal = bug.or(healthy).first();
+    await expect(terminal).toBeVisible();
     await terminal.scrollIntoViewIfNeeded();
     await expect(terminal).toBeInViewport({ ratio: 1 });
   });
@@ -417,7 +420,8 @@ try {
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
   assert.match(preflightTool?.description || "", /absence-only healthy outcomes/i);
-  assert.match(preflightTool?.description || "", /aggregate text, opaque predicates, hard-coded counts/i);
+  assert.match(preflightTool?.description || "", /aggregate or opaque terminal evidence/i);
+  assert.match(preflightTool?.description || "", /warnings for hard-coded counts/i);
   assert.ok(preflightTool?.inputSchema.required?.includes("reproSteps"));
   assert.match(JSON.stringify(preflightTool?.inputSchema), /literal await test\.step/);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");

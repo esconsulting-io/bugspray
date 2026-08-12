@@ -940,14 +940,16 @@ import { writeFileSync } from "node:fs";
 
 test("verify proposed fix", async ({ page }) => {
   let healthyVisible = false;
+  const bug = page.getByText("Bug");
+  const healthy = page.getByText("ok");
   await test.step("Repro 1", async () => {
     await page.goto(new URL("/api/health", process.env.APP_BASE_URL).href);
-    const healthySignal = page.locator("body");
-    await healthySignal.waitFor();
-    healthyVisible = await healthySignal.isVisible();
+    const terminal = bug.or(healthy).first();
+    await expect(terminal).toBeVisible();
+    healthyVisible = await healthy.isVisible();
   });
   await test.step("Repro 2", async () => {
-    const terminal = page.locator("body");
+    const terminal = bug.or(healthy).first();
     await terminal.scrollIntoViewIfNeeded();
     await expect(terminal).toBeInViewport({ ratio: 1 });
     const bugVisible = false;
@@ -1272,11 +1274,13 @@ const supportedOutcomes: Outcome[] = ["reproduced", "not_reproduced"];
 void supportedOutcomes;
 
 test("replacement validation", async ({ page }, testInfo) => {
+  const bug = page.getByText("Bug");
+  const healthy = page.getByText("Healthy");
   await test.step("Repro 1", async () => {
-    await page.setContent("<main data-testid='settled'>Settled state</main>");
+    await page.setContent("<main data-testid='settled'>${outcome === "not_reproduced" ? "Healthy" : "Bug"}</main>");
   });
   await test.step("Repro 2", async () => {
-    const terminal = page.getByTestId("settled");
+    const terminal = bug.or(healthy).first();
     await expect(terminal).toBeVisible();
     await terminal.scrollIntoViewIfNeeded();
     await expect(terminal).toBeInViewport({ ratio: 1 });

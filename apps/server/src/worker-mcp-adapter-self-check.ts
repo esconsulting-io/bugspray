@@ -604,17 +604,18 @@ const validValidationScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH!;
 test("checks both outcomes", async ({ page }) => {
-  let reproduced = false;
+  const bug = page.getByText("Bug");
+  const healthy = page.getByText("Healthy");
   await test.step("Repro 1", async () => {
-    await page.setContent("<main>Settled state</main>");
-    reproduced = true;
+    await page.setContent("<main>Bug</main>");
   });
   await test.step("Repro 2", async () => {
-    const terminal = page.getByRole("main");
+    const terminal = bug.or(healthy).first();
+    await expect(terminal).toBeVisible();
     await terminal.scrollIntoViewIfNeeded();
     await expect(terminal).toBeInViewport({ ratio: 1 });
-    const bugVisible = reproduced;
-    const healthyVisible = true;
+    const bugVisible = await bug.isVisible();
+    const healthyVisible = await healthy.isVisible();
     if (bugVisible) {
       writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));
     } else if (healthyVisible) {

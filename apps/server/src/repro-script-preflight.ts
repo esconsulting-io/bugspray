@@ -23,8 +23,8 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   const issues: ReproScriptIssue[] = [];
   const scannable = maskComments(source);
   const structure = maskComments(source, true);
-  const exactTextLocatorNames = new Set(
-    [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}\.getByText\s*\([^;]{0,1000}\bexact\s*:\s*true[^;]{0,1000};/g)]
+  const textLocatorNames = new Set(
+    [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}\.getByText\s*\([^;]{0,1000};/g)]
       .map((match) => match[1])
   );
   const aggregateTextLocatorNames = new Set(
@@ -50,8 +50,8 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   if (!/\bQA_REPRO_RESULT_PATH\b/.test(scannable)) {
     add("error", "missing-result-path", 0, "Read QA_REPRO_RESULT_PATH and write the final JSON outcome there.");
   }
+  const markers = reproStepNumbers(source);
   if (expectedReproStepCount !== undefined) {
-    const markers = reproStepNumbers(source);
     if (markers.length !== expectedReproStepCount) {
       add(
         "error",
@@ -69,11 +69,35 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
         `Repro step markers must be sequential from Repro 1; expected Repro ${markers.indexOf(invalidMarker) + 1} but found Repro ${invalidMarker.number}.`
       );
     }
+    const lastMarkerIndex = markers.at(-1)?.index;
+    if (lastMarkerIndex !== undefined) {
+      const prematureOutcome = [
+        ...scannable.matchAll(/\b(?:finish|reportOutcome|writeResult|setOutcome)\s*\(\s*["'](?:reproduced|not_reproduced)["']/g),
+        ...scannable.matchAll(/\boutcome\s*:\s*["'](?:reproduced|not_reproduced)["']/g)
+      ].find((match) => (match.index ?? 0) < lastMarkerIndex);
+      if (prematureOutcome) {
+        add(
+          "error",
+          "premature-conclusive-outcome",
+          prematureOutcome.index,
+          "Write conclusive outcomes only after every Repro N block so both terminal paths execute the complete submitted sequence."
+        );
+      }
+    }
   }
   for (const outcome of ["reproduced", "not_reproduced"]) {
     if (!new RegExp(`\\b${outcome}\\b`).test(scannable)) {
       add("error", `missing-${outcome.replace("_", "-")}`, 0, `Define the ${outcome} terminal outcome.`);
     }
+  }
+  if (["reproduced", "not_reproduced"].every((outcome) => new RegExp(`\\b${outcome}\\b`).test(scannable)) &&
+      !/\.or\s*\(/.test(structure)) {
+    add(
+      "error",
+      "missing-terminal-locator-race",
+      0,
+      "Wait on one explicit bug.or(healthy) locator race before selecting a conclusive outcome."
+    );
   }
   if (["reproduced", "not_reproduced"].every((outcome) => new RegExp(`\\b${outcome}\\b`).test(scannable)) &&
       !/\.toBeInViewport\s*\(\s*\{[^}]*\bratio\s*:\s*1(?:\.0+)?\s*(?:,[^}]*)?\}\s*\)/.test(structure)) {
@@ -192,7 +216,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       );
     if (!usesAggregateLocator) continue;
     add(
-      "warning",
+      "error",
       "aggregate-text-outcome",
       statementStart,
       "Aggregate container text can concatenate unrelated cells or copy. Assert the exact field, row, cell, alert, or status that distinguishes the bug and healthy states."
@@ -230,7 +254,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
 
   for (const match of scannable.matchAll(/\bexpect\s*\.\s*poll\s*\(|\.waitForFunction\s*\(/g)) {
     add(
-      "warning",
+      "error",
       "opaque-terminal-predicate",
       match.index,
       "A boolean predicate can hide which terminal signal never appeared. Prefer an explicit bug-or-healthy locator race and verify the winning locator."
@@ -298,12 +322,12 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     const prior = scannable.slice(0, statementStart);
     const lastInteraction = [...prior.matchAll(/\.(?:click|dblclick|fill|press|selectOption|check|uncheck|setInputFiles|dragTo)\s*\(/g)].at(-1);
     const lastNavigation = [...prior.matchAll(/\.(?:goto|reload)\s*\(/g)].at(-1);
-    const exactTextGate =
-      /\bexpect\s*\([\s\S]*\.getByText\s*\([\s\S]*\bexact\s*:\s*true[\s\S]*\)\s*\)\s*$/.test(statement) ||
-      [...exactTextLocatorNames].some((name) =>
+    const stateSpecificTextGate =
+      /\bexpect\s*\([\s\S]*\.getByText\s*\([\s\S]*\)\s*\)\s*$/.test(statement) ||
+      [...textLocatorNames].some((name) =>
         new RegExp(`\\bexpect\\s*\\(\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\)\\s*$`).test(statement)
       );
-    if (!exactTextGate ||
+    if (!stateSpecificTextGate ||
         /\.or\s*\(/.test(statement) ||
         !lastInteraction ||
         (lastNavigation && lastInteraction.index! < lastNavigation.index!)) {
@@ -311,12 +335,35 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     }
     add(
       "error",
-      "exact-copy-terminal-gate",
+      "single-state-text-gate",
       statementStart,
-      "Do not require exact UI copy after the repro action before choosing an outcome. Put state-specific copy inside the bug-or-healthy terminal race, or wait on a branch-neutral settled marker."
+      "Do not require one text state after the repro action before choosing an outcome. Put bug and healthy locators in one terminal race, or wait on a branch-neutral settled marker."
     );
   }
   for (const match of scannable.matchAll(/\/workflows\/[0-9a-f]{8}-[0-9a-f-]{27,}/gi)) {
+    const firstMarkerIndex = markers[0]?.index;
+    const preconditionRegion = firstMarkerIndex !== undefined && match.index < firstMarkerIndex
+      ? scannable.slice(match.index, firstMarkerIndex)
+      : "";
+    if (!/\bawait\s+expect\s*\(|\.(?:waitFor|waitForURL|waitForLoadState|waitForResponse)\s*\(/.test(preconditionRegion)) {
+      add(
+        "error",
+        "unverified-shared-workflow-fixture",
+        match.index,
+        "Assert the hard-coded workflow's behavioral preconditions before its first Repro N block."
+      );
+    }
+    const handlesFixtureDrift =
+      /\b(?:finish|reportOutcome|writeResult|setOutcome)\s*\(\s*["'`]inconclusive["'`]\s*,\s*["'`]fixture_changed:\s+\S/i.test(scannable) ||
+      /\boutcome\s*:\s*["'`]inconclusive["'`][\s\S]{0,300}?\bsummary\s*:\s*["'`]fixture_changed:\s+\S/i.test(scannable);
+    if (!handlesFixtureDrift) {
+      add(
+        "error",
+        "unhandled-shared-workflow-drift",
+        match.index,
+        "Handle a missing or changed hard-coded workflow with an inconclusive fixture_changed: result."
+      );
+    }
     add(
       "warning",
       "shared-workflow-fixture",
