@@ -2777,13 +2777,39 @@ app.post("/api/findings/:id/repro-validation", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
-    if (finding.reproValidationStatus !== "action_required") {
-      throw new HttpError(409, "A revised script can only be submitted after validation requires agent action.");
+    if (!["action_required", "platform_error"].includes(finding.reproValidationStatus)) {
+      throw new HttpError(409, "Only an action_required or platform_error validation draft can be retried.");
     }
     if (!REPRO_EXECUTION_AVAILABLE || !getSettings().trustedReproExecution) {
       throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
+    if (finding.reproValidationStatus === "platform_error") {
+      if (req.body?.reproScript !== undefined) {
+        throw badRequest("A platform_error retry must reuse the existing repro script.");
+      }
+      const previousRun = db.prepare(`SELECT * FROM repro_runs
+        WHERE finding_id = ? AND validation_purpose = 'submission' AND repro_script_artifact_id IS NOT NULL
+        ORDER BY started_at DESC LIMIT 1`).get(finding.id) as Record<string, unknown> | undefined;
+      if (!previousRun) throw new HttpError(409, "No submitted repro script is available to retry.");
+      const reproRunId = queueLocalValidationRun(
+        finding.id,
+        String(previousRun.repro_script_artifact_id),
+        Number(previousRun.validation_attempt || 1),
+        "submission",
+        "reproduced",
+        1
+      );
+      return res.status(202).json({
+        id: finding.id,
+        reproValidationStatus: "pending",
+        reproRunId,
+        validationAttempt: Number(previousRun.validation_attempt || 1)
+      });
+    }
+    if (req.body?.reproScript === undefined) {
+      throw badRequest("A revised repro script is required after action_required validation.");
+    }
     const candidate = storeFindingReproScript(finding.id, req.body.reproScript, finding.reproSteps.length);
     try {
       const row = db.prepare(

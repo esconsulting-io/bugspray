@@ -804,6 +804,22 @@ database.prepare("UPDATE repro_runs SET outcome = 'failed_to_run' WHERE id = ?")
 await completeWorkerReproValidation(bindings, retriedRun, "failed_to_run");
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(platformDraft.id)?.repro_validation_status, "platform_error");
 
+const recoveredPlatformDraft = await api(`/findings/${platformDraft.id}/repro-validation`, {
+  method: "POST",
+  body: JSON.stringify({})
+}) as { reproRunId: string; validationAttempt: number; reproValidationStatus: string };
+assert.equal(recoveredPlatformDraft.validationAttempt, 1);
+assert.equal(recoveredPlatformDraft.reproValidationStatus, "pending");
+const recoveredPlatformRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
+  .get(recoveredPlatformDraft.reproRunId) as Record<string, unknown>;
+assert.equal(recoveredPlatformRun.platform_retry, 1);
+assert.equal(recoveredPlatformRun.repro_script_artifact_id, failedFirstRun.repro_script_artifact_id);
+database.prepare("UPDATE repro_runs SET outcome = 'failed_to_run' WHERE id = ?")
+  .run(recoveredPlatformDraft.reproRunId);
+await completeWorkerReproValidation(bindings, recoveredPlatformRun, "failed_to_run");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?")
+  .get(platformDraft.id)?.repro_validation_status, "platform_error");
+
 const readinessDraft = await api("/findings", {
   method: "POST",
   body: JSON.stringify({
@@ -847,7 +863,7 @@ assert.deepEqual(validationStats.reproValidation, {
   firstAttemptActionRequired: 1,
   agentRetries: 1,
   secondAttemptReproduced: 1,
-  platformRetries: 2,
+  platformRetries: 3,
   platformErrors: 1
 });
 assert.deepEqual(await api(`/findings/${platformDraft.id}/validation-draft`, { method: "DELETE" }), {

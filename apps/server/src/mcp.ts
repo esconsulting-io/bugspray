@@ -89,7 +89,7 @@ ${findingBar}
 
 Use this sequence:
 
-1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. Report platform_error as infrastructure failure without changing the script, or withdraw it if the claimed bug is invalid. A validation draft is not a submitted finding.
+1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. Retry platform_error with retry_repro_validation without supplying a script so Bugspray reuses the submitted script. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. A validation draft is not a submitted finding.
 2. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
@@ -350,6 +350,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         findingId: z.string().trim().min(1),
         reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract)
       }).strict();
+  const validationRetrySchema = retrySchema.partial().extend({ findingId: z.string().trim().min(1) });
   const reproPreflightSchema = artifactMode === "inline"
     ? z.object({
         reproScript: inlineReproScriptSchema.describe(rerunnableReproContract),
@@ -1180,25 +1181,31 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        'Replace the attached Playwright script after validation returned action_required. Run validate_repro_script first; static errors block retry and warnings require review. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery. Do not use this for platform_error; Bugspray already retried failed infrastructure once without counting it as an agent attempt.',
-      inputSchema: retrySchema,
+        'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after running validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
+      inputSchema: validationRetrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
-      const preflight = await preflightMcpReproScript({
-        ...input,
-        reproSteps: await findingReproSteps(findingId)
-      }, artifactMode);
-      if (!preflight.accepted) return preflightToolResult(preflight);
-      const reproScript = artifactMode === "inline"
-        ? encodeInlineReproScript((input as { reproScript: InlineReproScript }).reproScript)
-        : await readReproScript((input as { reproScriptPath: string }).reproScriptPath);
-      return toolResult(withReproPreflight(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
+      const hasScript = input.reproScript !== undefined || input.reproScriptPath !== undefined;
+      const preflight = hasScript
+        ? await preflightMcpReproScript({
+            ...input,
+            reproSteps: await findingReproSteps(findingId)
+          }, artifactMode)
+        : null;
+      if (preflight && !preflight.accepted) return preflightToolResult(preflight);
+      const reproScript = !hasScript
+        ? undefined
+        : artifactMode === "inline"
+          ? encodeInlineReproScript((input as { reproScript: InlineReproScript }).reproScript)
+          : await readReproScript((input as { reproScriptPath: string }).reproScriptPath);
+      const result = decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reproScript })
-      })), preflight));
+        body: JSON.stringify(reproScript === undefined ? {} : { reproScript })
+      }));
+      return toolResult(preflight ? withReproPreflight(result, preflight) : result);
     }
   );
 
@@ -1462,7 +1469,7 @@ function decorateValidationState(data: unknown) {
     : finding.reproValidationStatus === "action_required"
       ? "Unresolved validation draft, not a submitted finding. Inspect the repro history, then call retry_repro_validation for a valid claim or withdraw_validation_draft if evidence shows the bug is invalid."
       : finding.reproValidationStatus === "platform_error"
-        ? "Unpublished validation draft. Report the infrastructure failure without changing the script, or call withdraw_validation_draft if the claimed bug is invalid."
+        ? "Unpublished validation draft. Call retry_repro_validation without a script to reuse the submitted script, or call withdraw_validation_draft if the claimed bug is invalid."
         : null;
   if (validationAction) {
     return { ...finding, publicationStatus: "validation_draft", requiredAction: validationAction };
