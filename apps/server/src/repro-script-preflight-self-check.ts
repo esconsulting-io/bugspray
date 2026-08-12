@@ -25,6 +25,11 @@ const missingViewportProof = validateReproScript(valid.replace(
 assert.deepEqual(missingViewportProof.errors.map(({ ruleId, line }) => ({ ruleId, line })), [
   { ruleId: "missing-terminal-viewport-proof", line: 1 }
 ]);
+const missingTerminalRace = validateReproScript(valid.replace(
+  "const terminal = bug.or(healthy).first();",
+  "const terminal = bug;"
+));
+assert.ok(missingTerminalRace.errors.some(({ ruleId }) => ruleId === "missing-terminal-locator-race"));
 const chaptered = valid.replace(
   '  const bug = page.getByText("Bug");',
   `  await test.step("Repro 1", async () => {
@@ -50,6 +55,11 @@ assert.ok(
     .errors.some(({ ruleId }) => ruleId === "repro-step-count")
 );
 assert.ok(validateReproScript(valid, 1).errors.some(({ ruleId }) => ruleId === "repro-step-count"));
+const prematureOutcome = validateReproScript(chaptered.replace(
+  '  await test.step("Repro 2", async () => {',
+  '  writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));\n  await test.step("Repro 2", async () => {'
+), 2);
+assert.ok(prematureOutcome.errors.some(({ ruleId }) => ruleId === "premature-conclusive-outcome"));
 assert.deepEqual(
   validateReproScript(valid.replace('"reproduced" }', '"not_reproduced" }')).errors.map(({ ruleId }) => ruleId),
   ["missing-reproduced"]
@@ -81,6 +91,8 @@ assert.deepEqual(brittle.warnings.map(({ ruleId }) => ruleId), [
   "domcontentloaded-readiness",
   "shared-workflow-fixture"
 ]);
+assert.ok(brittle.errors.some(({ ruleId }) => ruleId === "unverified-shared-workflow-fixture"));
+assert.ok(brittle.errors.some(({ ruleId }) => ruleId === "unhandled-shared-workflow-drift"));
 
 const superficiallyIsolated = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
@@ -92,6 +104,26 @@ assert.deepEqual(superficiallyIsolated.warnings.map(({ ruleId }) => ruleId), [
   "shared-workflow-fixture",
   "hardcoded-date"
 ]);
+
+const guardedSharedFixture = validateReproScript(chaptered.replace(
+  '  await test.step("Repro 1", async () => {',
+  `  await page.goto("/workflows/adc8eadd-926c-4983-b5cc-7d699e779795");
+  await expect(page.getByRole("heading", { name: "Fixture workflow" })).toBeVisible();
+  const fixtureFailure = () => finish("inconclusive", "fixture_changed: The workflow preconditions changed.");
+  void fixtureFailure;
+  await test.step("Repro 1", async () => {`
+), 2);
+assert.equal(guardedSharedFixture.errors.some(({ ruleId }) => ruleId.startsWith("unverified-shared-workflow")), false);
+assert.equal(guardedSharedFixture.errors.some(({ ruleId }) => ruleId.startsWith("unhandled-shared-workflow")), false);
+
+const unverifiedSharedFixture = validateReproScript(chaptered.replace(
+  '  await test.step("Repro 1", async () => {',
+  `  await page.goto("/workflows/adc8eadd-926c-4983-b5cc-7d699e779795");
+  const fixtureFailure = () => finish("inconclusive", "fixture_changed: The workflow preconditions changed.");
+  void fixtureFailure;
+  await test.step("Repro 1", async () => {`
+), 2);
+assert.ok(unverifiedSharedFixture.errors.some(({ ruleId }) => ruleId === "unverified-shared-workflow-fixture"));
 
 const guardedLiteralOutcome = validateReproScript(valid.replace(
   'if (await bug.isVisible()) {',
@@ -128,13 +160,13 @@ const aggregateText = validateReproScript(valid.replace(
   await expect(table).toContainText(/Healthy/);
   const bug = page.getByText("Bug");`
 ));
-assert.ok(aggregateText.warnings.some(({ ruleId }) => ruleId === "aggregate-text-outcome"));
+assert.ok(aggregateText.errors.some(({ ruleId }) => ruleId === "aggregate-text-outcome"));
 
 const opaquePredicate = validateReproScript(valid.replace(
   "await expect(terminal).toBeVisible();",
   "await expect.poll(async () => (await bug.count()) > 0 || (await healthy.count()) > 0).toBe(true);"
 ));
-assert.ok(opaquePredicate.warnings.some(({ ruleId }) => ruleId === "opaque-terminal-predicate"));
+assert.ok(opaquePredicate.errors.some(({ ruleId }) => ruleId === "opaque-terminal-predicate"));
 
 const immediateCountOutcome = validateReproScript(valid.replace(
   "if (await bug.isVisible()) {",
@@ -232,15 +264,15 @@ const immediateSample = validateReproScript(valid.replace(
 ));
 assert.ok(immediateSample.errors.some(({ ruleId }) => ruleId === "nonwaiting-state-query-before-ready"));
 
-const exactCopyGate = validateReproScript(valid.replace(
+const singleStateTextGate = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
   `await page.getByRole("textbox", { name: "Search" }).fill("missing");
-  const noResults = page.getByText("No views found", { exact: true });
+  const noResults = page.getByText("No views found");
   await expect(noResults).toBeVisible();
   const bug = page.getByText("Bug");`
 ));
-assert.ok(exactCopyGate.errors.some(({ ruleId, line }) =>
-  ruleId === "exact-copy-terminal-gate" && line === 7
+assert.ok(singleStateTextGate.errors.some(({ ruleId, line }) =>
+  ruleId === "single-state-text-gate" && line === 7
 ));
 
 const malformed = validateReproScript(valid.replace(
