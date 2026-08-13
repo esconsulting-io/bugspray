@@ -544,6 +544,26 @@ const passed = await readPrRun(cleanRunId);
 assert.equal(passed.conclusion, "success");
 assert.equal(replayFor(passed, "f_account_fixed").outcome, "not_reproduced");
 assert.equal(lastCheckRun(passed.checkRunId).output?.title, "No regressions");
+assert.match(String(passed.summary), /none of them reproduced/);
+
+// 4b. A known open finding that still reproduces is not a regression and does not block, but
+// the summary has to say it happened. Reporting it as though everything came back clean is the
+// gate telling a reviewer something it did not observe.
+const knownOpenRunId = await trigger(1010, "7".repeat(40));
+const knownOpen = await startReplays(knownOpenRunId, {
+  previewUrl: "https://pr-1010.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+await finishReplay(replayFor(knownOpen, "f_settings_open").reproRunId!, "reproduced");
+const knownOpenDone = await readPrRun(knownOpenRunId);
+assert.equal(replayFor(knownOpenDone, "f_settings_open").outcome, "reproduced");
+assert.equal(knownOpenDone.conclusion, "success", "a bug that was already open does not fail this pull request");
+assert.match(
+  String(knownOpenDone.summary),
+  /1 still reproduced and was already open/,
+  "the summary accounts for the finding that reproduced instead of implying every replay came back clean"
+);
+assert.doesNotMatch(String(knownOpenDone.summary), /none of them reproduced/);
 
 // 5. A replay that cannot start concludes the check instead of leaving it in progress forever.
 database.prepare("UPDATE settings SET trusted_repro_execution = 0 WHERE id = 1").run();

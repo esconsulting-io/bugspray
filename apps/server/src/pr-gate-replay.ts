@@ -428,11 +428,23 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
     output: {
       title: "No regressions",
       summary: replays.length
-        ? `${replays.length} known finding${replays.length === 1 ? "" : "s"} on the impacted routes replayed without regressing.`
+        ? passSummary(replays.length, counts.reproduced)
         : `No known finding lives on the ${input.impactedRouteCount} impacted route${input.impactedRouteCount === 1 ? "" : "s"}, so there was nothing to regress.`,
       text: detail
     }
   };
+}
+
+/**
+ * A finding that was already open and still reproduces is not a regression: this pull request
+ * did not cause it, and failing on it would redden every pull request that touches the route
+ * until somebody fixes the bug. It is still something the gate saw, so the pass says so rather
+ * than reporting a number of replays and letting a reader assume they all came back clean.
+ */
+function passSummary(replayCount: number, reproducedCount: number) {
+  const replayed = `${replayCount} known finding${replayCount === 1 ? "" : "s"} on the impacted routes ${replayCount === 1 ? "was" : "were"} replayed`;
+  if (!reproducedCount) return `${replayed} and none of them reproduced.`;
+  return `${replayed}: none regressed, and ${reproducedCount} still reproduced and ${reproducedCount === 1 ? "was" : "were"} already open before this pull request.`;
 }
 
 /**
