@@ -21,7 +21,7 @@ import {
   createGitHubPullRequestComment,
   listGitHubPullRequestComments,
   updateGitHubPullRequestComment,
-  type GitHubCheckRunRepository
+  type GitHubRepositoryRef
 } from "./github-app.js";
 import { getPrRun, type PrGateConnection } from "./pr-gate.js";
 import { getPrRunDetail } from "./pr-gate-replay.js";
@@ -212,7 +212,7 @@ export async function publishPrGateComment(
     discovered: await listPrGateDiscoveredFindings(env, prRun.id),
     publicUrl: env.QA_SUITE_PUBLIC_URL
   });
-  const repository: GitHubCheckRunRepository = { id: prRun.repositoryId, fullName: prRun.repository };
+  const repository: GitHubRepositoryRef = { id: prRun.repositoryId, fullName: prRun.repository };
   const existingId = await findPrGateCommentId(env, connection, prRun, repository);
   const comment = (existingId && await updateGitHubPullRequestComment(
     connection.config,
@@ -264,7 +264,7 @@ async function findPrGateCommentId(
   env: BugsprayBindings,
   connection: PrGateConnection,
   prRun: PrRun,
-  repository: GitHubCheckRunRepository
+  repository: GitHubRepositoryRef
 ): Promise<number | null> {
   const rows = await all<{ comment_id: number }>(
     env.DB,

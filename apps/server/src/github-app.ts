@@ -22,7 +22,8 @@ export type GitHubCheckRunOutput = {
   text?: string;
 };
 
-export type GitHubCheckRunRepository = {
+/** The identity every scoped installation token needs: the numeric id to scope to, and the path to call. */
+export type GitHubRepositoryRef = {
   id: number;
   fullName: string;
 };
@@ -171,19 +172,25 @@ export async function getGitHubPullRequestStatus(
 
 /**
  * Reads the head commit of a pull request. Comment triggers carry no commit SHA, so the gate
- * resolves the head it is about to check rather than guessing from the comment payload.
+ * resolves the head it is about to check rather than guessing from the comment payload. The token
+ * is scoped to `pull_requests: read` on this repository alone: a comment is the cheapest way to
+ * reach this call, so it must never carry the rest of the installation's permissions.
  */
 export async function getGitHubPullRequestHead(
   config: GitHubAppConfig,
   installationId: number,
-  repository: string,
+  repository: GitHubRepositoryRef,
   pullRequestNumber: number
 ) {
   if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
     throw new GitHubApiError("The pull request number is invalid.");
   }
-  const response = await githubFetch(config, `${repositoryPath(repository)}/pulls/${pullRequestNumber}`, {
-    headers: { Authorization: `Bearer ${await createInstallationToken(config, installationId)}` }
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { pull_requests: "read" }
+  });
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}`, {
+    headers: { Authorization: `Bearer ${token}` }
   });
   const result = await response.json() as { head?: { sha?: string }; html_url?: string };
   const headSha = result.head?.sha || "";
@@ -194,13 +201,37 @@ export async function getGitHubPullRequestHead(
 }
 
 /**
+ * Finds a check run bugspray already opened for this run, matched on the external id it stamps on
+ * every check run it creates. Creating the check run and persisting its id are two steps, so
+ * without this a failure between them would strand the created check run as queued on the pull
+ * request forever and mint a second one on the next attempt.
+ */
+export async function findGitHubCheckRun(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  input: { name: string; headSha: string; externalId: string }
+): Promise<GitHubCheckRun | null> {
+  if (!COMMIT_SHA_PATTERN.test(input.headSha)) throw new GitHubApiError("The check run head commit is invalid.");
+  const query = new URLSearchParams({ check_name: input.name, per_page: "100" });
+  const response = await githubFetch(
+    config,
+    `${repositoryPath(repository.fullName)}/commits/${input.headSha}/check-runs?${query}`,
+    { headers: { Authorization: `Bearer ${await checksToken(config, installationId, repository)}` } }
+  );
+  const body = await response.json() as { check_runs?: Array<{ external_id?: string }> };
+  const match = (body.check_runs || []).find((checkRun) => checkRun.external_id === input.externalId);
+  return match ? asCheckRun(match) : null;
+}
+
+/**
  * Opens the gate's check run on the head commit. The token is scoped to `checks: write` on this
  * repository alone so the gate cannot reuse the issue-creation path's permissions.
  */
 export async function createGitHubCheckRun(
   config: GitHubAppConfig,
   installationId: number,
-  repository: GitHubCheckRunRepository,
+  repository: GitHubRepositoryRef,
   input: {
     name: string;
     headSha: string;
@@ -233,7 +264,7 @@ export async function createGitHubCheckRun(
 export async function updateGitHubCheckRun(
   config: GitHubAppConfig,
   installationId: number,
-  repository: GitHubCheckRunRepository,
+  repository: GitHubRepositoryRef,
   checkRunId: number,
   input: {
     status: GitHubCheckRunStatus;
@@ -262,7 +293,7 @@ export async function updateGitHubCheckRun(
   return asCheckRun(await response.json());
 }
 
-function checksToken(config: GitHubAppConfig, installationId: number, repository: GitHubCheckRunRepository) {
+function checksToken(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) {
   return createInstallationToken(config, installationId, {
     repositoryId: repository.id,
     permissions: { checks: "write" }
@@ -283,7 +314,7 @@ export type GitHubComment = {
 export async function listGitHubPullRequestComments(
   config: GitHubAppConfig,
   installationId: number,
-  repository: GitHubCheckRunRepository,
+  repository: GitHubRepositoryRef,
   pullRequestNumber: number
 ): Promise<GitHubComment[]> {
   const token = await pullRequestsToken(config, installationId, repository);
@@ -311,7 +342,7 @@ export async function listGitHubPullRequestComments(
 export async function createGitHubPullRequestComment(
   config: GitHubAppConfig,
   installationId: number,
-  repository: GitHubCheckRunRepository,
+  repository: GitHubRepositoryRef,
   pullRequestNumber: number,
   body: string
 ): Promise<GitHubComment> {
@@ -334,7 +365,7 @@ export async function createGitHubPullRequestComment(
 export async function updateGitHubPullRequestComment(
   config: GitHubAppConfig,
   installationId: number,
-  repository: GitHubCheckRunRepository,
+  repository: GitHubRepositoryRef,
   commentId: number,
   body: string
 ): Promise<GitHubComment | null> {
@@ -363,7 +394,7 @@ export async function updateGitHubPullRequestComment(
  * The gate only ever comments on pull requests, so the token asks for pull request write rather
  * than the broader issue write the finding-to-issue path uses.
  */
-function pullRequestsToken(config: GitHubAppConfig, installationId: number, repository: GitHubCheckRunRepository) {
+function pullRequestsToken(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) {
   return createInstallationToken(config, installationId, {
     repositoryId: repository.id,
     permissions: { pull_requests: "write" }

@@ -24,8 +24,10 @@ import {
 import {
   matchRouteForUrl,
   parseAliasMap,
+  parseFindingUrl,
   parseRouteManifest,
   type RouteManifest,
+  type RouteManifestWarning,
   type RouteRecord,
 } from "./route-manifest.js";
 
@@ -82,52 +84,106 @@ export type ChangedFileRule = {
   id: string;
   pattern: RegExp;
   reason: string;
+  // True only when the file provably cannot alter shipped application behavior, which is
+  // the sole ground for a caller to treat an unexercisable change as non-blocking.
+  // Required, and never defaulted: a rule added later without a verdict blocks, because a
+  // classification taxonomy that fails open is worse than one that is noisy.
+  nonBlocking: boolean;
 };
 
 // First match wins. Exported and overridable so the taxonomy is data, not policy.
 export const DEFAULT_CHANGED_FILE_RULES: ChangedFileRule[] = [
   {
     id: "test",
-    pattern: /(^|\/)(__tests__|__mocks__|tests?|e2e|cypress)\/|\.(spec|test)\.[cm]?[jt]sx?$/,
+    // `__tests__`, `__mocks__`, `e2e` and `cypress` are unambiguous anywhere in the tree.
+    // A bare `test`/`tests` directory is only a test location at the repository root: a
+    // product feature directory may legitimately be named `tests`, and treating it as test
+    // code hid shipped source from the gate.
+    pattern: /(^|\/)(__tests__|__mocks__|e2e|cypress)\/|^tests?\/|\.(spec|test)\.[cm]?[jt]sx?$/,
     reason: "Test code is not shipped to a route.",
+    nonBlocking: true,
   },
   {
     id: "backend",
     pattern: /^(api|apis|server|backend|lambda|lambdas|functions|workers?|migrations)\//,
     reason: "Backend code is outside the frontend route graph; a frontend sweep cannot exercise it.",
+    // The UI renders what the backend returns, so a backend change is observable through
+    // the routes even though no import edge reaches it. A false pass here is the worst
+    // outcome this analysis can produce.
+    nonBlocking: false,
   },
   {
     id: "ci",
     pattern: /^\.github\/|^\.circleci\/|^\.gitlab-ci\.yml$/,
     reason: "CI configuration does not ship to the application.",
+    nonBlocking: true,
   },
   {
     id: "infrastructure",
     pattern: /^(infra|infrastructure|terraform|deploy|charts?|k8s)\/|(^|\/)(Dockerfile|docker-compose\.ya?ml)$/,
     reason: "Infrastructure changes are not observable through the SPA route graph.",
+    nonBlocking: true,
   },
   {
     id: "build-config",
     pattern:
       /^[^/]*\.(config|conf)\.[cm]?[jt]s$|^(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|jsconfig\.json|\.nvmrc|\.npmrc|\.eslintrc[^/]*|\.prettierrc[^/]*)$/,
     reason: "Build or tooling configuration can change the whole bundle; route impact cannot be attributed statically.",
+    // Unattributable is not the same as harmless: this can change every route at once.
+    nonBlocking: false,
   },
   {
     id: "docs",
-    pattern: /\.mdx?$|^docs\/|^instructions\/|^\.agents\/|^generators\//,
+    // `.mdx` is deliberately excluded: it compiles into a real page in an MDX-routed app,
+    // so only a plain `.md` file, or anything under a documentation directory, is docs.
+    pattern: /\.md$|^docs\/|^instructions\/|^\.agents\/|^generators\//,
     reason: "Documentation does not ship to a route.",
+    nonBlocking: true,
   },
   {
     id: "assets",
     pattern: /^public\/|^src\/assets\//,
     reason: "Static assets are referenced outside the module graph.",
+    // Assets ship and are user-visible. That the module graph cannot attribute them to a
+    // route is exactly why they cannot be waved through.
+    nonBlocking: false,
   },
 ];
+
+// Classifications a caller may treat as non-blocking. Derived from the rules so the list
+// cannot drift from the taxonomy, and deliberately an allowlist: `unreachable-source` and
+// `missing-from-checkout` are absent, and so is any classification added later.
+export const NON_BLOCKING_CLASSIFICATIONS: string[] = DEFAULT_CHANGED_FILE_RULES.filter(
+  ({ nonBlocking }) => nonBlocking
+).map(({ id }) => id);
 
 export type UncoveredChange = {
   file: string;
   classification: string;
   reason: string;
+  // False only for a classification that explicitly declared itself unable to affect
+  // shipped behavior. Anything unrecognized blocks.
+  blocking: boolean;
+};
+
+// A route whose component could not be resolved to a file. It is enumerable -- its URL is
+// known -- but no changed file can ever be shown to reach it, so its absence from
+// `impactedRoutes` proves nothing. Reported separately from `warnings` so a caller can act
+// on it without parsing prose.
+export type UnresolvedRoute = {
+  path: string;
+  name: string | null;
+  reason: string;
+};
+
+// A finding that was not counted towards any route's history, and why. A finding recorded
+// against another product's deployment resolves to a local route by pathname alone, so
+// dropping it has to be visible rather than silent.
+export type IgnoredFinding = {
+  id: string;
+  url: string | null;
+  host: string | null;
+  reason: "host" | "unparsable-url" | "no-url";
 };
 
 export type ImpactedRoute = {
@@ -154,6 +210,14 @@ export type RouteImpactAnalysis = {
   impactedRoutes: ImpactedRoute[];
   uncoveredChanges: UncoveredChange[];
   uncoveredClassifications: string[];
+  // The subset of `uncoveredClassifications` that no caller may wave through. Derived here
+  // so the gate inverts nothing and cannot fail open by omission.
+  blockingClassifications: string[];
+  // Routes the reader enumerated but could not resolve a component for. Being absent from
+  // `impactedRoutes` says nothing about these; the analysis could not look.
+  unresolvedRoutes: UnresolvedRoute[];
+  // Findings excluded from route history, with the reason. Never silently discarded.
+  ignoredFindings: IgnoredFinding[];
   changedFiles: string[];
   /**
    * Every addressable route the manifest declares, impacted or not. A consumer matching a URL
@@ -176,6 +240,10 @@ export type RouteImpactInput = {
   classificationRules?: ChangedFileRule[];
   manifestFiles?: string[];
   maxDepth?: number;
+  // When given, only findings recorded against one of these hosts count towards route
+  // history. Omitted means no host check, which is only safe when the findings were
+  // already scoped to this application.
+  allowedFindingHosts?: string[];
 };
 
 export type AnalyzeSpaOptions = {
@@ -188,6 +256,7 @@ export type AnalyzeSpaOptions = {
   weights?: Partial<ImpactWeights>;
   classificationRules?: ChangedFileRule[];
   maxDepth?: number;
+  allowedFindingHosts?: string[];
 };
 
 export function toFindingRouteSignal(finding: Finding): FindingRouteSignal {
@@ -207,7 +276,8 @@ export function classifyUncoveredChange(
 ): UncoveredChange {
   for (const rule of rules) {
     if (rule.pattern.test(file)) {
-      return { file, classification: rule.id, reason: rule.reason };
+      // `=== true` rather than a falsy check: a rule that omits the verdict blocks.
+      return { file, classification: rule.id, reason: rule.reason, blocking: rule.nonBlocking !== true };
     }
   }
   if (tree && !tree.exists(file)) {
@@ -215,12 +285,14 @@ export function classifyUncoveredChange(
       file,
       classification: "missing-from-checkout",
       reason: "The changed path does not exist in the analyzed checkout (deleted, renamed, or outside it).",
+      blocking: true,
     };
   }
   return {
     file,
     classification: "unreachable-source",
     reason: "The file exists but no route component imports it, directly or transitively.",
+    blocking: true,
   };
 }
 
@@ -232,6 +304,7 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     classificationRules = DEFAULT_CHANGED_FILE_RULES,
     manifestFiles = [],
     maxDepth = 15,
+    allowedFindingHosts,
   } = input;
   const weights = { ...DEFAULT_IMPACT_WEIGHTS, ...input.weights };
   const changedFiles = [...new Set(input.changedFiles.map((file) => normalizeRepoPath(file)))]
@@ -286,7 +359,8 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     }
   }
 
-  const findingHistories = groupFindingsByRoute(routes, findings);
+  const ignoredFindings: IgnoredFinding[] = [];
+  const findingHistories = groupFindingsByRoute(routes, findings, allowedFindingHosts, ignoredFindings);
   const impactedRoutes: ImpactedRoute[] = [];
   for (const route of routes) {
     const reasons = [
@@ -340,6 +414,9 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     impactedRoutes,
     uncoveredChanges,
     uncoveredClassifications: [...new Set(uncoveredChanges.map(({ classification }) => classification))].sort(),
+    blockingClassifications: blockingClassificationsOf(uncoveredChanges),
+    unresolvedRoutes: collectUnresolvedRoutes(routes, manifest.warnings),
+    ignoredFindings,
     changedFiles,
     routePaths: routes.map((route) => route.path).sort(),
     routeCount: routes.length,
@@ -360,6 +437,7 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
     weights,
     classificationRules,
     maxDepth,
+    allowedFindingHosts,
   } = options;
   const aliasSource = tree.readFile(aliasesFile);
   const aliases = aliasSource === null ? {} : parseAliasMap(aliasSource);
@@ -368,7 +446,16 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
   const routesSource = tree.readFile(routesFile);
   const manifest: RouteManifest =
     routesSource === null
-      ? { routes: [], warnings: [{ code: "dynamic-route-source", detail: `Route file \`${routesFile}\` was not readable.` }] }
+      ? {
+          routes: [],
+          warnings: [
+            {
+              code: "dynamic-route-source",
+              routePath: null,
+              detail: `Route file \`${routesFile}\` was not readable.`,
+            },
+          ],
+        }
       : parseRouteManifest(routesSource, {
           resolveSpecifier: (specifier) => resolve(routesFile, specifier),
         });
@@ -381,6 +468,7 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
     classificationRules,
     manifestFiles: [routesFile, aliasesFile],
     maxDepth,
+    allowedFindingHosts,
   });
   const uncoveredChanges = analysis.uncoveredChanges.map(({ file }) =>
     classifyUncoveredChange(file, tree, classificationRules)
@@ -389,7 +477,12 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
     ...analysis,
     uncoveredChanges,
     uncoveredClassifications: [...new Set(uncoveredChanges.map(({ classification }) => classification))].sort(),
+    blockingClassifications: blockingClassificationsOf(uncoveredChanges),
   };
+}
+
+function blockingClassificationsOf(changes: UncoveredChange[]): string[] {
+  return [...new Set(changes.filter(({ blocking }) => blocking).map(({ classification }) => classification))].sort();
 }
 
 export function analyzeCheckoutRouteImpact(
@@ -412,14 +505,58 @@ function mergeRoutesByPath(routes: RouteRecord[]): RouteRecord[] {
     existing.isRedirect = existing.isRedirect && route.isRedirect;
     existing.components = [...existing.components, ...route.components];
     existing.componentFiles = [...new Set([...existing.componentFiles, ...route.componentFiles])];
+    // One declared record failing to resolve taints the merged URL: something rendered
+    // there is still invisible to the graph.
+    existing.unresolvedComponent = existing.unresolvedComponent || route.unresolvedComponent;
   }
   return [...merged.values()];
 }
 
-function groupFindingsByRoute(routes: RouteRecord[], findings: FindingRouteSignal[]) {
+function collectUnresolvedRoutes(
+  routes: RouteRecord[],
+  warnings: RouteManifestWarning[]
+): UnresolvedRoute[] {
+  const detailsByRoute = new Map<string, string[]>();
+  for (const { routePath, detail } of warnings) {
+    if (routePath === null) {
+      continue;
+    }
+    detailsByRoute.set(routePath, [...(detailsByRoute.get(routePath) ?? []), detail]);
+  }
+  return routes
+    .filter(({ unresolvedComponent }) => unresolvedComponent)
+    .map(({ path, name }) => ({
+      path,
+      name,
+      reason:
+        detailsByRoute.get(path)?.join(" ") ??
+        `Route \`${path}\` inherits a component that did not resolve to a file, so a change to it cannot mark this route impacted.`,
+    }))
+    .sort((left, right) => left.path.localeCompare(right.path));
+}
+
+function groupFindingsByRoute(
+  routes: RouteRecord[],
+  findings: FindingRouteSignal[],
+  allowedFindingHosts: string[] | undefined,
+  ignored: IgnoredFinding[]
+) {
+  const allowed = allowedFindingHosts?.map((host) => host.trim().toLowerCase());
   const histories = new Map<string, RouteFindingHistory>();
   for (const finding of findings) {
     if (!finding.url) {
+      ignored.push({ id: finding.id, url: null, host: null, reason: "no-url" });
+      continue;
+    }
+    const { path, host } = parseFindingUrl(finding.url);
+    if (path === null) {
+      ignored.push({ id: finding.id, url: finding.url, host, reason: "unparsable-url" });
+      continue;
+    }
+    // A pathname alone does not say which deployment a finding came from. When the caller
+    // states which hosts are this application, anything else is another product's URL.
+    if (allowed && !allowed.includes((host ?? "").toLowerCase())) {
+      ignored.push({ id: finding.id, url: finding.url, host, reason: "host" });
       continue;
     }
     const route = matchRouteForUrl(routes, finding.url);

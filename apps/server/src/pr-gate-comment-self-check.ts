@@ -116,6 +116,11 @@ globalThis.fetch = async (input, init) => {
     tokenRequests.push(body);
     return Response.json({ token: "installation-token" }, { status: 201 });
   }
+  // The gate looks for a stranded check run carrying this run's external_id before
+  // opening a new one. Nothing is stranded here, so the lookup finds nothing.
+  if (/^\/repos\/acme\/widgets\/commits\/[0-9a-f]+\/check-runs$/.test(url.pathname) && method === "GET") {
+    return Response.json({ check_runs: [] });
+  }
   if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
     nextCheckRunId += 1;
     return Response.json(

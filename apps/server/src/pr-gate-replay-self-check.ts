@@ -120,6 +120,12 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname === "/app/installations/123/access_tokens") {
     return Response.json({ token: "installation-token" }, { status: 201 });
   }
+  // Before opening a check run the gate looks for a stranded one carrying this
+  // run's external_id, so a failed check_run_id write cannot orphan it. No run in
+  // this self-check is stranded, so the lookup finds nothing.
+  if (/^\/repos\/acme\/widgets\/commits\/[0-9a-f]+\/check-runs$/.test(url.pathname) && method === "GET") {
+    return Response.json({ check_runs: [] });
+  }
   if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
     nextCheckRunId += 1;
     return Response.json(
