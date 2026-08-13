@@ -731,7 +731,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "List bugspray authentication profiles",
       description:
-        "List safe authentication profile metadata before submitting a protected finding. State files, cookies, credentials, and server paths are never returned.",
+        "List safe authentication profile metadata before submitting a protected finding. previewOriginPatterns shows which preview hosts a profile may explore through start_authenticated_discovery's applicationUrl. State files, cookies, credentials, and server paths are never returned.",
       inputSchema: z.object({}),
       annotations: readOnlyAnnotations
     },
@@ -745,6 +745,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           status: profile.status,
           automaticReauthConfigured: profile.automaticReauthConfigured === true,
           automaticReauthBlockedUntil: profile.automaticReauthBlockedUntil || null,
+          previewOriginPatterns: Array.isArray(profile.previewOriginPatterns) ? profile.previewOriginPatterns : [],
           localAuthenticationInProgress: localAuthProcesses.has(String(profile.id))
         }))
       });
