@@ -27,6 +27,8 @@ export type AuthProfile = {
   automaticReauthConfigured: boolean;
   automaticReauthOrigins: string[];
   automaticReauthBlockedUntil: string | null;
+  /** Origin patterns a discovery session may override the application origin to. Empty forbids overrides. */
+  previewOriginPatterns: string[];
   activeFindingCount: number;
   lastValidatedAt: string | null;
   error: string | null;

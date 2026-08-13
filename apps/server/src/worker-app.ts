@@ -260,6 +260,74 @@ export function parseAutomaticReauthOrigins(value: unknown) {
   return [...new Set(origins)];
 }
 
+const PREVIEW_ORIGIN_PATTERN_LIMIT = 5;
+const PREVIEW_ORIGIN_WILDCARD_LABEL_MINIMUM = 3;
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DNS_TOP_LEVEL_LABEL = /^[a-z]{2,63}$/;
+const PREVIEW_ORIGIN_PATTERN_HELP =
+  "previewOriginPatterns must contain HTTPS origins such as https://preview.example.com, " +
+  "optionally with a leading *. wildcard label over at least three following labels, " +
+  "such as https://*.next.syncly-dev.net. Ports, paths, and credentials are not allowed.";
+
+function previewOriginPatternHost(pattern: string) {
+  return pattern.slice("https://".length);
+}
+
+/**
+ * Parses one operator-configured preview origin pattern.
+ *
+ * The grammar is deliberately narrow so a pattern can never be widened into "any origin":
+ * a wildcard replaces exactly one DNS label and the labels it stands in front of must number
+ * at least three, which keeps a wildcard from ever spanning a public suffix (`*.com`) or a
+ * registrable domain (`*.syncly-dev.net`, which would also cover the identity provider host).
+ */
+export function parsePreviewOriginPattern(value: unknown) {
+  if (typeof value !== "string" || !value.trim()) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  const pattern = value.trim().toLowerCase();
+  if (!pattern.startsWith("https://")) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  const host = previewOriginPatternHost(pattern);
+  if (!host || host.length > 253) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  const wildcard = host.startsWith("*.");
+  const suffix = wildcard ? host.slice(2) : host;
+  if (suffix.includes("*")) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  const labels = suffix.split(".");
+  if (labels.length < (wildcard ? PREVIEW_ORIGIN_WILDCARD_LABEL_MINIMUM : 2)) {
+    throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  }
+  if (!labels.every((label) => DNS_LABEL.test(label))) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  if (!DNS_TOP_LEVEL_LABEL.test(labels[labels.length - 1])) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  return pattern;
+}
+
+export function parsePreviewOriginPatterns(value: unknown) {
+  if (!Array.isArray(value) || value.length > PREVIEW_ORIGIN_PATTERN_LIMIT) {
+    throw badRequest(`previewOriginPatterns must be an array of at most ${PREVIEW_ORIGIN_PATTERN_LIMIT} origin patterns.`);
+  }
+  return [...new Set(value.map(parsePreviewOriginPattern))];
+}
+
+/** Reads stored patterns, treating anything unparseable as "no override permitted". */
+function readPreviewOriginPatterns(profile: Record<string, unknown>) {
+  try {
+    return parsePreviewOriginPatterns(parseJson(profile.preview_origin_patterns, []));
+  } catch {
+    return [];
+  }
+}
+
+export function previewOriginAllowed(origin: string, patterns: string[]) {
+  if (!patterns.length || !URL.canParse(origin)) return false;
+  const url = new URL(origin);
+  if (url.protocol !== "https:" || url.port || url.username || url.password || url.origin !== origin) return false;
+  return patterns.some((pattern) => {
+    const host = previewOriginPatternHost(pattern);
+    if (!host.startsWith("*.")) return url.hostname === host;
+    const suffix = host.slice(2);
+    if (!url.hostname.endsWith(`.${suffix}`)) return false;
+    return DNS_LABEL.test(url.hostname.slice(0, url.hostname.length - suffix.length - 1));
+  });
+}
+
 function parseAutomaticReauthCredentials(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw badRequest("Automatic reauthentication credentials are required.");
@@ -327,6 +395,7 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     automaticReauthConfigured: Boolean(row.automatic_reauth_credentials),
     automaticReauthOrigins: parseJson(row.automatic_reauth_origins, []),
     automaticReauthBlockedUntil: row.reauth_blocked_until ? String(row.reauth_blocked_until) : null,
+    previewOriginPatterns: readPreviewOriginPatterns(row),
     activeFindingCount: Number(row.active_finding_count || 0),
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
     error: row.error ? String(row.error) : null,

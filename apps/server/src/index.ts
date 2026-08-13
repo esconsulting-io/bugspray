@@ -616,6 +616,7 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     automaticReauthConfigured: false,
     automaticReauthOrigins: [],
     automaticReauthBlockedUntil: null,
+    previewOriginPatterns: [],
     activeFindingCount: Number(row.active_finding_count || 0),
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
     error: row.error ? String(row.error) : null,
