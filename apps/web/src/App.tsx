@@ -2530,6 +2530,8 @@ function SettingsPage({ session }: { session: Session }) {
   const [automaticReauthUsername, setAutomaticReauthUsername] = useState("");
   const [automaticReauthPassword, setAutomaticReauthPassword] = useState("");
   const [automaticReauthOrigins, setAutomaticReauthOrigins] = useState("");
+  const [previewOriginProfileId, setPreviewOriginProfileId] = useState("");
+  const [previewOriginPatterns, setPreviewOriginPatterns] = useState("");
   const [linearTeams, setLinearTeams] = useState<LinearTeam[]>([]);
   const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
   const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
@@ -2750,6 +2752,42 @@ function SettingsPage({ session }: { session: Session }) {
     setAutomaticReauthOrigins(profile.automaticReauthOrigins.join(", "));
     setError("");
     setSuccess("");
+  }
+
+  function editPreviewOrigins(profile: AuthProfile) {
+    setPreviewOriginProfileId(profile.id);
+    setPreviewOriginPatterns(profile.previewOriginPatterns.join(", "));
+    setError("");
+    setSuccess("");
+  }
+
+  function closePreviewOrigins() {
+    setPreviewOriginProfileId("");
+    setPreviewOriginPatterns("");
+  }
+
+  async function savePreviewOrigins(event: FormEvent, profile: AuthProfile) {
+    event.preventDefault();
+    setAuthBusy(profile.id);
+    setSuccess("");
+    try {
+      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/preview-origins`, {
+        method: "PUT",
+        body: JSON.stringify({
+          previewOriginPatterns: previewOriginPatterns.split(",").map((pattern) => pattern.trim()).filter(Boolean)
+        })
+      });
+      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
+      closePreviewOrigins();
+      setError("");
+      setSuccess(updated.previewOriginPatterns.length
+        ? `Preview origins updated for ${profile.name}.`
+        : `Preview origin overrides disabled for ${profile.name}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAuthBusy("");
+    }
   }
 
   function closeAutomaticReauth() {
@@ -2982,6 +3020,11 @@ function SettingsPage({ session }: { session: Session }) {
                             Additional sign-in origins: {profile.automaticReauthOrigins.join(", ")}
                           </p>
                         )}
+                        {profile.previewOriginPatterns.length > 0 && (
+                          <p className="truncate text-xs text-slate-500">
+                            Preview origins: {profile.previewOriginPatterns.join(", ")}
+                          </p>
+                        )}
                         {profile.automaticReauthBlockedUntil && (
                           <p className="text-xs text-amber-700">
                             Automatic sign-in paused until {formatDate(profile.automaticReauthBlockedUntil)} after repeated failures.
@@ -3026,6 +3069,14 @@ function SettingsPage({ session }: { session: Session }) {
                           onClick={() => void runAuthAction(profile, "validate")}
                         >
                           Check session
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          disabled={authBusy === profile.id}
+                          onClick={() => editPreviewOrigins(profile)}
+                        >
+                          Preview origins
                         </Button>
                         {profile.automaticReauthConfigured && settings.automaticReauthAvailable && (
                           <Button
@@ -3090,6 +3141,32 @@ function SettingsPage({ session }: { session: Session }) {
                           </div>
                         )}
                       </div>
+                    )}
+                    {previewOriginProfileId === profile.id && (
+                      <form
+                        className="grid max-w-sm gap-3 rounded-lg border border-sky-200 bg-sky-50/50 p-3 [&_input]:w-full"
+                        onSubmit={(event) => void savePreviewOrigins(event, profile)}
+                      >
+                        <label className="block space-y-2">
+                          <span className="block text-sm font-medium text-slate-700">Preview origins</span>
+                          <Input
+                            value={previewOriginPatterns}
+                            placeholder="https://*.next.syncly-dev.net"
+                            onChange={(event) => setPreviewOriginPatterns(event.target.value)}
+                          />
+                          <span className="block text-xs leading-5 text-slate-500">
+                            Optional comma-separated HTTPS origins a discovery session may explore instead of {profile.verifyUrl}. A leading *. stands for one label and needs at least three labels behind it. Leave empty to allow no override.
+                          </span>
+                        </label>
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="submit" disabled={authBusy === profile.id}>
+                            {authBusy === profile.id ? "Saving…" : "Save preview origins"}
+                          </Button>
+                          <Button type="button" variant="secondary" disabled={authBusy === profile.id} onClick={closePreviewOrigins}>
+                            Cancel
+                          </Button>
+                        </div>
+                      </form>
                     )}
                     {automaticReauthProfileId === profile.id && (
                       <form

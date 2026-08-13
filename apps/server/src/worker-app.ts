@@ -2215,6 +2215,29 @@ function registerApplicationRoutes(
     res.status(201).json(await getAuthProfile(id));
   }));
 
+  app.put("/api/auth-profiles/:id/preview-origins", asyncRoute(async (req, res) => {
+    const profileId = routeParam(req.params.id);
+    if (!await first(env.DB, "SELECT 1 AS found FROM auth_profiles WHERE id = ?", [profileId])) {
+      return res.status(404).json({ error: "Authentication profile not found." });
+    }
+    const patterns = parsePreviewOriginPatterns(req.body?.previewOriginPatterns);
+    await env.DB.batch([
+      statement(
+        env.DB,
+        "UPDATE auth_profiles SET preview_origin_patterns = ?, updated_at = ? WHERE id = ?",
+        [JSON.stringify(patterns), nowIso(), profileId]
+      ),
+      auditStatement(
+        env,
+        responseActor(res),
+        "CONFIGURE_PREVIEW_ORIGINS",
+        `/api/auth-profiles/${profileId}`,
+        200
+      )
+    ]);
+    res.json(await getAuthProfile(profileId));
+  }));
+
   app.put("/api/auth-profiles/:id/automatic-reauth", asyncRoute(async (req, res) => {
     const profileId = routeParam(req.params.id);
     if (!await first(env.DB, "SELECT 1 AS found FROM auth_profiles WHERE id = ?", [profileId])) {
