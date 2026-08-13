@@ -26,6 +26,7 @@ import {
   parseAliasMap,
   parseRouteManifest,
   type RouteManifest,
+  type RouteManifestWarning,
   type RouteRecord,
 } from "./route-manifest.js";
 
@@ -130,6 +131,16 @@ export type UncoveredChange = {
   reason: string;
 };
 
+// A route whose component could not be resolved to a file. It is enumerable -- its URL is
+// known -- but no changed file can ever be shown to reach it, so its absence from
+// `impactedRoutes` proves nothing. Reported separately from `warnings` so a caller can act
+// on it without parsing prose.
+export type UnresolvedRoute = {
+  path: string;
+  name: string | null;
+  reason: string;
+};
+
 export type ImpactedRoute = {
   path: string;
   name: string | null;
@@ -154,6 +165,9 @@ export type RouteImpactAnalysis = {
   impactedRoutes: ImpactedRoute[];
   uncoveredChanges: UncoveredChange[];
   uncoveredClassifications: string[];
+  // Routes the reader enumerated but could not resolve a component for. Being absent from
+  // `impactedRoutes` says nothing about these; the analysis could not look.
+  unresolvedRoutes: UnresolvedRoute[];
   changedFiles: string[];
   routeCount: number;
   scannedFileCount: number;
@@ -334,6 +348,7 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     impactedRoutes,
     uncoveredChanges,
     uncoveredClassifications: [...new Set(uncoveredChanges.map(({ classification }) => classification))].sort(),
+    unresolvedRoutes: collectUnresolvedRoutes(routes, manifest.warnings),
     changedFiles,
     routeCount: routes.length,
     scannedFileCount: graph.files.length,
@@ -361,7 +376,16 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
   const routesSource = tree.readFile(routesFile);
   const manifest: RouteManifest =
     routesSource === null
-      ? { routes: [], warnings: [{ code: "dynamic-route-source", detail: `Route file \`${routesFile}\` was not readable.` }] }
+      ? {
+          routes: [],
+          warnings: [
+            {
+              code: "dynamic-route-source",
+              routePath: null,
+              detail: `Route file \`${routesFile}\` was not readable.`,
+            },
+          ],
+        }
       : parseRouteManifest(routesSource, {
           resolveSpecifier: (specifier) => resolve(routesFile, specifier),
         });
@@ -405,8 +429,34 @@ function mergeRoutesByPath(routes: RouteRecord[]): RouteRecord[] {
     existing.isRedirect = existing.isRedirect && route.isRedirect;
     existing.components = [...existing.components, ...route.components];
     existing.componentFiles = [...new Set([...existing.componentFiles, ...route.componentFiles])];
+    // One declared record failing to resolve taints the merged URL: something rendered
+    // there is still invisible to the graph.
+    existing.unresolvedComponent = existing.unresolvedComponent || route.unresolvedComponent;
   }
   return [...merged.values()];
+}
+
+function collectUnresolvedRoutes(
+  routes: RouteRecord[],
+  warnings: RouteManifestWarning[]
+): UnresolvedRoute[] {
+  const detailsByRoute = new Map<string, string[]>();
+  for (const { routePath, detail } of warnings) {
+    if (routePath === null) {
+      continue;
+    }
+    detailsByRoute.set(routePath, [...(detailsByRoute.get(routePath) ?? []), detail]);
+  }
+  return routes
+    .filter(({ unresolvedComponent }) => unresolvedComponent)
+    .map(({ path, name }) => ({
+      path,
+      name,
+      reason:
+        detailsByRoute.get(path)?.join(" ") ??
+        `Route \`${path}\` inherits a component that did not resolve to a file, so a change to it cannot mark this route impacted.`,
+    }))
+    .sort((left, right) => left.path.localeCompare(right.path));
 }
 
 function groupFindingsByRoute(routes: RouteRecord[], findings: FindingRouteSignal[]) {

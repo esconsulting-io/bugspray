@@ -40,6 +40,7 @@ module.exports = { webpack: {} };
 const routesSource = `import store from '@state/store';
 import { getAgentChatLayoutComponent } from '@features/agent/preload';
 import { createExampleRoutes } from '@features/dev/examples';
+import { billingRouteDefaults } from '@features/billing/routeDefaults';
 import type { RouteRecordRaw } from 'vue-router';
 
 // A comment mentioning component: () => import('@views/decoy/Decoy.vue') must be ignored.
@@ -62,6 +63,12 @@ const routes: ReadonlyArray<RouteRecordRaw> = [
       return true;
     },
     children: [
+      // A default child names the parent's layout view. It renders an ancestor component,
+      // so it is legitimately componentless and must not be reported as unresolved.
+      {
+        path: '',
+        name: 'revenue home',
+      },
       {
         path: 'forecast',
         name: 'revenue forecast',
@@ -92,6 +99,27 @@ const routes: ReadonlyArray<RouteRecordRaw> = [
   {
     path: '/agent',
     component: getAgentChatLayoutComponent,
+  },
+  {
+    // A spread supplies this route's component, so it cannot be read statically.
+    path: '/billing',
+    name: 'billing',
+    ...billingRouteDefaults,
+  },
+  {
+    // A template-literal specifier cannot be resolved to one file.
+    path: '/insights/:section',
+    name: 'insights',
+    component: () => import(\`@views/insights/\${section}.vue\`),
+  },
+  {
+    // Named views declare \`components\`, plural, which this reader does not parse.
+    path: '/inbox',
+    name: 'inbox',
+    components: {
+      default: () => import('@views/inbox/InboxView.vue'),
+      sidebar: () => import('@views/inbox/InboxSidebar.vue'),
+    },
   },
   {
     path: '/:pathMatch(.*)*',
@@ -144,6 +172,19 @@ export function getAgentChatLayoutComponent() {
 }
 `,
   "src/features/agent/AgentChat.vue": `<template><main /></template>`,
+  // `/billing` gets its component from this spread. The component demonstrably exists and
+  // demonstrably renders SDataTable, so a change to SCell.vue really does reach the billing
+  // screen -- the route reader just cannot see it, and must say so.
+  "src/features/billing/routeDefaults.ts": `export const billingRouteDefaults = {
+  component: () => import('@features/billing/Billing.vue'),
+  meta: { authRequired: true },
+};
+`,
+  "src/features/billing/Billing.vue": `<script setup>
+import SDataTable from '@components/SDataTable.vue';
+</script>`,
+  "src/router/views/inbox/InboxView.vue": `<template><main /></template>`,
+  "src/router/views/inbox/InboxSidebar.vue": `<template><aside /></template>`,
   "src/components/SDataTable.vue": `<script setup>
 import SCell from './SCell.vue';
 </script>`,
@@ -187,12 +228,16 @@ assert.deepEqual(
   [
     "/records",
     "/revenue",
+    "/revenue",
     "/revenue/forecast",
     "/revenue/risk",
     "/revenue/risk",
     "/revenue/risk/overview",
     "/accounts/:uuid",
     "/agent",
+    "/billing",
+    "/insights/:section",
+    "/inbox",
     "/:pathMatch(.*)*",
   ]
 );
@@ -211,11 +256,55 @@ assert.equal(
 assert.deepEqual(manifest.warnings, [
   {
     code: "dynamic-route-source",
+    routePath: null,
     detail: "Route entry `...createExampleRoutes()` is not a static object literal and cannot be enumerated.",
+  },
+  {
+    code: "unresolved-component",
+    routePath: "/billing",
+    detail:
+      "Route `/billing` builds its entry from a spread, so any component it supplies cannot be read statically.",
+  },
+  {
+    code: "unresolved-component",
+    routePath: "/insights/:section",
+    detail: "Route `/insights/:section` imports `<unknown>`, which did not resolve to a file.",
+  },
+  {
+    code: "unresolved-component",
+    routePath: "/inbox",
+    detail: "Route `/inbox` declares named views via `components`, which are not read statically.",
   },
 ]);
 // The decoy import inside a comment must not become a route.
 assert.equal(manifest.routes.some((route) => route.componentFiles.includes("src/views/decoy/Decoy.vue")), false);
+
+// --- no route may claim to be understood when its component was never resolved ---------
+// Every route that ends up with no component file must be accounted for: either it is a
+// redirect or a bare grouping parent (legitimately componentless), or it must be flagged.
+// A route that is neither is a route the analysis would report as "seen and unimpacted"
+// while being unable to see it at all.
+for (const route of manifest.routes) {
+  if (route.componentFiles.length > 0 || route.isRedirect) {
+    continue;
+  }
+  assert.equal(
+    route.unresolvedComponent,
+    true,
+    `route ${route.path} has no component file and is not flagged as unresolved`
+  );
+}
+assert.deepEqual(
+  manifest.routes.filter(({ unresolvedComponent }) => unresolvedComponent).map(({ path }) => path),
+  ["/billing", "/insights/:section", "/inbox"]
+);
+// Every flagged route is traceable to a warning that names it.
+for (const route of manifest.routes.filter(({ unresolvedComponent }) => unresolvedComponent)) {
+  assert.ok(
+    manifest.warnings.some((warning) => warning.routePath === route.path),
+    `route ${route.path} is unresolved but no warning names it`
+  );
+}
 
 // --- URL to route matching, which is how finding history is attributed -----------------
 assert.equal(matchRouteForUrl(manifest.routes, "https://tenant.next.syncly-dev.net/records?tab=all")?.path, "/records");
@@ -272,6 +361,34 @@ assert.equal(sharedRecords?.reasons[0].distance, 2);
 assert.equal(
   analyze(["src/features/agent/AgentChat.vue"]).impactedRoutes.map(({ path }) => path).join(),
   "/agent"
+);
+
+// --- a route the reader could not resolve is never passed off as covered silence --------
+// SCell.vue demonstrably reaches Billing.vue, which is what `/billing` renders, but the
+// spread hides that. The analysis is allowed to miss the route; it is not allowed to be
+// quiet about missing it.
+assert.equal(shared.impactedRoutes.some(({ path }) => path === "/billing"), false);
+assert.deepEqual(
+  shared.unresolvedRoutes.map(({ path }) => path),
+  ["/billing", "/inbox", "/insights/:section"]
+);
+assert.equal(
+  shared.unresolvedRoutes.find(({ path }) => path === "/billing")?.reason,
+  "Route `/billing` builds its entry from a spread, so any component it supplies cannot be read statically."
+);
+assert.ok(
+  shared.warnings.some((warning) => warning.includes("/billing")),
+  "a route whose component cannot be determined must reach the caller as a warning"
+);
+// The graph proves the miss is real, not a fixture artifact: SCell really does reach Billing.
+assert.deepEqual(
+  findImportChains(
+    buildImportGraph({ tree, aliases, roots: ["src"] }),
+    "src/components/SCell.vue",
+    new Set(["src/features/billing/Billing.vue"]),
+    { exclude: new Set(["src/router/routes.ts"]) }
+  ).get("src/features/billing/Billing.vue")?.chain,
+  ["src/components/SCell.vue", "src/components/SDataTable.vue", "src/features/billing/Billing.vue"]
 );
 
 // --- a backend-only diff is never a pass ------------------------------------------------
