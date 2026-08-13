@@ -1,5 +1,10 @@
 import { strict as assert } from "node:assert";
-import { parsePreviewOriginPattern, parsePreviewOriginPatterns, previewOriginAllowed } from "./worker-app.js";
+import {
+  parsePreviewOriginPattern,
+  parsePreviewOriginPatterns,
+  previewOriginAllowed,
+  withoutPreviewOrigins
+} from "./worker-app.js";
 
 const WILDCARD = "https://*.next.syncly-dev.net";
 
@@ -89,5 +94,37 @@ const exact = ["https://preview.next.syncly-dev.net"];
 assert.equal(previewOriginAllowed("https://preview.next.syncly-dev.net", exact), true);
 assert.equal(previewOriginAllowed("https://pr-1234.next.syncly-dev.net", exact), false);
 assert.equal(previewOriginAllowed("https://other.preview.next.syncly-dev.net", exact), false);
+
+// State written back from an overridden session keeps only the profile's own origin entries, so
+// preview-host localStorage never accumulates on the shared profile. Cookies stay untouched: the
+// durable credential is the identity provider's cookie, which is not on the application origin.
+const sessionCookies = [
+  { name: "auth0", value: "session", domain: "auth.syncly-dev.net", path: "/" },
+  { name: "app", value: "preview", domain: "pr-1234.next.syncly-dev.net", path: "/" }
+];
+assert.deepEqual(
+  withoutPreviewOrigins({
+    cookies: sessionCookies,
+    origins: [
+      { origin: "https://syncly.next.syncly-dev.net", localStorage: [{ name: "seen", value: "1" }] },
+      { origin: "https://pr-1234.next.syncly-dev.net", localStorage: [{ name: "draft", value: "2" }] },
+      null,
+      { localStorage: [] }
+    ]
+  }, "https://syncly.next.syncly-dev.net"),
+  {
+    cookies: sessionCookies,
+    origins: [{ origin: "https://syncly.next.syncly-dev.net", localStorage: [{ name: "seen", value: "1" }] }]
+  }
+);
+assert.deepEqual(withoutPreviewOrigins({ cookies: [], origins: [] }, "https://syncly.next.syncly-dev.net"), {
+  cookies: [],
+  origins: []
+});
+// Shapes validateStorageState will reject later are passed through untouched rather than reshaped.
+for (const malformed of [undefined, null, "state", []]) {
+  assert.deepEqual(withoutPreviewOrigins(malformed, "https://syncly.next.syncly-dev.net"), malformed);
+}
+assert.deepEqual(withoutPreviewOrigins({ cookies: [] }, "https://syncly.next.syncly-dev.net"), { cookies: [] });
 
 console.log("Preview origin self-check passed");

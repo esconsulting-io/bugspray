@@ -1320,6 +1320,7 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
     id: String(row.id),
     profileId: String(row.auth_profile_id),
     sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    applicationOrigin: row.application_origin ? String(row.application_origin) : null,
     status: String(row.status),
     ready: containerReady && row.status === "running" && String(row.idle_expires_at) > now && String(row.hard_expires_at) > now,
     createdAt: String(row.created_at),
@@ -1507,6 +1508,32 @@ async function requestDiscoveryContainer(
   }
 }
 
+/**
+ * Resolves the application origin a single discovery session may explore instead of the one the
+ * auth profile's verify URL implies. Fails closed: a profile with no configured patterns permits
+ * no override at all, so no existing profile gains reach it did not already have.
+ */
+function resolveDiscoveryApplicationOrigin(value: unknown, profile: Record<string, unknown>) {
+  const patterns = readPreviewOriginPatterns(profile);
+  if (!patterns.length) {
+    throw badRequest("This authentication profile does not permit a preview origin override. Configure its preview origins first.");
+  }
+  if (typeof value !== "string" || !value.trim() || !URL.canParse(value.trim())) {
+    throw badRequest("applicationUrl must be an absolute HTTPS URL.");
+  }
+  const origin = new URL(value.trim()).origin;
+  if (!previewOriginAllowed(origin, patterns)) {
+    throw badRequest(`applicationUrl origin ${origin} does not match this authentication profile's preview origins.`);
+  }
+  return origin;
+}
+
+/** Rebases the profile's verify path onto the session origin so readiness lands on a known page. */
+function previewVerifyUrl(verifyUrl: string, applicationOrigin: string) {
+  const source = new URL(verifyUrl);
+  return new URL(`${source.pathname}${source.search}`, applicationOrigin).href;
+}
+
 async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, unknown>) {
   const profileId = typeof raw.profileId === "string" ? raw.profileId.trim() : "";
   if (!profileId) throw badRequest("profileId is required.");
@@ -1524,6 +1551,9 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   if (profile.reauth_blocked_until && String(profile.reauth_blocked_until) > nowIso()) {
     throw new HttpError(429, `Automatic reauthentication is blocked until ${String(profile.reauth_blocked_until)}.`);
   }
+  const applicationOrigin = raw.applicationUrl === undefined
+    ? null
+    : resolveDiscoveryApplicationOrigin(raw.applicationUrl, profile);
   const id = makeId("discovery");
   const token = makeRunnerToken();
   const tokenHash = await hashToken(token);
@@ -1535,9 +1565,9 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   const inserted = await run(
     env.DB,
     `INSERT INTO discovery_sessions
-      (id, auth_profile_id, source_run_id, status, token_hash, token_expires_at, created_at,
+      (id, auth_profile_id, source_run_id, application_origin, status, token_hash, token_expires_at, created_at,
        last_active_at, idle_expires_at, hard_expires_at)
-     SELECT ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?
+     SELECT ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?
      WHERE (SELECT COUNT(*) FROM discovery_sessions
        WHERE status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?) < ?
        AND NOT EXISTS (SELECT 1 FROM discovery_sessions
@@ -1546,6 +1576,7 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
       id,
       profileId,
       sourceRunId,
+      applicationOrigin,
       tokenHash,
       tokenExpiresAt,
       createdAt,
@@ -1628,14 +1659,35 @@ async function persistWorkerAuthState(
   if (previousKey && previousKey !== objectKey) await env.ARTIFACTS.delete(previousKey);
 }
 
+/**
+ * Drops per-origin storage entries a preview host wrote, so an overridden session never leaves
+ * preview-scoped localStorage behind on the shared profile. Cookies are left alone deliberately:
+ * they are domain-scoped by the browser, and the durable credential is the identity provider's
+ * cookie, which is not on the application origin at all.
+ */
+export function withoutPreviewOrigins(state: unknown, verifyOrigin: string) {
+  if (!state || typeof state !== "object" || Array.isArray(state)) return state;
+  const record = state as Record<string, unknown>;
+  if (!Array.isArray(record.origins)) return state;
+  return {
+    ...record,
+    origins: record.origins.filter((entry) => typeof (entry as { origin?: unknown } | null)?.origin === "string" &&
+      (entry as { origin: string }).origin === verifyOrigin)
+  };
+}
+
 export async function persistWorkerDiscoveryState(
   env: BugsprayBindings,
   sessionId: string,
   response: Response
 ) {
   const row = await getDiscoverySession(env, sessionId);
+  const profileId = String(row.auth_profile_id);
   const state = await discoveryResponse(response);
-  await persistWorkerAuthState(env, String(row.auth_profile_id), state);
+  if (!row.application_origin) return persistWorkerAuthState(env, profileId, state);
+  const profile = await first(env.DB, "SELECT verify_url FROM auth_profiles WHERE id = ?", [profileId]);
+  if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
+  await persistWorkerAuthState(env, profileId, withoutPreviewOrigins(state, new URL(String(profile.verify_url)).origin));
 }
 
 async function persistActiveDiscoveryState(
@@ -4443,13 +4495,17 @@ function registerInternalRunnerRoutes(
       if (!profileRow.storage_state_object_key && !automaticReauth) {
         throw new HttpError(409, "Authentication profile is not ready.");
       }
-      const verifyUrl = String(profileRow.verify_url);
+      const profileVerifyUrl = String(profileRow.verify_url);
+      // The session origin replaces the profile origin rather than extending it, so allowedOrigin
+      // stays a single string and the runner keeps enforcing exactly one application origin.
+      const applicationOrigin = job.application_origin ? String(job.application_origin) : "";
+      const verifyUrl = applicationOrigin ? previewVerifyUrl(profileVerifyUrl, applicationOrigin) : profileVerifyUrl;
       return res.json({
         mode: "discovery",
         storageState,
         loginUrl: String(profileRow.login_url),
         verifyUrl,
-        allowedOrigin: new URL(verifyUrl).origin,
+        allowedOrigin: applicationOrigin || new URL(profileVerifyUrl).origin,
         automaticReauth
       });
     }

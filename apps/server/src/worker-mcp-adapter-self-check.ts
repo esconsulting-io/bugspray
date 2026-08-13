@@ -1949,5 +1949,142 @@ assert.equal(database.prepare("SELECT repro_media_backfilled_at FROM settings WH
   .get()?.repro_media_backfilled_at, "2026-01-02T00:00:00.000Z");
 assert.equal(await backfillHistoricalReproMedia(bindings, "2026-01-03T00:00:00.000Z"), null);
 
+const previewStateKey = "auth/profile_preview/state.json.enc";
+const previewStorageState = {
+  cookies: [{ name: "auth0", value: "session", domain: "auth.example.com", path: "/" }],
+  origins: [{ origin: "https://app.example.com", localStorage: [{ name: "seen", value: "1" }] }]
+};
+await artifacts.put(previewStateKey, await encryptJson(bindings.BUGSPRAY_DATA_KEY, previewStorageState));
+database.prepare(`INSERT INTO auth_profiles
+  (id, name, login_url, verify_url, status, storage_state_object_key, created_at, updated_at)
+  VALUES ('profile_preview', 'Preview profile', 'https://app.example.com/login',
+          'https://app.example.com/home?tab=all', 'ready', ?, ?, ?)`)
+  .run(previewStateKey, "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+
+const previewWorkerApp = createWorkerApp(bindings, async () => {});
+const previewWorkerServer = previewWorkerApp.listen(0, "127.0.0.1");
+await once(previewWorkerServer, "listening");
+const previewWorkerAddress = previewWorkerServer.address();
+assert.ok(previewWorkerAddress && typeof previewWorkerAddress === "object");
+const previewBaseUrl = `http://127.0.0.1:${previewWorkerAddress.port}`;
+const discoveryBundle = async (session: { id: string }) => {
+  const message = queuedJobs.find((candidate) => candidate.jobId === session.id);
+  assert.ok(message, `no queued runner job for ${session.id}`);
+  const response = await fetch(`${previewBaseUrl}/api/internal/repro-runs/${session.id}/bundle`, {
+    headers: { Authorization: `Bearer ${message.token}`, "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID }
+  });
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  return text;
+};
+// Configuring preview origins is an administrator action, so a service token must not reach it.
+const previewOriginsUrl = `${previewBaseUrl}/api/auth-profiles/profile_preview/preview-origins`;
+const previewOriginsRequest = (patterns: unknown, headers: Record<string, string>) => fetch(previewOriginsUrl, {
+  method: "PUT",
+  headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, "Content-Type": "application/json", ...headers },
+  body: JSON.stringify({ previewOriginPatterns: patterns })
+});
+const adminLogin = await fetch(`${previewBaseUrl}/api/session`, {
+  method: "POST",
+  headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, "Content-Type": "application/json" },
+  body: JSON.stringify({ password: bindings.BUGSPRAY_ADMIN_PASSWORD })
+});
+assert.equal(adminLogin.status, 200, await adminLogin.text());
+const adminCookie = String(adminLogin.headers.getSetCookie()[0]).split(";")[0];
+const setPreviewOrigins = (patterns: unknown) => previewOriginsRequest(patterns, { Cookie: adminCookie });
+const startPreviewSession = (body: Record<string, unknown>) => api("/discovery-sessions", {
+  method: "POST",
+  body: JSON.stringify({ profileId: "profile_preview", ...body })
+}) as Promise<{ id: string; applicationOrigin: string | null }>;
+
+try {
+  // A profile defaults to permitting no override, so an override is refused before it is parsed.
+  assert.deepEqual(
+    (await api("/auth-profiles/profile_preview") as { previewOriginPatterns: string[] }).previewOriginPatterns,
+    []
+  );
+  for (const applicationUrl of [
+    "https://pr-1234.next.syncly-dev.net",
+    "https://app.example.com",
+    "not a url"
+  ]) {
+    await assert.rejects(
+      () => startPreviewSession({ applicationUrl }),
+      /does not permit a preview origin override/,
+      applicationUrl
+    );
+  }
+
+  // With no override supplied the discovery bundle is byte-for-byte what it was before this change.
+  const baselineSession = await startPreviewSession({});
+  assert.equal(baselineSession.applicationOrigin, null);
+  assert.equal(await discoveryBundle(baselineSession), JSON.stringify({
+    mode: "discovery",
+    storageState: previewStorageState,
+    loginUrl: "https://app.example.com/login",
+    verifyUrl: "https://app.example.com/home?tab=all",
+    allowedOrigin: "https://app.example.com"
+  }));
+  await api(`/discovery-sessions/${baselineSession.id}`, { method: "DELETE" });
+
+  // Configuring patterns is an operator action, and the grammar is enforced at the route.
+  const tokenAttempt = await previewOriginsRequest(["https://*.next.syncly-dev.net"], {
+    Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}`
+  });
+  assert.equal(tokenAttempt.status, 403, await tokenAttempt.text());
+  const rejectedPatterns = await setPreviewOrigins(["https://*.syncly-dev.net"]);
+  assert.equal(rejectedPatterns.status, 400, await rejectedPatterns.text());
+  assert.deepEqual(
+    (await api("/auth-profiles/profile_preview") as { previewOriginPatterns: string[] }).previewOriginPatterns,
+    []
+  );
+  const configured = await setPreviewOrigins(["https://*.next.syncly-dev.net"]);
+  const configuredBody = await configured.text();
+  assert.equal(configured.status, 200, configuredBody);
+  assert.deepEqual(
+    (JSON.parse(configuredBody) as { previewOriginPatterns: string[] }).previewOriginPatterns,
+    ["https://*.next.syncly-dev.net"]
+  );
+
+  // An override outside the configured patterns is still refused.
+  for (const applicationUrl of [
+    "https://evil.pr-1234.next.syncly-dev.net/",
+    "https://auth.syncly-dev.net/",
+    "http://pr-1234.next.syncly-dev.net/",
+    "https://pr-1234.next.syncly-dev.net:8443/"
+  ]) {
+    await assert.rejects(
+      () => startPreviewSession({ applicationUrl }),
+      /does not match this authentication profile's preview origins/,
+      applicationUrl
+    );
+  }
+  await assert.rejects(() => startPreviewSession({ applicationUrl: "not a url" }), /absolute HTTPS URL/);
+
+  // A matching override replaces the single allowed origin and rebases the verify path onto it.
+  const previewSession = await startPreviewSession({
+    applicationUrl: "https://pr-1234.next.syncly-dev.net/findings/42"
+  });
+  assert.equal(previewSession.applicationOrigin, "https://pr-1234.next.syncly-dev.net");
+  assert.deepEqual(JSON.parse(await discoveryBundle(previewSession)), {
+    mode: "discovery",
+    storageState: previewStorageState,
+    loginUrl: "https://app.example.com/login",
+    verifyUrl: "https://pr-1234.next.syncly-dev.net/home?tab=all",
+    allowedOrigin: "https://pr-1234.next.syncly-dev.net"
+  });
+  await api(`/discovery-sessions/${previewSession.id}`, { method: "DELETE" });
+
+  // Clearing the patterns returns the profile to permitting no override.
+  assert.equal((await setPreviewOrigins([])).status, 200);
+  await assert.rejects(
+    () => startPreviewSession({ applicationUrl: "https://pr-1234.next.syncly-dev.net" }),
+    /does not permit a preview origin override/
+  );
+} finally {
+  previewWorkerServer.close();
+  await once(previewWorkerServer, "close");
+}
+
 database.close();
 console.log("Worker MCP adapter self-check passed");
