@@ -196,6 +196,8 @@ addFinding({ id: "f_exports_b_fixed", title: "Export totals wrong", url: "https:
 // still has to say so: silently dropping them asserts there was nothing on the route to regress.
 addFinding({ id: "f_billing_a_pending", title: "Billing total drifts", url: "https://app.example.com/billing", status: "fixed", withScript: true, validation: "pending" });
 addFinding({ id: "f_billing_b_action", title: "Billing invoice blank", url: "https://app.example.com/billing", status: "fixed", withScript: true, validation: "action_required" });
+// Same path, a different deployment. Its bug says nothing about this preview.
+addFinding({ id: "f_forecast_other_host", title: "Forecast broken elsewhere", url: "https://staging.other-app.test/revenue/forecast", status: "fixed", withScript: true });
 
 const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/billing", "/:pathMatch(.*)*"];
 
@@ -402,7 +404,8 @@ const regressionStarted = await startReplays(regressionRunId, {
 assert.deepEqual(
   regressionStarted.replays.map((replay) => replay.findingId),
   ["f_forecast_fixed", "f_forecast_open"],
-  "only findings on the impacted route are selected, and dismissed findings never are"
+  "only findings on the impacted route of this deployment are selected; dismissed findings and " +
+  "findings from another host never are"
 );
 assert.equal(replayFor(regressionStarted, "f_forecast_fixed").selection, "replayed");
 assert.equal(replayFor(regressionStarted, "f_forecast_fixed").outcome, "pending");
@@ -628,7 +631,7 @@ const blindDone = await readPrRun(blindRunId);
 assert.equal(replayFor(blindDone, "f_account_fixed").outcome, "not_reproduced");
 assert.equal(blindDone.conclusion, "neutral", "a warned analysis cannot reach success");
 const blindCheck = lastCheckRun(blindDone.checkRunId);
-assert.equal(blindCheck.output?.title, "Analysis incomplete");
+assert.equal(blindCheck.output?.title, "Incomplete evidence");
 assert.match(String(blindCheck.output?.text), /unresolved-component/, "the warning is shown, not just counted");
 
 // 5. A replay that cannot start concludes the check instead of leaving it in progress forever.
@@ -690,6 +693,20 @@ assert.throws(
 );
 // Impact analysis still owns fields the gate does not read.
 assert.equal(parsePrGateImpact({ ...wholeImpact, routeCount: 12, scannedFileCount: 340 }).coverage, "covered");
+
+// With no application URL configured the gate cannot tell which findings belong to the
+// deployment it is gating, so it says so rather than replaying whatever it has.
+database.prepare("UPDATE settings SET app_base_url = '' WHERE id = 1").run();
+const unknownHostRunId = await trigger(1013, "4".repeat(40));
+const unknownHost = await startReplays(unknownHostRunId, {
+  previewUrl: "https://pr-1013.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+await finishReplay(replayFor(unknownHost, "f_settings_open").reproRunId!, "not_reproduced");
+const unknownHostDone = await readPrRun(unknownHostRunId);
+assert.equal(unknownHostDone.conclusion, "neutral", "an unknown application host cannot reach a pass");
+assert.match(String(lastCheckRun(unknownHostDone.checkRunId).output?.text), /application URL/);
+database.prepare("UPDATE settings SET app_base_url = 'https://app.example.com' WHERE id = 1").run();
 
 const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
 assert.equal(missing.status, 404);

@@ -165,12 +165,34 @@ export function matchImpactedRoutePath(impact: PrRunImpact, url: string | null):
   return owner !== undefined && impactedPaths.has(owner) ? owner : null;
 }
 
+/**
+ * The host this deployment's findings live on, or null when no application URL is configured.
+ *
+ * Route matching resolves a URL to a path and discards its host, so without this every finding
+ * bugspray holds -- including ones filed against an unrelated deployment that happens to share a
+ * path -- would be replayed against this pull request's preview and blamed on its diff.
+ */
+export async function prGateApplicationHost(env: BugsprayBindings): Promise<string | null> {
+  const row = await first<{ app_base_url: string | null }>(
+    env.DB,
+    "SELECT app_base_url FROM settings WHERE id = 1"
+  );
+  const configured = String(row?.app_base_url || "").trim();
+  return configured && URL.canParse(configured) ? new URL(configured).hostname.toLowerCase() : null;
+}
+
+/** A finding's host, or null when its URL is a bare path and so belongs to whatever serves it. */
+function findingHost(url: string): string | null {
+  return URL.canParse(url) ? new URL(url).hostname.toLowerCase() : null;
+}
+
 /** Every finding the blocking tier will act on, in a stable order. */
 export async function selectPrGateReplayCandidates(
   env: BugsprayBindings,
   impact: PrRunImpact
 ): Promise<PrGateReplayCandidate[]> {
   if (!impact.impactedRoutes.length) return [];
+  const applicationHost = await prGateApplicationHost(env);
   // Repro validation state is read, not filtered on. A finding whose script is mid-validation
   // cannot be replayed, but dropping it here would leave it out of the selection entirely, and
   // the gate would then report that nothing on the route was available to regress.
@@ -194,6 +216,8 @@ export async function selectPrGateReplayCandidates(
   );
   const candidates: PrGateReplayCandidate[] = [];
   for (const row of rows) {
+    const host = findingHost(String(row.url));
+    if (applicationHost && host && host !== applicationHost) continue;
     const routePath = matchImpactedRoutePath(impact, row.url);
     if (!routePath) continue;
     candidates.push({
@@ -430,15 +454,15 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
       }
     };
   }
-  // Ahead of the replay counts on purpose: a warning says a route may be missing from the
-  // impacted set altogether, so the findings on it were never selected and never counted.
+  // Ahead of the replay counts on purpose: a warning says a route or a finding may be missing
+  // from the selection altogether, so the counts below it are drawn from a short list.
   if (input.warnings.length) {
     return {
       conclusion: "neutral",
       settled: true,
       output: {
-        title: "Analysis incomplete",
-        summary: `Impact analysis could not resolve ${input.warnings.length} thing${input.warnings.length === 1 ? "" : "s"} it needed, so a route it missed may carry findings the gate never replayed.`,
+        title: "Incomplete evidence",
+        summary: `${input.warnings.length} thing${input.warnings.length === 1 ? "" : "s"} the gate could not resolve mean${input.warnings.length === 1 ? "s" : ""} a finding it should have replayed may have been missed.`,
         text: detail
       }
     };
@@ -499,6 +523,12 @@ function passSummary(replayCount: number, reproducedCount: number) {
 export async function evaluatePrGateRun(env: BugsprayBindings, prRun: PrRun): Promise<PrGateConclusion> {
   const replays = await listPrGateReplays(env, prRun.id);
   const uncoveredChanges = prRun.impact?.uncoveredChanges || [];
+  // Recomputed from configuration on every evaluation rather than stored with the run, so the
+  // reason a run could not conclude is always the reason that holds now.
+  const gateWarnings = await prGateApplicationHost(env) ? [] : [
+    "No application URL is configured, so findings could not be limited to the host this pull " +
+    "request deploys, and findings from an unrelated deployment may have been replayed."
+  ];
   return decidePrGateConclusion({
     coverage: prRun.impact?.coverage || "not_covered",
     previewUrl: prRun.previewUrl,
@@ -506,7 +536,7 @@ export async function evaluatePrGateRun(env: BugsprayBindings, prRun: PrRun): Pr
     unexercisableChanges: uncoveredChanges
       .filter((change) => PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes(change.classification))
       .map((change) => change.file),
-    warnings: prRun.impact?.warnings || [],
+    warnings: [...(prRun.impact?.warnings || []), ...gateWarnings],
     replays
   });
 }
@@ -580,7 +610,7 @@ export function replayReport(input: PrGateConclusionInput): string {
     lines.push("", "Changed files no route can reach:", ...input.unexercisableChanges.map((file) => `- \`${escapeCell(file)}\``));
   }
   if (input.warnings.length) {
-    lines.push("", "Impact analysis could not resolve:", ...input.warnings.map((warning) => `- ${escapeCell(warning)}`));
+    lines.push("", "The gate could not resolve:", ...input.warnings.map((warning) => `- ${escapeCell(warning)}`));
   }
   return lines.join("\n");
 }
