@@ -9,6 +9,7 @@ import { hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValu
 import {
   decidePrGateConclusion,
   matchImpactedRoutePath,
+  parsePrGateImpact,
   PR_GATE_UNEXERCISABLE_CLASSIFICATIONS,
   replayOutcome,
   startPrGateReplays
@@ -637,6 +638,29 @@ const malformedBody = await malformed.json() as { error: string; details?: strin
 assert.match(malformedBody.error, /route impact analysis/);
 assert.ok(malformedBody.details?.some((detail) => detail.startsWith("impact.coverage")));
 assert.equal((await readPrRun(malformedRunId)).status, "running", "a rejected payload leaves the gate open");
+
+// Every field the gate reads is required. A defaulted field is a field a caller can leave out,
+// and each omission here is a silent behaviour change rather than an error: no routePaths means
+// route matching runs against the impacted subset alone, which is the catch-all over-selection
+// the whole-table match exists to prevent, and no warnings means the gate cannot tell whether
+// the analysis admitted to blind spots.
+const wholeImpact = impact({ coverage: "covered", paths: ["/revenue/forecast"] });
+for (const field of ["routePaths", "impactedRoutes", "uncoveredChanges", "changedFiles", "warnings"]) {
+  const partial = { ...wholeImpact, [field]: undefined };
+  assert.throws(
+    () => parsePrGateImpact(partial),
+    (error: unknown) => (error as { details?: string[] }).details?.some((detail) => detail.startsWith(`impact.${field}`)) === true,
+    `impact without ${field} is rejected`
+  );
+}
+assert.throws(() => parsePrGateImpact({ coverage: "covered" }), /route impact analysis/);
+assert.throws(
+  () => parsePrGateImpact({ ...wholeImpact, routePaths: [] }),
+  /route impact analysis/,
+  "an empty route table means no URL can be resolved, which is a broken analysis rather than a pass"
+);
+// Impact analysis still owns fields the gate does not read.
+assert.equal(parsePrGateImpact({ ...wholeImpact, routeCount: 12, scannedFileCount: 340 }).coverage, "covered");
 
 const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
 assert.equal(missing.status, 404);

@@ -90,19 +90,19 @@ export type PrGateConclusion = {
 
 const impactReasonSchema = z.object({
   changedFile: z.string(),
-  componentFile: z.string().nullable().default(null),
+  componentFile: z.string().nullable(),
   via: z.string(),
   distance: z.number().int().min(0),
-  chain: z.array(z.string()).default([])
+  chain: z.array(z.string())
 });
 
 const impactedRouteSchema = z.object({
   path: z.string().trim().min(1),
-  name: z.string().nullable().default(null),
-  changedFiles: z.array(z.string()).default([]),
-  reasons: z.array(impactReasonSchema).default([]),
-  weight: z.number().default(0),
-  budgetShare: z.number().default(0)
+  name: z.string().nullable(),
+  changedFiles: z.array(z.string()),
+  reasons: z.array(impactReasonSchema),
+  weight: z.number(),
+  budgetShare: z.number()
 });
 
 const uncoveredChangeSchema = z.object({
@@ -111,15 +111,25 @@ const uncoveredChangeSchema = z.object({
   reason: z.string()
 });
 
-// The analysis runs where a checkout exists, so its full output arrives as a payload. Extra
-// keys are dropped rather than rejected: impact analysis owns fields the gate does not read.
+/**
+ * The analysis runs where a checkout exists, so its full output arrives as a payload. Extra keys
+ * are dropped rather than rejected -- impact analysis owns fields the gate does not read -- but
+ * every field the gate does read is required.
+ *
+ * Nothing here is defaulted, because each default is a way for a caller to change the gate's
+ * behaviour by omission and never hear about it. An absent `routePaths` would silently match
+ * finding URLs against the impacted subset alone, which is the catch-all over-selection that
+ * matching against the whole declared table exists to prevent; an absent `warnings` would hide
+ * that the analysis could not resolve something; and `{ coverage: "covered" }` on its own would
+ * be a complete, passing payload describing no analysis at all.
+ */
 const impactSchema = z.object({
   coverage: z.enum(["covered", "partial", "not_covered"]),
-  routePaths: z.array(z.string()).default([]),
-  impactedRoutes: z.array(impactedRouteSchema).default([]),
-  uncoveredChanges: z.array(uncoveredChangeSchema).default([]),
-  changedFiles: z.array(z.string()).default([]),
-  warnings: z.array(z.string()).default([])
+  routePaths: z.array(z.string().trim().min(1)).min(1),
+  impactedRoutes: z.array(impactedRouteSchema),
+  uncoveredChanges: z.array(uncoveredChangeSchema),
+  changedFiles: z.array(z.string()),
+  warnings: z.array(z.string())
 });
 
 export function parsePrGateImpact(value: unknown): PrRunImpact {
