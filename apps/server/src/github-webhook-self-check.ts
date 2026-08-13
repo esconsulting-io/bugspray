@@ -116,14 +116,21 @@ const closed = classifyGitHubWebhookEvent("pull_request", {
 assert.equal(closed?.trigger, "pull_request_closed");
 assert.equal(closed?.triggerSource, null);
 
-const comment = (bodyText: string, overrides: Record<string, unknown> = {}) => classifyGitHubWebhookEvent(
+const comment = (
+  bodyText: string,
+  overrides: Record<string, unknown> = {},
+  authorAssociation: string | null = "COLLABORATOR"
+) => classifyGitHubWebhookEvent(
   "issue_comment",
   {
     action: "created",
     repository,
     installation,
     sender,
-    comment: { body: bodyText },
+    comment: {
+      body: bodyText,
+      ...(authorAssociation === null ? {} : { author_association: authorAssociation })
+    },
     issue: {
       number: 1234,
       html_url: "https://github.com/acme/widgets/issues/1234",
@@ -144,6 +151,31 @@ assert.equal(comment("mail bugspray@example.com")?.trigger, "ignored");
 assert.equal(comment("no mention here")?.trigger, "ignored");
 assert.equal(comment("@bugspray", { action: "edited" })?.trigger, "ignored");
 assert.equal(comment("@bugspray", { issue: { number: 7, html_url: "https://github.com/acme/widgets/issues/7" } })?.trigger, "ignored");
+
+// Only a commenter with write access may start a run. Anyone at all can comment on a public
+// pull request, and a run mints a token, opens a merge-gating check, and replays a browser
+// session, so the association GitHub reports is checked before the mention is honoured.
+for (const association of ["OWNER", "MEMBER", "COLLABORATOR", "collaborator", " Member "]) {
+  assert.equal(
+    comment("@bugspray", {}, association)?.trigger,
+    "gate_requested",
+    `${association} carries write access and must start a run`
+  );
+}
+for (const association of ["CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE", "", null]) {
+  const refused = comment("@bugspray", {}, association);
+  assert.equal(refused?.trigger, "ignored", `${association ?? "(absent)"} must not start a run`);
+  assert.match(String(refused?.reason), /requires write access/);
+  assert.equal(refused?.triggerSource, null);
+}
+// The drive-by from the review: a real account, a real mention, no write access.
+const driveBy = comment("@bugspray run the gate", { sender: { login: "random-drive-by" } }, "NONE");
+assert.equal(driveBy?.trigger, "ignored");
+assert.equal(driveBy?.triggeredBy, "random-drive-by");
+assert.match(String(driveBy?.reason), /random-drive-by/);
+// A comment carrying no mention is still reported as a missing mention, so the authorization
+// reason stays a signal that someone actually tried to invoke the gate.
+assert.match(String(comment("nothing to see here", {}, "NONE")?.reason), /does not mention/);
 
 assert.equal(classifyGitHubWebhookEvent("ping", { zen: "Anything added dilutes everything else." }), null);
 assert.equal(classifyGitHubWebhookEvent("", {}), null);

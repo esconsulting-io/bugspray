@@ -258,13 +258,39 @@ assert.equal(
   "a redelivered trigger does not open a second check run"
 );
 
+// A correctly signed comment from someone without write access reaches classification and is
+// refused there: no run, no check run, no installation token, and a logged reason.
+const prRunsBeforeDriveBy = database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count;
+const githubRequestsBeforeDriveBy = githubRequests.length;
+const driveBy = await deliver("issue_comment", {
+  action: "created",
+  repository,
+  installation,
+  sender: { login: "random-drive-by" },
+  comment: { body: "@bugspray run the gate", author_association: "NONE" },
+  issue: {
+    number: 1234,
+    html_url: "https://github.com/acme/widgets/issues/1234",
+    pull_request: { html_url: "https://github.com/acme/widgets/pull/1234" }
+  }
+});
+assert.equal(driveBy.status, 202);
+assert.match(String(driveBy.body.ignored), /requires write access/);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count, prRunsBeforeDriveBy);
+assert.equal(githubRequests.length, githubRequestsBeforeDriveBy, "a refused comment reaches no GitHub API call");
+assert.match(
+  String(webhookEvents().at(-1)?.reason),
+  /random-drive-by has NONE repository association/,
+  "the refusal is logged with the actor and the association"
+);
+
 // A comment trigger carries no head commit, so the gate resolves it through the GitHub API.
 const commented = await deliver("issue_comment", {
   action: "created",
   repository,
   installation,
   sender: { login: "reviewer" },
-  comment: { body: "@bugspray please run" },
+  comment: { body: "@bugspray please run", author_association: "COLLABORATOR" },
   issue: {
     number: 1234,
     html_url: "https://github.com/acme/widgets/issues/1234",
@@ -372,6 +398,7 @@ assert.deepEqual(
     "ignored",
     "accepted",
     "accepted",
+    "ignored",
     "accepted",
     "accepted",
     "accepted"
@@ -392,7 +419,8 @@ assert.deepEqual(
     "delivery-9",
     "delivery-10",
     "delivery-11",
-    "delivery-12"
+    "delivery-12",
+    "delivery-13"
   ]
 );
 const accepted = events.filter((event) => event.outcome === "accepted");

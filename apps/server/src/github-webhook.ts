@@ -11,6 +11,14 @@ export const GITHUB_WEBHOOK_BODY_LIMIT = "2mb";
 export const PR_GATE_LABEL = "bugspray";
 export const PR_GATE_MENTION = "@bugspray";
 export const GITHUB_WEBHOOK_HEADER_MAX_LENGTH = 100;
+/**
+ * The author associations that imply write access to the repository. GitHub reports the
+ * commenter's relationship on every issue_comment delivery, and only these three mean the
+ * commenter could have pushed the commit the gate is about to check. Anything else, including an
+ * association GitHub adds later, is refused: the comment trigger is the only gate entry point a
+ * stranger can reach, and a run mints an installation token and opens a merge-gating check run.
+ */
+export const PR_GATE_WRITE_ASSOCIATIONS: readonly string[] = ["OWNER", "MEMBER", "COLLABORATOR"];
 
 const MENTION_PATTERN = /(?:^|[^A-Za-z0-9_@/-])@bugspray(?![A-Za-z0-9_-])/i;
 const SIGNATURE_PATTERN = /^sha256=[0-9a-f]{64}$/;
@@ -72,7 +80,11 @@ const issueCommentEventSchema = z.object({
   repository: repositorySchema,
   installation: installationSchema.optional(),
   sender: senderSchema.optional(),
-  comment: z.object({ body: z.string().max(262_144).nullable() }),
+  comment: z.object({
+    body: z.string().max(262_144).nullable(),
+    /** Optional in the schema so an absent association is refused with a logged reason rather than a 400. */
+    author_association: z.string().trim().max(100).optional()
+  }),
   issue: z.object({
     number: z.number().int().positive(),
     html_url: httpUrl,
@@ -188,6 +200,17 @@ function classifyIssueCommentEvent(payload: unknown): GitHubWebhookEvent {
   }
   if (!MENTION_PATTERN.test(parsed.comment.body || "")) {
     return { ...base, trigger: "ignored", reason: `The comment does not mention ${PR_GATE_MENTION}.` };
+  }
+  // Checked after the mention so this reason only appears when someone actually tried to invoke
+  // the gate, rather than on every comment an outside contributor writes.
+  const association = (parsed.comment.author_association || "").trim().toUpperCase();
+  if (!PR_GATE_WRITE_ASSOCIATIONS.includes(association)) {
+    return {
+      ...base,
+      trigger: "ignored",
+      reason: `${parsed.sender?.login || "The commenter"} has ${association || "no"} repository association; ` +
+        `the ${PR_GATE_MENTION} trigger requires write access.`
+    };
   }
   return { ...base, trigger: "gate_requested", reason: null, triggerSource: "comment" };
 }
