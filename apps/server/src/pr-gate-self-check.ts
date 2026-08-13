@@ -614,6 +614,22 @@ assert.equal(events[1]?.error, "The X-Hub-Signature-256 header did not match the
 assert.equal(events[0]?.repository, null, "unverified payloads are never trusted for log fields");
 assert.match(String(events.find((event) => event.outcome === "ignored")?.reason), /not a pull request gate event/);
 
+// Every installation token minted anywhere in this self-check, on any path, is scoped to the one
+// connected repository and to the single permission that call needs. `checks: write` cannot reach
+// the issue path and `pull_requests: read` cannot open a check run.
+const allTokenBodies = githubRequests
+  .filter((request) => request.pathname === "/app/installations/123/access_tokens")
+  .map((request) => request.body);
+assert.ok(allTokenBodies.length > 0);
+for (const tokenBody of allTokenBodies) {
+  assert.ok(tokenBody, "no installation token is minted without a scope");
+  assert.deepEqual(tokenBody.repository_ids, [456], "tokens are scoped to the connected repository");
+}
+assert.deepEqual(
+  [...new Set(allTokenBodies.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
+  ['{"checks":"write"}', '{"pull_requests":"read"}']
+);
+
 // Retention bounds the log in age as well as in rate. The prune is throttled to the first write of
 // each hour, so a flood cannot turn one forged request into two database statements.
 database.prepare(
