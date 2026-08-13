@@ -17,8 +17,13 @@ repositories: [bugspray, snc-spa, infrastructure]
   application paths the diff puts at risk, and report back to the PR with a deterministic
   pass/fail gate plus an advisory exploratory sweep.
 - **Trigger:** A `bugspray` label or an `@bugspray` comment on the PR. Not every push.
-- **Open blockers:** None. All three Phase 0 spikes are resolved and none require infrastructure
-  changes — see [Phase 0](#phase-0--verification-spikes-resolved).
+- **Open blockers:** One, and it is cross-repo. Previews are unusable until W15 lands in the `api`
+  repo — see
+  [the API guard](#resolved-tenant-identity-and-the-api-guard-that-blocks-previews-anyway). The three
+  Phase 0 spikes are resolved and none require infrastructure changes — see
+  [Phase 0](#phase-0--verification-spikes-resolved).
+- **Delivery status:** the work items below were built and reviewed, not merged. See
+  [Post-Build Review](#post-build-review) before treating this plan as a description of working software.
 
 ---
 
@@ -180,8 +185,9 @@ rejected**. The failure is worse than a plain error: the SPA routes the resultin
 
 **W15 (new, `api` repo): exempt `pr-<digits>` subdomains from the tenant/origin veto**, exactly
 as shared app hosts are already exempt. This is a security control, so the match must be narrow
-(digits only — a real tenant could be named `pr-something`) and should be scoped away from
-production domains. Previews are blocked until this ships.
+(digits only — a real tenant could be named `pr-something`), must be scoped away from production
+domains, and must be scoped to the `.next` subdomain where previews actually deploy. Previews are
+blocked until this ships. Open as `api` PR #5268; this is the plan's one open blocker.
 
 Alternatives were considered and are worse. Naming the preview host after a real QA tenant
 serializes previews to one at a time, because the routing Lambda maps subdomain to S3 prefix. A
@@ -260,7 +266,7 @@ All work in `bugspray`.
 
 Bugspray's GitHub integration is currently outbound-only — there is no webhook endpoint
 anywhere in the codebase, and PR state is read by polling
-([`getGitHubPullRequestStatus`](../../apps/server/src/github-app.ts#L112)).
+([`getGitHubPullRequestStatus`](../../apps/server/src/github-app.ts#L114)).
 
 - Add a signature-verified webhook endpoint for `pull_request` (labeled), `issue_comment`
   (created), and `pull_request.closed`.
@@ -270,7 +276,7 @@ anywhere in the codebase, and PR state is read by polling
 ### W8. Check Run creation
 
 `createInstallationToken` currently requests `permissions: { issues: "write" }`
-([`github-app.ts:137`](../../apps/server/src/github-app.ts#L137)).
+([`github-app.ts:145`](../../apps/server/src/github-app.ts#L145)).
 
 - Add `checks: write` and request it only for the gate's token, not the issue-creation path.
 - Create a check run on trigger, update it to in-progress, and complete it with a conclusion and
@@ -338,12 +344,22 @@ One comment, updated in place on re-trigger rather than appended.
   [Evidence Delivery](#evidence-delivery-videos) for why these are links and not embeds.
 - **Acceptance:** re-triggering updates the existing comment.
 
-### Auth profile origin — `bugspray`
+### Auth profile origin — `bugspray` (resolved)
 
 Discovery restricts exploration to the auth profile's application origin, so the existing
-"Syncly next test user" profile will not match a `pr-<number>` host. Either the profile accepts a
-host pattern or the gate provisions a per-run profile. **This is easy to miss and blocks every
-authenticated sweep** — resolve it as part of W12.
+"Syncly next test user" profile does not match a `pr-<number>` host. **This was easy to miss and
+blocks every authenticated sweep.**
+
+Resolved by a per-session origin override that the authentication profile allowlists, rather than
+by a permanently widened profile or a per-run profile — both of which were considered and rejected.
+Built in PR #206; the allowlist grammar is still being tightened after review. Rationale, the
+enforcement points it has to stay consistent with, and current status are in
+`docs/pr-gate-auth-profile-origin.md`, which lands with W12 — referenced by path rather than by
+link, since it arrives on a different branch.
+
+The gate must pass the preview URL as `applicationUrl` when it starts the sweep's discovery session.
+Omitting it is not an error — the session falls back to the profile's own origin and sweeps the
+shared tenant build.
 
 ### Queue capacity
 
@@ -353,6 +369,30 @@ immediately — which is the real reason the trigger is a label rather than a pu
 capacity before enabling the gate on more than one repository.
 
 ---
+
+## Post-Build Review
+
+The work items above were built as PRs #204–#207 and reviewed adversarially before any of them
+merged. The review confirmed more than 40 defects across them. That is recorded here so a later
+reader does not mistake a tidy plan for a tidy delivery: the plan was executable, and executing it
+still produced a lot of wrong code.
+
+The class that mattered was **a blocking check that could be turned green by re-running it.** A gate
+whose red state does not survive a re-run is not a gate. The cheapest response to a failure becomes
+pressing the button again, and the signal disappears without anyone deciding to discard it. The
+[architecture decision](#architecture-decision-two-tiers) above argues at length that a
+nondeterministic signal must never block; what it did not anticipate is that a deterministic signal
+can be made nondeterministic by its own retry path.
+
+Consequences for anyone extending this plan:
+
+- **Re-run semantics belong in the acceptance criteria.** Every work item that produces a pass/fail
+  verdict needs to state what a second run against the same commit must produce, and what happens to
+  the previous verdict. None of the acceptance criteria above say this.
+- **Documentation drifted the same way the code did.** Several documents stated planned behavior in
+  the present tense and kept stating it after the behavior shipped, changed, or moved — including
+  this plan, which claimed no open blockers while two other sections named one. A claim about what
+  the system does needs a branch or a date attached, or it quietly becomes false.
 
 ## Non-Goals
 
@@ -373,9 +413,11 @@ needs its own security review.
 
 ## Risks
 
-- **Previews are blocked until W15 ships in the `api` repo.** Resolved and understood, but it is
-  a genuine cross-repo dependency on a security-sensitive guard, and it is the critical path for
-  the whole advisory tier.
+- **Previews are blocked until W15 ships in the `api` repo** (PR #5268, open). Understood and
+  scoped, but it is a genuine cross-repo dependency on a security-sensitive guard, and it is the
+  critical path for the whole advisory tier. It is also coupled in a way neither repo tests: the
+  preview workflow reads its domain from a repository variable while the API guard hardcodes its
+  domain list, so changing the variable silently stops the exemption applying.
 - **CI holds administrative AWS credentials.** The `github-role` assumed by GitHub Actions has
   `AdministratorAccess` on account 248119505362, and its trust policy accepts
   `repo:SynclyUS/*:environment:*` — any repository in the organisation. This is pre-existing and
