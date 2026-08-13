@@ -138,6 +138,43 @@ const impactSchema = z.object({
   warnings: z.array(z.string())
 });
 
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DNS_TOP_LEVEL_LABEL = /^[a-z]{2,63}$/;
+const PREVIEW_URL_HELP =
+  "previewUrl must be an absolute HTTPS URL on a public host, optionally with a path, and " +
+  "without credentials, a port, a query, or a fragment.";
+
+/**
+ * The preview deployment the gate replays against.
+ *
+ * This URL comes from whoever triggered the pull request, and the gate hands it to a browser
+ * carrying the deployment's authenticated session -- so an unconstrained value is a way to point
+ * that session at a host of the submitter's choosing. It was previously accepted as any http or
+ * https URL at all.
+ *
+ * The grammar here matches the structural half of the preview-origin rules #206 introduces:
+ * HTTPS, a resolvable public hostname, and nothing that could carry a credential or redirect the
+ * request elsewhere. It is deliberately not the whole story. #206 also lands a per-auth-profile
+ * allowlist of origins a stored session may be used against, which is the authority on whether
+ * this particular preview is one this deployment's session may visit; that column does not exist
+ * on this branch, so it cannot be consulted from here yet and must be applied on top once the
+ * two land together.
+ */
+export function parsePrGatePreviewUrl(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) throw badRequest(PREVIEW_URL_HELP);
+  const trimmed = value.trim();
+  if (!URL.canParse(trimmed)) throw badRequest(PREVIEW_URL_HELP);
+  const url = new URL(trimmed);
+  if (url.protocol !== "https:" || url.username || url.password || url.port) throw badRequest(PREVIEW_URL_HELP);
+  if (url.search || url.hash) throw badRequest(PREVIEW_URL_HELP);
+  const labels = url.hostname.toLowerCase().split(".");
+  if (labels.length < 2 || !labels.every((label) => DNS_LABEL.test(label))) throw badRequest(PREVIEW_URL_HELP);
+  // An all-numeric final label is an IP literal, which is never a preview deployment's name and
+  // is how a link-local metadata address would be reached.
+  if (!DNS_TOP_LEVEL_LABEL.test(labels[labels.length - 1])) throw badRequest(PREVIEW_URL_HELP);
+  return trimmed;
+}
+
 export function parsePrGateImpact(value: unknown): PrRunImpact {
   const result = impactSchema.safeParse(value);
   if (!result.success) {

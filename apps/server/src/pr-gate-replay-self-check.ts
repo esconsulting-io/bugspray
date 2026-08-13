@@ -694,6 +694,39 @@ assert.throws(
 // Impact analysis still owns fields the gate does not read.
 assert.equal(parsePrGateImpact({ ...wholeImpact, routeCount: 12, scannedFileCount: 340 }).coverage, "covered");
 
+// The preview deployment is a URL a pull request author controls, and the gate hands it to a
+// browser carrying the deployment's authenticated session. It is constrained on the way in.
+const previewRunId = await trigger(1014, "3".repeat(40));
+for (const rejected of [
+  "http://pr-1014.next.syncly-dev.net",
+  "ftp://pr-1014.next.syncly-dev.net",
+  "https://user:pass@pr-1014.next.syncly-dev.net",
+  "https://pr-1014.next.syncly-dev.net:8443",
+  "https://pr-1014.next.syncly-dev.net?token=leak",
+  "https://pr-1014.next.syncly-dev.net#leak",
+  "https://localhost",
+  "https://127.0.0.1",
+  "https://169.254.169.254",
+  "https://pr-1014",
+  "https://-bad.next.syncly-dev.net",
+  "https://pr-1014.next.syncly-dev.net."
+]) {
+  const response = await fetch(`${origin}/api/pr-runs/${previewRunId}/replays`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ciToken}` },
+    body: JSON.stringify({ previewUrl: rejected, impact: forecastImpact })
+  });
+  assert.equal(response.status, 400, rejected);
+  assert.match((await response.json() as { error: string }).error, /previewUrl/, rejected);
+}
+assert.equal((await readPrRun(previewRunId)).status, "running", "a rejected preview leaves the gate open");
+const previewAccepted = await startReplays(previewRunId, {
+  previewUrl: "https://pr-1014.next.syncly-dev.net/app",
+  impact: forecastImpact
+});
+assert.equal(previewAccepted.previewUrl, "https://pr-1014.next.syncly-dev.net/app", "a path is part of a deployment");
+for (const replay of previewAccepted.replays) await finishReplay(replay.reproRunId!, "not_reproduced");
+
 // With no application URL configured the gate cannot tell which findings belong to the
 // deployment it is gating, so it says so rather than replaying whatever it has.
 database.prepare("UPDATE settings SET app_base_url = '' WHERE id = 1").run();

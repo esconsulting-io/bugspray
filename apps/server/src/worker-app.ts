@@ -89,6 +89,7 @@ import { getPrRun, readPrGateConnection, receiveGitHubWebhook } from "./pr-gate.
 import {
   getPrRunDetail,
   parsePrGateImpact,
+  parsePrGatePreviewUrl,
   prGateRunForReproRun,
   settlePrGateRun,
   startPrGateReplays
@@ -2706,7 +2707,7 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
     const body = (req.body || {}) as Record<string, unknown>;
     const previewUrl = body.previewUrl === undefined || body.previewUrl === null || body.previewUrl === ""
       ? null
-      : requiredHttpUrl(body.previewUrl, "previewUrl");
+      : parsePrGatePreviewUrl(body.previewUrl);
     const started = await startPrGateReplays(
       env,
       prRun,
