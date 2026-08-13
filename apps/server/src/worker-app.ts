@@ -261,13 +261,25 @@ export function parseAutomaticReauthOrigins(value: unknown) {
 }
 
 const PREVIEW_ORIGIN_PATTERN_LIMIT = 5;
-const PREVIEW_ORIGIN_WILDCARD_LABEL_MINIMUM = 3;
+const PREVIEW_ORIGIN_SUFFIX_LABEL_MINIMUM = 2;
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DNS_TOP_LEVEL_LABEL = /^[a-z]{2,63}$/;
+/**
+ * A per-pull-request preview host's leading label: `pr-` then digits, anchored.
+ *
+ * This is deliberately the same shape the API enforces in `isPreviewOriginSubdomain`
+ * (api PR #5268, `/^pr-\d+$/`). The two repositories have to agree on blast radius: the API
+ * exempts exactly these hosts from its tenant/origin veto, so these are exactly the hosts that
+ * carry no tenant identity and are therefore safe to point an authenticated session at. A looser
+ * `pr-*` would cover a real tenant slugged `pr-something` on both sides at once.
+ */
+const PREVIEW_ORIGIN_LABEL = /^pr-\d{1,10}$/;
+const PREVIEW_ORIGIN_WILDCARD_LABEL = "pr-*";
 const PREVIEW_ORIGIN_PATTERN_HELP =
-  "previewOriginPatterns must contain HTTPS origins such as https://preview.example.com, " +
-  "optionally with a leading *. wildcard label over at least three following labels, " +
-  "such as https://*.next.syncly-dev.net. Ports, paths, and credentials are not allowed.";
+  "previewOriginPatterns must contain HTTPS per-pull-request preview origins such as " +
+  `https://${PREVIEW_ORIGIN_WILDCARD_LABEL}.next.syncly-dev.net or https://pr-1234.next.syncly-dev.net. ` +
+  `The leading label must be pr- followed by digits, or ${PREVIEW_ORIGIN_WILDCARD_LABEL} standing for ` +
+  "one or more digits, over at least two further labels. Ports, paths, and credentials are not allowed.";
 
 function previewOriginPatternHost(pattern: string) {
   return pattern.slice("https://".length);
@@ -276,10 +288,21 @@ function previewOriginPatternHost(pattern: string) {
 /**
  * Parses one operator-configured preview origin pattern.
  *
- * The grammar is deliberately narrow so a pattern can never be widened into "any origin":
- * a wildcard replaces exactly one DNS label and the labels it stands in front of must number
- * at least three, which keeps a wildcard from ever spanning a public suffix (`*.com`) or a
- * registrable domain (`*.syncly-dev.net`, which would also cover the identity provider host).
+ * A pattern names per-pull-request preview builds or it names nothing at all. The leading label is
+ * required to be a preview label — `pr-` followed by digits, or the `pr-*` wildcard standing for
+ * those digits — and the wildcard can appear nowhere else. That is what makes the dangerous hosts
+ * *inexpressible* rather than merely unmatched:
+ *
+ * - `https://auth.syncly-dev.net`, the identity provider that holds the durable session cookie,
+ *   has the leading label `auth`, so no pattern can name it, exactly or by wildcard.
+ * - Every real tenant application (`acme`, `lumon`, `syncly`, `devcorpx10`, …) is named by its
+ *   tenant slug, which is never `pr-<digits>`, so enabling preview sweeps never authorises
+ *   pointing an authenticated session at a customer's app.
+ * - There is no bare `*.` label form left, so no pattern can span a registrable domain or a
+ *   public suffix — including multi-part ones such as `co.uk`, which a label count cannot see.
+ *
+ * The wildcard widens a pattern only across pull-request numbers on one suffix the operator wrote
+ * out in full, so the worst a pattern can reach is the set of preview builds of that suffix.
  */
 export function parsePreviewOriginPattern(value: unknown) {
   if (typeof value !== "string" || !value.trim()) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
@@ -287,15 +310,17 @@ export function parsePreviewOriginPattern(value: unknown) {
   if (!pattern.startsWith("https://")) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
   const host = previewOriginPatternHost(pattern);
   if (!host || host.length > 253) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
-  const wildcard = host.startsWith("*.");
-  const suffix = wildcard ? host.slice(2) : host;
-  if (suffix.includes("*")) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
-  const labels = suffix.split(".");
-  if (labels.length < (wildcard ? PREVIEW_ORIGIN_WILDCARD_LABEL_MINIMUM : 2)) {
+  const [label, ...suffixLabels] = host.split(".");
+  if (label !== PREVIEW_ORIGIN_WILDCARD_LABEL && !PREVIEW_ORIGIN_LABEL.test(label)) {
     throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
   }
-  if (!labels.every((label) => DNS_LABEL.test(label))) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
-  if (!DNS_TOP_LEVEL_LABEL.test(labels[labels.length - 1])) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  if (suffixLabels.length < PREVIEW_ORIGIN_SUFFIX_LABEL_MINIMUM) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  if (!suffixLabels.every((suffixLabel) => DNS_LABEL.test(suffixLabel))) {
+    throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  }
+  if (!DNS_TOP_LEVEL_LABEL.test(suffixLabels[suffixLabels.length - 1])) {
+    throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  }
   return pattern;
 }
 
@@ -315,16 +340,23 @@ function readPreviewOriginPatterns(profile: Record<string, unknown>) {
   }
 }
 
+/**
+ * Whether one candidate origin is a preview host the configured patterns name.
+ *
+ * The candidate's own leading label is re-checked against {@link PREVIEW_ORIGIN_LABEL} before any
+ * pattern is consulted, so "allowed implies per-pull-request preview host" holds on this side too
+ * and does not rest on the parser having been the only way patterns were stored.
+ */
 export function previewOriginAllowed(origin: string, patterns: string[]) {
   if (!patterns.length || !URL.canParse(origin)) return false;
   const url = new URL(origin);
   if (url.protocol !== "https:" || url.port || url.username || url.password || url.origin !== origin) return false;
+  const [label, ...suffixLabels] = url.hostname.split(".");
+  if (!PREVIEW_ORIGIN_LABEL.test(label) || suffixLabels.length < PREVIEW_ORIGIN_SUFFIX_LABEL_MINIMUM) return false;
+  const wildcardHost = `${PREVIEW_ORIGIN_WILDCARD_LABEL}.${suffixLabels.join(".")}`;
   return patterns.some((pattern) => {
     const host = previewOriginPatternHost(pattern);
-    if (!host.startsWith("*.")) return url.hostname === host;
-    const suffix = host.slice(2);
-    if (!url.hostname.endsWith(`.${suffix}`)) return false;
-    return DNS_LABEL.test(url.hostname.slice(0, url.hostname.length - suffix.length - 1));
+    return host === url.hostname || host === wildcardHost;
   });
 }
 

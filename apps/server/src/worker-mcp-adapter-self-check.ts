@@ -2028,28 +2028,48 @@ try {
   await api(`/discovery-sessions/${baselineSession.id}`, { method: "DELETE" });
 
   // Configuring patterns is an operator action, and the grammar is enforced at the route.
-  const tokenAttempt = await previewOriginsRequest(["https://*.next.syncly-dev.net"], {
+  const tokenAttempt = await previewOriginsRequest(["https://pr-*.next.syncly-dev.net"], {
     Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}`
   });
   assert.equal(tokenAttempt.status, 403, await tokenAttempt.text());
-  const rejectedPatterns = await setPreviewOrigins(["https://*.syncly-dev.net"]);
-  assert.equal(rejectedPatterns.status, 400, await rejectedPatterns.text());
-  assert.deepEqual(
-    (await api("/auth-profiles/profile_preview") as { previewOriginPatterns: string[] }).previewOriginPatterns,
-    []
-  );
-  const configured = await setPreviewOrigins(["https://*.next.syncly-dev.net"]);
+  // No operator request can allowlist the identity provider or a tenant application: the route
+  // rejects those patterns outright rather than storing something that would later match.
+  for (const pattern of [
+    "https://*.syncly-dev.net",
+    "https://*.next.syncly-dev.net",
+    "https://auth.syncly-dev.net",
+    "https://acme.next.syncly-dev.net",
+    "https://devcorpx10.next.syncly-dev.net",
+    "https://*.example.co.uk"
+  ]) {
+    const rejectedPatterns = await setPreviewOrigins([pattern]);
+    assert.equal(rejectedPatterns.status, 400, `${pattern}: ${await rejectedPatterns.text()}`);
+    assert.deepEqual(
+      (await api("/auth-profiles/profile_preview") as { previewOriginPatterns: string[] }).previewOriginPatterns,
+      [],
+      pattern
+    );
+  }
+  const configured = await setPreviewOrigins(["https://pr-*.next.syncly-dev.net"]);
   const configuredBody = await configured.text();
   assert.equal(configured.status, 200, configuredBody);
   assert.deepEqual(
     (JSON.parse(configuredBody) as { previewOriginPatterns: string[] }).previewOriginPatterns,
-    ["https://*.next.syncly-dev.net"]
+    ["https://pr-*.next.syncly-dev.net"]
   );
 
-  // An override outside the configured patterns is still refused.
+  // An override outside the configured patterns is still refused. The configured wildcard covers
+  // pull-request numbers on this suffix and nothing else, so every tenant application under the
+  // same suffix stays out of reach with preview sweeps switched on.
   for (const applicationUrl of [
+    "https://acme.next.syncly-dev.net/",
+    "https://lumon.next.syncly-dev.net/",
+    "https://syncly.next.syncly-dev.net/",
+    "https://devcorpx10.next.syncly-dev.net/",
     "https://evil.pr-1234.next.syncly-dev.net/",
     "https://auth.syncly-dev.net/",
+    "https://pr-abc.next.syncly-dev.net/",
+    "https://pr-1234x.next.syncly-dev.net/",
     "http://pr-1234.next.syncly-dev.net/",
     "https://pr-1234.next.syncly-dev.net:8443/"
   ]) {

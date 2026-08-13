@@ -3151,11 +3151,11 @@ function SettingsPage({ session }: { session: Session }) {
                           <span className="block text-sm font-medium text-slate-700">Preview origins</span>
                           <Input
                             value={previewOriginPatterns}
-                            placeholder="https://*.next.syncly-dev.net"
+                            placeholder="https://pr-*.next.syncly-dev.net"
                             onChange={(event) => setPreviewOriginPatterns(event.target.value)}
                           />
                           <span className="block text-xs leading-5 text-slate-500">
-                            Optional comma-separated HTTPS origins a discovery session may explore instead of {profile.verifyUrl}. A leading *. stands for one label and needs at least three labels behind it. Leave empty to allow no override.
+                            Optional comma-separated HTTPS pull-request preview origins a discovery session may explore instead of {profile.verifyUrl}. The leading label must be pr- followed by digits, or pr-* standing for those digits. Tenant applications and the identity provider cannot be named. Leave empty to allow no override.
                           </span>
                         </label>
                         <div className="flex flex-wrap gap-2">
