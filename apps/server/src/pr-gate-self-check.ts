@@ -24,7 +24,16 @@ for (const file of (await readdir(migrationsDir)).filter((name) => name.endsWith
   database.exec(await readFile(path.join(migrationsDir, file), "utf8"));
 }
 
+/** Set to fail the write that persists a freshly created check run id, and nothing else. */
+let failCheckRunPersist = false;
+
 function boundStatement(sql: string, values: SqlValue[]) {
+  if (failCheckRunPersist && sql.includes("SET check_run_id")) {
+    const failed = async () => {
+      throw new Error("D1_ERROR: the check run id could not be persisted.");
+    };
+    return { first: failed, all: failed, run: failed };
+  }
   const prepared = database.prepare(sql);
   return {
     first: async () => (prepared.get(...values) as Record<string, unknown> | undefined) || null,
@@ -69,6 +78,13 @@ database.prepare(
 
 const githubRequests: Array<{ method: string; pathname: string; body: Record<string, unknown> | null }> = [];
 let checkRunId = 900;
+const createdCheckRuns: Array<{
+  id: number;
+  html_url: string;
+  name: string;
+  head_sha: string;
+  external_id: string;
+}> = [];
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -91,10 +107,24 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
     checkRunId += 1;
-    return Response.json(
-      { id: checkRunId, html_url: `https://github.com/acme/widgets/runs/${checkRunId}` },
-      { status: 201 }
-    );
+    const created = {
+      id: checkRunId,
+      html_url: `https://github.com/acme/widgets/runs/${checkRunId}`,
+      name: String(body?.name),
+      head_sha: String(body?.head_sha),
+      external_id: String(body?.external_id)
+    };
+    createdCheckRuns.push(created);
+    return Response.json(created, { status: 201 });
+  }
+  const listing = url.pathname.match(/^\/repos\/acme\/widgets\/commits\/([0-9a-f]+)\/check-runs$/);
+  if (listing && method === "GET") {
+    const name = url.searchParams.get("check_name");
+    return Response.json({
+      check_runs: createdCheckRuns.filter(
+        (checkRun) => checkRun.head_sha === listing[1] && (!name || checkRun.name === name)
+      )
+    });
   }
   const update = url.pathname.match(/^\/repos\/acme\/widgets\/check-runs\/(\d+)$/);
   if (update && method === "PATCH") {
@@ -459,6 +489,39 @@ assert.equal(
   1
 );
 
+// Creating the check run and persisting its id are two steps. If the write between them fails,
+// the retry must adopt the check run that already exists on the commit, rather than opening a
+// second one and leaving the first queued on the pull request forever.
+const strandedPayload = {
+  ...labeledPayload,
+  pull_request: {
+    number: 8888,
+    html_url: "https://github.com/acme/widgets/pull/8888",
+    head: { sha: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+  }
+};
+failCheckRunPersist = true;
+const stranded = await deliver("pull_request", strandedPayload, { deliveryId: "delivery-stranded" });
+failCheckRunPersist = false;
+assert.equal(stranded.status, 502, "the delivery reports the failed write");
+const strandedRun = database.prepare(
+  "SELECT * FROM pr_runs WHERE pull_request_number = 8888"
+).get() as Record<string, unknown>;
+assert.equal(strandedRun.check_run_id, null, "the run is left with no check run id");
+assert.equal(strandedRun.status, "queued");
+const strandedCheckRun = createdCheckRuns.at(-1);
+assert.equal(strandedCheckRun?.external_id, strandedRun.id, "a check run was created and stranded");
+const checkRunPostsBeforeRetry = checkRunPosts();
+
+const retried = await deliver("pull_request", strandedPayload, { deliveryId: "delivery-stranded-retry" });
+assert.equal(retried.status, 202);
+assert.equal(checkRunPosts(), checkRunPostsBeforeRetry, "the retry opens no second check run");
+assert.equal(retried.body.checkRunId, strandedCheckRun?.id, "the retry adopts the stranded check run");
+const recoveredRun = await getPrRun(bindings, String(retried.body.prRunId));
+assert.equal(recoveredRun?.id, strandedRun.id, "the retry resumes the same run");
+assert.equal(recoveredRun?.checkRunId, strandedCheckRun?.id);
+assert.equal(recoveredRun?.status, "running", "the adopted check run is advanced to in_progress");
+
 // The route is public and sits ahead of requireApiAccess, so an unauthenticated flood must not be
 // able to grow the table. Identical pre-verification rejections collapse onto one row per hour and
 // count attempts instead.
@@ -482,7 +545,7 @@ assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.co
 
 // Every attempt, verified or not, is logged the way ingestion events are.
 const events = webhookEvents();
-assert.equal(events.length, 15, "one row per verified delivery, one per pre-verification rejection kind");
+assert.equal(events.length, 17, "one row per verified delivery, one per pre-verification rejection kind");
 assert.equal(
   events.reduce((total, event) => total + Number(event.attempts), 0),
   deliveryCount + 1,
@@ -491,7 +554,7 @@ assert.equal(
 // Only rows written after the signature matched are marked verified.
 assert.deepEqual(
   events.map((event) => Number(event.verified)),
-  [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 );
 assert.deepEqual(
   events.filter((event) => event.collapse_key).map((event) => String(event.collapse_key).split(":")[0]),
@@ -514,7 +577,9 @@ assert.deepEqual(
     "accepted",
     "accepted",
     "accepted",
-    "invalid"
+    "invalid",
+    "error",
+    "accepted"
   ]
 );
 assert.deepEqual(
@@ -534,7 +599,9 @@ assert.deepEqual(
     "delivery-12",
     "delivery-13",
     "delivery-replayed",
-    null
+    null,
+    "delivery-stranded",
+    "delivery-stranded-retry"
   ]
 );
 const accepted = events.filter((event) => event.outcome === "accepted");
@@ -552,14 +619,14 @@ assert.match(String(events.find((event) => event.outcome === "ignored")?.reason)
 database.prepare(
   "INSERT INTO github_webhook_events (id, created_at, outcome, verified) VALUES (?, ?, 'unverified', 0)"
 ).run("gh_hook_ancient", new Date(Date.now() - (GITHUB_WEBHOOK_EVENT_RETENTION_DAYS + 1) * 86_400_000).toISOString());
-assert.equal(webhookEvents().length, 16);
+assert.equal(webhookEvents().length, 18);
 await pruneGitHubWebhookEvents(bindings, nowInAnHour());
 assert.equal(
   database.prepare("SELECT COUNT(*) AS count FROM github_webhook_events WHERE id = 'gh_hook_ancient'").get()?.count,
   0,
   "an attempt past the retention window is dropped"
 );
-assert.equal(webhookEvents().length, 15, "retention keeps every attempt inside the window");
+assert.equal(webhookEvents().length, 17, "retention keeps every attempt inside the window");
 
 function nowInAnHour() {
   return new Date(Date.now() + 3_600_000).toISOString();

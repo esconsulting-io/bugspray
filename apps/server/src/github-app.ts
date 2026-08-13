@@ -197,6 +197,30 @@ export async function getGitHubPullRequestHead(
 }
 
 /**
+ * Finds a check run bugspray already opened for this run, matched on the external id it stamps on
+ * every check run it creates. Creating the check run and persisting its id are two steps, so
+ * without this a failure between them would strand the created check run as queued on the pull
+ * request forever and mint a second one on the next attempt.
+ */
+export async function findGitHubCheckRun(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  input: { name: string; headSha: string; externalId: string }
+): Promise<GitHubCheckRun | null> {
+  if (!COMMIT_SHA_PATTERN.test(input.headSha)) throw new GitHubApiError("The check run head commit is invalid.");
+  const query = new URLSearchParams({ check_name: input.name, per_page: "100" });
+  const response = await githubFetch(
+    config,
+    `${repositoryPath(repository.fullName)}/commits/${input.headSha}/check-runs?${query}`,
+    { headers: { Authorization: `Bearer ${await checksToken(config, installationId, repository)}` } }
+  );
+  const body = await response.json() as { check_runs?: Array<{ external_id?: string }> };
+  const match = (body.check_runs || []).find((checkRun) => checkRun.external_id === input.externalId);
+  return match ? asCheckRun(match) : null;
+}
+
+/**
  * Opens the gate's check run on the head commit. The token is scoped to `checks: write` on this
  * repository alone so the gate cannot reuse the issue-creation path's permissions.
  */

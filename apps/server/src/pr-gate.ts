@@ -10,6 +10,7 @@ import type { GitHubCheckRunConclusion } from "../../shared/types.js";
 import { all, first, run, type BugsprayBindings } from "./cloudflare-storage.js";
 import {
   createGitHubCheckRun,
+  findGitHubCheckRun,
   getGitHubPullRequestHead,
   updateGitHubCheckRun,
   type GitHubAppConfig,
@@ -310,7 +311,14 @@ export async function openPrGateCheckRun(
 ): Promise<PrRun> {
   let current = prRun;
   if (!current.checkRunId) {
-    const checkRun = await createGitHubCheckRun(
+    // A previous attempt may have created the check run and failed before storing its id. GitHub
+    // is the record of what exists, so ask it before creating another one.
+    const checkRun = await findGitHubCheckRun(
+      connection.config,
+      connection.installationId,
+      checkRunRepository(current),
+      { name: PR_GATE_CHECK_NAME, headSha: current.headSha, externalId: current.id }
+    ) || await createGitHubCheckRun(
       connection.config,
       connection.installationId,
       checkRunRepository(current),
