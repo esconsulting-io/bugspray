@@ -10,7 +10,10 @@
 ## Cloud QA Automation Instructions
 
 - `docs/cloud-agent-instructions.md` is the canonical paste-ready prompt for the scheduled Cursor cloud QA automation against Syncly Next.
-- Update that file when cloud-agent discovery, coverage, evidence, or cleanup guidance changes. Keep README linked to it rather than copying the full prompt elsewhere.
+- `docs/pr-sweep-agent-instructions.md` is the canonical paste-ready prompt for the pull request quality gate's advisory exploratory sweep. It is a sibling of the scheduled prompt, not a replacement for it.
+- Update the file that owns the automation you are changing. Scheduled-sweep guidance belongs in `cloud-agent-instructions.md`; PR-gate guidance belongs in `pr-sweep-agent-instructions.md`. Never edit one to serve the other, and never let PR-gate concerns narrow the scheduled prompt.
+- Keep evidence, verification, and state-restoration discipline consistent across both prompts. When that discipline changes, apply it to both.
+- Keep README linked to these files rather than copying the full prompt text elsewhere.
 
 ## Bugspray Feedback Audience
 

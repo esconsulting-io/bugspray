@@ -79,6 +79,8 @@ The hosted Cloudflare MCP additionally exposes authenticated discovery session a
 
 The paste-ready Cursor cloud automation prompt for scheduled Syncly Next QA lives in [docs/cloud-agent-instructions.md](docs/cloud-agent-instructions.md). Treat that file as the canonical prompt when creating or updating the automation.
 
+The pull request quality gate runs a separate, PR-scoped advisory sweep whose canonical prompt is [docs/pr-sweep-agent-instructions.md](docs/pr-sweep-agent-instructions.md). It shares the evidence, verification, and state-restoration discipline of the scheduled prompt, but coverage is directed by the impacted routes of one diff, the time box is harder, and it can never block a merge. Pointing such a sweep at a per-PR host rather than the shared tenant build needed a change to authentication profiles; [docs/pr-gate-auth-profile-origin.md](docs/pr-gate-auth-profile-origin.md) records why that constraint existed, which options were rejected, and what was built instead.
+
 For browser-based repro scripts on a machine without Chrome/Chromium, run once:
 
 ```bash
