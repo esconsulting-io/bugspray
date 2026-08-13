@@ -10,7 +10,9 @@ The gate substitutes these before dispatching the prompt. If any of them is miss
 finding and report the missing input as a blocker.
 
 - `<PR_NUMBER>` — the pull request number, for example `1234`.
-- `<PREVIEW_URL>` — the per-PR preview origin, for example `https://pr-1234.next.syncly-dev.net`.
+- `<PREVIEW_URL>` — the per-PR preview origin, for example `https://pr-1234.next.syncly-dev.net`. This is
+  the value you pass as `applicationUrl` in step 3, and it is what makes the sweep test this pull request
+  rather than the shared tenant build.
 - `<HEAD_SHA>` — the commit the preview was built from.
 - `<AUTH_PROFILE>` — the name of the bugspray authentication profile authorized for the preview origin.
 - `<BUGSPRAY_RUN_ID>` — the PR run identifier to pass as `sourceRunId`.
@@ -43,14 +45,30 @@ request, re-run CI, or open pull requests. The gate owns the PR comment; you own
 1. Call `bugspray.get_reporting_guide`.
 2. Call `bugspray.list_auth_profiles` and select `<AUTH_PROFILE>` if it is ready or
    `automaticReauthConfigured` is true.
-3. Call `bugspray.start_authenticated_discovery` with that profile ID and `sourceRunId` set to
-   `<BUGSPRAY_RUN_ID>`, targeting `<PREVIEW_URL>`. Preserve the exact `sessionId` it returns and use it
-   unchanged for every discovery status, browser, evidence, and stop call. Never substitute the
-   authentication profile ID.
+3. Call `bugspray.start_authenticated_discovery` with exactly these three arguments:
+
+   - `profileId` — the ID of the profile you selected in step 2.
+   - `sourceRunId` — `<BUGSPRAY_RUN_ID>`.
+   - `applicationUrl` — `<PREVIEW_URL>`.
+
+   **`applicationUrl` is the parameter that points the session at the pull request. Never omit it.**
+   It is optional in the tool schema and omitting it does not raise an error: the session falls back to
+   the authentication profile's own application origin, which is the shared tenant build. The sweep then
+   runs to completion against code that is not this pull request's, and reports on it confidently. This
+   is the single most damaging mistake available in this prompt.
+
+   If the call is rejected because the profile does not permit that preview origin, stop and report it as
+   a blocker. Do not retry without `applicationUrl` — that call succeeds, and succeeds against the wrong
+   build.
+
+   Preserve the exact `sessionId` it returns and use it unchanged for every discovery status, browser,
+   evidence, and stop call. Never substitute the authentication profile ID.
 4. Poll `bugspray.get_discovery_session` with that exact `sessionId` until ready.
 5. **Confirm the origin before testing anything.** Call `bugspray.browser_snapshot` and check that the
-   URL is on `<PREVIEW_URL>`. Discovery sessions are pinned to the authentication profile's application
-   origin, so a misconfigured profile lands the browser on the shared tenant host instead of the preview.
+   URL is on `<PREVIEW_URL>`. A discovery session explores exactly one application origin: the one
+   `applicationUrl` selected, or the authentication profile's own origin when `applicationUrl` was
+   omitted or the profile does not authorize the preview host. Either way the failure is silent — the
+   browser lands on the shared tenant host and everything appears to work.
    If the first snapshot is not on `<PREVIEW_URL>`, stop immediately: call
    `bugspray.stop_discovery_session`, submit no finding, and report the origin mismatch as a blocker.
    A sweep of the shared tenant host is a sweep of the wrong build and is worse than no sweep at all.
