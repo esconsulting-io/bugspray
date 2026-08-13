@@ -270,12 +270,18 @@ assert.equal(replayOutcome("blocked", "fixed", null), "blocked");
 
 // A partly covered diff whose unreachable files still ship nowhere may pass; one that
 // touches code no route can reach may not.
-function conclusionFor(coverage: PrRunImpact["coverage"], unexercisable: string[], replays: PrRunReplay[] = []) {
+function conclusionFor(
+  coverage: PrRunImpact["coverage"],
+  unexercisable: string[],
+  replays: PrRunReplay[] = [],
+  warnings: string[] = []
+) {
   return decidePrGateConclusion({
     coverage,
     previewUrl: "https://pr-1.next.syncly-dev.net",
     impactedRouteCount: 1,
     unexercisableChanges: unexercisable,
+    warnings,
     replays
   });
 }
@@ -284,11 +290,17 @@ assert.equal(conclusionFor("partial", []).conclusion, "success", "documentation 
 assert.equal(conclusionFor("partial", ["api/src/schema.ts"]).conclusion, "neutral");
 assert.equal(conclusionFor("not_covered", []).conclusion, "neutral");
 assert.equal(
+  conclusionFor("covered", [], [], ["unresolved-component: src/router/index.ts names a component no file exports"]).conclusion,
+  "neutral",
+  "an analysis that admits it could not see something cannot be the basis of a pass"
+);
+assert.equal(
   decidePrGateConclusion({
     coverage: "covered",
     previewUrl: null,
     impactedRouteCount: 1,
     unexercisableChanges: [],
+    warnings: [],
     replays: []
   }).conclusion,
   "neutral",
@@ -601,6 +613,23 @@ assert.match(
   "the summary accounts for the finding that reproduced instead of implying every replay came back clean"
 );
 assert.doesNotMatch(String(knownOpenDone.summary), /none of them reproduced/);
+
+// 4c. A route whose component the analysis could not resolve is invisible to selection while
+// coverage still reads `covered`. The gate has to consume that admission: a clean replay of the
+// findings it could see is not evidence about the findings it could not.
+const blindRunId = await trigger(1012, "5".repeat(40));
+const blindWarning = "unresolved-component: src/router/index.ts names a component no file exports";
+const blind = await startReplays(blindRunId, {
+  previewUrl: "https://pr-1012.next.syncly-dev.net",
+  impact: { ...impact({ coverage: "covered", paths: ["/accounts/:uuid"] }), warnings: [blindWarning] }
+});
+await finishReplay(replayFor(blind, "f_account_fixed").reproRunId!, "not_reproduced");
+const blindDone = await readPrRun(blindRunId);
+assert.equal(replayFor(blindDone, "f_account_fixed").outcome, "not_reproduced");
+assert.equal(blindDone.conclusion, "neutral", "a warned analysis cannot reach success");
+const blindCheck = lastCheckRun(blindDone.checkRunId);
+assert.equal(blindCheck.output?.title, "Analysis incomplete");
+assert.match(String(blindCheck.output?.text), /unresolved-component/, "the warning is shown, not just counted");
 
 // 5. A replay that cannot start concludes the check instead of leaving it in progress forever.
 database.prepare("UPDATE settings SET trusted_repro_execution = 0 WHERE id = 1").run();

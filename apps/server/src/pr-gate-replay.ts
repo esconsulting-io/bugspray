@@ -79,6 +79,12 @@ export type PrGateConclusionInput = {
   previewUrl: string | null;
   impactedRouteCount: number;
   unexercisableChanges: string[];
+  /**
+   * Everything the analysis could not see. A route whose component would not resolve is absent
+   * from the impacted set while coverage still reads `covered`, so its findings are never
+   * selected -- the gate must not read silence about them as evidence.
+   */
+  warnings: string[];
   replays: PrRunReplay[];
 };
 
@@ -424,6 +430,19 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
       }
     };
   }
+  // Ahead of the replay counts on purpose: a warning says a route may be missing from the
+  // impacted set altogether, so the findings on it were never selected and never counted.
+  if (input.warnings.length) {
+    return {
+      conclusion: "neutral",
+      settled: true,
+      output: {
+        title: "Analysis incomplete",
+        summary: `Impact analysis could not resolve ${input.warnings.length} thing${input.warnings.length === 1 ? "" : "s"} it needed, so a route it missed may carry findings the gate never replayed.`,
+        text: detail
+      }
+    };
+  }
   const unresolved = counts.uncovered + counts.blocked + counts.inconclusive;
   if (unresolved > 0) {
     return {
@@ -487,6 +506,7 @@ export async function evaluatePrGateRun(env: BugsprayBindings, prRun: PrRun): Pr
     unexercisableChanges: uncoveredChanges
       .filter((change) => PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes(change.classification))
       .map((change) => change.file),
+    warnings: prRun.impact?.warnings || [],
     replays
   });
 }
@@ -558,6 +578,9 @@ export function replayReport(input: PrGateConclusionInput): string {
   }
   if (input.unexercisableChanges.length) {
     lines.push("", "Changed files no route can reach:", ...input.unexercisableChanges.map((file) => `- \`${escapeCell(file)}\``));
+  }
+  if (input.warnings.length) {
+    lines.push("", "Impact analysis could not resolve:", ...input.warnings.map((warning) => `- ${escapeCell(warning)}`));
   }
   return lines.join("\n");
 }

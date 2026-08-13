@@ -114,6 +114,12 @@ function impactedRoutesSection(impact: PrRunImpact | null) {
     lines.push("", "Changed files no route can reach:");
     for (const change of impact.uncoveredChanges) lines.push(`- \`${cell(change.file)}\` — ${change.reason}`);
   }
+  // A route the analysis could not resolve is absent from the table above rather than marked in
+  // it, so the reviewer only learns the table is incomplete if the warnings are printed.
+  if (impact.warnings.length) {
+    lines.push("", "Impact analysis could not resolve, so this list may be incomplete:");
+    for (const warning of impact.warnings) lines.push(`- ${cell(warning)}`);
+  }
   return lines;
 }
 
