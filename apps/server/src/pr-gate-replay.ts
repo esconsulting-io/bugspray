@@ -30,6 +30,7 @@ import type {
   PrRunRouteCoverage,
   ReproOutcome
 } from "../../shared/types.js";
+import { prRunReplayOutcomeLabel } from "../../shared/pr-gate.js";
 import { z } from "zod";
 import { all, first, run, type BugsprayBindings } from "./cloudflare-storage.js";
 import type { GitHubCheckRunOutput } from "./github-app.js";
@@ -497,20 +498,6 @@ function countOutcomes(replays: PrRunReplay[]) {
   return counts;
 }
 
-const OUTCOME_LABELS: Record<PrRunReplayOutcome, string> = {
-  regressed: "Regressed",
-  reproduced: "Still reproduces (known open)",
-  not_reproduced: "Clean",
-  inconclusive: "Inconclusive",
-  uncovered: "Uncovered (no repro script)",
-  blocked: "Not run",
-  pending: "Running"
-};
-
-export function replayOutcomeLabel(outcome: PrRunReplayOutcome) {
-  return OUTCOME_LABELS[outcome];
-}
-
 /** Markdown detail shared by the check run body and the advisory comment. */
 export function replayReport(input: PrGateConclusionInput): string {
   const lines: string[] = [];
@@ -520,7 +507,7 @@ export function replayReport(input: PrGateConclusionInput): string {
   } else {
     lines.push("", "| Finding | Route | Status when selected | Replay |", "| --- | --- | --- | --- |");
     for (const replay of input.replays) {
-      lines.push(`| ${escapeCell(replay.findingTitle)} | \`${escapeCell(replay.routePath)}\` | ${replay.selectedStatus} | ${OUTCOME_LABELS[replay.outcome]} |`);
+      lines.push(`| ${escapeCell(replay.findingTitle)} | \`${escapeCell(replay.routePath)}\` | ${replay.selectedStatus} | ${prRunReplayOutcomeLabel(replay.outcome)} |`);
     }
   }
   if (input.unexercisableChanges.length) {
