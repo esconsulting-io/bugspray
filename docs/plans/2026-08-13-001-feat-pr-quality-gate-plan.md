@@ -159,6 +159,23 @@ Phase 0 collapsed this phase. With DNS, TLS, Auth0, and the routing Lambda all a
 accepting arbitrary preview hosts, a preview is four ordinary S3 operations. **No Terraform, no
 Lambda redeploy, no DNS record, no Auth0 change.**
 
+### Open question: what makes a preview a *tenant*?
+
+Serving the PR's code at a new host is solved. Making that host resolve to a tenant with data is
+**not yet confirmed**, and this is the one thing that could still reshape Phase 1.
+
+`deploy-next.yml` generates each tenant's shell by copying `dist/index.html` and running
+`sed s|{{TENANT}}|${tenant}|g`. But **no `{{TENANT}}` placeholder exists anywhere in the SPA
+repo**, so that substitution is a no-op and every tenant's shell is byte-identical. No frontend
+hostname-to-tenant resolution was found in `src/` either. Tenant identity therefore appears to be
+resolved somewhere other than the build — most likely server-side from the `Host`/`Origin` header
+or from Auth0 token claims.
+
+If it is hostname-derived, `pr-1234.next.syncly-dev.net` maps to a tenant `pr-1234` that does not
+exist, and the preview will load the right code against no data. Candidate answers if so: name
+the preview host after a real QA tenant, provision a throwaway tenant per PR, or pass tenant
+explicitly. **W4 opens with a spike to settle this before the workflow is written.**
+
 ### W4. PR preview deploy workflow — `snc-spa`
 
 New workflow, triggered by the `bugspray` label or an `@bugspray` comment (not on every push).
@@ -344,6 +361,10 @@ needs its own security review.
 
 ## Risks
 
+- **Tenant resolution for a preview host is unconfirmed.** See the open question in Phase 1. If
+  tenant identity turns out to be hostname-derived, preview hosts need a different naming scheme
+  or per-PR tenant provisioning, which adds real work to Phase 1. This is the largest remaining
+  design risk in the plan.
 - **`routing.json` is a shared mutable file with a demonstrated history of unsafe writes.** This
   is now the largest technical risk in Phase 1. A careless preview registration can break SPA
   routing for every dev-next tenant at once. Treat the atomic-write requirement in W5 as
