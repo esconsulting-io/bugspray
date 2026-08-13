@@ -18,6 +18,7 @@ import type {
   LinearIssueLink,
   McpActivity,
   NetworkLogEntry,
+  PrRun,
   ReproOutcome,
   ReproRun,
   ReproRunStatus,
@@ -84,7 +85,17 @@ import {
   GITHUB_WEBHOOK_PATH,
   readGitHubWebhookHeaders
 } from "./github-webhook.js";
-import { receiveGitHubWebhook } from "./pr-gate.js";
+import { getPrRun, readPrGateConnection, receiveGitHubWebhook } from "./pr-gate.js";
+import {
+  getPrRunDetail,
+  parsePrGateImpact,
+  parsePrGatePreviewUrl,
+  prGateRunForReproRun,
+  settlePrGateRun,
+  startPrGateReplays,
+  sweepPrGateRuns
+} from "./pr-gate-replay.js";
+import { publishPrGateComment } from "./pr-gate-comment.js";
 import {
   DEFAULT_SLACK_API_URL,
   exchangeSlackCode,
@@ -801,11 +812,16 @@ function registerPublicGitHubWebhookRoute(app: express.Express, env: BugsprayBin
       next();
     }),
     asyncRoute(async (req, res) => {
-      const result = await receiveGitHubWebhook(env, githubConfig(env), {
-        ...readGitHubWebhookHeaders((name) => req.header(name)),
-        body: Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : null,
-        bodyError: typeof res.locals.githubWebhookBodyError === "string" ? res.locals.githubWebhookBodyError : null
-      });
+      const result = await receiveGitHubWebhook(
+        env,
+        githubConfig(env),
+        {
+          ...readGitHubWebhookHeaders((name) => req.header(name)),
+          body: Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : null,
+          bodyError: typeof res.locals.githubWebhookBodyError === "string" ? res.locals.githubWebhookBodyError : null
+        },
+        (connection, prRun) => publishWorkerPrGateComment(env, connection, prRun)
+      );
       res.setHeader("Cache-Control", "no-store");
       res.status(result.status).json(result.body);
     })
@@ -2674,6 +2690,94 @@ function registerApplicationRoutes(
   );
 
   registerFindingRoutes(app, env, dependencies);
+  registerPrGateRoutes(app, env);
+}
+
+/**
+ * The gate's own routes. Impact analysis needs a checkout of the analyzed repository, which the
+ * deployment does not have, so the analysis is computed where the checkout lives and handed in
+ * here together with the preview deployment the replays run against.
+ */
+function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
+  app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
+    const detail = await getPrRunDetail(env, routeParam(req.params.id));
+    if (!detail) return res.status(404).json({ error: "PR gate run not found." });
+    res.json(detail);
+  }));
+
+  app.post("/api/pr-runs/:id/replays", asyncRoute(async (req, res) => {
+    const connection = await readPrGateConnection(env, githubConfig(env));
+    if (!connection) throw new HttpError(409, "No GitHub repository is connected to bugspray.");
+    const prRun = await getPrRun(env, routeParam(req.params.id));
+    if (!prRun) return res.status(404).json({ error: "PR gate run not found." });
+    const body = (req.body || {}) as Record<string, unknown>;
+    const previewUrl = body.previewUrl === undefined || body.previewUrl === null || body.previewUrl === ""
+      ? null
+      : parsePrGatePreviewUrl(body.previewUrl);
+    const started = await startPrGateReplays(
+      env,
+      prRun,
+      { previewUrl, impact: parsePrGateImpact(body.impact) },
+      (findingId, input) => startWorkerFixVerification(env, findingId, input, { hypothetical: true })
+    );
+    // Nothing selected, or nothing startable, settles the check here rather than leaving it
+    // in progress until a replay that will never run reports back.
+    const settled = await settlePrGateRun(env, connection, started);
+    // The comment is written once the selection is known, so a reviewer sees the impacted routes
+    // and what is being replayed while it runs, then rewritten in place when the gate concludes.
+    await publishWorkerPrGateComment(env, connection, settled);
+    res.status(202).json(await getPrRunDetail(env, settled.id));
+  }));
+}
+
+/**
+ * Updates the pull request comment. Best effort: the gate's verdict already reached GitHub as a
+ * check run, and a comment that could not be written must not undo it.
+ */
+async function publishWorkerPrGateComment(
+  env: BugsprayBindings,
+  connection: Awaited<ReturnType<typeof readPrGateConnection>>,
+  prRun: PrRun
+) {
+  if (!connection) return;
+  try {
+    await publishPrGateComment(env, connection, prRun);
+  } catch (error) {
+    console.warn("Could not update the pull request gate comment", error);
+  }
+}
+
+/**
+ * Concludes the gate run a finished replay belongs to. Best effort: the runner has already
+ * recorded its result, and a GitHub outage must not turn that into a failed callback.
+ */
+/**
+ * Concludes every gate run that stopped moving. Called from the scheduled cleanup, because a
+ * required check nothing will ever conclude blocks its pull request until somebody notices.
+ */
+export async function sweepWorkerPrGateRuns(env: BugsprayBindings, options: { now?: Date } = {}) {
+  try {
+    const connection = await readPrGateConnection(env, githubConfig(env));
+    if (!connection) return;
+    await sweepPrGateRuns(env, connection, {
+      now: options.now,
+      onSettled: (settled) => publishWorkerPrGateComment(env, connection, settled)
+    });
+  } catch (error) {
+    console.warn("Could not sweep stalled pull request gate runs", error);
+  }
+}
+
+async function settleWorkerPrGateRun(env: BugsprayBindings, reproRunId: string) {
+  try {
+    const prRun = await prGateRunForReproRun(env, reproRunId);
+    if (!prRun) return;
+    const connection = await readPrGateConnection(env, githubConfig(env));
+    if (!connection) return;
+    await settlePrGateRun(env, connection, prRun, (settled) => publishWorkerPrGateComment(env, connection, settled));
+  } catch (error) {
+    console.warn("Could not conclude the pull request gate run", error);
+  }
 }
 
 function invalidString(field: string): never {
@@ -3793,9 +3897,24 @@ function parseWorkerFixVerificationInput(value: unknown) {
   };
 }
 
-async function startWorkerFixVerification(env: BugsprayBindings, findingId: string, value: unknown) {
+/**
+ * Runs one finding's canonical repro script against a candidate build. Exported because the PR
+ * gate's blocking tier replays findings through exactly this path rather than a parallel one.
+ *
+ * A `hypothetical` run answers "would this diff bring the bug back" about one candidate build.
+ * It is not an observation about the product, so it never becomes the finding's latest repro run
+ * and never rewrites its status; `findings.last_repro_run_id` is what the completion callback
+ * matches on before it writes a status, so leaving it alone is what keeps the two apart.
+ */
+export async function startWorkerFixVerification(
+  env: BugsprayBindings,
+  findingId: string,
+  value: unknown,
+  options: { hypothetical?: boolean } = {}
+) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
+  const canonical = !options.hypothetical;
   const input = parseWorkerFixVerificationInput(value);
   const reproRunId = makeId("repro");
   const timestamp = nowIso();
@@ -3813,7 +3932,9 @@ async function startWorkerFixVerification(env: BugsprayBindings, findingId: stri
         input.pullRequestUrl,
         input.commitSha
       ]),
-      statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])
+      ...(canonical
+        ? [statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])]
+        : [])
     ]);
     return {
       reproRunId,
@@ -3883,11 +4004,13 @@ async function startWorkerFixVerification(env: BugsprayBindings, findingId: stri
         job.expiresAt,
         timestamp
       ]),
-      statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
-        reproRunId,
-        timestamp,
-        finding.id
-      ])
+      ...(canonical
+        ? [statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
+          reproRunId,
+          timestamp,
+          finding.id
+        ])]
+        : [])
     ];
     if (uploadedScriptStatement) statements.splice(1, 0, uploadedScriptStatement);
     await env.DB.batch(statements);
@@ -4636,6 +4759,9 @@ function registerInternalRunnerRoutes(
       }
       if (!runRow.validation_purpose &&
         (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")) {
+        // A pull request gate replay is excluded twice over: it never became the finding's
+        // last_repro_run_id, and it is named here explicitly. It asks what a candidate diff
+        // would do, and answering that must not rewrite what is true of the product.
         updates.push(statement(
           env.DB,
           `UPDATE findings SET status = CASE
@@ -4643,14 +4769,16 @@ function registerInternalRunnerRoutes(
              ELSE ?
            END, updated_at = ?
            WHERE id = ? AND last_repro_run_id = ?
-             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')`,
+             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
+             AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)`,
           [
             completedOutcome,
             completedOutcome === "reproduced" ? "open" : "fixed",
             nowIso(),
             String(runRow.finding_id),
             String(job.repro_run_id),
-            job.id
+            job.id,
+            String(job.repro_run_id)
           ]
         ));
       }
@@ -4671,6 +4799,7 @@ function registerInternalRunnerRoutes(
           platformRetry: true
         });
       }
+      await settleWorkerPrGateRun(env, String(job.repro_run_id));
       res.json({ completed: true });
     })
   );

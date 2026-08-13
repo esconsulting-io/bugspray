@@ -135,17 +135,85 @@ export type PrRunTriggerSource = "label" | "comment";
 
 export type PrRunStatus = "queued" | "running" | "completed" | "cancelled";
 
+export type PrRunRouteCoverage = "covered" | "partial" | "not_covered";
+
+/** Why a changed file reaches a route: the import chain that connects the two. */
+export type PrRunImpactReason = {
+  changedFile: string;
+  componentFile: string | null;
+  via: string;
+  distance: number;
+  chain: string[];
+};
+
+export type PrRunImpactedRoute = {
+  path: string;
+  name: string | null;
+  changedFiles: string[];
+  reasons: PrRunImpactReason[];
+  weight: number;
+  budgetShare: number;
+};
+
+export type PrRunUncoveredChange = {
+  file: string;
+  classification: string;
+  reason: string;
+};
+
 /**
- * Impact analysis output, stored and returned verbatim. The PR gate never reads inside this
- * payload, so impact analysis owns its shape without a schema change here.
+ * Impact analysis output as the gate stores it. The analysis itself runs where a checkout
+ * exists, so this is the contract that crosses that boundary; the gate reads `coverage` to
+ * decide whether a pass is even available, and `routePaths` to resolve a finding URL the way
+ * the router would.
  */
-export type PrRunImpactedRoutes = Record<string, unknown>;
+export type PrRunImpact = {
+  coverage: PrRunRouteCoverage;
+  routePaths: string[];
+  impactedRoutes: PrRunImpactedRoute[];
+  uncoveredChanges: PrRunUncoveredChange[];
+  changedFiles: string[];
+  warnings: string[];
+};
 
 export type PrRunFindingRelationship = "replayed" | "discovered";
 
 export type PrRunFindingLink = {
   findingId: string;
   relationship: PrRunFindingRelationship;
+};
+
+/**
+ * How the gate acted on one selected finding. `pending` is the state every selected finding is
+ * written in before any replay starts, so a run is never settled on a half-written selection.
+ */
+export type PrRunReplaySelection = "pending" | "replayed" | "uncovered" | "blocked";
+
+/**
+ * What one selected finding did on the preview. `regressed` is the only blocking outcome:
+ * the finding was fixed when the gate selected it and the pull request brought it back.
+ * `uncovered` and `blocked` are reported rather than counted as passes.
+ */
+export type PrRunReplayOutcome =
+  | "regressed"
+  | "reproduced"
+  | "not_reproduced"
+  | "inconclusive"
+  | "uncovered"
+  | "blocked"
+  | "pending";
+
+export type PrRunReplay = {
+  findingId: string;
+  findingTitle: string;
+  findingUrl: string | null;
+  routePath: string;
+  selectedStatus: FindingStatus;
+  selection: PrRunReplaySelection;
+  reproRunId: string | null;
+  reason: string | null;
+  outcome: PrRunReplayOutcome;
+  createdAt: string;
 };
 
 export type PrRun = {
@@ -162,7 +230,7 @@ export type PrRun = {
   previewUrl: string | null;
   checkRunId: number | null;
   checkRunUrl: string | null;
-  impactedRoutes: PrRunImpactedRoutes | null;
+  impact: PrRunImpact | null;
   summary: string | null;
   error: string | null;
   createdAt: string;
@@ -170,6 +238,10 @@ export type PrRun = {
   completedAt: string | null;
   reproRunIds: string[];
   findings: PrRunFindingLink[];
+};
+
+export type PrRunDetail = PrRun & {
+  replays: PrRunReplay[];
 };
 
 export type SlackChannel = {

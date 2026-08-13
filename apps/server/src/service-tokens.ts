@@ -29,13 +29,16 @@ export function requiredServiceTokenScope(method: string, pathname: string): Ser
   if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro-validation|repro-script)$/.test(pathname)) return "submit";
   if (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) return "submit";
   if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro|fix-verifications)$/.test(pathname)) return "submit";
+  // The PR gate's blocking tier is started by CI, and it starts fix verifications, which is
+  // exactly what a submit token already authorizes.
+  if (method === "POST" && /^\/api\/pr-runs\/[^/]+\/replays$/.test(pathname)) return "submit";
   if (method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) return "submit";
   if (method === "PUT" && /^\/api\/uploads\/[^/]+\/parts\/\d+$/.test(pathname)) return "submit";
   if (method === "PUT" && /^\/api\/auth-profiles\/[^/]+\/storage-state$/.test(pathname)) return "auth_state";
   if (method !== "GET" && method !== "HEAD") return null;
   if (pathname === "/api/ingestion-stats") return "read";
   if (/^\/api\/agent-feedback\/[^/]+$/.test(pathname)) return "read";
-  if (/^\/api\/(?:findings|auth-profiles|artifacts|repro-runs)(?:\/[^/]+)?$/.test(pathname)) return "read";
+  if (/^\/api\/(?:findings|auth-profiles|artifacts|repro-runs|pr-runs)(?:\/[^/]+)?$/.test(pathname)) return "read";
   return null;
 }
 

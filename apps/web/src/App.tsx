@@ -17,6 +17,8 @@ import type {
   LinearTeam,
   McpActivity,
   McpActivityResponse,
+  PrRunDetail,
+  PrRunReplayOutcome,
   ReproRun,
   ReproOutcome,
   ReproRunStatus,
@@ -26,6 +28,7 @@ import type {
   TenantRole
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
+import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   ArrowUpDown,
   BugOff,
@@ -226,6 +229,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage />} />
+          <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/settings" element={<SettingsPage session={session} />} />
         </Routes>
@@ -3339,6 +3343,195 @@ function SettingsPage({ session }: { session: Session }) {
 
 function SessionsPage() {
   return <EmptyState>QA sessions are optional in the MVP and are not stored yet.</EmptyState>;
+}
+
+/**
+ * The page a pull request comment and a check run link back to. It is the only place a reviewer
+ * can see why a route was considered at risk, so every impacted route shows the changed file and
+ * the import chain that reached it rather than just its name.
+ */
+function PrRunPage() {
+  const { id } = useParams();
+  const [prRun, setPrRun] = useState<PrRunDetail | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    api<PrRunDetail>(`/api/pr-runs/${id}`)
+      .then((detail) => { if (active) setPrRun(detail); })
+      .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : String(err)); });
+    return () => { active = false; };
+  }, [id]);
+
+  if (error) return <EmptyState>{error}</EmptyState>;
+  if (!prRun) return <Skeleton className="h-64 w-full" />;
+
+  const impact = prRun.impact;
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>
+            {prRun.repository} #{prRun.pullRequestNumber}
+          </CardTitle>
+          <PrRunConclusionBadge prRun={prRun} />
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Metric label="Head commit" value={prRun.headSha.slice(0, 7)} />
+            <Metric label="Trigger" value={`${prRun.triggerSource}${prRun.triggeredBy ? ` by ${prRun.triggeredBy}` : ""}`} />
+            <Metric label="Started" value={formatDate(prRun.createdAt)} />
+            <Metric label="Replays" value={String(prRun.replays.length)} />
+          </div>
+          {prRun.summary && <p className="text-slate-700">{prRun.summary}</p>}
+          {prRun.error && <p className="text-red-700">{prRun.error}</p>}
+          <div className="flex flex-wrap gap-3">
+            <a className="text-sm text-blue-700 hover:underline" href={prRun.pullRequestUrl} target="_blank" rel="noreferrer">
+              Pull request <ExternalLink className="inline h-3 w-3" />
+            </a>
+            {prRun.checkRunUrl && (
+              <a className="text-sm text-blue-700 hover:underline" href={prRun.checkRunUrl} target="_blank" rel="noreferrer">
+                Check run <ExternalLink className="inline h-3 w-3" />
+              </a>
+            )}
+            {prRun.previewUrl && (
+              <a className="text-sm text-blue-700 hover:underline" href={prRun.previewUrl} target="_blank" rel="noreferrer">
+                Preview deployment <ExternalLink className="inline h-3 w-3" />
+              </a>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Impacted routes</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {!impact || impact.impactedRoutes.length === 0 ? (
+            <EmptyState>
+              {impact
+                ? "No application route reaches this diff, so the gate could not exercise it."
+                : "Impact analysis has not been reported for this run yet."}
+            </EmptyState>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>Route</Th>
+                    <Th>Sweep share</Th>
+                    <Th>Why it is at risk</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {impact.impactedRoutes.map((route) => (
+                    <tr key={route.path}>
+                      <Td className="whitespace-nowrap font-mono text-xs">{route.path}</Td>
+                      <Td className="whitespace-nowrap">{Math.round(route.budgetShare * 100)}%</Td>
+                      <Td>
+                        <ul className="space-y-1 text-xs text-slate-600">
+                          {route.reasons.slice(0, 4).map((reason) => (
+                            <li key={`${reason.changedFile}:${reason.componentFile}`}>
+                              <code>{reason.changedFile}</code>
+                              {reason.distance > 0 && ` -> ${reason.chain.slice(1).join(" -> ")}`}
+                            </li>
+                          ))}
+                        </ul>
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </div>
+          )}
+          {impact && impact.uncoveredChanges.length > 0 && (
+            <div className="mt-4 space-y-1 text-xs text-slate-600">
+              <p className="font-medium text-slate-700">Changed files no route can reach</p>
+              {impact.uncoveredChanges.map((change) => (
+                <p key={change.file}>
+                  <code>{change.file}</code> — {change.reason}
+                </p>
+              ))}
+            </div>
+          )}
+          {/* A route the analysis could not resolve is missing from the table above rather than
+              marked in it, and it is why this run cannot pass. */}
+          {impact && impact.warnings.length > 0 && (
+            <div className="mt-4 space-y-1 text-xs text-slate-600">
+              <p className="font-medium text-slate-700">Impact analysis could not resolve</p>
+              {impact.warnings.map((warning) => (
+                <p key={warning}>{warning}</p>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Regression replays</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {prRun.replays.length === 0 ? (
+            <EmptyState>No known finding lives on the impacted routes.</EmptyState>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>Finding</Th>
+                    <Th>Route</Th>
+                    <Th>Status when selected</Th>
+                    <Th>Replay</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {prRun.replays.map((replay) => (
+                    <tr key={replay.findingId}>
+                      <Td>
+                        <Link viewTransition to={`/findings/${replay.findingId}`} className="text-blue-700 hover:underline">
+                          {replay.findingTitle}
+                        </Link>
+                      </Td>
+                      <Td className="whitespace-nowrap font-mono text-xs">{replay.routePath}</Td>
+                      <Td className="whitespace-nowrap">{replay.selectedStatus}</Td>
+                      <Td>
+                        <PrRunReplayBadge outcome={replay.outcome} />
+                        {replay.reason && <div className="mt-1 text-xs text-slate-500">{replay.reason}</div>}
+                      </Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function PrRunConclusionBadge({ prRun }: { prRun: PrRunDetail }) {
+  if (!prRun.conclusion) return <Badge className="border-slate-200 bg-slate-50 text-slate-700">{prRun.status}</Badge>;
+  const color = prRun.conclusion === "success"
+    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+    : prRun.conclusion === "failure"
+      ? "border-red-200 bg-red-50 text-red-800"
+      : "border-amber-200 bg-amber-50 text-amber-800";
+  return <Badge className={color}>{prRun.conclusion}</Badge>;
+}
+
+function PrRunReplayBadge({ outcome }: { outcome: PrRunReplayOutcome }) {
+  const color = outcome === "not_reproduced"
+    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+    : outcome === "regressed"
+      ? "border-red-200 bg-red-50 text-red-800"
+      : outcome === "pending"
+        ? "border-slate-200 bg-slate-50 text-slate-700"
+        : "border-amber-200 bg-amber-50 text-amber-800";
+  return <Badge className={color}>{prRunReplayOutcomeLabel(outcome)}</Badge>;
 }
 
 function IngestionStatsCard({ stats }: { stats: IngestionStats }) {

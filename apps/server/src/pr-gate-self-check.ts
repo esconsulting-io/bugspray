@@ -78,6 +78,8 @@ database.prepare(
 
 const githubRequests: Array<{ method: string; pathname: string; body: Record<string, unknown> | null }> = [];
 let checkRunId = 900;
+let commentId = 500;
+
 const createdCheckRuns: Array<{
   id: number;
   html_url: string;
@@ -129,6 +131,20 @@ globalThis.fetch = async (input, init) => {
   const update = url.pathname.match(/^\/repos\/acme\/widgets\/check-runs\/(\d+)$/);
   if (update && method === "PATCH") {
     return Response.json({ id: Number(update[1]), html_url: `https://github.com/acme/widgets/runs/${update[1]}` });
+  }
+  // Concluding a run republishes the pull request comment; it has its own self-check.
+  const thread = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)\/comments$/);
+  if (thread && method === "GET") return Response.json([]);
+  if (thread && method === "POST") {
+    commentId += 1;
+    return Response.json(
+      { id: commentId, html_url: `https://github.com/acme/widgets/pull/${thread[1]}#issuecomment-${commentId}` },
+      { status: 201 }
+    );
+  }
+  const comment = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/comments\/(\d+)$/);
+  if (comment && method === "PATCH") {
+    return Response.json({ id: Number(comment[1]), html_url: `https://github.com/acme/widgets/pull/1234#issuecomment-${comment[1]}` });
   }
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
@@ -246,7 +262,7 @@ assert.equal(prRun.pullRequestUrl, "https://github.com/acme/widgets/pull/1234");
 assert.equal(prRun.headSha, headSha);
 assert.equal(prRun.triggerSource, "label");
 assert.equal(prRun.triggeredBy, "octocat");
-assert.equal(prRun.impactedRoutes, null);
+assert.equal(prRun.impact, null);
 assert.deepEqual(prRun.reproRunIds, []);
 assert.deepEqual(prRun.findings, []);
 
@@ -351,6 +367,18 @@ assert.ok(
   "the comment trigger reads the pull request head"
 );
 
+// Only the newest run for a pull request stays open. The run for the head that was replaced is
+// concluded now rather than left in progress to report a verdict on a commit nobody is reviewing.
+const superseded = await getPrRun(bindings, prRunId);
+assert.equal(superseded?.status, "cancelled");
+assert.equal(superseded?.conclusion, "cancelled");
+assert.equal(superseded?.summary, `A newer bugspray gate run started for ${"bbbbbbb"}.`);
+const supersededCheck = githubRequests.filter(
+  (request) => request.method === "PATCH" && request.pathname === "/repos/acme/widgets/check-runs/901"
+).at(-1);
+assert.equal(supersededCheck?.body?.status, "completed");
+assert.equal((supersededCheck?.body?.output as { title: string }).title, "Superseded");
+
 // Reading the head is the one call a comment can reach, so its token is scoped like every other.
 const headTokenBodies = githubRequests
   .filter((request) => request.pathname === "/app/installations/123/access_tokens")
@@ -373,22 +401,22 @@ const closed = await deliver("pull_request", {
   pull_request: pullRequest
 });
 assert.equal(closed.status, 202);
-assert.deepEqual(closed.body.cancelledPrRunIds, [prRunId, commentRunId]);
-for (const id of [prRunId, commentRunId]) {
-  const cancelled = await getPrRun(bindings, id);
-  assert.equal(cancelled?.status, "cancelled");
-  assert.equal(cancelled?.conclusion, "cancelled");
-  assert.equal(cancelled?.summary, "The pull request closed before the quality gate finished.");
-  assert.ok(cancelled?.completedAt);
-}
-for (const id of [901, 902]) {
-  const completed = githubRequests.filter(
-    (request) => request.method === "PATCH" && request.pathname === `/repos/acme/widgets/check-runs/${id}`
-  ).at(-1);
-  assert.equal(completed?.body?.status, "completed");
-  assert.equal(completed?.body?.conclusion, "cancelled");
-  assert.equal((completed?.body?.output as { title: string }).title, "Cancelled");
-}
+assert.deepEqual(
+  closed.body.cancelledPrRunIds,
+  [commentRunId],
+  "the superseded run was already concluded, so only the current one is left to cancel"
+);
+const cancelled = await getPrRun(bindings, commentRunId);
+assert.equal(cancelled?.status, "cancelled");
+assert.equal(cancelled?.conclusion, "cancelled");
+assert.equal(cancelled?.summary, "The pull request closed before the quality gate finished.");
+assert.ok(cancelled?.completedAt);
+const closedCheck = githubRequests.filter(
+  (request) => request.method === "PATCH" && request.pathname === "/repos/acme/widgets/check-runs/902"
+).at(-1);
+assert.equal(closedCheck?.body?.status, "completed");
+assert.equal(closedCheck?.body?.conclusion, "cancelled");
+assert.equal((closedCheck?.body?.output as { title: string }).title, "Cancelled");
 
 // The conclusion seam the evaluating tier calls completes the check run and the record together.
 const evaluated = await deliver("pull_request", {
@@ -617,6 +645,11 @@ assert.match(String(events.find((event) => event.outcome === "ignored")?.reason)
 // Every installation token minted anywhere in this self-check, on any path, is scoped to the one
 // connected repository and to the single permission that call needs. `checks: write` cannot reach
 // the issue path and `pull_requests: read` cannot open a check run.
+//
+// Three shapes are expected, one per capability: `checks: write` moves the check run,
+// `pull_requests: read` resolves the head a comment trigger names, and `pull_requests: write`
+// publishes the advisory comment. This list is an allowlist on purpose — a fourth shape, or an
+// unscoped token, must fail here rather than pass unnoticed.
 const allTokenBodies = githubRequests
   .filter((request) => request.pathname === "/app/installations/123/access_tokens")
   .map((request) => request.body);
@@ -627,7 +660,7 @@ for (const tokenBody of allTokenBodies) {
 }
 assert.deepEqual(
   [...new Set(allTokenBodies.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
-  ['{"checks":"write"}', '{"pull_requests":"read"}']
+  ['{"checks":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
 );
 
 // Retention bounds the log in age as well as in rate. The prune is throttled to the first write of

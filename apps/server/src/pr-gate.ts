@@ -2,7 +2,7 @@ import type {
   PrRun,
   PrRunFindingLink,
   PrRunFindingRelationship,
-  PrRunImpactedRoutes,
+  PrRunImpact,
   PrRunStatus,
   PrRunTriggerSource
 } from "../../shared/types.js";
@@ -48,6 +48,12 @@ export type PrGateConnection = {
   repository: string;
 };
 
+/**
+ * Publishes a run's current state on the pull request. Injected rather than imported so the
+ * comment can depend on the run and the run does not have to depend back on the comment.
+ */
+export type PrGateRunPublisher = (connection: PrGateConnection, prRun: PrRun) => Promise<void>;
+
 type WebhookAttempt = {
   deliveryId: string;
   event: string;
@@ -87,7 +93,8 @@ export const GITHUB_WEBHOOK_EVENT_MAX_ROWS = 5_000;
 export async function receiveGitHubWebhook(
   env: BugsprayBindings,
   config: GitHubAppConfig | null,
-  request: GitHubWebhookRequest
+  request: GitHubWebhookRequest,
+  publish?: PrGateRunPublisher
 ): Promise<GitHubWebhookResult> {
   const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
   if (!config?.webhookSecret) {
@@ -190,7 +197,10 @@ export async function receiveGitHubWebhook(
 
   try {
     if (event.trigger === "pull_request_closed") {
-      const cancelled = await cancelPrGateRuns(env, connection, event.repositoryId, event.pullRequestNumber);
+      const cancelled = await cancelPrGateRuns(env, connection, event.repositoryId, event.pullRequestNumber, {
+        summary: "The pull request closed before the quality gate finished.",
+        publish
+      });
       return logWebhookAttempt(env, attempt, {
         status: 202,
         outcome: "accepted",
@@ -198,7 +208,17 @@ export async function receiveGitHubWebhook(
         prRunId: cancelled[0]?.id || null
       });
     }
-    const prRun = await openPrGateCheckRun(env, connection, await triggerPrGateRun(env, connection, event));
+    const triggered = await triggerPrGateRun(env, connection, event);
+    // Only the newest run for a pull request is being reviewed. An older one -- most often a
+    // commit that has been force-pushed over -- would otherwise keep its check in progress and
+    // publish its verdict later, onto the head nobody has looked at it for.
+    await cancelPrGateRuns(env, connection, event.repositoryId, event.pullRequestNumber, {
+      exceptPrRunId: triggered.id,
+      title: "Superseded",
+      summary: `A newer bugspray gate run started for ${shortSha(triggered.headSha)}.`,
+      publish
+    });
+    const prRun = await openPrGateCheckRun(env, connection, triggered);
     return logWebhookAttempt(env, attempt, {
       status: 202,
       outcome: "accepted",
@@ -408,22 +428,38 @@ export async function completePrGateRun(
   };
 }
 
+/**
+ * Concludes a pull request's open gate runs as cancelled.
+ *
+ * The comment is republished for each one. Concluding the check alone leaves the pull request
+ * carrying a comment that still reads "Running" against a gate that will never report, which is
+ * the state a reviewer is most likely to act on and least likely to doubt.
+ */
 export async function cancelPrGateRuns(
   env: BugsprayBindings,
   connection: PrGateConnection,
   repositoryId: number,
-  pullRequestNumber: number
+  pullRequestNumber: number,
+  options: {
+    exceptPrRunId?: string;
+    title?: string;
+    summary?: string;
+    publish?: PrGateRunPublisher;
+  } = {}
 ): Promise<PrRun[]> {
   const cancelled: PrRun[] = [];
   for (const prRun of await listActivePrGateRuns(env, repositoryId, pullRequestNumber)) {
-    cancelled.push(await completePrGateRun(env, connection, prRun, {
+    if (options.exceptPrRunId && prRun.id === options.exceptPrRunId) continue;
+    const completed = await completePrGateRun(env, connection, prRun, {
       conclusion: "cancelled",
       status: "cancelled",
       output: {
-        title: "Cancelled",
-        summary: "The pull request closed before the quality gate finished."
+        title: options.title || "Cancelled",
+        summary: options.summary || "The pull request quality gate was cancelled before it finished."
       }
-    }));
+    });
+    cancelled.push(completed);
+    if (options.publish) await options.publish(connection, completed);
   }
   return cancelled;
 }
@@ -480,7 +516,7 @@ export function asPrRun(row: Record<string, unknown>): PrRun {
     previewUrl: (row.preview_url as string | null) ?? null,
     checkRunId: row.check_run_id === null || row.check_run_id === undefined ? null : Number(row.check_run_id),
     checkRunUrl: (row.check_run_url as string | null) ?? null,
-    impactedRoutes: parseImpactedRoutes(row.impacted_routes),
+    impact: parseImpact(row.impacted_routes),
     summary: (row.summary as string | null) ?? null,
     error: (row.error as string | null) ?? null,
     createdAt: String(row.created_at),
@@ -514,11 +550,12 @@ async function withPrRunLinks(env: BugsprayBindings, prRun: PrRun): Promise<PrRu
   };
 }
 
-function parseImpactedRoutes(value: unknown): PrRunImpactedRoutes | null {
+/** Impact analysis is validated on the way in, so the stored payload is read back as written. */
+function parseImpact(value: unknown): PrRunImpact | null {
   if (typeof value !== "string" || !value) return null;
   try {
     const parsed = JSON.parse(value) as unknown;
-    return parsed && typeof parsed === "object" ? parsed as PrRunImpactedRoutes : null;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as PrRunImpact : null;
   } catch {
     return null;
   }
