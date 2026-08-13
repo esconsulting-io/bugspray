@@ -84,7 +84,14 @@ import {
   GITHUB_WEBHOOK_PATH,
   readGitHubWebhookHeaders
 } from "./github-webhook.js";
-import { receiveGitHubWebhook } from "./pr-gate.js";
+import { getPrRun, readPrGateConnection, receiveGitHubWebhook } from "./pr-gate.js";
+import {
+  getPrRunDetail,
+  parsePrGateImpact,
+  prGateRunForReproRun,
+  settlePrGateRun,
+  startPrGateReplays
+} from "./pr-gate-replay.js";
 import {
   DEFAULT_SLACK_API_URL,
   exchangeSlackCode,
@@ -2674,6 +2681,57 @@ function registerApplicationRoutes(
   );
 
   registerFindingRoutes(app, env, dependencies);
+  registerPrGateRoutes(app, env);
+}
+
+/**
+ * The gate's own routes. Impact analysis needs a checkout of the analyzed repository, which the
+ * deployment does not have, so the analysis is computed where the checkout lives and handed in
+ * here together with the preview deployment the replays run against.
+ */
+function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
+  app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
+    const detail = await getPrRunDetail(env, routeParam(req.params.id));
+    if (!detail) return res.status(404).json({ error: "PR gate run not found." });
+    res.json(detail);
+  }));
+
+  app.post("/api/pr-runs/:id/replays", asyncRoute(async (req, res) => {
+    const connection = await readPrGateConnection(env, githubConfig(env));
+    if (!connection) throw new HttpError(409, "No GitHub repository is connected to bugspray.");
+    const prRun = await getPrRun(env, routeParam(req.params.id));
+    if (!prRun) return res.status(404).json({ error: "PR gate run not found." });
+    const body = (req.body || {}) as Record<string, unknown>;
+    const previewUrl = body.previewUrl === undefined || body.previewUrl === null || body.previewUrl === ""
+      ? null
+      : requiredHttpUrl(body.previewUrl, "previewUrl");
+    const started = await startPrGateReplays(
+      env,
+      prRun,
+      { previewUrl, impact: parsePrGateImpact(body.impact) },
+      (findingId, input) => startWorkerFixVerification(env, findingId, input)
+    );
+    // Nothing selected, or nothing startable, settles the check here rather than leaving it
+    // in progress until a replay that will never run reports back.
+    const settled = await settlePrGateRun(env, connection, started);
+    res.status(202).json(await getPrRunDetail(env, settled.id));
+  }));
+}
+
+/**
+ * Concludes the gate run a finished replay belongs to. Best effort: the runner has already
+ * recorded its result, and a GitHub outage must not turn that into a failed callback.
+ */
+async function settleWorkerPrGateRun(env: BugsprayBindings, reproRunId: string) {
+  try {
+    const prRun = await prGateRunForReproRun(env, reproRunId);
+    if (!prRun) return;
+    const connection = await readPrGateConnection(env, githubConfig(env));
+    if (!connection) return;
+    await settlePrGateRun(env, connection, prRun);
+  } catch (error) {
+    console.warn("Could not conclude the pull request gate run", error);
+  }
 }
 
 function invalidString(field: string): never {
@@ -3793,7 +3851,11 @@ function parseWorkerFixVerificationInput(value: unknown) {
   };
 }
 
-async function startWorkerFixVerification(env: BugsprayBindings, findingId: string, value: unknown) {
+/**
+ * Runs one finding's canonical repro script against a candidate build. Exported because the PR
+ * gate's blocking tier replays findings through exactly this path rather than a parallel one.
+ */
+export async function startWorkerFixVerification(env: BugsprayBindings, findingId: string, value: unknown) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
   const input = parseWorkerFixVerificationInput(value);
@@ -4671,6 +4733,7 @@ function registerInternalRunnerRoutes(
           platformRetry: true
         });
       }
+      await settleWorkerPrGateRun(env, String(job.repro_run_id));
       res.json({ completed: true });
     })
   );

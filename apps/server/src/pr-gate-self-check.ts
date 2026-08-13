@@ -204,7 +204,7 @@ assert.equal(prRun.pullRequestUrl, "https://github.com/acme/widgets/pull/1234");
 assert.equal(prRun.headSha, headSha);
 assert.equal(prRun.triggerSource, "label");
 assert.equal(prRun.triggeredBy, "octocat");
-assert.equal(prRun.impactedRoutes, null);
+assert.equal(prRun.impact, null);
 assert.deepEqual(prRun.reproRunIds, []);
 assert.deepEqual(prRun.findings, []);
 

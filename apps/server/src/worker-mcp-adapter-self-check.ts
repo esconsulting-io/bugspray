@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createArtifactDownloadUrl } from "./access.js";
 import {
@@ -40,22 +40,11 @@ assert.equal(isPlaywrightReadinessTimeout("Database operation timed out 30000ms"
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
-database.exec(await readFile(path.join(rootDir, "migrations/0001_initial.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0002_github_app.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0003_slack_notifications.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0004_agent_feedback.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0005_repro_validation.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0006_authenticated_discovery.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0007_tenant_memberships.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0008_service_tokens.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0009_automatic_profile_reauthentication.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0011_fix_verification.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0012_mcp_activity.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0013_repro_script_replacement.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0014_agent_feedback_resolution.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0015_repro_queue_observability.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0016_historical_repro_media_dedupe.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0017_discovery_container_recovery.sql"), "utf8"));
+// Every migration, in order: a hand-listed subset drifts, and the worker reads tables this
+// check does not exercise directly.
+for (const file of (await readdir(path.join(rootDir, "migrations"))).filter((name) => name.endsWith(".sql")).sort()) {
+  database.exec(await readFile(path.join(rootDir, "migrations", file), "utf8"));
+}
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);

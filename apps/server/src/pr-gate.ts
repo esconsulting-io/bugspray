@@ -2,7 +2,7 @@ import type {
   PrRun,
   PrRunFindingLink,
   PrRunFindingRelationship,
-  PrRunImpactedRoutes,
+  PrRunImpact,
   PrRunStatus,
   PrRunTriggerSource
 } from "../../shared/types.js";
@@ -408,7 +408,7 @@ export function asPrRun(row: Record<string, unknown>): PrRun {
     previewUrl: (row.preview_url as string | null) ?? null,
     checkRunId: row.check_run_id === null || row.check_run_id === undefined ? null : Number(row.check_run_id),
     checkRunUrl: (row.check_run_url as string | null) ?? null,
-    impactedRoutes: parseImpactedRoutes(row.impacted_routes),
+    impact: parseImpact(row.impacted_routes),
     summary: (row.summary as string | null) ?? null,
     error: (row.error as string | null) ?? null,
     createdAt: String(row.created_at),
@@ -442,11 +442,12 @@ async function withPrRunLinks(env: BugsprayBindings, prRun: PrRun): Promise<PrRu
   };
 }
 
-function parseImpactedRoutes(value: unknown): PrRunImpactedRoutes | null {
+/** Impact analysis is validated on the way in, so the stored payload is read back as written. */
+function parseImpact(value: unknown): PrRunImpact | null {
   if (typeof value !== "string" || !value) return null;
   try {
     const parsed = JSON.parse(value) as unknown;
-    return parsed && typeof parsed === "object" ? parsed as PrRunImpactedRoutes : null;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as PrRunImpact : null;
   } catch {
     return null;
   }

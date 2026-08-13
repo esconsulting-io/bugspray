@@ -155,6 +155,12 @@ export type RouteImpactAnalysis = {
   uncoveredChanges: UncoveredChange[];
   uncoveredClassifications: string[];
   changedFiles: string[];
+  /**
+   * Every addressable route the manifest declares, impacted or not. A consumer matching a URL
+   * back to a route needs the whole table: resolving against the impacted subset alone would let
+   * a broad pattern such as a catch-all claim a URL that a more specific untouched route owns.
+   */
+  routePaths: string[];
   routeCount: number;
   scannedFileCount: number;
   weights: ImpactWeights;
@@ -335,6 +341,7 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     uncoveredChanges,
     uncoveredClassifications: [...new Set(uncoveredChanges.map(({ classification }) => classification))].sort(),
     changedFiles,
+    routePaths: routes.map((route) => route.path).sort(),
     routeCount: routes.length,
     scannedFileCount: graph.files.length,
     weights,

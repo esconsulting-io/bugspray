@@ -1,0 +1,534 @@
+// Regression replay: the blocking tier of the pull request quality gate.
+//
+// Given the routes a diff puts at risk, this selects the findings that live on those routes,
+// replays each one against the preview deployment through the existing fix-verification
+// machinery, and turns the results into a check run conclusion.
+//
+// The tier is deterministic by construction. Nothing here explores, samples, or asks a model
+// anything: the same findings, the same impact analysis, and the same replay outcomes always
+// produce the same conclusion. Only that property makes a blocking check defensible.
+//
+// The conclusion rules, in order:
+//
+//   failure  a finding that was `fixed` when the gate selected it reproduced on the preview.
+//            That is a regression this pull request introduced, and the only blocking outcome.
+//   neutral  the gate could not answer the question -- a diff no route reaches, a finding with
+//            no canonical repro script, a replay that could not start or produced no verdict,
+//            or no preview to replay against. A false pass is worse than no gate.
+//   success  every selected finding was replayed and none regressed, and every changed file
+//            the sweep cannot exercise is one that never ships to a route.
+
+import type {
+  FindingStatus,
+  GitHubCheckRunConclusion,
+  PrRun,
+  PrRunDetail,
+  PrRunImpact,
+  PrRunReplay,
+  PrRunReplayOutcome,
+  PrRunReplaySelection,
+  PrRunRouteCoverage,
+  ReproOutcome
+} from "../../shared/types.js";
+import { z } from "zod";
+import { all, first, run, type BugsprayBindings } from "./cloudflare-storage.js";
+import type { GitHubCheckRunOutput } from "./github-app.js";
+import { completePrGateRun, getPrRun, type PrGateConnection } from "./pr-gate.js";
+import { routePathToRegExp, routeSpecificity, urlToRoutePath } from "./route-manifest.js";
+import { nowIso } from "./utils.js";
+import { badRequest, HttpError } from "./validation.js";
+
+/**
+ * Uncovered-change classifications that keep a run away from success. These are changes a
+ * frontend sweep genuinely cannot exercise, so the gate has no evidence about them. The
+ * classifications left out -- tests, CI, docs, static assets -- never ship to a route, so
+ * leaving them unexercised costs the gate nothing.
+ */
+export const PR_GATE_UNEXERCISABLE_CLASSIFICATIONS = [
+  "backend",
+  "build-config",
+  "infrastructure",
+  "missing-from-checkout",
+  "unreachable-source"
+];
+
+/** Statuses whose findings are eligible for replay. Drafts and closed findings are not. */
+const REPLAYABLE_FINDING_STATUSES: FindingStatus[] = ["open", "in_progress", "fixed"];
+
+export type PrGateReplayCandidate = {
+  findingId: string;
+  title: string;
+  url: string;
+  status: FindingStatus;
+  routePath: string;
+  hasReproScript: boolean;
+};
+
+export type PrGateFixVerificationStarter = (
+  findingId: string,
+  input: { pullRequestUrl: string; commitSha: string; targetUrl: string }
+) => Promise<{ reproRunId: string }>;
+
+export type PrGateConclusionInput = {
+  coverage: PrRunRouteCoverage;
+  previewUrl: string | null;
+  impactedRouteCount: number;
+  unexercisableChanges: string[];
+  replays: PrRunReplay[];
+};
+
+export type PrGateConclusion = {
+  conclusion: GitHubCheckRunConclusion;
+  settled: boolean;
+  output: GitHubCheckRunOutput;
+};
+
+const impactReasonSchema = z.object({
+  changedFile: z.string(),
+  componentFile: z.string().nullable().default(null),
+  via: z.string(),
+  distance: z.number().int().min(0),
+  chain: z.array(z.string()).default([])
+});
+
+const impactedRouteSchema = z.object({
+  path: z.string().trim().min(1),
+  name: z.string().nullable().default(null),
+  changedFiles: z.array(z.string()).default([]),
+  reasons: z.array(impactReasonSchema).default([]),
+  weight: z.number().default(0),
+  budgetShare: z.number().default(0)
+});
+
+const uncoveredChangeSchema = z.object({
+  file: z.string(),
+  classification: z.string(),
+  reason: z.string()
+});
+
+// The analysis runs where a checkout exists, so its full output arrives as a payload. Extra
+// keys are dropped rather than rejected: impact analysis owns fields the gate does not read.
+const impactSchema = z.object({
+  coverage: z.enum(["covered", "partial", "not_covered"]),
+  routePaths: z.array(z.string()).default([]),
+  impactedRoutes: z.array(impactedRouteSchema).default([]),
+  uncoveredChanges: z.array(uncoveredChangeSchema).default([]),
+  changedFiles: z.array(z.string()).default([]),
+  warnings: z.array(z.string()).default([])
+});
+
+export function parsePrGateImpact(value: unknown): PrRunImpact {
+  const result = impactSchema.safeParse(value);
+  if (!result.success) {
+    throw badRequest("impact must be a route impact analysis.", result.error.issues.map(
+      (issue) => `impact.${issue.path.join(".") || "(root)"}: ${issue.message}`
+    ));
+  }
+  return result.data;
+}
+
+/**
+ * Resolves a finding URL to the route that owns it, then reports that route only when the diff
+ * put it at risk. Matching runs against the whole declared route table rather than the impacted
+ * subset, because a broad pattern -- a catch-all especially -- would otherwise claim every URL
+ * a more specific untouched route actually owns.
+ */
+export function matchImpactedRoutePath(impact: PrRunImpact, url: string | null): string | null {
+  const path = urlToRoutePath(url || "");
+  if (path === null) return null;
+  const impactedPaths = new Set(impact.impactedRoutes.map((route) => route.path));
+  const candidates = [...new Set([...impact.routePaths, ...impactedPaths])]
+    .filter((routePath) => routePathToRegExp(routePath).test(path))
+    .sort((left, right) => routeSpecificity(right) - routeSpecificity(left) || left.localeCompare(right));
+  const owner = candidates[0];
+  return owner !== undefined && impactedPaths.has(owner) ? owner : null;
+}
+
+/** Every finding the blocking tier will act on, in a stable order. */
+export async function selectPrGateReplayCandidates(
+  env: BugsprayBindings,
+  impact: PrRunImpact
+): Promise<PrGateReplayCandidate[]> {
+  if (!impact.impactedRoutes.length) return [];
+  const rows = await all<{
+    id: string;
+    title: string;
+    url: string | null;
+    status: string;
+    active_repro_script_artifact_id: string | null;
+  }>(
+    env.DB,
+    `SELECT findings.id, findings.title, findings.url, findings.status,
+            findings.active_repro_script_artifact_id
+       FROM findings
+      WHERE findings.archived_at IS NULL
+        AND findings.url IS NOT NULL AND findings.url != ''
+        AND findings.status IN (${REPLAYABLE_FINDING_STATUSES.map(() => "?").join(", ")})
+        AND findings.repro_validation_status IN ('not_required', 'passed')
+      ORDER BY findings.id`,
+    [...REPLAYABLE_FINDING_STATUSES]
+  );
+  const candidates: PrGateReplayCandidate[] = [];
+  for (const row of rows) {
+    const routePath = matchImpactedRoutePath(impact, row.url);
+    if (!routePath) continue;
+    candidates.push({
+      findingId: String(row.id),
+      title: String(row.title),
+      url: String(row.url),
+      status: String(row.status) as FindingStatus,
+      routePath,
+      hasReproScript: Boolean(row.active_repro_script_artifact_id)
+    });
+  }
+  return candidates;
+}
+
+/**
+ * Records the impact analysis on the run, then selects and starts the replays.
+ *
+ * Every candidate is written down before or as its replay starts, including the ones that
+ * cannot run, so a finding is never dropped between selection and evaluation. The finding's
+ * status is captured here because a finishing fix verification rewrites `findings.status`:
+ * by evaluation time a regressed finding already reads `open`, and the gate would no longer
+ * be able to tell that it had been `fixed`.
+ */
+export async function startPrGateReplays(
+  env: BugsprayBindings,
+  prRun: PrRun,
+  input: { previewUrl: string | null; impact: PrRunImpact },
+  startFixVerification: PrGateFixVerificationStarter
+): Promise<PrRun> {
+  if (prRun.status !== "running") {
+    throw new HttpError(409, `The pull request gate run is ${prRun.status} and cannot start replays.`);
+  }
+  const timestamp = nowIso();
+  await run(
+    env.DB,
+    "UPDATE pr_runs SET preview_url = ?, impacted_routes = ?, updated_at = ? WHERE id = ?",
+    [input.previewUrl, JSON.stringify(input.impact), timestamp, prRun.id]
+  );
+  await run(env.DB, "DELETE FROM pr_run_replays WHERE pr_run_id = ?", [prRun.id]);
+
+  for (const candidate of await selectPrGateReplayCandidates(env, input.impact)) {
+    const started = await startCandidateReplay(env, prRun, candidate, input.previewUrl, startFixVerification);
+    await run(
+      env.DB,
+      `INSERT INTO pr_run_replays
+        (pr_run_id, finding_id, route_path, selected_status, selection, repro_run_id, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        prRun.id,
+        candidate.findingId,
+        candidate.routePath,
+        candidate.status,
+        started.selection,
+        started.reproRunId,
+        started.reason,
+        nowIso()
+      ]
+    );
+    await run(
+      env.DB,
+      `INSERT INTO pr_run_findings (pr_run_id, finding_id, relationship, created_at)
+       VALUES (?, ?, 'replayed', ?)
+       ON CONFLICT (pr_run_id, finding_id) DO NOTHING`,
+      [prRun.id, candidate.findingId, timestamp]
+    );
+    if (started.reproRunId) {
+      await run(
+        env.DB,
+        `INSERT INTO pr_run_repro_runs (pr_run_id, repro_run_id, created_at) VALUES (?, ?, ?)
+         ON CONFLICT (pr_run_id, repro_run_id) DO NOTHING`,
+        [prRun.id, started.reproRunId, timestamp]
+      );
+    }
+  }
+  const refreshed = await getPrRun(env, prRun.id);
+  if (!refreshed) throw new HttpError(404, "The pull request gate run no longer exists.");
+  return refreshed;
+}
+
+async function startCandidateReplay(
+  env: BugsprayBindings,
+  prRun: PrRun,
+  candidate: PrGateReplayCandidate,
+  previewUrl: string | null,
+  startFixVerification: PrGateFixVerificationStarter
+): Promise<{ selection: PrRunReplaySelection; reproRunId: string | null; reason: string | null }> {
+  if (!candidate.hasReproScript) {
+    return {
+      selection: "uncovered",
+      reproRunId: null,
+      reason: "The finding has no canonical repro script, so the gate cannot replay it."
+    };
+  }
+  if (!previewUrl) {
+    return {
+      selection: "blocked",
+      reproRunId: null,
+      reason: "No preview deployment was supplied, so there was nothing to replay against."
+    };
+  }
+  try {
+    const { reproRunId } = await startFixVerification(candidate.findingId, {
+      pullRequestUrl: prRun.pullRequestUrl,
+      commitSha: prRun.headSha,
+      targetUrl: previewUrl
+    });
+    return { selection: "replayed", reproRunId, reason: null };
+  } catch (error) {
+    // A finding that could not be replayed is reported, never assumed clean. One unstartable
+    // replay must not abandon the rest of the tier or leave the check run stuck in progress.
+    return {
+      selection: "blocked",
+      reproRunId: null,
+      reason: error instanceof Error ? error.message : String(error)
+    };
+  }
+}
+
+export async function listPrGateReplays(env: BugsprayBindings, prRunId: string): Promise<PrRunReplay[]> {
+  const rows = await all<Record<string, unknown>>(
+    env.DB,
+    `SELECT replays.*, findings.title AS finding_title, findings.url AS finding_url,
+            repro_runs.outcome AS repro_outcome, repro_runs.finished_at AS repro_finished_at
+       FROM pr_run_replays AS replays
+       JOIN findings ON findings.id = replays.finding_id
+       LEFT JOIN repro_runs ON repro_runs.id = replays.repro_run_id
+      WHERE replays.pr_run_id = ?
+      ORDER BY replays.route_path, replays.finding_id`,
+    [prRunId]
+  );
+  return rows.map((row) => {
+    const selection = String(row.selection) as PrRunReplaySelection;
+    const selectedStatus = String(row.selected_status) as FindingStatus;
+    return {
+      findingId: String(row.finding_id),
+      findingTitle: String(row.finding_title),
+      findingUrl: (row.finding_url as string | null) ?? null,
+      routePath: String(row.route_path),
+      selectedStatus,
+      selection,
+      reproRunId: (row.repro_run_id as string | null) ?? null,
+      reason: (row.reason as string | null) ?? null,
+      outcome: replayOutcome(
+        selection,
+        selectedStatus,
+        row.repro_finished_at ? (row.repro_outcome as ReproOutcome | null) : null
+      ),
+      createdAt: String(row.created_at)
+    };
+  });
+}
+
+/**
+ * Reads one replay's verdict. A `reproduced` result is a regression only when the finding was
+ * already `fixed` at selection time; on a finding that was open it is the bug still being open,
+ * which this pull request did not cause and must not be blamed for.
+ */
+export function replayOutcome(
+  selection: PrRunReplaySelection,
+  selectedStatus: FindingStatus,
+  reproOutcome: ReproOutcome | null
+): PrRunReplayOutcome {
+  if (selection === "uncovered") return "uncovered";
+  if (selection === "blocked") return "blocked";
+  if (reproOutcome === null) return "pending";
+  if (reproOutcome === "reproduced") return selectedStatus === "fixed" ? "regressed" : "reproduced";
+  if (reproOutcome === "not_reproduced") return "not_reproduced";
+  return "inconclusive";
+}
+
+export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConclusion {
+  const { replays } = input;
+  const counts = countOutcomes(replays);
+  const regressions = replays.filter((replay) => replay.outcome === "regressed");
+  if (counts.pending > 0 && !regressions.length) {
+    return {
+      conclusion: "neutral",
+      settled: false,
+      output: {
+        title: "Replaying",
+        summary: `${counts.pending} of ${replays.length} regression replays are still running.`
+      }
+    };
+  }
+
+  const detail = replayReport(input);
+  if (regressions.length) {
+    return {
+      conclusion: "failure",
+      settled: true,
+      output: {
+        title: `${regressions.length} regression${regressions.length === 1 ? "" : "s"}`,
+        summary: `${regressions.length} previously fixed finding${regressions.length === 1 ? "" : "s"} reproduced on this pull request's preview deployment.`,
+        text: detail
+      }
+    };
+  }
+  if (input.coverage === "not_covered") {
+    return {
+      conclusion: "neutral",
+      settled: true,
+      output: {
+        title: "Not covered",
+        summary: "No application route can reach this diff, so the gate exercised nothing and cannot report a pass.",
+        text: detail
+      }
+    };
+  }
+  if (!input.previewUrl) {
+    return {
+      conclusion: "neutral",
+      settled: true,
+      output: {
+        title: "No preview",
+        summary: "No preview deployment was supplied, so nothing could be replayed.",
+        text: detail
+      }
+    };
+  }
+  const unresolved = counts.uncovered + counts.blocked + counts.inconclusive;
+  if (unresolved > 0) {
+    return {
+      conclusion: "neutral",
+      settled: true,
+      output: {
+        title: "Incomplete coverage",
+        summary: `${unresolved} of ${replays.length} selected finding${replays.length === 1 ? "" : "s"} produced no replay verdict, so the gate cannot report a pass.`,
+        text: detail
+      }
+    };
+  }
+  if (input.unexercisableChanges.length) {
+    return {
+      conclusion: "neutral",
+      settled: true,
+      output: {
+        title: "Partly covered",
+        summary: `${input.unexercisableChanges.length} changed file${input.unexercisableChanges.length === 1 ? "" : "s"} no route can reach, so the gate cannot report a pass.`,
+        text: detail
+      }
+    };
+  }
+  return {
+    conclusion: "success",
+    settled: true,
+    output: {
+      title: "No regressions",
+      summary: replays.length
+        ? `${replays.length} known finding${replays.length === 1 ? "" : "s"} on the impacted routes replayed without regressing.`
+        : `No known finding lives on the ${input.impactedRouteCount} impacted route${input.impactedRouteCount === 1 ? "" : "s"}, so there was nothing to regress.`,
+      text: detail
+    }
+  };
+}
+
+/**
+ * Reads the run's replays and decides its conclusion. Returns `settled: false` while any replay
+ * is still running, so a caller can invoke this on every finishing replay and only the last one
+ * completes the check.
+ */
+export async function evaluatePrGateRun(env: BugsprayBindings, prRun: PrRun): Promise<PrGateConclusion> {
+  const replays = await listPrGateReplays(env, prRun.id);
+  const uncoveredChanges = prRun.impact?.uncoveredChanges || [];
+  return decidePrGateConclusion({
+    coverage: prRun.impact?.coverage || "not_covered",
+    previewUrl: prRun.previewUrl,
+    impactedRouteCount: prRun.impact?.impactedRoutes.length || 0,
+    unexercisableChanges: uncoveredChanges
+      .filter((change) => PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes(change.classification))
+      .map((change) => change.file),
+    replays
+  });
+}
+
+/**
+ * Completes the run when every replay has reported. Safe to call repeatedly and from any
+ * finishing replay: a run that is no longer running, or that still has replays in flight, is
+ * left alone.
+ */
+export async function settlePrGateRun(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  prRun: PrRun,
+  onSettled?: (settled: PrRun, conclusion: PrGateConclusion) => Promise<void>
+): Promise<PrRun> {
+  if (prRun.status !== "running") return prRun;
+  const decision = await evaluatePrGateRun(env, prRun);
+  if (!decision.settled) return prRun;
+  const completed = await completePrGateRun(env, connection, prRun, {
+    conclusion: decision.conclusion,
+    output: decision.output
+  });
+  const refreshed = (await getPrRun(env, prRun.id)) || completed;
+  if (onSettled) await onSettled(refreshed, decision);
+  return refreshed;
+}
+
+/** The gate run a finishing repro run belongs to, or null when it was not a gate replay. */
+export async function prGateRunForReproRun(env: BugsprayBindings, reproRunId: string): Promise<PrRun | null> {
+  const row = await first<{ pr_run_id: string }>(
+    env.DB,
+    "SELECT pr_run_id FROM pr_run_replays WHERE repro_run_id = ?",
+    [reproRunId]
+  );
+  return row ? getPrRun(env, String(row.pr_run_id)) : null;
+}
+
+/** A gate run with its replay selection, which is how the API and the run page present one. */
+export async function getPrRunDetail(env: BugsprayBindings, id: string): Promise<PrRunDetail | null> {
+  const prRun = await getPrRun(env, id);
+  return prRun ? { ...prRun, replays: await listPrGateReplays(env, prRun.id) } : null;
+}
+
+function countOutcomes(replays: PrRunReplay[]) {
+  const counts: Record<PrRunReplayOutcome, number> = {
+    regressed: 0,
+    reproduced: 0,
+    not_reproduced: 0,
+    inconclusive: 0,
+    uncovered: 0,
+    blocked: 0,
+    pending: 0
+  };
+  for (const replay of replays) counts[replay.outcome] += 1;
+  return counts;
+}
+
+const OUTCOME_LABELS: Record<PrRunReplayOutcome, string> = {
+  regressed: "Regressed",
+  reproduced: "Still reproduces (known open)",
+  not_reproduced: "Clean",
+  inconclusive: "Inconclusive",
+  uncovered: "Uncovered (no repro script)",
+  blocked: "Not run",
+  pending: "Running"
+};
+
+export function replayOutcomeLabel(outcome: PrRunReplayOutcome) {
+  return OUTCOME_LABELS[outcome];
+}
+
+/** Markdown detail shared by the check run body and the advisory comment. */
+export function replayReport(input: PrGateConclusionInput): string {
+  const lines: string[] = [];
+  lines.push(`Coverage: **${input.coverage.replace("_", " ")}** across ${input.impactedRouteCount} impacted route${input.impactedRouteCount === 1 ? "" : "s"}.`);
+  if (!input.replays.length) {
+    lines.push("", "No known finding lives on the impacted routes, so no regression replay was selected.");
+  } else {
+    lines.push("", "| Finding | Route | Status when selected | Replay |", "| --- | --- | --- | --- |");
+    for (const replay of input.replays) {
+      lines.push(`| ${escapeCell(replay.findingTitle)} | \`${escapeCell(replay.routePath)}\` | ${replay.selectedStatus} | ${OUTCOME_LABELS[replay.outcome]} |`);
+    }
+  }
+  if (input.unexercisableChanges.length) {
+    lines.push("", "Changed files no route can reach:", ...input.unexercisableChanges.map((file) => `- \`${escapeCell(file)}\``));
+  }
+  return lines.join("\n");
+}
+
+function escapeCell(value: string) {
+  return value.replaceAll("|", "\\|").replaceAll("\n", " ");
+}
