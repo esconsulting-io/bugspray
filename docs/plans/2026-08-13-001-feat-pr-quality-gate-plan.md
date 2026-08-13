@@ -17,8 +17,8 @@ repositories: [bugspray, snc-spa, infrastructure]
   application paths the diff puts at risk, and report back to the PR with a deterministic
   pass/fail gate plus an advisory exploratory sweep.
 - **Trigger:** A `bugspray` label or an `@bugspray` comment on the PR. Not every push.
-- **Open blockers:** Three infrastructure unknowns, resolved in Phase 0 before any preview work
-  is designed. See [Phase 0](#phase-0--verification-spikes).
+- **Open blockers:** None. All three Phase 0 spikes are resolved and none require infrastructure
+  changes — see [Phase 0](#phase-0--verification-spikes-resolved).
 
 ---
 
@@ -69,44 +69,71 @@ animated previews are explicitly deferred to W14.
 
 ---
 
-## Phase 0 — Verification Spikes
+## Phase 0 — Verification Spikes (Resolved)
 
-These three unknowns block accurate design of Phase 1. None involve writing product code. Run
-them first, in parallel, and record findings in this document before Phase 1 begins.
+All three unknowns were resolved by direct inspection of the running AWS environment on
+2026-08-13. **None of them require an infrastructure change.** Phase 1 shrinks accordingly.
 
-### W1. Locate and read the smart-routing Lambda@Edge — `infrastructure`
+### W1. Smart-routing Lambda@Edge — RESOLVED, no change needed
 
-`infrastructure/dev-next/cloudfront.tf:39` attaches
-`smart-routing-dev-next-routing:6` as a `viewer-request` handler on the `*.next.syncly-dev.net`
-distribution. **Its source is not in any repository in this workspace** —
-[`devnotes/spa-stale-build-after-deploy.md:384-391`](../../../devnotes/spa-stale-build-after-deploy.md)
-records a previous attempt to confirm its behavior that had to ship around the unknown.
+Source lives at **`github.com/SynclyUS/smart-routing`** (a separate repo, deployed with the
+Serverless Framework). It is Lambda@Edge, so it takes no environment variables — the environment
+is baked into `dist/env.txt`, currently `dev-next`.
 
-- Find where the function is authored and deployed (check AWS Lambda console, other AWS accounts,
-  or a repo outside this workspace).
-- Determine exactly how it maps hostname to S3 key prefix, and what it does with a hostname that
-  is not a known tenant. The devnote suggests an allowlist with a fall-through to bucket root.
-- **Acceptance:** this document is updated with the function's source location and its
-  host-to-prefix rule, stated as fact rather than inference.
+The routing rule, read from the deployed `v6` bundle:
 
-### W2. Confirm Auth0 and API will accept a new hostname — `api` / Auth0 tenant
+1. Extract the subdomain from the `Host` header. `pr-1234.next.syncly-dev.net` yields
+   `pr-1234.next`.
+2. Because the env ends in `-next`, strip a trailing `.next` — leaving `pr-1234`.
+3. Fetch `s3://syncly-dev-next-smart-routing/routing.json`, an array of
+   `{"source","destination"}` objects, and find the entry whose `source` equals the subdomain.
+4. **No match: pass the request through unchanged.** Verified live —
+   `https://pr-9999.next.syncly-dev.net/` returns `403` today, while
+   `https://syncly.next.syncly-dev.net/` returns `200`. An unregistered host fails closed rather
+   than serving another tenant's app.
+5. On a match, rewrite `request.uri` to `/${destination}${pathSuffix}`, where `pathSuffix` is the
+   original URI, or `/index.html` when the URI contains no `.`. SPA deep links therefore resolve
+   to the tenant's shell, which is exactly the behavior a preview needs.
 
-A preview host such as `pr-1234.next.syncly-dev.net` is a new origin. Authenticated QA is the
-entire point of the gate, so if Auth0 rejects the callback the preview is useless.
+**Consequence: registering a preview host is a data change, not a code or Terraform change.**
+Appending one `{"source":"pr-1234","destination":"pr-1234"}` entry to `routing.json` is
+sufficient. This removes the Lambda redeploy and its global replication wait from the plan
+entirely.
 
-- Check whether the Auth0 dev-next application's allowed callback URLs, logout URLs, and web
-  origins accept a wildcard subdomain, or whether each host must be enumerated.
-- Check whether the dev-next API's CORS configuration would accept the new origin.
-- **Acceptance:** a written yes/no on each, and if wildcards are unsupported, the concrete
-  mechanism for registering preview hosts.
+### W2. Auth0 — RESOLVED, no change needed
 
-### W3. Confirm wildcard DNS — `infrastructure`
+[`getRuntimeRedirectUri`](../../../snc-spa/src/utils/authRedirects.js#L72-L79) rewrites the
+configured redirect URI onto `window.location.origin`, keeping only the callback path. The
+hardcoded `https://app.next.syncly-dev.net/callback` in `src/auth_config.dev-next.json` is
+therefore *not* what gets sent — a preview host sends
+`https://pr-1234.next.syncly-dev.net/callback`. Auth0 must accept it.
 
-`aliases = ["*.next.syncly-dev.net"]` and the wildcard ACM cert
-(`infrastructure/dev-next/certificates.tf:2`) are both in place, but confirm a wildcard Route53
-record actually resolves arbitrary new subdomains to the distribution.
+It already does. Probing the dev-next Auth0 application's `/authorize` endpoint:
 
-- **Acceptance:** confirmed record, or the DNS change required.
+| `redirect_uri` host | Result |
+|---|---|
+| `syncly.next.syncly-dev.net` | → `/u/login` (accepted) |
+| `pr-9999.next.syncly-dev.net` | → `/u/login` (**accepted**) |
+| `evil.example.com` | → `/error?error=unauthorized_client` (rejected) |
+
+An existing `*.next.syncly-dev.net` wildcard covers preview hosts. The negative control confirms
+the probe discriminates rather than always succeeding. This had to already be true — every
+tenant onboarding mints a new subdomain, and none of them touch Auth0.
+
+Note that `getConfiguredOnboardingOrigin` bounces a "no account found" user to a hardcoded
+onboarding host. Irrelevant for a QA account that exists, but it means a preview cannot be used
+to test the onboarding flow.
+
+### W3. Wildcard DNS — RESOLVED, no change needed
+
+`syncly-dev.net` is served by **Cloudflare** (`ursula.ns.cloudflare.com`), not by the Route53
+hosted zone in the AWS account — that zone holds only its `NS` and `SOA` records and is
+vestigial. Do not add preview DNS records there.
+
+A wildcard already resolves arbitrary hosts:
+`randomtest-abc123.next.syncly-dev.net` → `d2jyh84o853dse.cloudfront.net`, which is distribution
+`E3QWH57ENCRPUL`, the `*.next.syncly-dev.net` SPA distribution. No DNS work is needed for
+preview hosts.
 
 ---
 
@@ -128,34 +155,60 @@ Only the shell needs to be per-PR. The shell is also already built per tenant
 (`dist/${tenant}_index.html` → `s3://.../<tenant>/index.html`), so a preview shell is built for
 one designated QA tenant and served from a per-PR key.
 
+Phase 0 collapsed this phase. With DNS, TLS, Auth0, and the routing Lambda all already
+accepting arbitrary preview hosts, a preview is four ordinary S3 operations. **No Terraform, no
+Lambda redeploy, no DNS record, no Auth0 change.**
+
 ### W4. PR preview deploy workflow — `snc-spa`
 
 New workflow, triggered by the `bugspray` label or an `@bugspray` comment (not on every push).
 
-- Build the SPA for the designated QA tenant.
-- Upload content-hashed assets to the existing assets bucket.
-- Upload the shell to `s3://syncly-dev-next-spa/pr-<number>/index.html`.
-- Emit the preview URL and the head commit SHA as workflow outputs.
-- Do **not** relax the `main`-only guard in `deploy-next.yml`; this is a separate workflow with
-  its own narrower permissions.
-- **Depends on:** W1 (key layout must match what the router expects).
-- **Acceptance:** a labelled PR produces a reachable preview URL serving that PR's code.
+1. Build the SPA for the designated QA tenant.
+2. Upload content-hashed assets to `syncly-dev-next-spa-assets`. They cannot collide with `next`
+   assets because the filenames are content-derived.
+3. Upload the shell to `s3://syncly-dev-next-spa/pr-<number>/index.html`.
+4. Register the host by adding `{"source":"pr-<number>","destination":"pr-<number>"}` to
+   `s3://syncly-dev-next-smart-routing/routing.json` — see W5 for how to do this safely.
+5. Emit the preview URL and head commit SHA as workflow outputs.
 
-### W5. Preview host routing — `infrastructure`
+Do **not** relax the `main`-only guard in `deploy-next.yml`. This is a separate workflow with its
+own narrower permissions and its own AWS role, scoped to the `pr-*` prefix and `routing.json`.
 
-Teach the smart-routing Lambda@Edge to map `pr-<number>.next.syncly-dev.net` to the
-`pr-<number>/` S3 prefix.
+- **Acceptance:** a labelled PR produces a reachable preview URL serving that PR's code, and an
+  Auth0 login completes on it.
 
-- **Depends on:** W1. If the function turns out to live outside this workspace, this work item
-  moves to whichever repo owns it and this plan is updated to say so.
-- If W2 found that Auth0 needs hosts enumerated, add the registration step here.
-- **Acceptance:** the preview URL loads the PR's SPA and completes an Auth0 login.
+### W5. Safe concurrent registration of `routing.json` — `snc-spa` / `infrastructure`
+
+**This is the one genuinely delicate piece of Phase 1**, and the live file proves the risk is
+real rather than theoretical. `routing.json` is currently 78 entries in which `abccorp` appears
+about 25 times and dozens of orphaned `integrationtest<epoch>` entries have accumulated. That is
+the signature of an unsynchronized read-modify-write with no dedup, run once per tenant
+onboarding. The Lambda takes the first match, so duplicates are functionally harmless — the file
+just grows without bound.
+
+Two consequences for this plan:
+
+- **Concurrency.** Two PRs registering previews at the same time will clobber each other under
+  the existing pattern. The workflow needs an atomic update — S3 conditional writes on ETag with
+  retry, or a small dedicated writer — rather than copying the current append-and-hope approach.
+- **Cost and latency.** The Lambda fetches `routing.json` from S3 on *every viewer request* with
+  no memoization. An unbounded file makes every request to every tenant slower. Registering a
+  preview per PR accelerates growth, so W6 cleanup is not optional hygiene — it is load-bearing.
+
+Deduplicating the existing file and adding cleanup for orphaned `integrationtest*` entries is
+adjacent work this plan does not own, but it should be raised with whoever owns tenant
+onboarding. It is the same orphaned-test-tenant problem that affects the tenants table.
+
+- **Acceptance:** two preview registrations racing in CI both survive; a preview registration
+  never drops an existing tenant entry.
 
 ### W6. Preview lifecycle and cleanup — `snc-spa`
 
-Preview shells accumulate. Delete the `pr-<number>/` prefix when the PR closes or merges.
+On PR close or merge, delete the `pr-<number>/` prefix from the SPA bucket **and** remove the
+entry from `routing.json` using the same atomic update path as W5.
 
-- **Acceptance:** closing a PR removes its preview objects.
+- **Acceptance:** closing a PR removes its preview objects and its routing entry; the host
+  returns to serving `403`.
 
 ### Scope note: backend changes
 
@@ -291,13 +344,17 @@ needs its own security review.
 
 ## Risks
 
-- **W1 is a genuine unknown.** The routing function's source is not in this workspace and a
-  previous investigation could not confirm its behavior. If it turns out to be unowned or
-  undeployable, Phase 1 needs a different preview mechanism and this plan changes materially.
-- **Auth0 wildcard support** (W2) may force per-PR host registration, adding a moving part to
-  every preview.
+- **`routing.json` is a shared mutable file with a demonstrated history of unsafe writes.** This
+  is now the largest technical risk in Phase 1. A careless preview registration can break SPA
+  routing for every dev-next tenant at once. Treat the atomic-write requirement in W5 as
+  mandatory, and test the failure path before enabling the workflow.
+- **Cross-repo ownership.** The routing Lambda lives in `github.com/SynclyUS/smart-routing`,
+  outside this workspace. Phase 1 as written needs no change there, but anything that later does
+  requires a Serverless deploy and Lambda@Edge global replication.
 - **Shared backend state.** Preview frontends talk to the shared `next` backend; sweep discipline
   is the only thing preventing test runs from disturbing other users.
+- **Onboarding flow is untestable on a preview.** `getConfiguredOnboardingOrigin` bounces
+  accountless users to a hardcoded host, so previews cannot cover that path.
 - **Signal trust.** If the advisory tier is noisy, engineers will stop reading it. Track the
   false-positive rate on PR-tagged findings from the first week and tighten the sweep prompt
   before widening the rollout.
