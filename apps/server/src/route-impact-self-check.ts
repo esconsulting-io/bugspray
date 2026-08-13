@@ -396,8 +396,17 @@ assert.deepEqual(parseFindingUrl("tenant.next.syncly-dev.net/records"), {
   notes: ["missing-scheme"],
 });
 assert.deepEqual(parseFindingUrl("localhost:5173/records").host, "localhost:5173");
+assert.deepEqual(parseFindingUrl("127.0.0.1:8080/revenue").host, "127.0.0.1:8080");
 // Text that is not a URL at all is still reported rather than mistaken for a route.
 assert.deepEqual(parseFindingUrl("not a url"), { path: null, host: null, origin: null, notes: ["unparsable"] });
+// A bare word is not a host. Recovering it would silently resolve the finding to `/`.
+for (const notAUrl of ["records", "TODO", "see the records screen"]) {
+  assert.deepEqual(
+    parseFindingUrl(notAUrl),
+    { path: null, host: null, origin: null, notes: ["unparsable"] },
+    `${notAUrl} must not be recovered as a host`
+  );
+}
 assert.deepEqual(parseFindingUrl("   "), { path: null, host: null, origin: null, notes: ["empty"] });
 assert.equal(matchRouteForUrl(manifest.routes, "https://app.example/#/revenue/forecast")?.path, "/revenue/forecast");
 assert.equal(matchRouteForUrl(manifest.routes, "tenant.next.syncly-dev.net/records")?.path, "/records");

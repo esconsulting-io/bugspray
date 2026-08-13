@@ -211,7 +211,11 @@ export type ParsedFindingUrl = {
   notes: FindingUrlNote[];
 };
 
-const HOST_LIKE = /^[A-Za-z0-9.-]+(:\d+)?(\/|$|\?|#)/;
+// A scheme-less string is only worth recovering when its authority is recognizably a host:
+// a dotted name or `localhost`, optionally with a port, ending the authority immediately.
+// Without the dot requirement a bare word such as `records` would recover as the host
+// `records` with the path `/`, which is a silent mis-resolution rather than a recovery.
+const HOST_LIKE = /^(localhost(:\d+)?|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(:\d+)?)(\/|$|\?|#)/;
 
 export function parseFindingUrl(url: string): ParsedFindingUrl {
   const raw = url.trim();
