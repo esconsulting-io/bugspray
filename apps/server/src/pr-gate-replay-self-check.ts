@@ -106,6 +106,7 @@ database.prepare(
 type CheckRunUpdate = { checkRunId: number; status: string; conclusion?: string; output?: { title: string; summary: string; text?: string } };
 const checkRunUpdates: CheckRunUpdate[] = [];
 let nextCheckRunId = 900;
+let nextCommentId = 500;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -126,6 +127,17 @@ globalThis.fetch = async (input, init) => {
   if (update && method === "PATCH") {
     checkRunUpdates.push({ checkRunId: Number(update[1]), ...(body as Omit<CheckRunUpdate, "checkRunId">) });
     return Response.json({ id: Number(update[1]), html_url: `https://github.com/acme/widgets/runs/${update[1]}` });
+  }
+  // The advisory comment rides along with every run; it has its own self-check.
+  const thread = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)\/comments$/);
+  if (thread && method === "GET") return Response.json([]);
+  if (thread && method === "POST") {
+    nextCommentId += 1;
+    return Response.json({ id: nextCommentId, html_url: `https://github.com/acme/widgets/pull/${thread[1]}#issuecomment-${nextCommentId}` }, { status: 201 });
+  }
+  const comment = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/comments\/(\d+)$/);
+  if (comment && method === "PATCH") {
+    return Response.json({ id: Number(comment[1]), html_url: `https://github.com/acme/widgets/pull/1#issuecomment-${comment[1]}` });
   }
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };

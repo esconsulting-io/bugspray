@@ -11,6 +11,10 @@ const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
 const CHECK_RUN_TITLE_MAX_LENGTH = 255;
 const CHECK_RUN_SUMMARY_MAX_LENGTH = 65_535;
 const CHECK_RUN_TEXT_MAX_LENGTH = 65_535;
+const COMMENT_BODY_MAX_LENGTH = 65_536;
+// A gate comment sits near the top of a thread; a pull request with more than this many comments
+// is well past the point where scanning further would find it.
+const COMMENT_PAGE_LIMIT = 10;
 
 export type GitHubCheckRunOutput = {
   title: string;
@@ -265,6 +269,115 @@ function checksToken(config: GitHubAppConfig, installationId: number, repository
   });
 }
 
+export type GitHubComment = {
+  id: number;
+  url: string;
+  body: string;
+};
+
+/**
+ * Reads the pull request's conversation comments. The gate keeps exactly one comment per pull
+ * request, and re-triggering opens a new run, so the existing comment is recovered from the
+ * thread rather than assumed to be recorded locally.
+ */
+export async function listGitHubPullRequestComments(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubCheckRunRepository,
+  pullRequestNumber: number
+): Promise<GitHubComment[]> {
+  const token = await pullRequestsToken(config, installationId, repository);
+  const comments: GitHubComment[] = [];
+  let page = 1;
+  while (page <= COMMENT_PAGE_LIMIT) {
+    const response = await githubFetch(
+      config,
+      `${repositoryPath(repository.fullName)}/issues/${pullRequestNumber}/comments?per_page=100&page=${page}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const rows = await response.json() as Array<{ id?: number; html_url?: string; body?: string | null }>;
+    if (!Array.isArray(rows)) throw new GitHubApiError("GitHub did not return the expected comment list.");
+    for (const row of rows) {
+      if (Number.isSafeInteger(row.id) && row.html_url) {
+        comments.push({ id: row.id!, url: row.html_url, body: row.body || "" });
+      }
+    }
+    if (rows.length < 100) return comments;
+    page += 1;
+  }
+  return comments;
+}
+
+export async function createGitHubPullRequestComment(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubCheckRunRepository,
+  pullRequestNumber: number,
+  body: string
+): Promise<GitHubComment> {
+  const response = await githubFetch(
+    config,
+    `${repositoryPath(repository.fullName)}/issues/${pullRequestNumber}/comments`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${await pullRequestsToken(config, installationId, repository)}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ body: body.slice(0, COMMENT_BODY_MAX_LENGTH) })
+    }
+  );
+  return asComment(await response.json());
+}
+
+/** Rewrites the gate's existing comment. Returns null when it no longer exists. */
+export async function updateGitHubPullRequestComment(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubCheckRunRepository,
+  commentId: number,
+  body: string
+): Promise<GitHubComment | null> {
+  if (!Number.isSafeInteger(commentId) || commentId < 1) throw new GitHubApiError("The comment id is invalid.");
+  try {
+    const response = await githubFetch(
+      config,
+      `${repositoryPath(repository.fullName)}/issues/comments/${commentId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${await pullRequestsToken(config, installationId, repository)}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ body: body.slice(0, COMMENT_BODY_MAX_LENGTH) })
+      }
+    );
+    return asComment(await response.json());
+  } catch (error) {
+    if (error instanceof GitHubApiError && error.notFound) return null;
+    throw error;
+  }
+}
+
+/**
+ * The gate only ever comments on pull requests, so the token asks for pull request write rather
+ * than the broader issue write the finding-to-issue path uses.
+ */
+function pullRequestsToken(config: GitHubAppConfig, installationId: number, repository: GitHubCheckRunRepository) {
+  return createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { pull_requests: "write" }
+  });
+}
+
+function asComment(body: unknown): GitHubComment {
+  const result = body as { id?: number; html_url?: string; body?: string | null };
+  if (!Number.isSafeInteger(result.id) || !result.id || !result.html_url) {
+    throw new GitHubApiError("GitHub did not return the expected comment.");
+  }
+  return { id: result.id, url: result.html_url, body: result.body || "" };
+}
+
 function checkRunOutput(output: GitHubCheckRunOutput) {
   return {
     title: output.title.slice(0, CHECK_RUN_TITLE_MAX_LENGTH),
@@ -340,11 +453,21 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
   });
   if (response.ok) return response;
   const body = await response.clone().json().catch(() => null) as { message?: string } | null;
-  throw new GitHubApiError(`GitHub rejected the request${body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`}.`);
+  throw new GitHubApiError(
+    `GitHub rejected the request${body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`}.`,
+    response.status
+  );
 }
 
 class GitHubApiError extends Error {
   status = 502;
+  /** True when GitHub reported the resource gone, which a caller may treat as a recoverable state. */
+  notFound: boolean;
+
+  constructor(message: string, httpStatus = 0) {
+    super(message);
+    this.notFound = httpStatus === 404 || httpStatus === 410;
+  }
 }
 
 function repositoryPath(fullName: string) {

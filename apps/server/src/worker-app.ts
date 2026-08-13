@@ -18,6 +18,7 @@ import type {
   LinearIssueLink,
   McpActivity,
   NetworkLogEntry,
+  PrRun,
   ReproOutcome,
   ReproRun,
   ReproRunStatus,
@@ -92,6 +93,7 @@ import {
   settlePrGateRun,
   startPrGateReplays
 } from "./pr-gate-replay.js";
+import { publishPrGateComment } from "./pr-gate-comment.js";
 import {
   DEFAULT_SLACK_API_URL,
   exchangeSlackCode,
@@ -2714,8 +2716,28 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
     // Nothing selected, or nothing startable, settles the check here rather than leaving it
     // in progress until a replay that will never run reports back.
     const settled = await settlePrGateRun(env, connection, started);
+    // The comment is written once the selection is known, so a reviewer sees the impacted routes
+    // and what is being replayed while it runs, then rewritten in place when the gate concludes.
+    await publishWorkerPrGateComment(env, connection, settled);
     res.status(202).json(await getPrRunDetail(env, settled.id));
   }));
+}
+
+/**
+ * Updates the pull request comment. Best effort: the gate's verdict already reached GitHub as a
+ * check run, and a comment that could not be written must not undo it.
+ */
+async function publishWorkerPrGateComment(
+  env: BugsprayBindings,
+  connection: Awaited<ReturnType<typeof readPrGateConnection>>,
+  prRun: PrRun
+) {
+  if (!connection) return;
+  try {
+    await publishPrGateComment(env, connection, prRun);
+  } catch (error) {
+    console.warn("Could not update the pull request gate comment", error);
+  }
 }
 
 /**
@@ -2728,7 +2750,7 @@ async function settleWorkerPrGateRun(env: BugsprayBindings, reproRunId: string) 
     if (!prRun) return;
     const connection = await readPrGateConnection(env, githubConfig(env));
     if (!connection) return;
-    await settlePrGateRun(env, connection, prRun);
+    await settlePrGateRun(env, connection, prRun, (settled) => publishWorkerPrGateComment(env, connection, settled));
   } catch (error) {
     console.warn("Could not conclude the pull request gate run", error);
   }
