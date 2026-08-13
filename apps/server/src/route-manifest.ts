@@ -196,19 +196,74 @@ export function routeSpecificity(routePath: string): number {
   return score;
 }
 
-export function urlToRoutePath(url: string): string | null {
+// Why a finding URL did not yield a clean absolute route location. These are advisory:
+// `path` may still be usable alongside a note.
+export type FindingUrlNote = "empty" | "unparsable" | "relative" | "missing-scheme" | "hash-route";
+
+export type ParsedFindingUrl = {
+  path: string | null;
+  // The deployment the finding was recorded against, including a port when one is given.
+  // Null for a relative URL. A caller must check this before treating a finding as
+  // evidence about this application: another product's deployment has routes too, and
+  // `/records` there is not `/records` here.
+  host: string | null;
+  origin: string | null;
+  notes: FindingUrlNote[];
+};
+
+const HOST_LIKE = /^[A-Za-z0-9.-]+(:\d+)?(\/|$|\?|#)/;
+
+export function parseFindingUrl(url: string): ParsedFindingUrl {
   const raw = url.trim();
   if (raw === "") {
-    return null;
+    return { path: null, host: null, origin: null, notes: ["empty"] };
   }
+  const notes: FindingUrlNote[] = [];
+  let parsed: URL | null = null;
   try {
-    return normalizeRoutePath(new URL(raw).pathname);
+    // `new URL("localhost:5173/records")` succeeds with protocol `localhost:` and no host,
+    // so a parse alone does not mean the scheme was real. Require an authority.
+    const candidate = new URL(raw);
+    parsed = candidate.host === "" ? null : candidate;
   } catch {
-    if (!raw.startsWith("/")) {
-      return null;
-    }
-    return normalizeRoutePath(raw.split(/[?#]/)[0]);
+    parsed = null;
   }
+  if (parsed === null && !raw.startsWith("/") && HOST_LIKE.test(raw)) {
+    // A finding recorded without a scheme used to return null and vanish. Recover it, but
+    // say so, because the recovery is a guess about what the reporter meant.
+    try {
+      parsed = new URL(`https://${raw}`);
+      notes.push("missing-scheme");
+    } catch {
+      parsed = null;
+    }
+  }
+  if (parsed === null) {
+    if (!raw.startsWith("/")) {
+      return { path: null, host: null, origin: null, notes: ["unparsable"] };
+    }
+    notes.push("relative");
+    const [beforeHash, ...hashParts] = raw.split("#");
+    const hash = hashParts.join("#");
+    if (hash.startsWith("/")) {
+      notes.push("hash-route");
+      return { path: normalizeRoutePath(hash.split("?")[0]), host: null, origin: null, notes };
+    }
+    return { path: normalizeRoutePath(beforeHash.split("?")[0]), host: null, origin: null, notes };
+  }
+  const host = parsed.host === "" ? null : parsed.host;
+  const origin = host === null ? null : `${parsed.protocol}//${parsed.host}`;
+  // A hash-router URL puts the route in the fragment. Reading only `pathname` resolved
+  // every such finding to `/`, quietly attributing it to the root route.
+  if (parsed.hash.startsWith("#/")) {
+    notes.push("hash-route");
+    return { path: normalizeRoutePath(parsed.hash.slice(1).split("?")[0]), host, origin, notes };
+  }
+  return { path: normalizeRoutePath(parsed.pathname), host, origin, notes };
+}
+
+export function urlToRoutePath(url: string): string | null {
+  return parseFindingUrl(url).path;
 }
 
 export function matchRouteForUrl(routes: RouteRecord[], url: string): RouteRecord | null {

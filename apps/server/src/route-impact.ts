@@ -24,6 +24,7 @@ import {
 import {
   matchRouteForUrl,
   parseAliasMap,
+  parseFindingUrl,
   parseRouteManifest,
   type RouteManifest,
   type RouteManifestWarning,
@@ -141,6 +142,16 @@ export type UnresolvedRoute = {
   reason: string;
 };
 
+// A finding that was not counted towards any route's history, and why. A finding recorded
+// against another product's deployment resolves to a local route by pathname alone, so
+// dropping it has to be visible rather than silent.
+export type IgnoredFinding = {
+  id: string;
+  url: string | null;
+  host: string | null;
+  reason: "host" | "unparsable-url" | "no-url";
+};
+
 export type ImpactedRoute = {
   path: string;
   name: string | null;
@@ -168,6 +179,8 @@ export type RouteImpactAnalysis = {
   // Routes the reader enumerated but could not resolve a component for. Being absent from
   // `impactedRoutes` says nothing about these; the analysis could not look.
   unresolvedRoutes: UnresolvedRoute[];
+  // Findings excluded from route history, with the reason. Never silently discarded.
+  ignoredFindings: IgnoredFinding[];
   changedFiles: string[];
   routeCount: number;
   scannedFileCount: number;
@@ -184,6 +197,10 @@ export type RouteImpactInput = {
   classificationRules?: ChangedFileRule[];
   manifestFiles?: string[];
   maxDepth?: number;
+  // When given, only findings recorded against one of these hosts count towards route
+  // history. Omitted means no host check, which is only safe when the findings were
+  // already scoped to this application.
+  allowedFindingHosts?: string[];
 };
 
 export type AnalyzeSpaOptions = {
@@ -196,6 +213,7 @@ export type AnalyzeSpaOptions = {
   weights?: Partial<ImpactWeights>;
   classificationRules?: ChangedFileRule[];
   maxDepth?: number;
+  allowedFindingHosts?: string[];
 };
 
 export function toFindingRouteSignal(finding: Finding): FindingRouteSignal {
@@ -240,6 +258,7 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     classificationRules = DEFAULT_CHANGED_FILE_RULES,
     manifestFiles = [],
     maxDepth = 15,
+    allowedFindingHosts,
   } = input;
   const weights = { ...DEFAULT_IMPACT_WEIGHTS, ...input.weights };
   const changedFiles = [...new Set(input.changedFiles.map((file) => normalizeRepoPath(file)))]
@@ -294,7 +313,8 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     }
   }
 
-  const findingHistories = groupFindingsByRoute(routes, findings);
+  const ignoredFindings: IgnoredFinding[] = [];
+  const findingHistories = groupFindingsByRoute(routes, findings, allowedFindingHosts, ignoredFindings);
   const impactedRoutes: ImpactedRoute[] = [];
   for (const route of routes) {
     const reasons = [
@@ -349,6 +369,7 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     uncoveredChanges,
     uncoveredClassifications: [...new Set(uncoveredChanges.map(({ classification }) => classification))].sort(),
     unresolvedRoutes: collectUnresolvedRoutes(routes, manifest.warnings),
+    ignoredFindings,
     changedFiles,
     routeCount: routes.length,
     scannedFileCount: graph.files.length,
@@ -368,6 +389,7 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
     weights,
     classificationRules,
     maxDepth,
+    allowedFindingHosts,
   } = options;
   const aliasSource = tree.readFile(aliasesFile);
   const aliases = aliasSource === null ? {} : parseAliasMap(aliasSource);
@@ -398,6 +420,7 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
     classificationRules,
     manifestFiles: [routesFile, aliasesFile],
     maxDepth,
+    allowedFindingHosts,
   });
   const uncoveredChanges = analysis.uncoveredChanges.map(({ file }) =>
     classifyUncoveredChange(file, tree, classificationRules)
@@ -459,10 +482,28 @@ function collectUnresolvedRoutes(
     .sort((left, right) => left.path.localeCompare(right.path));
 }
 
-function groupFindingsByRoute(routes: RouteRecord[], findings: FindingRouteSignal[]) {
+function groupFindingsByRoute(
+  routes: RouteRecord[],
+  findings: FindingRouteSignal[],
+  allowedFindingHosts: string[] | undefined,
+  ignored: IgnoredFinding[]
+) {
+  const allowed = allowedFindingHosts?.map((host) => host.trim().toLowerCase());
   const histories = new Map<string, RouteFindingHistory>();
   for (const finding of findings) {
     if (!finding.url) {
+      ignored.push({ id: finding.id, url: null, host: null, reason: "no-url" });
+      continue;
+    }
+    const { path, host } = parseFindingUrl(finding.url);
+    if (path === null) {
+      ignored.push({ id: finding.id, url: finding.url, host, reason: "unparsable-url" });
+      continue;
+    }
+    // A pathname alone does not say which deployment a finding came from. When the caller
+    // states which hosts are this application, anything else is another product's URL.
+    if (allowed && !allowed.includes((host ?? "").toLowerCase())) {
+      ignored.push({ id: finding.id, url: finding.url, host, reason: "host" });
       continue;
     }
     const route = matchRouteForUrl(routes, finding.url);

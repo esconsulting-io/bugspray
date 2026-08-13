@@ -4,6 +4,7 @@ import { createSpecifierResolver, findImportChains, buildImportGraph, type Sourc
 import {
   matchRouteForUrl,
   parseAliasMap,
+  parseFindingUrl,
   parseRouteManifest,
   routePathToRegExp,
   routeSpecificity,
@@ -353,6 +354,75 @@ assert.ok(routeSpecificity("/reports") > routeSpecificity("/reports/:id?"));
 assert.ok(routeSpecificity("/reports/:id") > routeSpecificity("/reports/:id?"));
 assert.ok(routeSpecificity("/reports/summary") > routeSpecificity("/reports/:id"));
 assert.ok(routeSpecificity("/reports") > routeSpecificity("/:pathMatch(.*)*"));
+
+// --- a finding URL carries its host, so a caller can tell whose deployment it came from --
+// Keeping only the pathname made a finding from an entirely different product resolve to a
+// local route and queue as a blocking replay.
+assert.deepEqual(parseFindingUrl("https://tenant.next.syncly-dev.net/records?tab=all"), {
+  path: "/records",
+  host: "tenant.next.syncly-dev.net",
+  origin: "https://tenant.next.syncly-dev.net",
+  notes: [],
+});
+assert.deepEqual(parseFindingUrl("https://staging.some-other-product.example/records"), {
+  path: "/records",
+  host: "staging.some-other-product.example",
+  origin: "https://staging.some-other-product.example",
+  notes: [],
+});
+// A relative URL has no host to check, which is itself information the caller needs.
+assert.deepEqual(parseFindingUrl("/revenue/risk/overview#top"), {
+  path: "/revenue/risk/overview",
+  host: null,
+  origin: null,
+  notes: ["relative"],
+});
+// A hash-router URL used to collapse to `/`, silently attributing every such finding to the
+// root route instead of the view the reporter was actually looking at.
+assert.deepEqual(parseFindingUrl("https://app.example/#/revenue/forecast"), {
+  path: "/revenue/forecast",
+  host: "app.example",
+  origin: "https://app.example",
+  notes: ["hash-route"],
+});
+assert.equal(parseFindingUrl("https://app.example/#/revenue/forecast?range=90d").path, "/revenue/forecast");
+// A scheme-less URL used to return null and vanish. It is recovered and reported.
+assert.deepEqual(parseFindingUrl("tenant.next.syncly-dev.net/records"), {
+  path: "/records",
+  host: "tenant.next.syncly-dev.net",
+  origin: "https://tenant.next.syncly-dev.net",
+  notes: ["missing-scheme"],
+});
+assert.deepEqual(parseFindingUrl("localhost:5173/records").host, "localhost:5173");
+// Text that is not a URL at all is still reported rather than mistaken for a route.
+assert.deepEqual(parseFindingUrl("not a url"), { path: null, host: null, origin: null, notes: ["unparsable"] });
+assert.deepEqual(parseFindingUrl("   "), { path: null, host: null, origin: null, notes: ["empty"] });
+assert.equal(matchRouteForUrl(manifest.routes, "https://app.example/#/revenue/forecast")?.path, "/revenue/forecast");
+assert.equal(matchRouteForUrl(manifest.routes, "tenant.next.syncly-dev.net/records")?.path, "/records");
+
+// The caller can filter by host, and a filtered finding is reported, not dropped in silence.
+const foreign: FindingRouteSignal[] = [
+  { id: "f-local", url: "https://tenant.next.syncly-dev.net/records", status: "open", severity: 5 },
+  { id: "f-foreign", url: "https://staging.some-other-product.example/records", status: "open", severity: 9 },
+];
+const unfiltered = analyzeSpaRouteImpact({ tree, changedFiles: ["src/components/SCell.vue"], findings: foreign });
+assert.deepEqual(
+  unfiltered.impactedRoutes.find(({ path }) => path === "/records")?.findingHistory.findingIds,
+  ["f-foreign", "f-local"]
+);
+const filtered = analyzeSpaRouteImpact({
+  tree,
+  changedFiles: ["src/components/SCell.vue"],
+  findings: foreign,
+  allowedFindingHosts: ["tenant.next.syncly-dev.net"],
+});
+assert.deepEqual(
+  filtered.impactedRoutes.find(({ path }) => path === "/records")?.findingHistory.findingIds,
+  ["f-local"]
+);
+assert.deepEqual(filtered.ignoredFindings, [
+  { id: "f-foreign", url: "https://staging.some-other-product.example/records", host: "staging.some-other-product.example", reason: "host" },
+]);
 
 // --- a changed leaf view impacts exactly its own route ---------------------------------
 const leaf = analyze(["src/router/views/revenue/forecast.vue"]);
