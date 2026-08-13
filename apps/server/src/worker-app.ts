@@ -1560,10 +1560,22 @@ function resolveDiscoveryApplicationOrigin(value: unknown, profile: Record<strin
   return origin;
 }
 
-/** Rebases the profile's verify path onto the session origin so readiness lands on a known page. */
-function previewVerifyUrl(verifyUrl: string, applicationOrigin: string) {
+/**
+ * Rebases the profile's verify path onto the session origin so readiness lands on a known page.
+ *
+ * The path is assigned to a URL already built from the session origin rather than interpolated
+ * into a string and resolved against it. A verify path beginning with `//` -- which any profile
+ * whose verify URL contains a doubled slash produces -- is a protocol-relative URL when it is
+ * resolved as a string, so `//evil.com/pwn` against the session origin yields `https://evil.com/pwn`
+ * and the rebased URL leaves the allowlisted origin entirely. The setter cannot do that: it
+ * replaces the path and never re-parses a host.
+ */
+export function previewVerifyUrl(verifyUrl: string, applicationOrigin: string) {
   const source = new URL(verifyUrl);
-  return new URL(`${source.pathname}${source.search}`, applicationOrigin).href;
+  const target = new URL(applicationOrigin);
+  target.pathname = source.pathname;
+  target.search = source.search;
+  return target.href;
 }
 
 async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, unknown>) {

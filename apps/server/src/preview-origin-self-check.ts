@@ -3,6 +3,7 @@ import {
   parsePreviewOriginPattern,
   parsePreviewOriginPatterns,
   previewOriginAllowed,
+  previewVerifyUrl,
   withoutPreviewState
 } from "./worker-app.js";
 
@@ -224,6 +225,27 @@ for (const malformed of [
 // An unusable session origin also fails closed rather than filtering against nothing.
 for (const origin of ["", "not a url", "https://"]) {
   assert.throws(() => withoutPreviewState({ cookies: [], origins: [] }, VERIFY, origin), /preview origin/, origin);
+}
+
+// The verify path is rebased onto the session origin, and cannot carry the session off it. A
+// profile verify URL whose path begins with "//" is a protocol-relative URL when it is pasted into
+// a string, so resolving it against the session origin would silently yield an entirely different
+// host -- defeating the allowlist this whole feature exists to build, at the one point downstream
+// of every check.
+assert.equal(
+  previewVerifyUrl("https://app.example.com/home?tab=all", PREVIEW_ORIGIN),
+  `${PREVIEW_ORIGIN}/home?tab=all`
+);
+assert.equal(previewVerifyUrl("https://app.example.com", PREVIEW_ORIGIN), `${PREVIEW_ORIGIN}/`);
+for (const verifyUrl of [
+  "https://acme.next.syncly-dev.net//evil.com/pwn",
+  "https://acme.next.syncly-dev.net//evil.com/pwn?next=1",
+  "https://acme.next.syncly-dev.net///evil.com",
+  "https://acme.next.syncly-dev.net/\\evil.com/pwn",
+  "https://acme.next.syncly-dev.net//user:pass@evil.com/",
+  "https://acme.next.syncly-dev.net/..//evil.com"
+]) {
+  assert.equal(new URL(previewVerifyUrl(verifyUrl, PREVIEW_ORIGIN)).origin, PREVIEW_ORIGIN, verifyUrl);
 }
 
 console.log("Preview origin self-check passed");
