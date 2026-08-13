@@ -66,9 +66,8 @@ request, re-run CI, or open pull requests. The gate owns the PR comment; you own
 4. Poll `bugspray.get_discovery_session` with that exact `sessionId` until ready.
 5. **Confirm the origin before testing anything.** Call `bugspray.browser_snapshot` and check that the
    URL is on `<PREVIEW_URL>`. A discovery session explores exactly one application origin: the one
-   `applicationUrl` selected, or the authentication profile's own origin when `applicationUrl` was
-   omitted or the profile does not authorize the preview host. Either way the failure is silent — the
-   browser lands on the shared tenant host and everything appears to work.
+   `applicationUrl` selected, or — when `applicationUrl` was omitted — the authentication profile's own
+   origin, which is the shared tenant host. That fallback is silent, so everything appears to work.
    If the first snapshot is not on `<PREVIEW_URL>`, stop immediately: call
    `bugspray.stop_discovery_session`, submit no finding, and report the origin mismatch as a blocker.
    A sweep of the shared tenant host is a sweep of the wrong build and is worse than no sweep at all.
@@ -77,11 +76,14 @@ request, re-run CI, or open pull requests. The gate owns the PR comment; you own
 Use Bugspray's authenticated discovery browser tools for all authenticated flows. Never extract or copy
 cookies into computer use.
 
-Targeting a preview origin in step 3 depends on the profile being authorized for preview hosts. That
-mechanism is analysed but not yet built — see
-[the auth profile origin analysis](pr-gate-auth-profile-origin.md). Until it lands, step 5 is what stops
-a sweep from silently running against the shared tenant build, so treat it as mandatory rather than as a
-sanity check.
+Targeting a preview origin in step 3 depends on `<AUTH_PROFILE>` being authorized for preview hosts. That
+authorization is an operator action taken once per profile, not something this sweep can arrange for
+itself; [the auth profile origin record](pr-gate-auth-profile-origin.md) describes the mechanism. If the
+profile is not authorized, step 3 is rejected and this run is blocked — say so and stop.
+
+Step 5 stays mandatory rather than a sanity check. An unauthorized profile announces itself by rejecting
+step 3; an omitted `applicationUrl` does not announce itself at all, and step 5 is the only thing between
+that mistake and a confident report about the wrong build.
 
 If the profile is unavailable, the origin check fails, discovery fails, tooling blocks verification after
 the recovery attempt below, or the preview cannot reach a settled state, submit no finding and explain the
