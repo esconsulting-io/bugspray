@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { createSpecifierResolver, findImportChains, buildImportGraph, type SourceTree } from "./import-graph.js";
 import { matchRouteForUrl, parseAliasMap, parseRouteManifest } from "./route-manifest.js";
 import {
@@ -6,6 +7,23 @@ import {
   classifyUncoveredChange,
   type FindingRouteSignal,
 } from "./route-impact.js";
+
+// --- these modules stay reviewable text, never binary --------------------------------
+// A raw control character makes Git classify the file as binary: `git diff` reports
+// "Binary files differ", `--numstat` reports `- -`, and every line of the module becomes
+// invisible in code review. Separators belong in source as escape sequences.
+for (const module of ["import-graph.ts", "js-source-scan.ts", "route-manifest.ts", "route-impact.ts"]) {
+  const source = readFileSync(new URL(module, import.meta.url), "utf8");
+  const control = source.match(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
+  assert.equal(
+    control,
+    null,
+    `${module} contains raw control character U+${(control?.[0].codePointAt(0) ?? 0)
+      .toString(16)
+      .padStart(4, "0")
+      .toUpperCase()} at offset ${control?.index}, which makes Git treat the file as binary`
+  );
+}
 
 const aliasesSource = `const path = require('path');
 /** Restart your development server after making changes to this file. */
