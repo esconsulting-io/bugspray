@@ -5,7 +5,8 @@ import { createHmac, generateKeyPairSync } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BugsprayBindings, RunnerQueueMessage, SqlValue } from "./cloudflare-storage.js";
-import { getPrRun } from "./pr-gate.js";
+import { readGitHubAppConfig } from "./github-app.js";
+import { completePrGateRun, getPrRun, readPrGateConnection } from "./pr-gate.js";
 import { createWorkerApp } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -60,6 +61,7 @@ database.prepare(
 ).run();
 
 const githubRequests: Array<{ method: string; pathname: string; body: Record<string, unknown> | null }> = [];
+let checkRunId = 900;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -79,6 +81,17 @@ globalThis.fetch = async (input, init) => {
       head: { sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
       state: "open"
     });
+  }
+  if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
+    checkRunId += 1;
+    return Response.json(
+      { id: checkRunId, html_url: `https://github.com/acme/widgets/runs/${checkRunId}` },
+      { status: 201 }
+    );
+  }
+  const update = url.pathname.match(/^\/repos\/acme\/widgets\/check-runs\/(\d+)$/);
+  if (update && method === "PATCH") {
+    return Response.json({ id: Number(update[1]), html_url: `https://github.com/acme/widgets/runs/${update[1]}` });
   }
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
@@ -195,10 +208,55 @@ assert.equal(prRun.impactedRoutes, null);
 assert.deepEqual(prRun.reproRunIds, []);
 assert.deepEqual(prRun.findings, []);
 
-// A redelivered trigger for the same head commit reuses the open run instead of opening a second.
+// The trigger opens a check run and advances it to in_progress.
+assert.equal(prRun.checkRunId, 901);
+assert.equal(prRun.checkRunUrl, "https://github.com/acme/widgets/runs/901");
+assert.equal(prRun.status, "running");
+assert.equal(labeled.body.checkRunId, 901);
+const created = githubRequests.find(
+  (request) => request.method === "POST" && request.pathname === "/repos/acme/widgets/check-runs"
+);
+assert.deepEqual(created?.body, {
+  name: "PR quality gate",
+  head_sha: headSha,
+  status: "queued",
+  details_url: "https://www.bugspray.io",
+  external_id: prRunId,
+  output: {
+    title: "Queued",
+    summary: `Bugspray queued the pull request quality gate for ${headSha.slice(0, 7)}.`
+  }
+});
+const started = githubRequests.find(
+  (request) => request.method === "PATCH" && request.pathname === "/repos/acme/widgets/check-runs/901"
+);
+assert.equal(started?.body?.status, "in_progress");
+assert.equal((started?.body?.output as { title: string }).title, "Running");
+
+// The gate's installation token is scoped to checks: write on the connected repository only.
+const tokenBodies = githubRequests
+  .filter((request) => request.pathname === "/app/installations/123/access_tokens")
+  .map((request) => request.body);
+assert.ok(tokenBodies.some((body) => body && JSON.stringify(body) === JSON.stringify({
+  repository_ids: [456],
+  permissions: { checks: "write" }
+})), "check run calls request a checks: write token");
+assert.equal(
+  tokenBodies.some((body) => JSON.stringify(body || {}).includes("issues")),
+  false,
+  "the gate never requests issue write access"
+);
+
+// A redelivered trigger for the same head commit reuses the open run and its check run.
 const redelivered = await deliver("pull_request", labeledPayload);
 assert.equal(redelivered.body.prRunId, prRunId);
+assert.equal(redelivered.body.checkRunId, 901);
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count, 1);
+assert.equal(
+  githubRequests.filter((request) => request.method === "POST" && request.pathname === "/repos/acme/widgets/check-runs").length,
+  1,
+  "a redelivered trigger does not open a second check run"
+);
 
 // A comment trigger carries no head commit, so the gate resolves it through the GitHub API.
 const commented = await deliver("issue_comment", {
@@ -238,8 +296,51 @@ for (const id of [prRunId, commentRunId]) {
   const cancelled = await getPrRun(bindings, id);
   assert.equal(cancelled?.status, "cancelled");
   assert.equal(cancelled?.conclusion, "cancelled");
+  assert.equal(cancelled?.summary, "The pull request closed before the quality gate finished.");
   assert.ok(cancelled?.completedAt);
 }
+for (const id of [901, 902]) {
+  const completed = githubRequests.filter(
+    (request) => request.method === "PATCH" && request.pathname === `/repos/acme/widgets/check-runs/${id}`
+  ).at(-1);
+  assert.equal(completed?.body?.status, "completed");
+  assert.equal(completed?.body?.conclusion, "cancelled");
+  assert.equal((completed?.body?.output as { title: string }).title, "Cancelled");
+}
+
+// The conclusion seam the evaluating tier calls completes the check run and the record together.
+const evaluated = await deliver("pull_request", {
+  ...labeledPayload,
+  pull_request: { ...pullRequest, number: 5678, html_url: "https://github.com/acme/widgets/pull/5678" }
+});
+const evaluatedRun = await getPrRun(bindings, String(evaluated.body.prRunId));
+assert.ok(evaluatedRun);
+const connection = await readPrGateConnection(bindings, readGitHubAppConfig({
+  appId: bindings.BUGSPRAY_GITHUB_APP_ID,
+  slug: bindings.BUGSPRAY_GITHUB_APP_SLUG,
+  privateKey: bindings.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
+  apiUrl: githubApiUrl,
+  webhookSecret
+}));
+assert.ok(connection);
+const finished = await completePrGateRun(bindings, connection, evaluatedRun, {
+  conclusion: "success",
+  output: { title: "No regressions", summary: "No impacted route reproduced a known finding." }
+});
+assert.equal(finished.status, "completed");
+assert.equal(finished.conclusion, "success");
+const finishedRequest = githubRequests.at(-1);
+assert.equal(finishedRequest?.pathname, `/repos/acme/widgets/check-runs/${evaluatedRun.checkRunId}`);
+assert.deepEqual(finishedRequest?.body, {
+  status: "completed",
+  conclusion: "success",
+  output: { title: "No regressions", summary: "No impacted route reproduced a known finding." }
+});
+const storedFinished = await getPrRun(bindings, evaluatedRun.id);
+assert.equal(storedFinished?.status, "completed");
+assert.equal(storedFinished?.conclusion, "success");
+assert.equal(storedFinished?.summary, "No impacted route reproduced a known finding.");
+assert.ok(storedFinished?.completedAt);
 
 // Every attempt, verified or not, is logged the way ingestion events are.
 const events = webhookEvents();
@@ -255,6 +356,7 @@ assert.deepEqual(
     "ignored",
     "ignored",
     "ignored",
+    "accepted",
     "accepted",
     "accepted",
     "accepted",
@@ -275,7 +377,8 @@ assert.deepEqual(
     "delivery-8",
     "delivery-9",
     "delivery-10",
-    "delivery-11"
+    "delivery-11",
+    "delivery-12"
   ]
 );
 const accepted = events.filter((event) => event.outcome === "accepted");

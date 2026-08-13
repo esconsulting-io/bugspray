@@ -6,8 +6,16 @@ import type {
   PrRunStatus,
   PrRunTriggerSource
 } from "../../shared/types.js";
+import type { GitHubCheckRunConclusion } from "../../shared/types.js";
 import { all, first, run, type BugsprayBindings } from "./cloudflare-storage.js";
-import { getGitHubPullRequestHead, type GitHubAppConfig } from "./github-app.js";
+import {
+  createGitHubCheckRun,
+  getGitHubPullRequestHead,
+  updateGitHubCheckRun,
+  type GitHubAppConfig,
+  type GitHubCheckRunOutput,
+  type GitHubCheckRunRepository
+} from "./github-app.js";
 import {
   classifyGitHubWebhookEvent,
   parseGitHubWebhookPayload,
@@ -53,6 +61,7 @@ type WebhookLogInput = GitHubWebhookResult & {
 };
 
 const ACTIVE_PR_RUN_STATUSES: PrRunStatus[] = ["queued", "running"];
+export const PR_GATE_CHECK_NAME = "PR quality gate";
 
 /**
  * Handles one inbound GitHub webhook delivery. Every attempt is written to github_webhook_events,
@@ -131,7 +140,7 @@ export async function receiveGitHubWebhook(
 
   try {
     if (event.trigger === "pull_request_closed") {
-      const cancelled = await cancelPrGateRuns(env, event.repositoryId, event.pullRequestNumber);
+      const cancelled = await cancelPrGateRuns(env, connection, event.repositoryId, event.pullRequestNumber);
       return logWebhookAttempt(env, attempt, {
         status: 202,
         outcome: "accepted",
@@ -139,11 +148,11 @@ export async function receiveGitHubWebhook(
         prRunId: cancelled[0]?.id || null
       });
     }
-    const prRun = await triggerPrGateRun(env, connection, event);
+    const prRun = await openPrGateCheckRun(env, connection, await triggerPrGateRun(env, connection, event));
     return logWebhookAttempt(env, attempt, {
       status: 202,
       outcome: "accepted",
-      body: { prRunId: prRun.id, status: prRun.status },
+      body: { prRunId: prRun.id, status: prRun.status, checkRunId: prRun.checkRunId },
       prRunId: prRun.id
     });
   } catch (error) {
@@ -224,28 +233,127 @@ export async function startPrGateRun(
   return created;
 }
 
-export async function cancelPrGateRuns(
+/**
+ * Reports the run on the pull request. The check is created queued and advanced to in_progress as
+ * soon as bugspray accepts the trigger; the conclusion is set later by whichever tier evaluates the
+ * run, or by cancellation when the pull request closes first. Each step persists before the next
+ * one runs, so a retried delivery resumes rather than opening a second check.
+ */
+export async function openPrGateCheckRun(
   env: BugsprayBindings,
-  repositoryId: number,
-  pullRequestNumber: number
-): Promise<PrRun[]> {
-  const active = await listActivePrGateRuns(env, repositoryId, pullRequestNumber);
-  if (!active.length) return [];
+  connection: PrGateConnection,
+  prRun: PrRun
+): Promise<PrRun> {
+  let current = prRun;
+  if (!current.checkRunId) {
+    const checkRun = await createGitHubCheckRun(
+      connection.config,
+      connection.installationId,
+      checkRunRepository(current),
+      {
+        name: PR_GATE_CHECK_NAME,
+        headSha: current.headSha,
+        status: "queued",
+        detailsUrl: env.QA_SUITE_PUBLIC_URL,
+        externalId: current.id,
+        output: {
+          title: "Queued",
+          summary: `Bugspray queued the pull request quality gate for ${shortSha(current.headSha)}.`
+        }
+      }
+    );
+    const updatedAt = nowIso();
+    await run(
+      env.DB,
+      "UPDATE pr_runs SET check_run_id = ?, check_run_url = ?, updated_at = ? WHERE id = ?",
+      [checkRun.id, checkRun.url, updatedAt, current.id]
+    );
+    current = { ...current, checkRunId: checkRun.id, checkRunUrl: checkRun.url, updatedAt };
+  }
+  const checkRunId = current.checkRunId;
+  if (!checkRunId || current.status !== "queued") return current;
+
+  await updateGitHubCheckRun(
+    connection.config,
+    connection.installationId,
+    checkRunRepository(current),
+    checkRunId,
+    {
+      status: "in_progress",
+      output: {
+        title: "Running",
+        summary: `Bugspray is running the pull request quality gate against ${shortSha(current.headSha)}.`
+      }
+    }
+  );
+  const updatedAt = nowIso();
+  await run(env.DB, "UPDATE pr_runs SET status = 'running', updated_at = ? WHERE id = ?", [updatedAt, current.id]);
+  return { ...current, status: "running", updatedAt };
+}
+
+/**
+ * Completes the check run with its conclusion and summary, then records the same outcome locally.
+ * GitHub is updated first so a failure leaves the run open and retryable rather than reporting a
+ * result bugspray never published.
+ */
+export async function completePrGateRun(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  prRun: PrRun,
+  input: {
+    conclusion: GitHubCheckRunConclusion;
+    output: GitHubCheckRunOutput;
+    status?: Extract<PrRunStatus, "completed" | "cancelled">;
+    error?: string | null;
+  }
+): Promise<PrRun> {
+  const status = input.status || "completed";
+  if (prRun.checkRunId) {
+    await updateGitHubCheckRun(
+      connection.config,
+      connection.installationId,
+      checkRunRepository(prRun),
+      prRun.checkRunId,
+      { status: "completed", conclusion: input.conclusion, output: input.output }
+    );
+  }
   const completedAt = nowIso();
   await run(
     env.DB,
     `UPDATE pr_runs
-       SET status = 'cancelled', conclusion = 'cancelled', completed_at = ?, updated_at = ?
-     WHERE id IN (${placeholders(active)})`,
-    [completedAt, completedAt, ...active.map((prRun) => prRun.id)]
+       SET status = ?, conclusion = ?, summary = ?, error = ?, completed_at = ?, updated_at = ?
+     WHERE id = ?`,
+    [status, input.conclusion, input.output.summary, input.error || null, completedAt, completedAt, prRun.id]
   );
-  return active.map((prRun) => ({
+  return {
     ...prRun,
-    status: "cancelled" as const,
-    conclusion: "cancelled" as const,
+    status,
+    conclusion: input.conclusion,
+    summary: input.output.summary,
+    error: input.error || null,
     completedAt,
     updatedAt: completedAt
-  }));
+  };
+}
+
+export async function cancelPrGateRuns(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  repositoryId: number,
+  pullRequestNumber: number
+): Promise<PrRun[]> {
+  const cancelled: PrRun[] = [];
+  for (const prRun of await listActivePrGateRuns(env, repositoryId, pullRequestNumber)) {
+    cancelled.push(await completePrGateRun(env, connection, prRun, {
+      conclusion: "cancelled",
+      status: "cancelled",
+      output: {
+        title: "Cancelled",
+        summary: "The pull request closed before the quality gate finished."
+      }
+    }));
+  }
+  return cancelled;
 }
 
 export async function listActivePrGateRuns(
@@ -342,6 +450,14 @@ function parseImpactedRoutes(value: unknown): PrRunImpactedRoutes | null {
   } catch {
     return null;
   }
+}
+
+function checkRunRepository(prRun: PrRun): GitHubCheckRunRepository {
+  return { id: prRun.repositoryId, fullName: prRun.repository };
+}
+
+function shortSha(headSha: string) {
+  return headSha.slice(0, 7);
 }
 
 function matchesConnection(connection: PrGateConnection, event: GitHubWebhookEvent) {

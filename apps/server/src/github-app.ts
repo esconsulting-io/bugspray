@@ -1,7 +1,27 @@
-import type { GitHubPullRequestStatus } from "../../shared/types.js";
+import type {
+  GitHubCheckRun,
+  GitHubCheckRunConclusion,
+  GitHubCheckRunStatus,
+  GitHubPullRequestStatus
+} from "../../shared/types.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
+// GitHub truncates longer check run output; trimming here keeps the request body predictable.
+const CHECK_RUN_TITLE_MAX_LENGTH = 255;
+const CHECK_RUN_SUMMARY_MAX_LENGTH = 65_535;
+const CHECK_RUN_TEXT_MAX_LENGTH = 65_535;
+
+export type GitHubCheckRunOutput = {
+  title: string;
+  summary: string;
+  text?: string;
+};
+
+export type GitHubCheckRunRepository = {
+  id: number;
+  fullName: string;
+};
 
 export type GitHubAppConfig = {
   appId: string;
@@ -104,7 +124,10 @@ export async function createGitHubAppIssue(
   title: string,
   body: string
 ) {
-  const token = await createInstallationToken(config, installationId, repository.id);
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { issues: "write" }
+  });
   const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/issues`, {
     method: "POST",
     headers: {
@@ -166,16 +189,117 @@ export async function getGitHubPullRequestHead(
   return { headSha, url: result.html_url };
 }
 
-async function createInstallationToken(config: GitHubAppConfig, installationId: number, repositoryId?: number) {
+/**
+ * Opens the gate's check run on the head commit. The token is scoped to `checks: write` on this
+ * repository alone so the gate cannot reuse the issue-creation path's permissions.
+ */
+export async function createGitHubCheckRun(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubCheckRunRepository,
+  input: {
+    name: string;
+    headSha: string;
+    status: GitHubCheckRunStatus;
+    detailsUrl?: string;
+    externalId?: string;
+    output?: GitHubCheckRunOutput;
+  }
+): Promise<GitHubCheckRun> {
+  if (!COMMIT_SHA_PATTERN.test(input.headSha)) throw new GitHubApiError("The check run head commit is invalid.");
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/check-runs`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${await checksToken(config, installationId, repository)}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      name: input.name,
+      head_sha: input.headSha,
+      status: input.status,
+      ...(input.detailsUrl ? { details_url: input.detailsUrl } : {}),
+      ...(input.externalId ? { external_id: input.externalId } : {}),
+      ...(input.output ? { output: checkRunOutput(input.output) } : {})
+    })
+  });
+  return asCheckRun(await response.json());
+}
+
+/** Advances an existing check run to in_progress, or completes it with a conclusion and summary. */
+export async function updateGitHubCheckRun(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubCheckRunRepository,
+  checkRunId: number,
+  input: {
+    status: GitHubCheckRunStatus;
+    conclusion?: GitHubCheckRunConclusion;
+    detailsUrl?: string;
+    output?: GitHubCheckRunOutput;
+  }
+): Promise<GitHubCheckRun> {
+  if (!Number.isSafeInteger(checkRunId) || checkRunId < 1) throw new GitHubApiError("The check run id is invalid.");
+  if (input.status === "completed" && !input.conclusion) {
+    throw new GitHubApiError("A completed check run requires a conclusion.");
+  }
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/check-runs/${checkRunId}`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${await checksToken(config, installationId, repository)}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      status: input.status,
+      ...(input.conclusion ? { conclusion: input.conclusion } : {}),
+      ...(input.detailsUrl ? { details_url: input.detailsUrl } : {}),
+      ...(input.output ? { output: checkRunOutput(input.output) } : {})
+    })
+  });
+  return asCheckRun(await response.json());
+}
+
+function checksToken(config: GitHubAppConfig, installationId: number, repository: GitHubCheckRunRepository) {
+  return createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { checks: "write" }
+  });
+}
+
+function checkRunOutput(output: GitHubCheckRunOutput) {
+  return {
+    title: output.title.slice(0, CHECK_RUN_TITLE_MAX_LENGTH),
+    summary: output.summary.slice(0, CHECK_RUN_SUMMARY_MAX_LENGTH),
+    ...(output.text ? { text: output.text.slice(0, CHECK_RUN_TEXT_MAX_LENGTH) } : {})
+  };
+}
+
+function asCheckRun(body: unknown): GitHubCheckRun {
+  const result = body as { id?: number; html_url?: string };
+  if (!Number.isSafeInteger(result.id) || !result.id || !result.html_url) {
+    throw new GitHubApiError("GitHub did not return the expected check run.");
+  }
+  return { id: result.id, url: result.html_url };
+}
+
+/**
+ * Mints an installation token. A scope narrows the token to one repository and the permissions
+ * that call needs, so the check run path never carries issue write access and the issue path
+ * never carries check write access.
+ */
+async function createInstallationToken(
+  config: GitHubAppConfig,
+  installationId: number,
+  scope?: { repositoryId: number; permissions: Record<string, "read" | "write"> }
+) {
   const response = await githubFetch(config, `/app/installations/${installationId}/access_tokens`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${await createGitHubAppJwt(config)}`,
       "Content-Type": "application/json"
     },
-    body: repositoryId === undefined
+    body: scope === undefined
       ? undefined
-      : JSON.stringify({ repository_ids: [repositoryId], permissions: { issues: "write" } })
+      : JSON.stringify({ repository_ids: [scope.repositoryId], permissions: scope.permissions })
   });
   const body = await response.json() as { token?: string };
   if (!body.token) throw new GitHubApiError("GitHub did not return an installation access token.");
