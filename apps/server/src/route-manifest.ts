@@ -130,17 +130,29 @@ export function normalizeRoutePath(path: string): string {
   return collapsed === "" ? "/" : collapsed;
 }
 
+type RouteSegment = { text: string; isParameter: boolean; modifier: "" | "?" | "+" | "*" };
+
+// One reader for both the matcher and the score, so a segment can never be counted as one
+// shape while being matched as another.
+function routeSegments(routePath: string): RouteSegment[] {
+  return normalizeRoutePath(routePath)
+    .split("/")
+    .filter(Boolean)
+    .map((text) => {
+      const parameter = text.match(/^:([A-Za-z0-9_]+)(?:\(([\s\S]*)\))?([?+*])?$/);
+      if (!parameter) {
+        return { text, isParameter: false, modifier: "" as const };
+      }
+      return { text, isParameter: true, modifier: (parameter[3] ?? "") as RouteSegment["modifier"] };
+    });
+}
+
 export function routePathToRegExp(routePath: string): RegExp {
-  const segments = normalizeRoutePath(routePath).split("/").filter(Boolean);
   let pattern = "";
-  for (const segment of segments) {
-    const parameter = segment.match(/^:([A-Za-z0-9_]+)(?:\(([\s\S]*)\))?([?+*])?$/);
-    if (!parameter) {
-      pattern += `/${escapeRegExp(segment)}`;
-      continue;
-    }
-    const [, , , modifier] = parameter;
-    if (modifier === "*") {
+  for (const { text, isParameter, modifier } of routeSegments(routePath)) {
+    if (!isParameter) {
+      pattern += `/${escapeRegExp(text)}`;
+    } else if (modifier === "*") {
       pattern += "(?:/[^/]+)*";
     } else if (modifier === "+") {
       pattern += "(?:/[^/]+)+";
@@ -150,18 +162,36 @@ export function routePathToRegExp(routePath: string): RegExp {
       pattern += "/[^/]+";
     }
   }
-  return new RegExp(`^${pattern === "" ? "/" : pattern}$`);
+  if (pattern === "") {
+    return /^\/$/;
+  }
+  // A pattern built only from optional or zero-or-more segments matches the empty string.
+  // The normalized form of that URL is `/`, which is how Vue Router's `/:pathMatch(.*)*`
+  // also owns the root path -- without this a finding on `/` belongs to no route at all.
+  if (new RegExp(`^${pattern}$`).test("")) {
+    return new RegExp(`^(?:${pattern})$|^\\/$`);
+  }
+  return new RegExp(`^${pattern}$`);
 }
 
+// Higher is more specific. A static segment is the strongest evidence that a route owns a
+// URL; a required parameter is weaker; an optional parameter is a penalty, because a route
+// that had to elide it matched less of the URL than one that did not declare it at all.
+// Without that penalty `/reports/:id?` (11) outranked `/reports` (10) for the URL
+// `/reports`, so findings on `/reports` were attributed to a route the diff never touched
+// and were never replayed.
 export function routeSpecificity(routePath: string): number {
-  const segments = normalizeRoutePath(routePath).split("/").filter(Boolean);
   let score = 0;
-  for (const segment of segments) {
-    if (!segment.startsWith(":")) {
+  for (const { isParameter, modifier } of routeSegments(routePath)) {
+    if (!isParameter) {
       score += 10;
-      continue;
+    } else if (modifier === "*" || modifier === "+") {
+      score -= 100;
+    } else if (modifier === "?") {
+      score -= 1;
+    } else {
+      score += 1;
     }
-    score += /[*+]$/.test(segment) ? -100 : 1;
   }
   return score;
 }

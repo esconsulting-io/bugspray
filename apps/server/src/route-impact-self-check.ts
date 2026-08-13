@@ -1,7 +1,13 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { createSpecifierResolver, findImportChains, buildImportGraph, type SourceTree } from "./import-graph.js";
-import { matchRouteForUrl, parseAliasMap, parseRouteManifest } from "./route-manifest.js";
+import {
+  matchRouteForUrl,
+  parseAliasMap,
+  parseRouteManifest,
+  routePathToRegExp,
+  routeSpecificity,
+} from "./route-manifest.js";
 import {
   analyzeSpaRouteImpact,
   classifyUncoveredChange,
@@ -312,6 +318,41 @@ assert.equal(matchRouteForUrl(manifest.routes, "https://tenant.next.syncly-dev.n
 assert.equal(matchRouteForUrl(manifest.routes, "/revenue/risk/overview#top")?.path, "/revenue/risk/overview");
 assert.equal(matchRouteForUrl(manifest.routes, "/nothing/here")?.path, "/:pathMatch(.*)*");
 assert.equal(matchRouteForUrl(manifest.routes, "not a url"), null);
+assert.equal(matchRouteForUrl(manifest.routes, "https://tenant.next.syncly-dev.net/")?.path, "/:pathMatch(.*)*");
+
+// --- a route that had to elide an optional segment is never the more specific match ------
+// `/reports` and `/reports/:id?` both match the URL `/reports`. Resolving that URL to
+// `/reports/:id?` sends a finding to a route the diff did not touch, and the finding is
+// then never replayed against `/reports`, which it actually belongs to.
+const reportRoutes = parseRouteManifest(
+  `const routes = [
+  { path: '/reports', name: 'reports', component: () => import('@views/records/RecordsView.vue') },
+  { path: '/reports/:id?', name: 'report detail', component: () => import('@views/accounts/AccountView.vue') },
+  { path: '/reports/:id/audit', name: 'report audit', component: () => import('@views/NotFound.vue') },
+  { path: '/', name: 'home', component: () => import('@views/records/RecordsView.vue') },
+  { path: '/:pathMatch(.*)*', name: 'catch all', component: () => import('@views/NotFound.vue') },
+];`,
+  { resolveSpecifier: (specifier) => resolve("src/router/routes.ts", specifier) }
+).routes;
+assert.equal(matchRouteForUrl(reportRoutes, "/reports")?.path, "/reports");
+assert.equal(matchRouteForUrl(reportRoutes, "/reports/42")?.path, "/reports/:id?");
+assert.equal(matchRouteForUrl(reportRoutes, "/reports/42/audit")?.path, "/reports/:id/audit");
+// Vue Router's catch-all owns the root path, so a finding on `/` is never orphaned when
+// only the catch-all is impacted. A real `/` route still outranks it.
+assert.equal(routePathToRegExp("/:pathMatch(.*)*").test("/"), true);
+assert.equal(matchRouteForUrl(reportRoutes, "/")?.path, "/");
+assert.equal(
+  matchRouteForUrl(
+    reportRoutes.filter(({ path }) => path !== "/"),
+    "https://tenant.next.syncly-dev.net/"
+  )?.path,
+  "/:pathMatch(.*)*"
+);
+// A static segment always beats a parameter, and a catch-all always loses to both.
+assert.ok(routeSpecificity("/reports") > routeSpecificity("/reports/:id?"));
+assert.ok(routeSpecificity("/reports/:id") > routeSpecificity("/reports/:id?"));
+assert.ok(routeSpecificity("/reports/summary") > routeSpecificity("/reports/:id"));
+assert.ok(routeSpecificity("/reports") > routeSpecificity("/:pathMatch(.*)*"));
 
 // --- a changed leaf view impacts exactly its own route ---------------------------------
 const leaf = analyze(["src/router/views/revenue/forecast.vue"]);
@@ -462,7 +503,8 @@ const findings: FindingRouteSignal[] = [
   { id: "f-open-records", url: "https://tenant.next.syncly-dev.net/records", status: "open", severity: 8, hasReproScript: true },
   { id: "f-fixed-records", url: "https://tenant.next.syncly-dev.net/records?view=grid", status: "fixed", severity: 6, hasReproScript: true },
   { id: "f-account", url: "https://tenant.next.syncly-dev.net/accounts/abc-123", status: "open", severity: 4, hasReproScript: false },
-  { id: "f-unrouted", url: "https://tenant.next.syncly-dev.net/", status: "open", severity: 9, hasReproScript: true },
+  // The root path belongs to the catch-all here, so this finding is attributed, not lost.
+  { id: "f-root", url: "https://tenant.next.syncly-dev.net/", status: "open", severity: 9, hasReproScript: true },
   { id: "f-null", url: null, status: "open", severity: 9, hasReproScript: true },
 ];
 const weighted = analyze(["src/components/SCell.vue"], findings);
