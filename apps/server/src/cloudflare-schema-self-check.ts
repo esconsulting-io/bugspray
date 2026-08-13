@@ -40,6 +40,8 @@ const discoveryContainerRecoveryMigration = await readFile(
   "utf8"
 );
 const linearOauthMigration = await readFile(path.join(rootDir, "migrations/0018_linear_oauth.sql"), "utf8");
+const prRunsMigration = await readFile(path.join(rootDir, "migrations/0019_pr_runs.sql"), "utf8");
+const githubWebhookMigration = await readFile(path.join(rootDir, "migrations/0020_github_webhook_events.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -85,6 +87,8 @@ database.exec(reproQueueObservabilityMigration);
 database.exec(historicalReproMediaMigration);
 database.exec(discoveryContainerRecoveryMigration);
 database.exec(linearOauthMigration);
+database.exec(prRunsMigration);
+database.exec(githubWebhookMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -118,9 +122,13 @@ for (const table of [
   "discovery_container_events",
   "discovery_sessions",
   "findings",
+  "github_webhook_events",
   "ingestion_events",
   "login_failures",
   "mcp_activity",
+  "pr_run_findings",
+  "pr_run_repro_runs",
+  "pr_runs",
   "repro_runs",
   "runner_jobs",
   "service_tokens",
@@ -211,6 +219,139 @@ database.prepare(
    VALUES (?, ?, ?, ?, ?, ?, ?)`
 ).run("token_1", "CI agent", "hashed-value", '["read"]', new Date(Date.now() + 60_000).toISOString(), "owner@example.com", timestamp);
 assert.equal(database.prepare("SELECT token_hash FROM service_tokens WHERE id = ?").get("token_1")?.token_hash, "hashed-value");
+
+const insertPrRun = database.prepare(
+  `INSERT INTO pr_runs
+    (id, repository_id, repository, pull_request_number, pull_request_url, head_sha, trigger_source,
+     triggered_by, status, conclusion, check_run_id, completed_at, created_at, updated_at)
+   VALUES (?, 456, 'acme/widgets', 1234, 'https://github.com/acme/widgets/pull/1234',
+           '0123456789abcdef0123456789abcdef01234567', ?, 'octocat', ?, ?, ?, ?, ?, ?)`
+);
+insertPrRun.run("pr_run_queued", "label", "queued", null, null, null, timestamp, timestamp);
+assert.equal(
+  database.prepare("SELECT impacted_routes FROM pr_runs WHERE id = 'pr_run_queued'").get()?.impacted_routes,
+  null
+);
+assert.throws(
+  () => insertPrRun.run("pr_run_invalid_trigger", "push", "queued", null, null, null, timestamp, timestamp),
+  /CHECK constraint failed/
+);
+assert.throws(
+  () => insertPrRun.run("pr_run_no_conclusion", "label", "completed", null, 99, timestamp, timestamp, timestamp),
+  /CHECK constraint failed/
+);
+assert.throws(
+  () => insertPrRun.run("pr_run_no_completed_at", "label", "completed", "success", 99, null, timestamp, timestamp),
+  /CHECK constraint failed/
+);
+insertPrRun.run("pr_run_completed", "comment", "completed", "failure", 99, timestamp, timestamp, timestamp);
+assert.throws(
+  () => insertPrRun.run("pr_run_duplicate_check", "label", "completed", "success", 99, timestamp, timestamp, timestamp),
+  /UNIQUE constraint failed/
+);
+// Only one gate may be open per head commit. startPrGateRun selects then inserts, and on D1 that
+// select is a network round trip, so two concurrent deliveries can both miss it.
+assert.throws(
+  () => insertPrRun.run("pr_run_second_active", "comment", "running", null, null, null, timestamp, timestamp),
+  /UNIQUE constraint failed/
+);
+// The constraint is limited to open runs, so finishing one still allows a fresh trigger for the
+// same commit: re-running the gate on an unchanged head is deliberate behaviour.
+database.prepare(
+  "UPDATE pr_runs SET status = 'cancelled', completed_at = ? WHERE id = 'pr_run_queued'"
+).run(timestamp);
+insertPrRun.run("pr_run_rerun", "label", "queued", null, null, null, timestamp, timestamp);
+database.prepare("DELETE FROM pr_runs WHERE id IN ('pr_run_rerun', 'pr_run_queued')").run();
+database.prepare(
+  "INSERT INTO pr_run_repro_runs (pr_run_id, repro_run_id, created_at) VALUES (?, ?, ?)"
+).run("pr_run_completed", "replacement_pending", timestamp);
+database.prepare(
+  "INSERT INTO pr_run_findings (pr_run_id, finding_id, relationship, created_at) VALUES (?, ?, ?, ?)"
+).run("pr_run_completed", "finding_default", "replayed", timestamp);
+assert.throws(
+  () => database.prepare(
+    "INSERT INTO pr_run_findings (pr_run_id, finding_id, relationship, created_at) VALUES (?, ?, ?, ?)"
+  ).run("pr_run_completed", "finding_addressed", "ignored", timestamp),
+  /CHECK constraint failed/
+);
+const insertWebhookEvent = database.prepare(
+  `INSERT INTO github_webhook_events
+    (id, created_at, outcome, delivery_id, event, action, repository, pull_request_number, sender, pr_run_id, error, reason)
+   VALUES (?, ?, ?, 'delivery-1', 'pull_request', 'labeled', 'acme/widgets', 1234, 'octocat', ?, ?, ?)`
+);
+insertWebhookEvent.run("gh_hook_accepted", timestamp, "accepted", "pr_run_completed", null, null);
+insertWebhookEvent.run("gh_hook_unverified", timestamp, "unverified", null, "Signature mismatch.", null);
+assert.throws(
+  () => insertWebhookEvent.run("gh_hook_invalid_outcome", timestamp, "processed", null, null, null),
+  /CHECK constraint failed/
+);
+assert.equal(
+  database.prepare("SELECT details FROM github_webhook_events WHERE id = 'gh_hook_accepted'").get()?.details,
+  "[]"
+);
+// A logged attempt is unverified and counts one delivery until it says otherwise.
+assert.equal(database.prepare("SELECT verified FROM github_webhook_events WHERE id = 'gh_hook_unverified'").get()?.verified, 0);
+assert.equal(database.prepare("SELECT attempts FROM github_webhook_events WHERE id = 'gh_hook_unverified'").get()?.attempts, 1);
+assert.throws(
+  () => database.prepare("UPDATE github_webhook_events SET verified = 2 WHERE id = 'gh_hook_unverified'").run(),
+  /CHECK constraint failed/
+);
+assert.throws(
+  () => database.prepare("UPDATE github_webhook_events SET attempts = 0 WHERE id = 'gh_hook_unverified'").run(),
+  /CHECK constraint failed/
+);
+// Rows written before verification collapse onto one row per rejection kind per hour, so an
+// unauthenticated flood increments a counter instead of adding rows without bound.
+const insertCollapsed = database.prepare(
+  `INSERT INTO github_webhook_events (id, created_at, outcome, verified, collapse_key, error)
+   VALUES (?, ?, ?, 0, ?, ?)`
+);
+insertCollapsed.run("gh_hook_collapsed", timestamp, "unverified", "signature_mismatch:2026-08-13T11", "Signature mismatch.");
+assert.throws(
+  () => insertCollapsed.run("gh_hook_collapsed_again", timestamp, "unverified", "signature_mismatch:2026-08-13T11", "Signature mismatch."),
+  /UNIQUE constraint failed/
+);
+insertCollapsed.run("gh_hook_collapsed_next_hour", timestamp, "unverified", "signature_mismatch:2026-08-13T12", "Signature mismatch.");
+// A verified row is a real delivery and must never claim a collapse bucket.
+assert.throws(
+  () => database.prepare(
+    `INSERT INTO github_webhook_events (id, created_at, outcome, verified, collapse_key)
+     VALUES (?, ?, 'invalid', 1, 'body:2026-08-13T11')`
+  ).run("gh_hook_verified_collapsed", timestamp),
+  /CHECK constraint failed/
+);
+database.prepare("DELETE FROM github_webhook_events WHERE collapse_key IS NOT NULL").run();
+// One row per verified delivery, so a captured delivery cannot be processed a second time.
+const insertVerifiedDelivery = database.prepare(
+  `INSERT INTO github_webhook_events (id, created_at, outcome, verified, delivery_id)
+   VALUES (?, ?, 'accepted', 1, ?)`
+);
+insertVerifiedDelivery.run("gh_hook_delivery_first", timestamp, "delivery-unique");
+assert.throws(
+  () => insertVerifiedDelivery.run("gh_hook_delivery_replay", timestamp, "delivery-unique"),
+  /UNIQUE constraint failed/
+);
+// The uniqueness is scoped to verified rows on purpose. An unauthenticated caller can put any
+// delivery id it likes in the header, so if unverified rows claimed the id too, squatting on one
+// would make bugspray drop the real delivery when GitHub sent it.
+database.prepare(
+  `INSERT INTO github_webhook_events (id, created_at, outcome, verified, delivery_id, collapse_key)
+   VALUES (?, ?, 'unverified', 0, 'delivery-squatted', 'signature_mismatch:2026-08-13T13')`
+).run("gh_hook_delivery_squatted", timestamp);
+insertVerifiedDelivery.run("gh_hook_delivery_real", timestamp, "delivery-squatted");
+database.prepare(
+  "DELETE FROM github_webhook_events WHERE delivery_id IN ('delivery-unique', 'delivery-squatted')"
+).run();
+
+database.prepare("DELETE FROM pr_runs WHERE id = 'pr_run_completed'").run();
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_repro_runs").get()?.count, 0);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_findings").get()?.count, 0);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM repro_runs WHERE id = 'replacement_pending'").get()?.count, 1);
+assert.equal(
+  database.prepare("SELECT pr_run_id FROM github_webhook_events WHERE id = 'gh_hook_accepted'").get()?.pr_run_id,
+  null
+);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM github_webhook_events").get()?.count, 2);
 
 database.close();
 console.log("Cloudflare schema self-check passed");

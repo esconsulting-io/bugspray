@@ -1,0 +1,610 @@
+import type {
+  PrRun,
+  PrRunFindingLink,
+  PrRunFindingRelationship,
+  PrRunImpactedRoutes,
+  PrRunStatus,
+  PrRunTriggerSource
+} from "../../shared/types.js";
+import type { GitHubCheckRunConclusion } from "../../shared/types.js";
+import { all, first, run, type BugsprayBindings } from "./cloudflare-storage.js";
+import {
+  createGitHubCheckRun,
+  findGitHubCheckRun,
+  getGitHubPullRequestHead,
+  updateGitHubCheckRun,
+  type GitHubAppConfig,
+  type GitHubCheckRunOutput,
+  type GitHubRepositoryRef
+} from "./github-app.js";
+import {
+  classifyGitHubWebhookEvent,
+  parseGitHubWebhookPayload,
+  verifyGitHubWebhookSignature,
+  type GitHubWebhookEvent,
+  type GitHubWebhookHeaders
+} from "./github-webhook.js";
+import { makeId, nowIso } from "./utils.js";
+import { HttpError } from "./validation.js";
+
+export type GitHubWebhookOutcome = "accepted" | "ignored" | "unverified" | "invalid" | "error";
+
+export type GitHubWebhookRequest = GitHubWebhookHeaders & {
+  /** Raw request bytes, or null when no application/json body could be read. */
+  body: Uint8Array | null;
+  bodyError: string | null;
+};
+
+export type GitHubWebhookResult = {
+  status: number;
+  outcome: GitHubWebhookOutcome;
+  body: Record<string, unknown>;
+};
+
+export type PrGateConnection = {
+  config: GitHubAppConfig;
+  webhookSecret: string;
+  installationId: number;
+  repository: string;
+};
+
+type WebhookAttempt = {
+  deliveryId: string;
+  event: string;
+  /** True once the delivery signature matched, which is the point its payload becomes trustworthy. */
+  verified: boolean;
+  classified?: GitHubWebhookEvent;
+};
+
+/**
+ * The rejections bugspray reaches before it has verified a signature. Every one of them is
+ * reachable by anyone on the internet, so each is a fixed, enumerable bucket rather than a free
+ * string: the set of collapse keys has to stay small for the collapse to bound anything.
+ */
+type PreVerificationRejection = "unconfigured" | "body" | "signature_missing" | "signature_mismatch";
+
+type WebhookLogInput = GitHubWebhookResult & {
+  error?: string | null;
+  reason?: string | null;
+  details?: string[];
+  prRunId?: string | null;
+  /** Present only before verification. Collapses identical rejections within one hour onto one row. */
+  collapse?: PreVerificationRejection;
+};
+
+const ACTIVE_PR_RUN_STATUSES: PrRunStatus[] = ["queued", "running"];
+export const PR_GATE_CHECK_NAME = "PR quality gate";
+/** Webhook attempts are an audit trail, not a permanent record; a month covers any investigation. */
+export const GITHUB_WEBHOOK_EVENT_RETENTION_DAYS = 30;
+/** A ceiling for the pathological case, independent of age. */
+export const GITHUB_WEBHOOK_EVENT_MAX_ROWS = 5_000;
+
+/**
+ * Handles one inbound GitHub webhook delivery. Every attempt is written to github_webhook_events,
+ * including deliveries rejected before their payload can be trusted, so a forged delivery or a
+ * rotated secret is as visible as a failed ingestion.
+ */
+export async function receiveGitHubWebhook(
+  env: BugsprayBindings,
+  config: GitHubAppConfig | null,
+  request: GitHubWebhookRequest
+): Promise<GitHubWebhookResult> {
+  const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
+  if (!config?.webhookSecret) {
+    return logWebhookAttempt(env, attempt, {
+      status: 409,
+      outcome: "error",
+      body: { error: "The GitHub webhook is not configured for this deployment." },
+      error: "BUGSPRAY_GITHUB_WEBHOOK_SECRET is not configured.",
+      collapse: "unconfigured"
+    });
+  }
+  if (request.bodyError || !request.body) {
+    return logWebhookAttempt(env, attempt, {
+      status: 415,
+      outcome: "invalid",
+      body: { error: "GitHub webhook deliveries must send an application/json body." },
+      error: request.bodyError || "The delivery had no application/json body.",
+      collapse: "body"
+    });
+  }
+  if (!await verifyGitHubWebhookSignature(config.webhookSecret, request.signature, request.body)) {
+    return logWebhookAttempt(env, attempt, {
+      status: 401,
+      outcome: "unverified",
+      body: { error: "The GitHub webhook signature could not be verified." },
+      error: request.signature
+        ? "The X-Hub-Signature-256 header did not match the delivery body."
+        : "The X-Hub-Signature-256 header was missing.",
+      collapse: request.signature ? "signature_mismatch" : "signature_missing"
+    });
+  }
+  attempt.verified = true;
+  if (!attempt.deliveryId) {
+    return logWebhookAttempt(env, attempt, {
+      status: 400,
+      outcome: "invalid",
+      body: { error: "GitHub webhook deliveries must send an X-GitHub-Delivery header." },
+      error: "The delivery had no X-GitHub-Delivery header."
+    });
+  }
+  // A signed delivery stays valid forever, so anyone holding a captured one could replay it after
+  // its run finished and open a fresh run and check run on the same commit indefinitely.
+  const alreadyProcessed = await first<{ id: string; pr_run_id: string | null }>(
+    env.DB,
+    "SELECT id, pr_run_id FROM github_webhook_events WHERE delivery_id = ? AND verified = 1",
+    [attempt.deliveryId]
+  );
+  if (alreadyProcessed) {
+    await run(
+      env.DB,
+      "UPDATE github_webhook_events SET attempts = attempts + 1 WHERE id = ?",
+      [alreadyProcessed.id]
+    );
+    return {
+      status: 202,
+      outcome: "ignored",
+      body: {
+        ignored: `Delivery ${attempt.deliveryId} was already processed.`,
+        prRunId: alreadyProcessed.pr_run_id
+      }
+    };
+  }
+
+  let event: GitHubWebhookEvent | null;
+  try {
+    event = classifyGitHubWebhookEvent(request.event, parseGitHubWebhookPayload(request.body));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return logWebhookAttempt(env, attempt, {
+      status: error instanceof HttpError ? error.status : 400,
+      outcome: "invalid",
+      body: { error: message, ...(error instanceof HttpError && error.details ? { details: error.details } : {}) },
+      error: message,
+      details: error instanceof HttpError ? error.details : undefined
+    });
+  }
+  if (!event) {
+    const reason = `${request.event || "(missing event)"} is not a pull request gate event.`;
+    return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
+  }
+
+  attempt.classified = event;
+  const connection = await readPrGateConnection(env, config);
+  if (!connection) {
+    const reason = "No GitHub repository is connected to bugspray.";
+    return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
+  }
+  if (!matchesConnection(connection, event)) {
+    const reason = `${event.repository} is not the repository connected to bugspray.`;
+    return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
+  }
+  if (event.trigger === "ignored") {
+    return logWebhookAttempt(env, attempt, {
+      status: 202,
+      outcome: "ignored",
+      body: { ignored: event.reason },
+      reason: event.reason
+    });
+  }
+
+  try {
+    if (event.trigger === "pull_request_closed") {
+      const cancelled = await cancelPrGateRuns(env, connection, event.repositoryId, event.pullRequestNumber);
+      return logWebhookAttempt(env, attempt, {
+        status: 202,
+        outcome: "accepted",
+        body: { cancelledPrRunIds: cancelled.map((prRun) => prRun.id) },
+        prRunId: cancelled[0]?.id || null
+      });
+    }
+    const prRun = await openPrGateCheckRun(env, connection, await triggerPrGateRun(env, connection, event));
+    return logWebhookAttempt(env, attempt, {
+      status: 202,
+      outcome: "accepted",
+      body: { prRunId: prRun.id, status: prRun.status, checkRunId: prRun.checkRunId },
+      prRunId: prRun.id
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return logWebhookAttempt(env, attempt, {
+      status: error instanceof HttpError ? error.status : 502,
+      outcome: "error",
+      body: { error: message },
+      error: message
+    });
+  }
+}
+
+async function triggerPrGateRun(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  event: GitHubWebhookEvent
+) {
+  const headSha = event.headSha || (await getGitHubPullRequestHead(
+    connection.config,
+    connection.installationId,
+    { id: event.repositoryId, fullName: event.repository },
+    event.pullRequestNumber
+  )).headSha;
+  return startPrGateRun(env, { ...event, headSha });
+}
+
+/**
+ * Creates the run record for a trigger, reusing the active run for the same head commit so a
+ * redelivered webhook, or a label followed by a comment, does not open a second gate for one commit.
+ */
+export async function startPrGateRun(
+  env: BugsprayBindings,
+  input: {
+    repositoryId: number;
+    repository: string;
+    pullRequestNumber: number;
+    pullRequestUrl: string;
+    headSha: string;
+    triggerSource: PrRunTriggerSource | null;
+    triggeredBy: string | null;
+  }
+): Promise<PrRun> {
+  const existing = await readActivePrGateRun(env, input);
+  if (existing) return withPrRunLinks(env, asPrRun(existing));
+
+  const id = makeId("pr_run");
+  const createdAt = nowIso();
+  try {
+    await run(
+      env.DB,
+      `INSERT INTO pr_runs
+        (id, repository_id, repository, pull_request_number, pull_request_url, head_sha,
+         trigger_source, triggered_by, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      [
+        id,
+        input.repositoryId,
+        input.repository,
+        input.pullRequestNumber,
+        input.pullRequestUrl,
+        input.headSha,
+        input.triggerSource || "label",
+        input.triggeredBy,
+        createdAt,
+        createdAt
+      ]
+    );
+  } catch (error) {
+    // pr_runs_active_head_idx rejected the insert, so a delivery that read the same empty result
+    // won the race. Adopt its run rather than reporting a failure for a gate that is now open.
+    const winner = await readActivePrGateRun(env, input);
+    if (!winner) throw error;
+    return withPrRunLinks(env, asPrRun(winner));
+  }
+  const created = await getPrRun(env, id);
+  if (!created) throw new HttpError(500, "The pull request gate run could not be created.");
+  return created;
+}
+
+function readActivePrGateRun(
+  env: BugsprayBindings,
+  input: { repositoryId: number; pullRequestNumber: number; headSha: string }
+) {
+  return first(
+    env.DB,
+    `SELECT * FROM pr_runs
+      WHERE repository_id = ? AND pull_request_number = ? AND head_sha = ?
+        AND status IN (${placeholders(ACTIVE_PR_RUN_STATUSES)})
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [input.repositoryId, input.pullRequestNumber, input.headSha, ...ACTIVE_PR_RUN_STATUSES]
+  );
+}
+
+/**
+ * Reports the run on the pull request. The check is created queued and advanced to in_progress as
+ * soon as bugspray accepts the trigger; the conclusion is set later by whichever tier evaluates the
+ * run, or by cancellation when the pull request closes first. Each step persists before the next
+ * one runs, so a retried delivery resumes rather than opening a second check.
+ */
+export async function openPrGateCheckRun(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  prRun: PrRun
+): Promise<PrRun> {
+  let current = prRun;
+  if (!current.checkRunId) {
+    // A previous attempt may have created the check run and failed before storing its id. GitHub
+    // is the record of what exists, so ask it before creating another one.
+    const checkRun = await findGitHubCheckRun(
+      connection.config,
+      connection.installationId,
+      checkRunRepository(current),
+      { name: PR_GATE_CHECK_NAME, headSha: current.headSha, externalId: current.id }
+    ) || await createGitHubCheckRun(
+      connection.config,
+      connection.installationId,
+      checkRunRepository(current),
+      {
+        name: PR_GATE_CHECK_NAME,
+        headSha: current.headSha,
+        status: "queued",
+        detailsUrl: env.QA_SUITE_PUBLIC_URL,
+        externalId: current.id,
+        output: {
+          title: "Queued",
+          summary: `Bugspray queued the pull request quality gate for ${shortSha(current.headSha)}.`
+        }
+      }
+    );
+    const updatedAt = nowIso();
+    await run(
+      env.DB,
+      "UPDATE pr_runs SET check_run_id = ?, check_run_url = ?, updated_at = ? WHERE id = ?",
+      [checkRun.id, checkRun.url, updatedAt, current.id]
+    );
+    current = { ...current, checkRunId: checkRun.id, checkRunUrl: checkRun.url, updatedAt };
+  }
+  const checkRunId = current.checkRunId;
+  if (!checkRunId || current.status !== "queued") return current;
+
+  await updateGitHubCheckRun(
+    connection.config,
+    connection.installationId,
+    checkRunRepository(current),
+    checkRunId,
+    {
+      status: "in_progress",
+      output: {
+        title: "Running",
+        summary: `Bugspray is running the pull request quality gate against ${shortSha(current.headSha)}.`
+      }
+    }
+  );
+  const updatedAt = nowIso();
+  await run(env.DB, "UPDATE pr_runs SET status = 'running', updated_at = ? WHERE id = ?", [updatedAt, current.id]);
+  return { ...current, status: "running", updatedAt };
+}
+
+/**
+ * Completes the check run with its conclusion and summary, then records the same outcome locally.
+ * GitHub is updated first so a failure leaves the run open and retryable rather than reporting a
+ * result bugspray never published.
+ */
+export async function completePrGateRun(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  prRun: PrRun,
+  input: {
+    conclusion: GitHubCheckRunConclusion;
+    output: GitHubCheckRunOutput;
+    status?: Extract<PrRunStatus, "completed" | "cancelled">;
+    error?: string | null;
+  }
+): Promise<PrRun> {
+  const status = input.status || "completed";
+  if (prRun.checkRunId) {
+    await updateGitHubCheckRun(
+      connection.config,
+      connection.installationId,
+      checkRunRepository(prRun),
+      prRun.checkRunId,
+      { status: "completed", conclusion: input.conclusion, output: input.output }
+    );
+  }
+  const completedAt = nowIso();
+  await run(
+    env.DB,
+    `UPDATE pr_runs
+       SET status = ?, conclusion = ?, summary = ?, error = ?, completed_at = ?, updated_at = ?
+     WHERE id = ?`,
+    [status, input.conclusion, input.output.summary, input.error || null, completedAt, completedAt, prRun.id]
+  );
+  return {
+    ...prRun,
+    status,
+    conclusion: input.conclusion,
+    summary: input.output.summary,
+    error: input.error || null,
+    completedAt,
+    updatedAt: completedAt
+  };
+}
+
+export async function cancelPrGateRuns(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  repositoryId: number,
+  pullRequestNumber: number
+): Promise<PrRun[]> {
+  const cancelled: PrRun[] = [];
+  for (const prRun of await listActivePrGateRuns(env, repositoryId, pullRequestNumber)) {
+    cancelled.push(await completePrGateRun(env, connection, prRun, {
+      conclusion: "cancelled",
+      status: "cancelled",
+      output: {
+        title: "Cancelled",
+        summary: "The pull request closed before the quality gate finished."
+      }
+    }));
+  }
+  return cancelled;
+}
+
+export async function listActivePrGateRuns(
+  env: BugsprayBindings,
+  repositoryId: number,
+  pullRequestNumber: number
+): Promise<PrRun[]> {
+  const rows = await all(
+    env.DB,
+    `SELECT * FROM pr_runs
+      WHERE repository_id = ? AND pull_request_number = ?
+        AND status IN (${placeholders(ACTIVE_PR_RUN_STATUSES)})
+      ORDER BY created_at`,
+    [repositoryId, pullRequestNumber, ...ACTIVE_PR_RUN_STATUSES]
+  );
+  return Promise.all(rows.map((row) => withPrRunLinks(env, asPrRun(row))));
+}
+
+export async function getPrRun(env: BugsprayBindings, id: string): Promise<PrRun | null> {
+  const row = await first(env.DB, "SELECT * FROM pr_runs WHERE id = ?", [id]);
+  return row ? withPrRunLinks(env, asPrRun(row)) : null;
+}
+
+/** Reads the GitHub installation and repository this tenant connected in Settings. */
+export async function readPrGateConnection(
+  env: BugsprayBindings,
+  config: GitHubAppConfig | null
+): Promise<PrGateConnection | null> {
+  if (!config?.webhookSecret) return null;
+  const settings = await first<{ github_installation_id: number | null; github_repository: string }>(
+    env.DB,
+    "SELECT github_installation_id, github_repository FROM settings WHERE id = 1"
+  );
+  const installationId = Number(settings?.github_installation_id || 0);
+  const repository = String(settings?.github_repository || "");
+  if (!installationId || !repository) return null;
+  return { config, webhookSecret: config.webhookSecret, installationId, repository };
+}
+
+export function asPrRun(row: Record<string, unknown>): PrRun {
+  return {
+    id: String(row.id),
+    repositoryId: Number(row.repository_id),
+    repository: String(row.repository),
+    pullRequestNumber: Number(row.pull_request_number),
+    pullRequestUrl: String(row.pull_request_url),
+    headSha: String(row.head_sha),
+    triggerSource: String(row.trigger_source) as PrRunTriggerSource,
+    triggeredBy: (row.triggered_by as string | null) ?? null,
+    status: String(row.status) as PrRunStatus,
+    conclusion: (row.conclusion as PrRun["conclusion"] | null) ?? null,
+    previewUrl: (row.preview_url as string | null) ?? null,
+    checkRunId: row.check_run_id === null || row.check_run_id === undefined ? null : Number(row.check_run_id),
+    checkRunUrl: (row.check_run_url as string | null) ?? null,
+    impactedRoutes: parseImpactedRoutes(row.impacted_routes),
+    summary: (row.summary as string | null) ?? null,
+    error: (row.error as string | null) ?? null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    completedAt: (row.completed_at as string | null) ?? null,
+    reproRunIds: [],
+    findings: []
+  };
+}
+
+async function withPrRunLinks(env: BugsprayBindings, prRun: PrRun): Promise<PrRun> {
+  const [reproRuns, findings] = await Promise.all([
+    all<{ repro_run_id: string }>(
+      env.DB,
+      "SELECT repro_run_id FROM pr_run_repro_runs WHERE pr_run_id = ? ORDER BY created_at",
+      [prRun.id]
+    ),
+    all<{ finding_id: string; relationship: string }>(
+      env.DB,
+      "SELECT finding_id, relationship FROM pr_run_findings WHERE pr_run_id = ? ORDER BY created_at",
+      [prRun.id]
+    )
+  ]);
+  return {
+    ...prRun,
+    reproRunIds: reproRuns.map((row) => String(row.repro_run_id)),
+    findings: findings.map((row): PrRunFindingLink => ({
+      findingId: String(row.finding_id),
+      relationship: String(row.relationship) as PrRunFindingRelationship
+    }))
+  };
+}
+
+function parseImpactedRoutes(value: unknown): PrRunImpactedRoutes | null {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === "object" ? parsed as PrRunImpactedRoutes : null;
+  } catch {
+    return null;
+  }
+}
+
+function checkRunRepository(prRun: PrRun): GitHubRepositoryRef {
+  return { id: prRun.repositoryId, fullName: prRun.repository };
+}
+
+function shortSha(headSha: string) {
+  return headSha.slice(0, 7);
+}
+
+function matchesConnection(connection: PrGateConnection, event: GitHubWebhookEvent) {
+  if (event.repository.toLowerCase() !== connection.repository.toLowerCase()) return false;
+  return event.installationId === null || event.installationId === connection.installationId;
+}
+
+async function logWebhookAttempt(
+  env: BugsprayBindings,
+  attempt: WebhookAttempt,
+  input: WebhookLogInput
+): Promise<GitHubWebhookResult> {
+  const createdAt = nowIso();
+  const values = [
+    makeId("gh_hook"),
+    createdAt,
+    input.outcome,
+    attempt.verified ? 1 : 0,
+    input.collapse ? `${input.collapse}:${hourBucket(createdAt)}` : null,
+    attempt.deliveryId || null,
+    attempt.event || null,
+    attempt.classified?.action || null,
+    attempt.classified?.repository || null,
+    attempt.classified?.pullRequestNumber ?? null,
+    attempt.classified?.triggeredBy || null,
+    input.prRunId || null,
+    input.error || null,
+    input.reason || null,
+    JSON.stringify(input.details || [])
+  ];
+  await run(
+    env.DB,
+    `INSERT INTO github_webhook_events
+      (id, created_at, outcome, verified, collapse_key, delivery_id, event, action, repository,
+       pull_request_number, sender, pr_run_id, error, reason, details)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(collapse_key) WHERE collapse_key IS NOT NULL
+       DO UPDATE SET attempts = attempts + 1`,
+    values
+  );
+  await pruneGitHubWebhookEvents(env, createdAt);
+  return { status: input.status, outcome: input.outcome, body: input.body };
+}
+
+/**
+ * Drops attempts past the retention window and past the absolute row ceiling. Collapsing already
+ * bounds how fast an unauthenticated caller can add rows; this bounds how long they survive.
+ * Throttled to the first write of each hour per isolate so a flood cannot turn one forged request
+ * into two database statements.
+ */
+let lastPrunedBucket = "";
+
+export async function pruneGitHubWebhookEvents(env: BugsprayBindings, now = nowIso()) {
+  const bucket = hourBucket(now);
+  if (bucket === lastPrunedBucket) return;
+  lastPrunedBucket = bucket;
+  const oldest = new Date(Date.parse(now) - GITHUB_WEBHOOK_EVENT_RETENTION_DAYS * 86_400_000).toISOString();
+  await run(
+    env.DB,
+    `DELETE FROM github_webhook_events
+      WHERE created_at < ?
+         OR id IN (
+           SELECT id FROM github_webhook_events
+            ORDER BY created_at DESC, id DESC
+            LIMIT -1 OFFSET ?
+         )`,
+    [oldest, GITHUB_WEBHOOK_EVENT_MAX_ROWS]
+  );
+}
+
+/** `2026-08-13T11`, the bucket identical pre-verification rejections share. */
+function hourBucket(timestamp: string) {
+  return timestamp.slice(0, 13);
+}
+
+function placeholders(values: readonly unknown[]) {
+  return values.map(() => "?").join(", ");
+}

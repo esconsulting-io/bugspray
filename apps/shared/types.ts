@@ -116,6 +116,62 @@ export type GitHubRepository = {
   private: boolean;
 };
 
+export type GitHubCheckRunStatus = "queued" | "in_progress" | "completed";
+
+export type GitHubCheckRunConclusion =
+  | "success"
+  | "failure"
+  | "neutral"
+  | "cancelled"
+  | "timed_out"
+  | "action_required";
+
+export type GitHubCheckRun = {
+  id: number;
+  url: string;
+};
+
+export type PrRunTriggerSource = "label" | "comment";
+
+export type PrRunStatus = "queued" | "running" | "completed" | "cancelled";
+
+/**
+ * Impact analysis output, stored and returned verbatim. The PR gate never reads inside this
+ * payload, so impact analysis owns its shape without a schema change here.
+ */
+export type PrRunImpactedRoutes = Record<string, unknown>;
+
+export type PrRunFindingRelationship = "replayed" | "discovered";
+
+export type PrRunFindingLink = {
+  findingId: string;
+  relationship: PrRunFindingRelationship;
+};
+
+export type PrRun = {
+  id: string;
+  repositoryId: number;
+  repository: string;
+  pullRequestNumber: number;
+  pullRequestUrl: string;
+  headSha: string;
+  triggerSource: PrRunTriggerSource;
+  triggeredBy: string | null;
+  status: PrRunStatus;
+  conclusion: GitHubCheckRunConclusion | null;
+  previewUrl: string | null;
+  checkRunId: number | null;
+  checkRunUrl: string | null;
+  impactedRoutes: PrRunImpactedRoutes | null;
+  summary: string | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  reproRunIds: string[];
+  findings: PrRunFindingLink[];
+};
+
 export type SlackChannel = {
   id: string;
   name: string;
