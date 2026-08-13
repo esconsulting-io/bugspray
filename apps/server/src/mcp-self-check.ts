@@ -705,6 +705,7 @@ try {
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
   assert.match(JSON.stringify(authProfiles.content), /auth_member/);
   assert.match(JSON.stringify(authProfiles.content), /automaticReauthConfigured/);
+  assert.match(JSON.stringify(authProfiles.content), /previewOriginPatterns/);
   assert.doesNotMatch(JSON.stringify(authProfiles.content), /statePath|secret\/auth|username|password/);
 
   const cleanPreflight = await client.callTool({

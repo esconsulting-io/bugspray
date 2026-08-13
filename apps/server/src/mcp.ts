@@ -731,7 +731,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "List bugspray authentication profiles",
       description:
-        "List safe authentication profile metadata before submitting a protected finding. State files, cookies, credentials, and server paths are never returned.",
+        "List safe authentication profile metadata before submitting a protected finding. previewOriginPatterns shows which preview hosts a profile may explore through start_authenticated_discovery's applicationUrl. State files, cookies, credentials, and server paths are never returned.",
       inputSchema: z.object({}),
       annotations: readOnlyAnnotations
     },
@@ -745,6 +745,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           status: profile.status,
           automaticReauthConfigured: profile.automaticReauthConfigured === true,
           automaticReauthBlockedUntil: profile.automaticReauthBlockedUntil || null,
+          previewOriginPatterns: Array.isArray(profile.previewOriginPatterns) ? profile.previewOriginPatterns : [],
           localAuthenticationInProgress: localAuthProcesses.has(String(profile.id))
         }))
       });
@@ -766,7 +767,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           "Queue an isolated bugspray browser using a ready authentication profile or automatic reauthentication. Poll get_discovery_session until ready before using browser tools. Credentials and cookies remain inside bugspray.",
         inputSchema: z.object({
           profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
-          sourceRunId: z.string().trim().min(1).max(200).optional()
+          sourceRunId: z.string().trim().min(1).max(200).optional(),
+          applicationUrl: httpUrl.optional().describe(
+            "Optional preview host to explore instead of the profile's own application origin, such as https://pr-1234.next.syncly-dev.net. Rejected unless the profile lists a matching preview origin."
+          )
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },

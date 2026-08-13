@@ -269,6 +269,106 @@ export function parseAutomaticReauthOrigins(value: unknown) {
   return [...new Set(origins)];
 }
 
+const PREVIEW_ORIGIN_PATTERN_LIMIT = 5;
+const PREVIEW_ORIGIN_SUFFIX_LABEL_MINIMUM = 2;
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DNS_TOP_LEVEL_LABEL = /^[a-z]{2,63}$/;
+/**
+ * A per-pull-request preview host's leading label: `pr-` then digits, anchored.
+ *
+ * This is deliberately the same shape the API enforces in `isPreviewOriginSubdomain`
+ * (api PR #5268, `/^pr-\d+$/`). The two repositories have to agree on blast radius: the API
+ * exempts exactly these hosts from its tenant/origin veto, so these are exactly the hosts that
+ * carry no tenant identity and are therefore safe to point an authenticated session at. A looser
+ * `pr-*` would cover a real tenant slugged `pr-something` on both sides at once.
+ */
+const PREVIEW_ORIGIN_LABEL = /^pr-\d{1,10}$/;
+const PREVIEW_ORIGIN_WILDCARD_LABEL = "pr-*";
+const PREVIEW_ORIGIN_PATTERN_HELP =
+  "previewOriginPatterns must contain HTTPS per-pull-request preview origins such as " +
+  `https://${PREVIEW_ORIGIN_WILDCARD_LABEL}.next.syncly-dev.net or https://pr-1234.next.syncly-dev.net. ` +
+  `The leading label must be pr- followed by digits, or ${PREVIEW_ORIGIN_WILDCARD_LABEL} standing for ` +
+  "one or more digits, over at least two further labels. Ports, paths, and credentials are not allowed.";
+
+function previewOriginPatternHost(pattern: string) {
+  return pattern.slice("https://".length);
+}
+
+/**
+ * Parses one operator-configured preview origin pattern.
+ *
+ * A pattern names per-pull-request preview builds or it names nothing at all. The leading label is
+ * required to be a preview label — `pr-` followed by digits, or the `pr-*` wildcard standing for
+ * those digits — and the wildcard can appear nowhere else. That is what makes the dangerous hosts
+ * *inexpressible* rather than merely unmatched:
+ *
+ * - `https://auth.syncly-dev.net`, the identity provider that holds the durable session cookie,
+ *   has the leading label `auth`, so no pattern can name it, exactly or by wildcard.
+ * - Every real tenant application (`acme`, `lumon`, `syncly`, `devcorpx10`, …) is named by its
+ *   tenant slug, which is never `pr-<digits>`, so enabling preview sweeps never authorises
+ *   pointing an authenticated session at a customer's app.
+ * - There is no bare `*.` label form left, so no pattern can span a registrable domain or a
+ *   public suffix — including multi-part ones such as `co.uk`, which a label count cannot see.
+ *
+ * The wildcard widens a pattern only across pull-request numbers on one suffix the operator wrote
+ * out in full, so the worst a pattern can reach is the set of preview builds of that suffix.
+ */
+export function parsePreviewOriginPattern(value: unknown) {
+  if (typeof value !== "string" || !value.trim()) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  const pattern = value.trim().toLowerCase();
+  if (!pattern.startsWith("https://")) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  const host = previewOriginPatternHost(pattern);
+  if (!host || host.length > 253) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  const [label, ...suffixLabels] = host.split(".");
+  if (label !== PREVIEW_ORIGIN_WILDCARD_LABEL && !PREVIEW_ORIGIN_LABEL.test(label)) {
+    throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  }
+  if (suffixLabels.length < PREVIEW_ORIGIN_SUFFIX_LABEL_MINIMUM) throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  if (!suffixLabels.every((suffixLabel) => DNS_LABEL.test(suffixLabel))) {
+    throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  }
+  if (!DNS_TOP_LEVEL_LABEL.test(suffixLabels[suffixLabels.length - 1])) {
+    throw badRequest(PREVIEW_ORIGIN_PATTERN_HELP);
+  }
+  return pattern;
+}
+
+export function parsePreviewOriginPatterns(value: unknown) {
+  if (!Array.isArray(value) || value.length > PREVIEW_ORIGIN_PATTERN_LIMIT) {
+    throw badRequest(`previewOriginPatterns must be an array of at most ${PREVIEW_ORIGIN_PATTERN_LIMIT} origin patterns.`);
+  }
+  return [...new Set(value.map(parsePreviewOriginPattern))];
+}
+
+/** Reads stored patterns, treating anything unparseable as "no override permitted". */
+function readPreviewOriginPatterns(profile: Record<string, unknown>) {
+  try {
+    return parsePreviewOriginPatterns(parseJson(profile.preview_origin_patterns, []));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether one candidate origin is a preview host the configured patterns name.
+ *
+ * The candidate's own leading label is re-checked against {@link PREVIEW_ORIGIN_LABEL} before any
+ * pattern is consulted, so "allowed implies per-pull-request preview host" holds on this side too
+ * and does not rest on the parser having been the only way patterns were stored.
+ */
+export function previewOriginAllowed(origin: string, patterns: string[]) {
+  if (!patterns.length || !URL.canParse(origin)) return false;
+  const url = new URL(origin);
+  if (url.protocol !== "https:" || url.port || url.username || url.password || url.origin !== origin) return false;
+  const [label, ...suffixLabels] = url.hostname.split(".");
+  if (!PREVIEW_ORIGIN_LABEL.test(label) || suffixLabels.length < PREVIEW_ORIGIN_SUFFIX_LABEL_MINIMUM) return false;
+  const wildcardHost = `${PREVIEW_ORIGIN_WILDCARD_LABEL}.${suffixLabels.join(".")}`;
+  return patterns.some((pattern) => {
+    const host = previewOriginPatternHost(pattern);
+    return host === url.hostname || host === wildcardHost;
+  });
+}
+
 function parseAutomaticReauthCredentials(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw badRequest("Automatic reauthentication credentials are required.");
@@ -336,6 +436,7 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     automaticReauthConfigured: Boolean(row.automatic_reauth_credentials),
     automaticReauthOrigins: parseJson(row.automatic_reauth_origins, []),
     automaticReauthBlockedUntil: row.reauth_blocked_until ? String(row.reauth_blocked_until) : null,
+    previewOriginPatterns: readPreviewOriginPatterns(row),
     activeFindingCount: Number(row.active_finding_count || 0),
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
     error: row.error ? String(row.error) : null,
@@ -1292,6 +1393,7 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
     id: String(row.id),
     profileId: String(row.auth_profile_id),
     sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
+    applicationOrigin: row.application_origin ? String(row.application_origin) : null,
     status: String(row.status),
     ready: containerReady && row.status === "running" && String(row.idle_expires_at) > now && String(row.hard_expires_at) > now,
     createdAt: String(row.created_at),
@@ -1479,6 +1581,44 @@ async function requestDiscoveryContainer(
   }
 }
 
+/**
+ * Resolves the application origin a single discovery session may explore instead of the one the
+ * auth profile's verify URL implies. Fails closed: a profile with no configured patterns permits
+ * no override at all, so no existing profile gains reach it did not already have.
+ */
+function resolveDiscoveryApplicationOrigin(value: unknown, profile: Record<string, unknown>) {
+  const patterns = readPreviewOriginPatterns(profile);
+  if (!patterns.length) {
+    throw badRequest("This authentication profile does not permit a preview origin override. Configure its preview origins first.");
+  }
+  if (typeof value !== "string" || !value.trim() || !URL.canParse(value.trim())) {
+    throw badRequest("applicationUrl must be an absolute HTTPS URL.");
+  }
+  const origin = new URL(value.trim()).origin;
+  if (!previewOriginAllowed(origin, patterns)) {
+    throw badRequest(`applicationUrl origin ${origin} does not match this authentication profile's preview origins.`);
+  }
+  return origin;
+}
+
+/**
+ * Rebases the profile's verify path onto the session origin so readiness lands on a known page.
+ *
+ * The path is assigned to a URL already built from the session origin rather than interpolated
+ * into a string and resolved against it. A verify path beginning with `//` -- which any profile
+ * whose verify URL contains a doubled slash produces -- is a protocol-relative URL when it is
+ * resolved as a string, so `//evil.com/pwn` against the session origin yields `https://evil.com/pwn`
+ * and the rebased URL leaves the allowlisted origin entirely. The setter cannot do that: it
+ * replaces the path and never re-parses a host.
+ */
+export function previewVerifyUrl(verifyUrl: string, applicationOrigin: string) {
+  const source = new URL(verifyUrl);
+  const target = new URL(applicationOrigin);
+  target.pathname = source.pathname;
+  target.search = source.search;
+  return target.href;
+}
+
 async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, unknown>) {
   const profileId = typeof raw.profileId === "string" ? raw.profileId.trim() : "";
   if (!profileId) throw badRequest("profileId is required.");
@@ -1496,6 +1636,9 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   if (profile.reauth_blocked_until && String(profile.reauth_blocked_until) > nowIso()) {
     throw new HttpError(429, `Automatic reauthentication is blocked until ${String(profile.reauth_blocked_until)}.`);
   }
+  const applicationOrigin = raw.applicationUrl === undefined
+    ? null
+    : resolveDiscoveryApplicationOrigin(raw.applicationUrl, profile);
   const id = makeId("discovery");
   const token = makeRunnerToken();
   const tokenHash = await hashToken(token);
@@ -1507,9 +1650,9 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   const inserted = await run(
     env.DB,
     `INSERT INTO discovery_sessions
-      (id, auth_profile_id, source_run_id, status, token_hash, token_expires_at, created_at,
+      (id, auth_profile_id, source_run_id, application_origin, status, token_hash, token_expires_at, created_at,
        last_active_at, idle_expires_at, hard_expires_at)
-     SELECT ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?
+     SELECT ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?
      WHERE (SELECT COUNT(*) FROM discovery_sessions
        WHERE status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?) < ?
        AND NOT EXISTS (SELECT 1 FROM discovery_sessions
@@ -1518,6 +1661,7 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
       id,
       profileId,
       sourceRunId,
+      applicationOrigin,
       tokenHash,
       tokenExpiresAt,
       createdAt,
@@ -1600,14 +1744,76 @@ async function persistWorkerAuthState(
   if (previousKey && previousKey !== objectKey) await env.ARTIFACTS.delete(previousKey);
 }
 
+const PREVIEW_STATE_HELP = "Discovery state must be a storage state object with cookies and origins arrays.";
+
+/**
+ * Whether a stored cookie's scope reaches one host, by RFC 6265 domain-match.
+ *
+ * The leading-dot host-only distinction is deliberately ignored: a cookie recorded as
+ * `syncly-dev.net` is treated as reaching `pr-1234.next.syncly-dev.net` just as `.syncly-dev.net`
+ * is, so a writer that omits the dot cannot slip a parent-domain cookie past the filter. A scope
+ * that cannot be read at all counts as reaching everything, which drops the cookie.
+ */
+function cookieReachesHost(domain: unknown, host: string) {
+  if (typeof domain !== "string") return true;
+  const scope = domain.replace(/^\./, "").trim().toLowerCase();
+  if (!scope) return true;
+  return host === scope || host.endsWith(`.${scope}`);
+}
+
+/**
+ * Strips what an overridden discovery session's preview host was in a position to write, before
+ * the state is written back to the shared auth profile.
+ *
+ * `syncly-dev.net` is not a public suffix, so unreviewed pull-request code running on a preview
+ * host can set `document.cookie = "x=y; Domain=.syncly-dev.net"`. Playwright captures that cookie
+ * into the session's storage state; persisting it would put it on the shared profile, from which
+ * every later session for that profile replays it against every `*.syncly-dev.net` host including
+ * the identity provider. That is cookie-tossing into the IdP, laundered through the shared profile,
+ * so filtering only `origins` (localStorage) left the more durable of the two channels wide open.
+ *
+ * Every cookie the preview host's own browser would receive is therefore dropped, which is exactly
+ * the set the preview host could have written: its own host cookies and any parent-domain cookie
+ * covering it. Sibling hosts survive -- the identity provider's session cookie in particular, which
+ * the preview host cannot set and which the profile needs to keep working, including when
+ * automatic reauthentication refreshed it during the session.
+ *
+ * Fails closed on any shape it cannot filter. Returning such a state unchanged would hand the
+ * caller state that looks filtered but never was.
+ */
+export function withoutPreviewState(state: unknown, verifyOrigin: string, previewOrigin: string) {
+  if (!state || typeof state !== "object" || Array.isArray(state)) throw badRequest(PREVIEW_STATE_HELP);
+  const record = state as Record<string, unknown>;
+  if (!Array.isArray(record.cookies) || !Array.isArray(record.origins)) throw badRequest(PREVIEW_STATE_HELP);
+  if (!URL.canParse(previewOrigin) || !new URL(previewOrigin).hostname) {
+    throw badRequest("Discovery session preview origin is unusable, so its state cannot be filtered.");
+  }
+  const previewHost = new URL(previewOrigin).hostname;
+  return {
+    ...record,
+    cookies: record.cookies.filter((entry) =>
+      !cookieReachesHost((entry as { domain?: unknown } | null)?.domain, previewHost)),
+    origins: record.origins.filter((entry) => typeof (entry as { origin?: unknown } | null)?.origin === "string" &&
+      (entry as { origin: string }).origin === verifyOrigin)
+  };
+}
+
 export async function persistWorkerDiscoveryState(
   env: BugsprayBindings,
   sessionId: string,
   response: Response
 ) {
   const row = await getDiscoverySession(env, sessionId);
+  const profileId = String(row.auth_profile_id);
   const state = await discoveryResponse(response);
-  await persistWorkerAuthState(env, String(row.auth_profile_id), state);
+  if (!row.application_origin) return persistWorkerAuthState(env, profileId, state);
+  const profile = await first(env.DB, "SELECT verify_url FROM auth_profiles WHERE id = ?", [profileId]);
+  if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
+  await persistWorkerAuthState(
+    env,
+    profileId,
+    withoutPreviewState(state, new URL(String(profile.verify_url)).origin, String(row.application_origin))
+  );
 }
 
 async function persistActiveDiscoveryState(
@@ -2185,6 +2391,29 @@ function registerApplicationRoutes(
     );
     await writeAuditEvent(env, responseActor(res), "CREATE_AUTH_PROFILE", `/api/auth-profiles/${id}`, 201);
     res.status(201).json(await getAuthProfile(id));
+  }));
+
+  app.put("/api/auth-profiles/:id/preview-origins", asyncRoute(async (req, res) => {
+    const profileId = routeParam(req.params.id);
+    if (!await first(env.DB, "SELECT 1 AS found FROM auth_profiles WHERE id = ?", [profileId])) {
+      return res.status(404).json({ error: "Authentication profile not found." });
+    }
+    const patterns = parsePreviewOriginPatterns(req.body?.previewOriginPatterns);
+    await env.DB.batch([
+      statement(
+        env.DB,
+        "UPDATE auth_profiles SET preview_origin_patterns = ?, updated_at = ? WHERE id = ?",
+        [JSON.stringify(patterns), nowIso(), profileId]
+      ),
+      auditStatement(
+        env,
+        responseActor(res),
+        "CONFIGURE_PREVIEW_ORIGINS",
+        `/api/auth-profiles/${profileId}`,
+        200
+      )
+    ]);
+    res.json(await getAuthProfile(profileId));
   }));
 
   app.put("/api/auth-profiles/:id/automatic-reauth", asyncRoute(async (req, res) => {
@@ -4499,13 +4728,17 @@ function registerInternalRunnerRoutes(
       if (!profileRow.storage_state_object_key && !automaticReauth) {
         throw new HttpError(409, "Authentication profile is not ready.");
       }
-      const verifyUrl = String(profileRow.verify_url);
+      const profileVerifyUrl = String(profileRow.verify_url);
+      // The session origin replaces the profile origin rather than extending it, so allowedOrigin
+      // stays a single string and the runner keeps enforcing exactly one application origin.
+      const applicationOrigin = job.application_origin ? String(job.application_origin) : "";
+      const verifyUrl = applicationOrigin ? previewVerifyUrl(profileVerifyUrl, applicationOrigin) : profileVerifyUrl;
       return res.json({
         mode: "discovery",
         storageState,
         loginUrl: String(profileRow.login_url),
         verifyUrl,
-        allowedOrigin: new URL(verifyUrl).origin,
+        allowedOrigin: applicationOrigin || new URL(profileVerifyUrl).origin,
         automaticReauth
       });
     }
