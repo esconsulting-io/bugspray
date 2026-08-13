@@ -282,6 +282,48 @@ function gateComment() {
   return found[0]!;
 }
 
+async function readPrRun(prRunId: string) {
+  const response = await fetch(`${origin}/api/pr-runs/${prRunId}`, {
+    headers: { Authorization: `Bearer ${ciToken}` }
+  });
+  assert.equal(response.status, 200);
+  return await response.json() as PrRunDetail;
+}
+
+function gateCommentFor(pullRequestNumber: number) {
+  const found = [...comments.values()].filter((comment) =>
+    comment.pullRequestNumber === pullRequestNumber && comment.body.includes(PR_GATE_COMMENT_MARKER));
+  assert.equal(found.length, 1, `exactly one bugspray comment exists on pull request ${pullRequestNumber}`);
+  return found[0]!;
+}
+
+/** Closes a pull request the way GitHub reports it, merged or abandoned. */
+async function closePullRequest(pullRequestNumber: number) {
+  deliveryCount += 1;
+  const body = JSON.stringify({
+    action: "closed",
+    repository: { id: 456, full_name: "acme/widgets" },
+    installation: { id: 123 },
+    sender: { login: "octocat" },
+    pull_request: {
+      number: pullRequestNumber,
+      html_url: `https://github.com/acme/widgets/pull/${pullRequestNumber}`,
+      head: { sha: "0".repeat(40) }
+    }
+  });
+  const response = await fetch(`${origin}/api/integrations/github/webhook`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-GitHub-Event": "pull_request",
+      "X-GitHub-Delivery": `delivery-${deliveryCount}`,
+      "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(body).digest("hex")}`
+    },
+    body
+  });
+  assert.equal(response.status, 202, await response.text());
+}
+
 // ---------------------------------------------------------------------------
 // First trigger: the comment is created while the replays run.
 // ---------------------------------------------------------------------------
@@ -403,6 +445,56 @@ assert.equal(comments.size, 2, "each pull request keeps its own comment");
 assert.equal(
   [...comments.values()].filter((comment) => comment.pullRequestNumber === 4321).length,
   1
+);
+
+// ---------------------------------------------------------------------------
+// A run whose head commit was force-pushed over never writes over the current
+// head's comment, however late its replays report back.
+// ---------------------------------------------------------------------------
+
+const supersededRunId = await trigger(5678, "1".repeat(40));
+const supersededRun = await startReplays(supersededRunId);
+const currentRunId = await trigger(5678, "2".repeat(40));
+const currentRun = await startReplays(currentRunId);
+assert.notEqual(currentRunId, supersededRunId);
+assert.equal(
+  (await readPrRun(supersededRunId)).status,
+  "cancelled",
+  "a run whose head was replaced is cancelled rather than left to report on a commit nobody is reviewing"
+);
+assert.equal((await readPrRun(supersededRunId)).conclusion, "cancelled");
+
+// The stale run's replay comes back last, and regresses.
+await finishReplay(supersededRun.replays[0]!.reproRunId!, "reproduced");
+const afterStraggler = gateCommentFor(5678);
+assert.match(
+  afterStraggler.body,
+  new RegExp(`\\[Run details\\]\\(${publicUrl}/pr-runs/${currentRunId}\\)`),
+  "the comment still describes the head being reviewed"
+);
+assert.equal(
+  /\*\*Failed\.\*\*/.test(afterStraggler.body),
+  false,
+  "a superseded run does not publish its verdict over the current head's comment"
+);
+await finishReplay(currentRun.replays[0]!.reproRunId!, "not_reproduced");
+assert.match(gateCommentFor(5678).body, /\*\*Passed\.\*\*/, "the current head still publishes its own verdict");
+
+// ---------------------------------------------------------------------------
+// Closing a pull request concludes the check and says so on the comment.
+// ---------------------------------------------------------------------------
+
+const closingRunId = await trigger(2468, "3".repeat(40));
+await startReplays(closingRunId);
+assert.match(gateCommentFor(2468).body, /\*\*Running\*\*/);
+await closePullRequest(2468);
+assert.equal((await readPrRun(closingRunId)).status, "cancelled");
+const afterClose = gateCommentFor(2468);
+assert.match(afterClose.body, /\*\*Cancelled\.\*\*/);
+assert.equal(
+  /\*\*Running\*\*/.test(afterClose.body),
+  false,
+  "a closed pull request stops claiming the gate is still running"
 );
 
 // ---------------------------------------------------------------------------

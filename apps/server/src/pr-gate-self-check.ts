@@ -62,6 +62,7 @@ database.prepare(
 
 const githubRequests: Array<{ method: string; pathname: string; body: Record<string, unknown> | null }> = [];
 let checkRunId = 900;
+let commentId = 500;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -92,6 +93,20 @@ globalThis.fetch = async (input, init) => {
   const update = url.pathname.match(/^\/repos\/acme\/widgets\/check-runs\/(\d+)$/);
   if (update && method === "PATCH") {
     return Response.json({ id: Number(update[1]), html_url: `https://github.com/acme/widgets/runs/${update[1]}` });
+  }
+  // Concluding a run republishes the pull request comment; it has its own self-check.
+  const thread = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)\/comments$/);
+  if (thread && method === "GET") return Response.json([]);
+  if (thread && method === "POST") {
+    commentId += 1;
+    return Response.json(
+      { id: commentId, html_url: `https://github.com/acme/widgets/pull/${thread[1]}#issuecomment-${commentId}` },
+      { status: 201 }
+    );
+  }
+  const comment = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/comments\/(\d+)$/);
+  if (comment && method === "PATCH") {
+    return Response.json({ id: Number(comment[1]), html_url: `https://github.com/acme/widgets/pull/1234#issuecomment-${comment[1]}` });
   }
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
@@ -283,6 +298,18 @@ assert.ok(
   "the comment trigger reads the pull request head"
 );
 
+// Only the newest run for a pull request stays open. The run for the head that was replaced is
+// concluded now rather than left in progress to report a verdict on a commit nobody is reviewing.
+const superseded = await getPrRun(bindings, prRunId);
+assert.equal(superseded?.status, "cancelled");
+assert.equal(superseded?.conclusion, "cancelled");
+assert.equal(superseded?.summary, `A newer bugspray gate run started for ${"bbbbbbb"}.`);
+const supersededCheck = githubRequests.filter(
+  (request) => request.method === "PATCH" && request.pathname === "/repos/acme/widgets/check-runs/901"
+).at(-1);
+assert.equal(supersededCheck?.body?.status, "completed");
+assert.equal((supersededCheck?.body?.output as { title: string }).title, "Superseded");
+
 // Closing the pull request cancels every run still open for it.
 const closed = await deliver("pull_request", {
   action: "closed",
@@ -291,22 +318,22 @@ const closed = await deliver("pull_request", {
   pull_request: pullRequest
 });
 assert.equal(closed.status, 202);
-assert.deepEqual(closed.body.cancelledPrRunIds, [prRunId, commentRunId]);
-for (const id of [prRunId, commentRunId]) {
-  const cancelled = await getPrRun(bindings, id);
-  assert.equal(cancelled?.status, "cancelled");
-  assert.equal(cancelled?.conclusion, "cancelled");
-  assert.equal(cancelled?.summary, "The pull request closed before the quality gate finished.");
-  assert.ok(cancelled?.completedAt);
-}
-for (const id of [901, 902]) {
-  const completed = githubRequests.filter(
-    (request) => request.method === "PATCH" && request.pathname === `/repos/acme/widgets/check-runs/${id}`
-  ).at(-1);
-  assert.equal(completed?.body?.status, "completed");
-  assert.equal(completed?.body?.conclusion, "cancelled");
-  assert.equal((completed?.body?.output as { title: string }).title, "Cancelled");
-}
+assert.deepEqual(
+  closed.body.cancelledPrRunIds,
+  [commentRunId],
+  "the superseded run was already concluded, so only the current one is left to cancel"
+);
+const cancelled = await getPrRun(bindings, commentRunId);
+assert.equal(cancelled?.status, "cancelled");
+assert.equal(cancelled?.conclusion, "cancelled");
+assert.equal(cancelled?.summary, "The pull request closed before the quality gate finished.");
+assert.ok(cancelled?.completedAt);
+const closedCheck = githubRequests.filter(
+  (request) => request.method === "PATCH" && request.pathname === "/repos/acme/widgets/check-runs/902"
+).at(-1);
+assert.equal(closedCheck?.body?.status, "completed");
+assert.equal(closedCheck?.body?.conclusion, "cancelled");
+assert.equal((closedCheck?.body?.output as { title: string }).title, "Cancelled");
 
 // The conclusion seam the evaluating tier calls completes the check run and the record together.
 const evaluated = await deliver("pull_request", {

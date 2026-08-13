@@ -811,11 +811,16 @@ function registerPublicGitHubWebhookRoute(app: express.Express, env: BugsprayBin
       next();
     }),
     asyncRoute(async (req, res) => {
-      const result = await receiveGitHubWebhook(env, githubConfig(env), {
-        ...readGitHubWebhookHeaders((name) => req.header(name)),
-        body: Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : null,
-        bodyError: typeof res.locals.githubWebhookBodyError === "string" ? res.locals.githubWebhookBodyError : null
-      });
+      const result = await receiveGitHubWebhook(
+        env,
+        githubConfig(env),
+        {
+          ...readGitHubWebhookHeaders((name) => req.header(name)),
+          body: Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : null,
+          bodyError: typeof res.locals.githubWebhookBodyError === "string" ? res.locals.githubWebhookBodyError : null
+        },
+        (connection, prRun) => publishWorkerPrGateComment(env, connection, prRun)
+      );
       res.setHeader("Cache-Control", "no-store");
       res.status(result.status).json(result.body);
     })

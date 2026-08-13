@@ -204,6 +204,7 @@ export async function publishPrGateComment(
   connection: PrGateConnection,
   prRun: PrRun
 ): Promise<PrRun> {
+  if (!await isNewestPrGateRun(env, prRun)) return prRun;
   const detail = await getPrRunDetail(env, prRun.id);
   if (!detail) return prRun;
   const body = buildPrGateComment({
@@ -232,6 +233,26 @@ export async function publishPrGateComment(
     [comment.id, comment.url, nowIso(), prRun.id]
   );
   return (await getPrRun(env, prRun.id)) || prRun;
+}
+
+/**
+ * Whether this run is the pull request's current one, and so the one the comment describes.
+ *
+ * One comment per pull request means every run of that pull request writes to the same place, so
+ * whichever finishes last wins. A run superseded by a force push is cancelled, but its replays
+ * are already in flight and report back afterwards -- without this, the last straggler from a
+ * commit nobody is reviewing would publish its verdict over the current head's.
+ */
+async function isNewestPrGateRun(env: BugsprayBindings, prRun: PrRun): Promise<boolean> {
+  const newer = await all<{ id: string }>(
+    env.DB,
+    `SELECT id FROM pr_runs
+      WHERE repository_id = ? AND pull_request_number = ?
+        AND (created_at > ? OR (created_at = ? AND id > ?))
+      LIMIT 1`,
+    [prRun.repositoryId, prRun.pullRequestNumber, prRun.createdAt, prRun.createdAt, prRun.id]
+  );
+  return !newer.length;
 }
 
 /**
