@@ -2711,7 +2711,7 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
       env,
       prRun,
       { previewUrl, impact: parsePrGateImpact(body.impact) },
-      (findingId, input) => startWorkerFixVerification(env, findingId, input)
+      (findingId, input) => startWorkerFixVerification(env, findingId, input, { hypothetical: true })
     );
     // Nothing selected, or nothing startable, settles the check here rather than leaving it
     // in progress until a replay that will never run reports back.
@@ -3876,10 +3876,21 @@ function parseWorkerFixVerificationInput(value: unknown) {
 /**
  * Runs one finding's canonical repro script against a candidate build. Exported because the PR
  * gate's blocking tier replays findings through exactly this path rather than a parallel one.
+ *
+ * A `hypothetical` run answers "would this diff bring the bug back" about one candidate build.
+ * It is not an observation about the product, so it never becomes the finding's latest repro run
+ * and never rewrites its status; `findings.last_repro_run_id` is what the completion callback
+ * matches on before it writes a status, so leaving it alone is what keeps the two apart.
  */
-export async function startWorkerFixVerification(env: BugsprayBindings, findingId: string, value: unknown) {
+export async function startWorkerFixVerification(
+  env: BugsprayBindings,
+  findingId: string,
+  value: unknown,
+  options: { hypothetical?: boolean } = {}
+) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
+  const canonical = !options.hypothetical;
   const input = parseWorkerFixVerificationInput(value);
   const reproRunId = makeId("repro");
   const timestamp = nowIso();
@@ -3897,7 +3908,9 @@ export async function startWorkerFixVerification(env: BugsprayBindings, findingI
         input.pullRequestUrl,
         input.commitSha
       ]),
-      statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])
+      ...(canonical
+        ? [statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])]
+        : [])
     ]);
     return {
       reproRunId,
@@ -3967,11 +3980,13 @@ export async function startWorkerFixVerification(env: BugsprayBindings, findingI
         job.expiresAt,
         timestamp
       ]),
-      statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
-        reproRunId,
-        timestamp,
-        finding.id
-      ])
+      ...(canonical
+        ? [statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
+          reproRunId,
+          timestamp,
+          finding.id
+        ])]
+        : [])
     ];
     if (uploadedScriptStatement) statements.splice(1, 0, uploadedScriptStatement);
     await env.DB.batch(statements);
@@ -4720,6 +4735,9 @@ function registerInternalRunnerRoutes(
       }
       if (!runRow.validation_purpose &&
         (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")) {
+        // A pull request gate replay is excluded twice over: it never became the finding's
+        // last_repro_run_id, and it is named here explicitly. It asks what a candidate diff
+        // would do, and answering that must not rewrite what is true of the product.
         updates.push(statement(
           env.DB,
           `UPDATE findings SET status = CASE
@@ -4727,14 +4745,16 @@ function registerInternalRunnerRoutes(
              ELSE ?
            END, updated_at = ?
            WHERE id = ? AND last_repro_run_id = ?
-             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')`,
+             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
+             AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)`,
           [
             completedOutcome,
             completedOutcome === "reproduced" ? "open" : "fixed",
             nowIso(),
             String(runRow.finding_id),
             String(job.repro_run_id),
-            job.id
+            job.id,
+            String(job.repro_run_id)
           ]
         ));
       }

@@ -190,9 +190,11 @@ export async function selectPrGateReplayCandidates(
  *
  * Every candidate is written down before or as its replay starts, including the ones that
  * cannot run, so a finding is never dropped between selection and evaluation. The finding's
- * status is captured here because a finishing fix verification rewrites `findings.status`:
- * by evaluation time a regressed finding already reads `open`, and the gate would no longer
- * be able to tell that it had been `fixed`.
+ * status is captured on the row because the verdict must be a function of what the gate saw
+ * when it chose to replay, never of state that moved afterwards: two runs of the same commit
+ * have to reach the same conclusion, and a re-run of a red check is the first thing anybody
+ * tries. Gate replays are started as hypotheticals for the same reason -- they answer what a
+ * candidate diff would do, so they never rewrite `findings.status`.
  */
 export async function startPrGateReplays(
   env: BugsprayBindings,

@@ -177,8 +177,9 @@ addFinding({ id: "f_forecast_open", title: "Forecast export stalls", url: "https
 addFinding({ id: "f_records_noscript", title: "Records filter resets", url: "https://app.example.com/records", status: "fixed", withScript: false });
 addFinding({ id: "f_account_fixed", title: "Account header blank", url: "https://app.example.com/accounts/9f2", status: "fixed", withScript: true });
 addFinding({ id: "f_dismissed", title: "Not worth replaying", url: "https://app.example.com/revenue/forecast", status: "dismissed", withScript: true });
+addFinding({ id: "f_settings_open", title: "Settings toggle flaps", url: "https://app.example.com/settings", status: "open", withScript: true });
 
-const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/:pathMatch(.*)*"];
+const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/:pathMatch(.*)*"];
 
 function impact(input: {
   coverage: PrRunImpact["coverage"];
@@ -414,8 +415,13 @@ assert.equal(
 );
 assert.equal(
   database.prepare("SELECT status FROM findings WHERE id = 'f_forecast_fixed'").get()?.status,
-  "open",
-  "the replay reopened the finding, which is exactly why the gate stored the status it selected on"
+  "fixed",
+  "a gate replay asks what a diff would do, so it never rewrites the finding's canonical status"
+);
+assert.equal(
+  database.prepare("SELECT last_repro_run_id FROM findings WHERE id = 'f_forecast_fixed'").get()?.last_repro_run_id,
+  null,
+  "nor does it become the finding's latest canonical verification"
 );
 const regressionCheck = lastCheckRun(regressed.checkRunId);
 assert.equal(regressionCheck.status, "completed");
@@ -423,6 +429,39 @@ assert.equal(regressionCheck.conclusion, "failure");
 assert.equal(regressionCheck.output?.title, "1 regression");
 assert.match(String(regressionCheck.output?.text), /Forecast totals wrong/);
 assert.match(String(regressionCheck.output?.text), /Regressed/);
+
+// 1b. Re-running the same commit reaches the same verdict. Re-triggering a red check is the
+// first thing a developer tries, and it must never be the way a regression turns green.
+const rerunRunId = await trigger(1001, "a".repeat(40));
+assert.notEqual(rerunRunId, regressionRunId, "a completed run is not reused for a new trigger");
+const rerunStarted = await startReplays(rerunRunId, {
+  previewUrl: "https://pr-1001.next.syncly-dev.net",
+  impact: forecastImpact
+});
+assert.equal(
+  replayFor(rerunStarted, "f_forecast_fixed").selectedStatus,
+  "fixed",
+  "the second run selects on the same status the first one saw"
+);
+await finishReplay(replayFor(rerunStarted, "f_forecast_open").reproRunId!, "reproduced");
+await finishReplay(replayFor(rerunStarted, "f_forecast_fixed").reproRunId!, "reproduced");
+const rerun = await readPrRun(rerunRunId);
+assert.equal(rerun.conclusion, "failure", "re-running an unchanged commit reaches the same conclusion");
+assert.equal(replayFor(rerun, "f_forecast_fixed").outcome, "regressed");
+
+// 1c. A replay that does not reproduce never resolves a finding this pull request did not fix,
+// which would otherwise hand the blame for it to whichever pull request the gate sees next.
+const flakyRunId = await trigger(1008, "9".repeat(40));
+const flaky = await startReplays(flakyRunId, {
+  previewUrl: "https://pr-1008.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+await finishReplay(replayFor(flaky, "f_settings_open").reproRunId!, "not_reproduced");
+assert.equal(
+  database.prepare("SELECT status FROM findings WHERE id = 'f_settings_open'").get()?.status,
+  "open",
+  "a clean gate replay does not mark an open finding fixed for the next pull request to be blamed for"
+);
 
 // 2. A finding with no canonical repro script is reported as uncovered, never as a pass.
 const uncoveredRunId = await trigger(1002, "b".repeat(40));
