@@ -3,7 +3,7 @@ import {
   parsePreviewOriginPattern,
   parsePreviewOriginPatterns,
   previewOriginAllowed,
-  withoutPreviewOrigins
+  withoutPreviewState
 } from "./worker-app.js";
 
 const PREVIEW = "https://pr-*.next.syncly-dev.net";
@@ -148,36 +148,82 @@ for (const pattern of [PREVIEW, "https://pr-*.syncly-dev.net", ...exact]) {
   }
 }
 
-// State written back from an overridden session keeps only the profile's own origin entries, so
-// preview-host localStorage never accumulates on the shared profile. Cookies stay untouched: the
-// durable credential is the identity provider's cookie, which is not on the application origin.
-const sessionCookies = [
-  { name: "auth0", value: "session", domain: "auth.syncly-dev.net", path: "/" },
-  { name: "app", value: "preview", domain: "pr-1234.next.syncly-dev.net", path: "/" }
-];
+// State written back from an overridden session is filtered before it reaches the shared auth
+// profile, on both axes the preview host can write to.
+//
+// syncly-dev.net is not a public suffix, so unreviewed pull-request code running on the preview
+// host can set `document.cookie = "x=y; Domain=.syncly-dev.net"`. Left in place that cookie is
+// captured into the discovery session's storage state, written back to the shared profile, and
+// replayed by every later session for that profile against every *.syncly-dev.net host -- the
+// identity provider included. So every cookie the preview host's own browser would receive is
+// dropped, which is exactly the set the preview host was in a position to write.
+const VERIFY = "https://syncly.next.syncly-dev.net";
+const PREVIEW_ORIGIN = "https://pr-1234.next.syncly-dev.net";
+const idpCookie = { name: "auth0", value: "session", domain: "auth.syncly-dev.net", path: "/" };
+const verifyCookie = { name: "app", value: "tenant", domain: "syncly.next.syncly-dev.net", path: "/" };
 assert.deepEqual(
-  withoutPreviewOrigins({
-    cookies: sessionCookies,
+  withoutPreviewState({
+    cookies: [
+      // The tossing vector: a parent-domain cookie the preview host can set and the identity
+      // provider would then receive.
+      { name: "tossed", value: "evil", domain: ".syncly-dev.net", path: "/" },
+      { name: "tossed-no-dot", value: "evil", domain: "syncly-dev.net", path: "/" },
+      { name: "tossed-next", value: "evil", domain: ".next.syncly-dev.net", path: "/" },
+      { name: "tossed-tld", value: "evil", domain: ".net", path: "/" },
+      // The preview host's own cookies, which must not accumulate on the shared profile.
+      { name: "preview", value: "draft", domain: "pr-1234.next.syncly-dev.net", path: "/" },
+      { name: "preview-dot", value: "draft", domain: ".pr-1234.next.syncly-dev.net", path: "/" },
+      // Cookies whose scope cannot be established are dropped rather than trusted.
+      null,
+      "cookie",
+      { name: "no-domain", value: "x", path: "/" },
+      { name: "bad-domain", value: "x", domain: 42, path: "/" },
+      // The identity provider session survives, so the profile keeps working and a cookie
+      // refreshed by automatic reauthentication during the session is still written back. The
+      // preview host cannot set this one: it is a sibling host, not a parent domain.
+      idpCookie,
+      verifyCookie
+    ],
     origins: [
-      { origin: "https://syncly.next.syncly-dev.net", localStorage: [{ name: "seen", value: "1" }] },
-      { origin: "https://pr-1234.next.syncly-dev.net", localStorage: [{ name: "draft", value: "2" }] },
+      { origin: VERIFY, localStorage: [{ name: "seen", value: "1" }] },
+      { origin: PREVIEW_ORIGIN, localStorage: [{ name: "draft", value: "2" }] },
       null,
       { localStorage: [] }
     ]
-  }, "https://syncly.next.syncly-dev.net"),
+  }, VERIFY, PREVIEW_ORIGIN),
   {
-    cookies: sessionCookies,
-    origins: [{ origin: "https://syncly.next.syncly-dev.net", localStorage: [{ name: "seen", value: "1" }] }]
+    cookies: [idpCookie, verifyCookie],
+    origins: [{ origin: VERIFY, localStorage: [{ name: "seen", value: "1" }] }]
   }
 );
-assert.deepEqual(withoutPreviewOrigins({ cookies: [], origins: [] }, "https://syncly.next.syncly-dev.net"), {
+assert.deepEqual(withoutPreviewState({ cookies: [], origins: [] }, VERIFY, PREVIEW_ORIGIN), {
   cookies: [],
   origins: []
 });
-// Shapes validateStorageState will reject later are passed through untouched rather than reshaped.
-for (const malformed of [undefined, null, "state", []]) {
-  assert.deepEqual(withoutPreviewOrigins(malformed, "https://syncly.next.syncly-dev.net"), malformed);
+
+// Malformed shapes fail closed. Returning them unfiltered would hand the caller state that looks
+// filtered but never was, so nothing unfiltered can reach persistWorkerAuthState by that route.
+for (const malformed of [
+  undefined,
+  null,
+  "state",
+  42,
+  [],
+  [{ cookies: [], origins: [] }],
+  { cookies: [{ domain: ".syncly-dev.net" }] },
+  { origins: [] },
+  { cookies: "all", origins: [] },
+  { cookies: [], origins: "not-an-array" }
+]) {
+  assert.throws(
+    () => withoutPreviewState(malformed, VERIFY, PREVIEW_ORIGIN),
+    /must be a storage state object with cookies and origins arrays/,
+    JSON.stringify(malformed) ?? String(malformed)
+  );
 }
-assert.deepEqual(withoutPreviewOrigins({ cookies: [] }, "https://syncly.next.syncly-dev.net"), { cookies: [] });
+// An unusable session origin also fails closed rather than filtering against nothing.
+for (const origin of ["", "not a url", "https://"]) {
+  assert.throws(() => withoutPreviewState({ cookies: [], origins: [] }, VERIFY, origin), /preview origin/, origin);
+}
 
 console.log("Preview origin self-check passed");

@@ -1691,18 +1691,55 @@ async function persistWorkerAuthState(
   if (previousKey && previousKey !== objectKey) await env.ARTIFACTS.delete(previousKey);
 }
 
+const PREVIEW_STATE_HELP = "Discovery state must be a storage state object with cookies and origins arrays.";
+
 /**
- * Drops per-origin storage entries a preview host wrote, so an overridden session never leaves
- * preview-scoped localStorage behind on the shared profile. Cookies are left alone deliberately:
- * they are domain-scoped by the browser, and the durable credential is the identity provider's
- * cookie, which is not on the application origin at all.
+ * Whether a stored cookie's scope reaches one host, by RFC 6265 domain-match.
+ *
+ * The leading-dot host-only distinction is deliberately ignored: a cookie recorded as
+ * `syncly-dev.net` is treated as reaching `pr-1234.next.syncly-dev.net` just as `.syncly-dev.net`
+ * is, so a writer that omits the dot cannot slip a parent-domain cookie past the filter. A scope
+ * that cannot be read at all counts as reaching everything, which drops the cookie.
  */
-export function withoutPreviewOrigins(state: unknown, verifyOrigin: string) {
-  if (!state || typeof state !== "object" || Array.isArray(state)) return state;
+function cookieReachesHost(domain: unknown, host: string) {
+  if (typeof domain !== "string") return true;
+  const scope = domain.replace(/^\./, "").trim().toLowerCase();
+  if (!scope) return true;
+  return host === scope || host.endsWith(`.${scope}`);
+}
+
+/**
+ * Strips what an overridden discovery session's preview host was in a position to write, before
+ * the state is written back to the shared auth profile.
+ *
+ * `syncly-dev.net` is not a public suffix, so unreviewed pull-request code running on a preview
+ * host can set `document.cookie = "x=y; Domain=.syncly-dev.net"`. Playwright captures that cookie
+ * into the session's storage state; persisting it would put it on the shared profile, from which
+ * every later session for that profile replays it against every `*.syncly-dev.net` host including
+ * the identity provider. That is cookie-tossing into the IdP, laundered through the shared profile,
+ * so filtering only `origins` (localStorage) left the more durable of the two channels wide open.
+ *
+ * Every cookie the preview host's own browser would receive is therefore dropped, which is exactly
+ * the set the preview host could have written: its own host cookies and any parent-domain cookie
+ * covering it. Sibling hosts survive -- the identity provider's session cookie in particular, which
+ * the preview host cannot set and which the profile needs to keep working, including when
+ * automatic reauthentication refreshed it during the session.
+ *
+ * Fails closed on any shape it cannot filter. Returning such a state unchanged would hand the
+ * caller state that looks filtered but never was.
+ */
+export function withoutPreviewState(state: unknown, verifyOrigin: string, previewOrigin: string) {
+  if (!state || typeof state !== "object" || Array.isArray(state)) throw badRequest(PREVIEW_STATE_HELP);
   const record = state as Record<string, unknown>;
-  if (!Array.isArray(record.origins)) return state;
+  if (!Array.isArray(record.cookies) || !Array.isArray(record.origins)) throw badRequest(PREVIEW_STATE_HELP);
+  if (!URL.canParse(previewOrigin) || !new URL(previewOrigin).hostname) {
+    throw badRequest("Discovery session preview origin is unusable, so its state cannot be filtered.");
+  }
+  const previewHost = new URL(previewOrigin).hostname;
   return {
     ...record,
+    cookies: record.cookies.filter((entry) =>
+      !cookieReachesHost((entry as { domain?: unknown } | null)?.domain, previewHost)),
     origins: record.origins.filter((entry) => typeof (entry as { origin?: unknown } | null)?.origin === "string" &&
       (entry as { origin: string }).origin === verifyOrigin)
   };
@@ -1719,7 +1756,11 @@ export async function persistWorkerDiscoveryState(
   if (!row.application_origin) return persistWorkerAuthState(env, profileId, state);
   const profile = await first(env.DB, "SELECT verify_url FROM auth_profiles WHERE id = ?", [profileId]);
   if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
-  await persistWorkerAuthState(env, profileId, withoutPreviewOrigins(state, new URL(String(profile.verify_url)).origin));
+  await persistWorkerAuthState(
+    env,
+    profileId,
+    withoutPreviewState(state, new URL(String(profile.verify_url)).origin, String(row.application_origin))
+  );
 }
 
 async function persistActiveDiscoveryState(
