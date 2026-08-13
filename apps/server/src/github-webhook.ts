@@ -20,7 +20,23 @@ export const GITHUB_WEBHOOK_HEADER_MAX_LENGTH = 100;
  */
 export const PR_GATE_WRITE_ASSOCIATIONS: readonly string[] = ["OWNER", "MEMBER", "COLLABORATOR"];
 
-const MENTION_PATTERN = /(?:^|[^A-Za-z0-9_@/-])@bugspray(?![A-Za-z0-9_-])/i;
+/**
+ * Characters that render as nothing: zero-width spaces and joiners, soft hyphens, bidi controls,
+ * and the byte order mark. They are treated as word characters rather than delimiters, so a
+ * mention that only looks like one because an invisible character was hidden beside it does not
+ * count as an invocation.
+ */
+const INVISIBLE_CHARACTERS = "\\u00AD\\u034F\\u061C\\u115F\\u1160\\u17B4\\u17B5\\u180B-\\u180E" +
+  "\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u206F\\u3164\\uFE00-\\uFE0F\\uFEFF\\uFFA0";
+const MENTION_PATTERN = new RegExp(
+  `(?:^|[^A-Za-z0-9_@/${INVISIBLE_CHARACTERS}-])@bugspray(?![A-Za-z0-9_${INVISIBLE_CHARACTERS}-])`,
+  "i"
+);
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g;
+/** Captures the fence run and whatever follows it, so a closing fence can be told from an opening one. */
+const CODE_FENCE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/;
+const BLOCK_QUOTE_PATTERN = /^[ \t]{0,3}>/;
+const INLINE_CODE_PATTERN = /`+[^`]*`+/g;
 const SIGNATURE_PATTERN = /^sha256=[0-9a-f]{64}$/;
 const REPOSITORY_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
@@ -198,7 +214,7 @@ function classifyIssueCommentEvent(payload: unknown): GitHubWebhookEvent {
   if (!parsed.issue.pull_request) {
     return { ...base, trigger: "ignored", reason: "The comment is on an issue rather than a pull request." };
   }
-  if (!MENTION_PATTERN.test(parsed.comment.body || "")) {
+  if (!MENTION_PATTERN.test(invocableText(parsed.comment.body || ""))) {
     return { ...base, trigger: "ignored", reason: `The comment does not mention ${PR_GATE_MENTION}.` };
   }
   // Checked after the mention so this reason only appears when someone actually tried to invoke
@@ -213,6 +229,34 @@ function classifyIssueCommentEvent(payload: unknown): GitHubWebhookEvent {
     };
   }
   return { ...base, trigger: "gate_requested", reason: null, triggerSource: "comment" };
+}
+
+/**
+ * Reduces a comment to the text GitHub renders as prose. HTML comments are invisible in the
+ * rendered markdown, fenced and inline code render literally rather than as a mention, and a
+ * quoted line repeats someone else's words rather than making a request. Every rule only removes
+ * text, so a mention has to survive all of them to count as an invocation. That direction is
+ * deliberate: over-removal costs a trigger the author can repeat, while under-removal lets a
+ * quoted or invisible mention open a real run on someone else's behalf.
+ */
+function invocableText(body: string) {
+  const lines: string[] = [];
+  let openFence: string | null = null;
+  for (const line of body.replace(HTML_COMMENT_PATTERN, " ").split(/\r?\n/)) {
+    const fence = line.match(CODE_FENCE_PATTERN);
+    if (openFence) {
+      // A fence is only closed by a run at least as long as its opener carrying no info string.
+      if (fence && fence[1]!.startsWith(openFence) && !fence[2]!.trim()) openFence = null;
+      continue;
+    }
+    if (fence) {
+      openFence = fence[1]!;
+      continue;
+    }
+    if (BLOCK_QUOTE_PATTERN.test(line)) continue;
+    lines.push(line.replace(INLINE_CODE_PATTERN, " "));
+  }
+  return lines.join("\n");
 }
 
 function parsePayload<T extends z.ZodType>(schema: T, payload: unknown, event: string): z.infer<T> {

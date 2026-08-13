@@ -149,6 +149,56 @@ assert.equal(comment("cc @BugSpray")?.trigger, "gate_requested");
 assert.equal(comment("@bugspray-staging please run")?.trigger, "ignored");
 assert.equal(comment("mail bugspray@example.com")?.trigger, "ignored");
 assert.equal(comment("no mention here")?.trigger, "ignored");
+assert.equal(comment("x@bugspray")?.trigger, "ignored");
+assert.equal(comment("@@bugspray")?.trigger, "ignored");
+assert.equal(comment("@bugsprayer")?.trigger, "ignored");
+assert.equal(comment("@bugspray-2")?.trigger, "ignored");
+assert.equal(comment("https://example.com/@bugspray")?.trigger, "ignored");
+
+// A mention only counts where GitHub renders it as a mention. Quoting a request, showing it in
+// code, or hiding it in an HTML comment must not start a run for the reader of that comment.
+const notInvocations = [
+  "> @bugspray please run",
+  ">> @bugspray please run",
+  "   > @bugspray please run",
+  "Reply below:\n\n> @bugspray run the gate\n\nI disagree.",
+  "```\n@bugspray\n```",
+  "~~~\n@bugspray\n~~~",
+  "```sh\n@bugspray run\n```",
+  "Run it with `@bugspray`",
+  "Run it with ``@bugspray``",
+  "```@bugspray```",
+  "<!-- @bugspray -->",
+  "<!--\n@bugspray\n-->",
+  "before <!-- @bugspray --> after",
+  // A zero-width space is not a delimiter: it renders as nothing, so this is not a visible mention.
+  "​@bugspray",
+  "x​@bugspray",
+  "@bugspray​x",
+  "﻿@bugspray",
+  "a⁠@bugspray"
+];
+for (const body of notInvocations) {
+  assert.equal(comment(body)?.trigger, "ignored", `${JSON.stringify(body)} must not start a run`);
+}
+
+// Stripping those constructs must not swallow a real request that sits beside one.
+const invocations = [
+  "> Someone asked for this\n\n@bugspray please run",
+  "```\nsome code\n```\n@bugspray run the gate",
+  "The `foo` helper regressed, @bugspray please run",
+  "<!-- internal note -->\n@bugspray run",
+  "@bugspray\n\n```\n@bugspray\n```",
+  // An unterminated backtick is not a code span, so the mention after it still counts.
+  "look at this ` @bugspray"
+];
+for (const body of invocations) {
+  assert.equal(comment(body)?.trigger, "gate_requested", `${JSON.stringify(body)} must start a run`);
+}
+// An unclosed fence runs to the end of the comment, exactly as GitHub renders it.
+assert.equal(comment("```\n@bugspray")?.trigger, "ignored");
+// A fence is only closed by a bare fence line, so an info string does not expose what follows.
+assert.equal(comment("```\ncode\n```js\n@bugspray\n```")?.trigger, "ignored");
 assert.equal(comment("@bugspray", { action: "edited" })?.trigger, "ignored");
 assert.equal(comment("@bugspray", { issue: { number: 7, html_url: "https://github.com/acme/widgets/issues/7" } })?.trigger, "ignored");
 
