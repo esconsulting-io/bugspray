@@ -10,12 +10,13 @@ import {
   decidePrGateConclusion,
   matchImpactedRoutePath,
   parsePrGateImpact,
+  PR_GATE_RUN_TIMEOUT_MS,
   PR_GATE_UNEXERCISABLE_CLASSIFICATIONS,
   replayOutcome,
   startPrGateReplays
 } from "./pr-gate-replay.js";
 import { getPrRun } from "./pr-gate.js";
-import { createWorkerApp, startWorkerFixVerification } from "./worker-app.js";
+import { createWorkerApp, startWorkerFixVerification, sweepWorkerPrGateRuns } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const migrationsDir = path.join(rootDir, "migrations");
@@ -755,6 +756,49 @@ const unknownHostDone = await readPrRun(unknownHostRunId);
 assert.equal(unknownHostDone.conclusion, "neutral", "an unknown application host cannot reach a pass");
 assert.match(String(lastCheckRun(unknownHostDone.checkRunId).output?.text), /application URL/);
 database.prepare("UPDATE settings SET app_base_url = 'https://app.example.com' WHERE id = 1").run();
+
+// ---------------------------------------------------------------------------
+// 7. Every run reaches a terminal conclusion. A required check left in progress
+// blocks a merge indefinitely and nobody can tell it from one still working.
+// ---------------------------------------------------------------------------
+
+// A replay whose result landed but whose settle was lost -- a callback that failed midway, a
+// worker restarted between the two -- is concluded on the evidence already recorded.
+const lostRunId = await trigger(1016, "0".repeat(40));
+const lost = await startReplays(lostRunId, {
+  previewUrl: "https://pr-1016.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/accounts/:uuid"] })
+});
+database.prepare(
+  "UPDATE repro_runs SET outcome = 'not_reproduced', finished_at = ?, runner_status = 'finished' WHERE id = ?"
+).run(new Date().toISOString(), replayFor(lost, "f_account_fixed").reproRunId);
+assert.equal((await readPrRun(lostRunId)).status, "running");
+await sweepWorkerPrGateRuns(bindings);
+const recovered = await readPrRun(lostRunId);
+assert.equal(recovered.status, "completed", "a lost settle is picked up by the sweep");
+assert.equal(recovered.conclusion, "success");
+
+// A replay that never reports at all is concluded once the run outlives its timeout.
+const stuckRunId = await trigger(1015, "2".repeat(40));
+const stuck = await startReplays(stuckRunId, {
+  previewUrl: "https://pr-1015.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+assert.equal(stuck.status, "running");
+await sweepWorkerPrGateRuns(bindings);
+assert.equal(
+  (await readPrRun(stuckRunId)).status,
+  "running",
+  "a run still inside its timeout is left to finish"
+);
+await sweepWorkerPrGateRuns(bindings, { now: new Date(Date.now() + PR_GATE_RUN_TIMEOUT_MS + 60_000) });
+const swept = await readPrRun(stuckRunId);
+assert.equal(swept.status, "completed");
+assert.equal(swept.conclusion, "timed_out");
+assert.equal(replayFor(swept, "f_settings_open").outcome, "blocked");
+assert.match(String(replayFor(swept, "f_settings_open").reason), /timed out/i);
+assert.equal(lastCheckRun(swept.checkRunId).status, "completed");
+assert.equal(lastCheckRun(swept.checkRunId).conclusion, "timed_out");
 
 const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
 assert.equal(missing.status, 404);

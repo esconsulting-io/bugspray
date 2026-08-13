@@ -624,6 +624,98 @@ async function recordPrGateReplayOutcomes(env: BugsprayBindings, prRunId: string
   }
 }
 
+/**
+ * How long a gate run may stay open. Generous on purpose: a replay queues behind the runner
+ * concurrency limit, and cutting a run short is a false answer where waiting is only a slow one.
+ */
+export const PR_GATE_RUN_TIMEOUT_MS = 6 * 60 * 60 * 1000;
+
+const PR_GATE_TIMEOUT_REASON = "The gate timed out before this replay reported a result.";
+
+/**
+ * Brings every gate run that stopped moving to a terminal conclusion.
+ *
+ * The gate publishes a required check, and a required check left in progress blocks the merge
+ * indefinitely while looking exactly like one still working. Nothing else closes that gap: a run
+ * concludes from its last replay's callback, so a callback that never arrives -- a container that
+ * died, a worker restarted between recording the result and settling on it -- leaves the run open
+ * for good.
+ *
+ * Two passes, because the two failures are different. A run whose replays have all reported is
+ * simply settled on what is already recorded. A run that has outlived its timeout is concluded
+ * whatever state it is in, with the replays still outstanding recorded as not run.
+ */
+export async function sweepPrGateRuns(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  options: { now?: Date; onSettled?: (settled: PrRun, conclusion: PrGateConclusion) => Promise<void> } = {}
+): Promise<PrRun[]> {
+  const deadline = (options.now || new Date()).getTime() - PR_GATE_RUN_TIMEOUT_MS;
+  const rows = await all<{ id: string }>(
+    env.DB,
+    "SELECT id FROM pr_runs WHERE status IN ('queued', 'running') ORDER BY created_at LIMIT 100"
+  );
+  const swept: PrRun[] = [];
+  for (const row of rows) {
+    const prRun = await getPrRun(env, String(row.id));
+    if (!prRun) continue;
+    // Only once the impact analysis has been recorded is there a selection to conclude on.
+    // Before that the run is waiting for CI, not stuck, and settling it would conclude every
+    // freshly triggered run as reaching no route.
+    const settled = prRun.impact && prRun.status === "running"
+      ? await settlePrGateRun(env, connection, prRun, options.onSettled)
+      : prRun;
+    if (settled.status !== "queued" && settled.status !== "running") {
+      swept.push(settled);
+      continue;
+    }
+    if (Date.parse(settled.createdAt) > deadline) continue;
+    swept.push(await timeOutPrGateRun(env, connection, settled, options.onSettled));
+  }
+  return swept;
+}
+
+async function timeOutPrGateRun(
+  env: BugsprayBindings,
+  connection: PrGateConnection,
+  prRun: PrRun,
+  onSettled?: (settled: PrRun, conclusion: PrGateConclusion) => Promise<void>
+): Promise<PrRun> {
+  const replays = await listPrGateReplays(env, prRun.id);
+  await recordPrGateReplayOutcomes(env, prRun.id, replays);
+  for (const replay of replays) {
+    if (replay.outcome !== "pending") continue;
+    await run(
+      env.DB,
+      `UPDATE pr_run_replays
+          SET selection = CASE WHEN selection = 'pending' THEN 'blocked' ELSE selection END,
+              outcome = 'blocked',
+              reason = COALESCE(reason, ?)
+        WHERE pr_run_id = ? AND finding_id = ?`,
+      [PR_GATE_TIMEOUT_REASON, prRun.id, replay.findingId]
+    );
+  }
+  // A regression the gate did observe is still a regression. Timing out reports the absence of
+  // an answer; it does not withdraw one the gate already has.
+  const decision = await evaluatePrGateRun(env, (await getPrRun(env, prRun.id)) || prRun);
+  const hours = Math.round(PR_GATE_RUN_TIMEOUT_MS / (60 * 60 * 1000));
+  const timedOut = decision.conclusion !== "failure";
+  const completed = await completePrGateRun(env, connection, prRun, {
+    conclusion: timedOut ? "timed_out" : decision.conclusion,
+    output: timedOut
+      ? {
+        title: "Timed out",
+        summary: `The pull request quality gate did not finish within ${hours} hours, so it has no verdict to report.`,
+        text: decision.output.text
+      }
+      : decision.output,
+    error: timedOut ? `The gate run did not conclude within ${hours} hours.` : null
+  });
+  const refreshed = (await getPrRun(env, prRun.id)) || completed;
+  if (onSettled) await onSettled(refreshed, decision);
+  return refreshed;
+}
+
 /** The gate run a finishing repro run belongs to, or null when it was not a gate replay. */
 export async function prGateRunForReproRun(env: BugsprayBindings, reproRunId: string): Promise<PrRun | null> {
   const row = await first<{ pr_run_id: string }>(

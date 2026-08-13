@@ -92,7 +92,8 @@ import {
   parsePrGatePreviewUrl,
   prGateRunForReproRun,
   settlePrGateRun,
-  startPrGateReplays
+  startPrGateReplays,
+  sweepPrGateRuns
 } from "./pr-gate-replay.js";
 import { publishPrGateComment } from "./pr-gate-comment.js";
 import {
@@ -2750,6 +2751,23 @@ async function publishWorkerPrGateComment(
  * Concludes the gate run a finished replay belongs to. Best effort: the runner has already
  * recorded its result, and a GitHub outage must not turn that into a failed callback.
  */
+/**
+ * Concludes every gate run that stopped moving. Called from the scheduled cleanup, because a
+ * required check nothing will ever conclude blocks its pull request until somebody notices.
+ */
+export async function sweepWorkerPrGateRuns(env: BugsprayBindings, options: { now?: Date } = {}) {
+  try {
+    const connection = await readPrGateConnection(env, githubConfig(env));
+    if (!connection) return;
+    await sweepPrGateRuns(env, connection, {
+      now: options.now,
+      onSettled: (settled) => publishWorkerPrGateComment(env, connection, settled)
+    });
+  } catch (error) {
+    console.warn("Could not sweep stalled pull request gate runs", error);
+  }
+}
+
 async function settleWorkerPrGateRun(env: BugsprayBindings, reproRunId: string) {
   try {
     const prRun = await prGateRunForReproRun(env, reproRunId);
