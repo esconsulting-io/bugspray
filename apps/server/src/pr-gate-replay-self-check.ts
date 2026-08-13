@@ -598,6 +598,21 @@ assert.equal(replayFor(passed, "f_account_fixed").outcome, "not_reproduced");
 assert.equal(lastCheckRun(passed.checkRunId).output?.title, "No regressions");
 assert.match(String(passed.summary), /none of them reproduced/);
 
+// 4a. A replayed repro run must stay deletable. The replay row records the gate's verdict and
+// outlives the evidence behind it; a schema in which the row can neither release the run nor be
+// removed with it makes every repro run a gate ever replayed permanently undeletable.
+const cleanupReplay = replayFor(passed, "f_account_fixed");
+assert.equal(cleanupReplay.outcome, "not_reproduced");
+database.prepare("DELETE FROM repro_runs WHERE id = ?").run(cleanupReplay.reproRunId);
+const afterCleanup = await readPrRun(cleanRunId);
+assert.equal(replayFor(afterCleanup, "f_account_fixed").reproRunId, null);
+assert.equal(
+  replayFor(afterCleanup, "f_account_fixed").outcome,
+  "not_reproduced",
+  "the verdict the gate concluded on survives its evidence being cleaned up"
+);
+assert.equal((await readPrRun(cleanRunId)).conclusion, "success", "and the run keeps its conclusion");
+
 // 4b. A known open finding that still reproduces is not a regression and does not block, but
 // the summary has to say it happened. Reporting it as though everything came back clean is the
 // gate telling a reviewer something it did not observe.

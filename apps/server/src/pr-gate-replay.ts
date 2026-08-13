@@ -412,7 +412,10 @@ export async function listPrGateReplays(env: BugsprayBindings, prRunId: string):
       selection,
       reproRunId: (row.repro_run_id as string | null) ?? null,
       reason: (row.reason as string | null) ?? null,
-      outcome: replayOutcome(
+      // The recorded verdict wins once the run has concluded on it. Reading through to the repro
+      // run for a settled run would let a late finish, or the run's eventual cleanup, restate
+      // what the gate already reported on the pull request.
+      outcome: (row.outcome as PrRunReplayOutcome | null) ?? replayOutcome(
         selection,
         selectedStatus,
         row.repro_finished_at ? (row.repro_outcome as ReproOutcome | null) : null
@@ -592,6 +595,7 @@ export async function settlePrGateRun(
   if (prRun.status !== "running") return prRun;
   const decision = await evaluatePrGateRun(env, prRun);
   if (!decision.settled) return prRun;
+  await recordPrGateReplayOutcomes(env, prRun.id, await listPrGateReplays(env, prRun.id));
   const completed = await completePrGateRun(env, connection, prRun, {
     conclusion: decision.conclusion,
     output: decision.output
@@ -599,6 +603,25 @@ export async function settlePrGateRun(
   const refreshed = (await getPrRun(env, prRun.id)) || completed;
   if (onSettled) await onSettled(refreshed, decision);
   return refreshed;
+}
+
+/**
+ * Writes down what each replay concluded, as the run concludes on it.
+ *
+ * A replay still in flight is left alone: a run that settles on a regression does not wait for
+ * the rest, and those replays keep reporting live until they finish. Everything the conclusion
+ * was drawn from is fixed here, so the run page and the pull request comment keep agreeing with
+ * the check run after the repro runs behind them are cleaned up.
+ */
+async function recordPrGateReplayOutcomes(env: BugsprayBindings, prRunId: string, replays: PrRunReplay[]) {
+  for (const replay of replays) {
+    if (replay.outcome === "pending") continue;
+    await run(
+      env.DB,
+      "UPDATE pr_run_replays SET outcome = ? WHERE pr_run_id = ? AND finding_id = ? AND outcome IS NULL",
+      [replay.outcome, prRunId, replay.findingId]
+    );
+  }
 }
 
 /** The gate run a finishing repro run belongs to, or null when it was not a gate replay. */
