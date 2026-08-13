@@ -12,6 +12,8 @@ import {
 import {
   analyzeSpaRouteImpact,
   classifyUncoveredChange,
+  DEFAULT_CHANGED_FILE_RULES,
+  type ChangedFileRule,
   type FindingRouteSignal,
 } from "./route-impact.js";
 
@@ -511,11 +513,13 @@ assert.deepEqual(backend.uncoveredChanges, [
     file: "api/handlers/records.ts",
     classification: "backend",
     reason: "Backend code is outside the frontend route graph; a frontend sweep cannot exercise it.",
+    blocking: true,
   },
   {
     file: "api/package.json",
     classification: "backend",
     reason: "Backend code is outside the frontend route graph; a frontend sweep cannot exercise it.",
+    blocking: true,
   },
 ]);
 assert.deepEqual(backend.uncoveredClassifications, ["backend"]);
@@ -543,24 +547,77 @@ assert.deepEqual(unmatched.uncoveredChanges, [
     file: "deleted/gone.vue",
     classification: "missing-from-checkout",
     reason: "The changed path does not exist in the analyzed checkout (deleted, renamed, or outside it).",
+    blocking: true,
   },
   {
     file: "docs/architecture.md",
     classification: "docs",
     reason: "Documentation does not ship to a route.",
+    blocking: false,
   },
   {
     file: "src/router/views/records/__tests__/RecordsView.spec.ts",
     classification: "test",
     reason: "Test code is not shipped to a route.",
+    blocking: false,
   },
   {
     file: "src/utils/orphan.ts",
     classification: "unreachable-source",
     reason: "The file exists but no route component imports it, directly or transitively.",
+    blocking: true,
   },
 ]);
 assert.equal(classifyUncoveredChange("src/utils/orphan.ts", null).classification, "unreachable-source");
+
+// --- classification never swallows shipped code -----------------------------------------
+// `.mdx` compiles into a real page, and a product feature directory may legitimately be
+// called `tests`. Classifying either as non-shipping code hid a real change from the gate.
+assert.equal(classifyUncoveredChange("src/pages/changelog.mdx", null).classification, "unreachable-source");
+assert.equal(classifyUncoveredChange("docs/architecture.mdx", null).classification, "docs");
+assert.equal(classifyUncoveredChange("README.md", null).classification, "docs");
+assert.equal(classifyUncoveredChange("src/features/tests/TestRunner.vue", null).classification, "unreachable-source");
+assert.equal(classifyUncoveredChange("src/features/test/index.ts", null).classification, "unreachable-source");
+// Real test locations still classify as tests.
+for (const file of [
+  "tests/e2e/login.ts",
+  "test/setup.ts",
+  "src/features/records/__tests__/RecordsView.spec.ts",
+  "src/features/records/__mocks__/api.ts",
+  "cypress/support/commands.js",
+  "src/features/records/RecordsView.test.ts",
+]) {
+  assert.equal(classifyUncoveredChange(file, null).classification, "test", `${file} should classify as test`);
+}
+
+// --- an unclassified change is blocking, so a new rule cannot fail open -------------------
+// Only a change that provably cannot alter shipped behavior may be non-blocking. Anything
+// unrecognized, and any classification a future rule introduces without saying otherwise,
+// has to block.
+assert.deepEqual(
+  DEFAULT_CHANGED_FILE_RULES.filter(({ nonBlocking }) => nonBlocking).map(({ id }) => id).sort(),
+  ["ci", "docs", "infrastructure", "test"]
+);
+for (const rule of DEFAULT_CHANGED_FILE_RULES) {
+  assert.equal(typeof rule.nonBlocking, "boolean", `rule ${rule.id} must state whether it blocks`);
+}
+assert.equal(classifyUncoveredChange("src/utils/orphan.ts", null).blocking, true);
+assert.equal(classifyUncoveredChange("deleted/gone.vue", null).blocking, true);
+assert.equal(classifyUncoveredChange("api/handlers/records.ts", null).blocking, true);
+assert.equal(classifyUncoveredChange("public/logo.svg", null).blocking, true);
+assert.equal(classifyUncoveredChange("vite.config.ts", null).blocking, true);
+assert.equal(classifyUncoveredChange("docs/architecture.md", null).blocking, false);
+// A rule added without an explicit verdict blocks rather than passing silently.
+assert.equal(
+  classifyUncoveredChange("weird/thing.xyz", null, [
+    ...DEFAULT_CHANGED_FILE_RULES,
+    { id: "future", pattern: /^weird\//, reason: "A classification added later." } as ChangedFileRule,
+  ]).blocking,
+  true
+);
+const blockingMix = analyze(["api/handlers/records.ts", ".github/workflows/pr-build-main.yml", "docs/architecture.md"]);
+assert.deepEqual(blockingMix.uncoveredClassifications, ["backend", "ci", "docs"]);
+assert.deepEqual(blockingMix.blockingClassifications, ["backend"]);
 
 // --- a route table edit puts every route at risk ----------------------------------------
 const manifestChange = analyze(["src/router/routes.ts"]);
