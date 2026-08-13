@@ -95,6 +95,16 @@ Create authentication profiles in **Settings** with a login URL and a protected 
 
 Authentication state is sensitive and is never returned by the API, exposed through MCP, or stored as a finding artifact. Use dedicated low-privilege test accounts. Login-page findings should remain explicitly logged out.
 
+### Preview Origins
+
+A discovery session normally explores only the origin of its profile's verification URL. To let one explore a per-pull-request preview host instead, set **Preview origins** on the profile in Settings, then pass `applicationUrl` to `start_authenticated_discovery`. The session opens on that origin, and it replaces the profile's origin for the whole session rather than adding to it.
+
+Patterns are HTTPS origins with no port, path, or credentials. A leading `*.` stands for exactly one DNS label and never matches a dot, and it must have at least three labels behind it. So `https://*.next.syncly-dev.net` permits `pr-1234.next.syncly-dev.net` but not `evil.pr-1234.next.syncly-dev.net`. The three-label rule is what stops a pattern from being widened to a public suffix (`https://*.com`) or to a registrable domain (`https://*.syncly-dev.net`, which would also cover the identity provider host).
+
+A profile with no patterns rejects every override, which is the default and leaves existing profiles and the scheduled sweep unchanged. Setting patterns is an administrator action; a service token cannot do it.
+
+A profile still allows only one discovery session at a time, so concurrent pull-request sweeps need one preview-enabled profile each. `list_auth_profiles` reports `previewOriginPatterns` so a caller can find the profiles that cover a given preview host and take a free one.
+
 ## Submit a Finding
 
 ```bash
