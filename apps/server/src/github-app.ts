@@ -18,7 +18,8 @@ export type GitHubCheckRunOutput = {
   text?: string;
 };
 
-export type GitHubCheckRunRepository = {
+/** The identity every scoped installation token needs: the numeric id to scope to, and the path to call. */
+export type GitHubRepositoryRef = {
   id: number;
   fullName: string;
 };
@@ -167,19 +168,25 @@ export async function getGitHubPullRequestStatus(
 
 /**
  * Reads the head commit of a pull request. Comment triggers carry no commit SHA, so the gate
- * resolves the head it is about to check rather than guessing from the comment payload.
+ * resolves the head it is about to check rather than guessing from the comment payload. The token
+ * is scoped to `pull_requests: read` on this repository alone: a comment is the cheapest way to
+ * reach this call, so it must never carry the rest of the installation's permissions.
  */
 export async function getGitHubPullRequestHead(
   config: GitHubAppConfig,
   installationId: number,
-  repository: string,
+  repository: GitHubRepositoryRef,
   pullRequestNumber: number
 ) {
   if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
     throw new GitHubApiError("The pull request number is invalid.");
   }
-  const response = await githubFetch(config, `${repositoryPath(repository)}/pulls/${pullRequestNumber}`, {
-    headers: { Authorization: `Bearer ${await createInstallationToken(config, installationId)}` }
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { pull_requests: "read" }
+  });
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}`, {
+    headers: { Authorization: `Bearer ${token}` }
   });
   const result = await response.json() as { head?: { sha?: string }; html_url?: string };
   const headSha = result.head?.sha || "";
@@ -196,7 +203,7 @@ export async function getGitHubPullRequestHead(
 export async function createGitHubCheckRun(
   config: GitHubAppConfig,
   installationId: number,
-  repository: GitHubCheckRunRepository,
+  repository: GitHubRepositoryRef,
   input: {
     name: string;
     headSha: string;
@@ -229,7 +236,7 @@ export async function createGitHubCheckRun(
 export async function updateGitHubCheckRun(
   config: GitHubAppConfig,
   installationId: number,
-  repository: GitHubCheckRunRepository,
+  repository: GitHubRepositoryRef,
   checkRunId: number,
   input: {
     status: GitHubCheckRunStatus;
@@ -258,7 +265,7 @@ export async function updateGitHubCheckRun(
   return asCheckRun(await response.json());
 }
 
-function checksToken(config: GitHubAppConfig, installationId: number, repository: GitHubCheckRunRepository) {
+function checksToken(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) {
   return createInstallationToken(config, installationId, {
     repositoryId: repository.id,
     permissions: { checks: "write" }

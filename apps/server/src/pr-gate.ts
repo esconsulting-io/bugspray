@@ -14,7 +14,7 @@ import {
   updateGitHubCheckRun,
   type GitHubAppConfig,
   type GitHubCheckRunOutput,
-  type GitHubCheckRunRepository
+  type GitHubRepositoryRef
 } from "./github-app.js";
 import {
   classifyGitHubWebhookEvent,
@@ -174,7 +174,7 @@ async function triggerPrGateRun(
   const headSha = event.headSha || (await getGitHubPullRequestHead(
     connection.config,
     connection.installationId,
-    event.repository,
+    { id: event.repositoryId, fullName: event.repository },
     event.pullRequestNumber
   )).headSha;
   return startPrGateRun(env, { ...event, headSha });
@@ -452,7 +452,7 @@ function parseImpactedRoutes(value: unknown): PrRunImpactedRoutes | null {
   }
 }
 
-function checkRunRepository(prRun: PrRun): GitHubCheckRunRepository {
+function checkRunRepository(prRun: PrRun): GitHubRepositoryRef {
   return { id: prRun.repositoryId, fullName: prRun.repository };
 }
 

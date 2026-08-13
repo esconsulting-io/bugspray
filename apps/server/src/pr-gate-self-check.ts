@@ -283,6 +283,20 @@ assert.ok(
   "the comment trigger reads the pull request head"
 );
 
+// Reading the head is the one call a comment can reach, so its token is scoped like every other.
+const headTokenBodies = githubRequests
+  .filter((request) => request.pathname === "/app/installations/123/access_tokens")
+  .map((request) => request.body);
+assert.ok(headTokenBodies.some((body) => body && JSON.stringify(body) === JSON.stringify({
+  repository_ids: [456],
+  permissions: { pull_requests: "read" }
+})), "the comment trigger reads the head with a pull_requests: read token");
+assert.equal(
+  headTokenBodies.some((body) => body === null),
+  false,
+  "the gate never mints an unscoped installation token"
+);
+
 // Closing the pull request cancels every run still open for it.
 const closed = await deliver("pull_request", {
   action: "closed",
