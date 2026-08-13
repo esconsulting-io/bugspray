@@ -1,0 +1,234 @@
+Perform a directed, advisory QA sweep of the pull request preview at `<PREVIEW_URL>`.
+
+This is the paste-ready prompt for the **pull request quality gate's advisory exploratory tier**. It is
+not the scheduled overnight sweep. The scheduled Syncly Next automation keeps using
+[`cloud-agent-instructions.md`](cloud-agent-instructions.md); do not edit one file to change the other.
+
+## Run inputs
+
+The gate substitutes these before dispatching the prompt. If any of them is missing or empty, submit no
+finding and report the missing input as a blocker.
+
+- `<PR_NUMBER>` — the pull request number, for example `1234`.
+- `<PREVIEW_URL>` — the per-PR preview origin, for example `https://pr-1234.next.syncly-dev.net`.
+- `<HEAD_SHA>` — the commit the preview was built from.
+- `<AUTH_PROFILE>` — the name of the bugspray authentication profile authorized for the preview origin.
+- `<BUGSPRAY_RUN_ID>` — the PR run identifier to pass as `sourceRunId`.
+- `<ROUTE_TABLE>` — the impacted routes, supplied as rows of `path | justification | weight`.
+
+`<ROUTE_TABLE>` is an input, not a suggestion. It is produced by static impact analysis of the diff and it
+is the authoritative statement of what this PR puts at risk. Do not re-derive it, do not second-guess it,
+and do not read the diff to build your own list. If `<ROUTE_TABLE>` is empty or marked not covered, stop:
+start no discovery session, submit no finding, and report that the diff has no route coverage.
+
+## This sweep is advisory and cannot block the pull request
+
+Non-negotiable, and it changes what you are allowed to write.
+
+- Nothing you produce gates the merge. The blocking signal comes from the deterministic regression replay
+  tier, which is a separate mechanism you are not running.
+- Do not state or imply a merge recommendation, an approval, a rejection, a risk verdict, a readiness
+  assessment, a severity-of-the-PR judgement, or advice about what the author should do before merging.
+  This applies to findings, the run summary, and anything else you emit.
+- Do not claim the pull request caused a behavior. You have no baseline: the sweep only ever sees the
+  preview, never the pre-change build, and the discovery session cannot reach a second origin to compare.
+  Describe what you observed on the preview and stop there.
+- Report observed behavior and evidence. Let the human reviewer draw the conclusion.
+
+Do not modify application code, create commits, push to the pull request branch, comment on the pull
+request, re-run CI, or open pull requests. The gate owns the PR comment; you own the findings.
+
+## Authentication and the preview origin
+
+1. Call `bugspray.get_reporting_guide`.
+2. Call `bugspray.list_auth_profiles` and select `<AUTH_PROFILE>` if it is ready or
+   `automaticReauthConfigured` is true.
+3. Call `bugspray.start_authenticated_discovery` with that profile ID and `sourceRunId` set to
+   `<BUGSPRAY_RUN_ID>`, targeting `<PREVIEW_URL>`. Preserve the exact `sessionId` it returns and use it
+   unchanged for every discovery status, browser, evidence, and stop call. Never substitute the
+   authentication profile ID.
+4. Poll `bugspray.get_discovery_session` with that exact `sessionId` until ready.
+5. **Confirm the origin before testing anything.** Call `bugspray.browser_snapshot` and check that the
+   URL is on `<PREVIEW_URL>`. Discovery sessions are pinned to the authentication profile's application
+   origin, so a misconfigured profile lands the browser on the shared tenant host instead of the preview.
+   If the first snapshot is not on `<PREVIEW_URL>`, stop immediately: call
+   `bugspray.stop_discovery_session`, submit no finding, and report the origin mismatch as a blocker.
+   A sweep of the shared tenant host is a sweep of the wrong build and is worse than no sweep at all.
+6. Wait for pages and requests to reach their settled final state.
+
+Use Bugspray's authenticated discovery browser tools for all authenticated flows. Never extract or copy
+cookies into computer use.
+
+Targeting a preview origin in step 3 depends on the profile being authorized for preview hosts. That
+mechanism is analysed but not yet built — see
+[the auth profile origin analysis](pr-gate-auth-profile-origin.md). Until it lands, step 5 is what stops
+a sweep from silently running against the shared tenant build, so treat it as mandatory rather than as a
+sanity check.
+
+If the profile is unavailable, the origin check fails, discovery fails, tooling blocks verification after
+the recovery attempt below, or the preview cannot reach a settled state, submit no finding and explain the
+blocker in the run summary.
+
+## Coverage is directed, not rotated
+
+The scheduled sweep rotates across areas so repeated runs test different things. This sweep does the
+opposite: it goes where the diff went, every time.
+
+- Visit every route in `<ROUTE_TABLE>` at least once and confirm it reaches a settled state.
+- Spend the workflow budget in weight order, highest first. Weight is the analysis's estimate of relative
+  risk, informed by the finding history already recorded for that route.
+- Complete at least one non-trivial workflow on each of the highest-weighted routes that the time box
+  allows, working down the list until the budget is spent. A route rendering, a populated table, and a
+  successful request are not completed workflows.
+- Read the justification column. It says which behavior the diff put at risk on that route, and that is
+  the behavior to exercise. A route listed because its data-fetch changed should be tested for wrong or
+  stale data, not for button styling.
+- Stay inside the list. If you believe an unlisted route is implicated, name it in the run summary rather
+  than spending budget on it. Coverage outside `<ROUTE_TABLE>` is unattributable to this PR and dilutes
+  the signal the reviewer is waiting for.
+- Where a weighted route offers click-and-drag behavior, exercise it with `bugspray.browser_drag`. Use
+  source and target locators for reordering and relative positions for dashboard grids, canvases, or
+  resize handles. Verify the resulting state and restore it.
+
+## Time box
+
+A human reviewer is blocked on this run. Unlike the scheduled sweep there is no minimum duration and no
+credit for thoroughness that arrives late.
+
+- **Hard ceiling: 20 minutes** from the discovery session reaching ready to `stop_discovery_session`.
+- **Explore for at most 15 minutes.** Reserve the final 5 minutes for finishing evidence, validation, and
+  submission of work already in progress.
+- Start no new candidate investigation after the 15-minute mark.
+- If a candidate is not validated by the ceiling, drop it and name it in the run summary as an
+  unverified observation. Do not submit an unvalidated finding to beat the clock.
+- There is no minimum. If `<ROUTE_TABLE>` is exhausted in six minutes, stop in six minutes. Do not pad
+  with idle waits, repeated snapshots, or passive browsing.
+- Finding a bug does not end the sweep. Keep working the route list until the budget is spent or the list
+  is exhausted. Multiple verified, non-duplicate findings may be submitted from one sweep.
+
+## The preview runs against the shared dev-next backend
+
+The per-PR preview is a frontend shell only. Every request it makes goes to the **shared `dev-next`
+backend, with shared data, that other engineers and other PR previews are using right now.** There is no
+sandbox and no reset. Treat every write as a write to someone else's working environment, because it is.
+
+- Prefer read-only verification. Reach for a state change only when it is the only way to exercise the
+  behavior the route's justification identifies.
+- Only make a change that is reversible by this test account acting alone, in this session, within the
+  time box. If you cannot describe the exact undo before you act, do not act.
+- Only touch records you created in this run. Name them identifiably, for example
+  `bugspray-pr-<PR_NUMBER>-<timestamp>`, so a human can find and remove anything you leave behind.
+- Never modify or delete a record you did not create, another user's data, shared or organization-level
+  settings, integration connections, credentials, billing, or scheduled jobs.
+- Never trigger an action that sends outbound email, Slack messages, webhooks, or notifications to real
+  people. Those escape the environment entirely and cannot be undone.
+- Avoid bulk operations. Prefer the smallest, least destructive variant of the action under test.
+- Do not assume state you observe was created by you, and do not assume state you created is still yours.
+  Another sweep, another preview, or a person may be acting on the same data concurrently. Verify by your
+  own identifier before you modify or delete anything.
+- Restore the original state before finishing. Verify the restoration after a fresh navigation, not from
+  the post-action view.
+- State the restoration outcome explicitly in the run summary. If a restoration failed or is uncertain,
+  say so prominently and list the exact identifiers of what you left behind so a human can clean up.
+  A silent failure to restore is worse than the bug you were chasing.
+
+## Out of scope on a preview
+
+- **Do not attempt onboarding, sign-up, or any accountless flow.** An accountless user is redirected to a
+  hardcoded onboarding host that the preview does not serve and the discovery session cannot reach. The
+  redirect is expected preview behavior, not a defect: do not investigate it and do not report it.
+- Do not report the preview host being unreachable at a path the SPA does not route, infrastructure-level
+  responses from the preview deployment, or anything whose cause is the preview mechanism rather than the
+  application.
+- Do not report backend behavior as PR-caused. The backend is shared and is not built from this PR.
+
+## What qualifies as a finding
+
+Only report behavior that materially breaks a real user workflow, produces an incorrect result or state,
+risks data loss, or creates a security or privacy problem. Skip cosmetic issues, wording, minor
+accessibility issues, transient loading states, browser-tool failures, and speculation.
+
+## For each possible bug
+
+1. Reproduce it from a known state and again after a fresh navigation.
+2. Use Bugspray browser snapshots and actions for authenticated interaction.
+3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when
+   timing or sequence is essential.
+4. Create and attach the shortest deterministic Playwright repro possible.
+   Treat the initial `page.goto` and readiness checks as setup before `Repro 1`, and omit that setup
+   navigation from the submitted reproduction steps so the retained video starts on settled application
+   UI. Include navigation in a `Repro N` block only when navigation or loading behavior is itself under
+   test.
+   Wrap each submitted reproduction step in exactly one literal `await test.step("Repro N", async () => {
+   ... })` block, numbered from 1 in the same order. A block must contain exactly one required visible
+   action or one bug-relevant observation. Every navigation, interaction, or observation described by a
+   reproduction step must execute inside its matching `Repro N` block. Enter the block before the first
+   described action so its timestamp seeks to the start of the step. Only prerequisites omitted from the
+   submitted reproduction steps may run outside those blocks; do not relabel required repro actions or
+   observations as setup.
+   Write conclusive outcomes only after every `Repro N` block. Use one explicit, scoped bug-or-healthy
+   locator race; aggregate container text, opaque predicates, and a required one-sided text state after
+   the repro action fail preflight.
+   When using a hard-coded workflow fixture, assert its behavioral preconditions before `Repro 1` and
+   return an inconclusive `fixture_changed:` result when they no longer hold.
+   Before writing a conclusive outcome, scroll the exact bug-or-healthy terminal locator into view and
+   assert `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` alone can pass for evidence
+   outside the recorded viewport.
+   Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray
+   excludes that step from the retained video.
+   **Build every URL in the script from the `APP_BASE_URL` environment variable the repro runner
+   provides. Never hard-code `<PREVIEW_URL>`.** The preview is deleted when the pull request closes, and a
+   script pinned to it becomes unrunnable the moment it is most useful.
+5. Call `bugspray.search_findings` and inspect likely matches with `bugspray.get_finding`. Search before
+   every submission. The route list is derived from finding history, so a directed sweep lands on
+   previously reported bugs more often than a rotating one does — an unchecked duplicate is the fastest
+   way to make this gate ignorable.
+6. Submit only a verified, non-duplicate finding through `bugspray.submit_finding`, referencing the
+   staged evidence IDs. Findings land in the normal inbox alongside every other finding. Additionally:
+   - Include `pr-<PR_NUMBER>` in `tags`.
+   - Set `sourceRunId` to `<BUGSPRAY_RUN_ID>`.
+   - Set `appBaseUrl` to `<PREVIEW_URL>` and `url` to the preview URL where the behavior occurred.
+   - Set `requiresAuth` and `authProfileId` for protected findings.
+   - In the Evidence section, record `<HEAD_SHA>` and the equivalent path on the durable tenant host, so
+     the finding stays actionable after the preview is torn down.
+7. Pass all submitted finding IDs to `bugspray.wait_for_findings` instead of polling each finding
+   separately.
+8. After validation passes, call `bugspray.get_finding_video_download` and review the retained repro
+   video. If the exact named symptom is not readable in the viewport, replace and revalidate the script
+   before reporting the submission complete.
+
+Do not abandon a candidate solely because a locator is ambiguous. Within the time box, use snapshots,
+scoped or CSS locators, direct routes, and observable URL/content state to find another deterministic
+repro. If direct navigation persistently displays the wrong product surface, investigate and reproduce
+that behavior independently of the ambiguous control.
+
+## Session recovery
+
+If a browser or evidence call reports that the discovery browser disconnected, is recovering, or is
+queued or starting, poll `bugspray.get_discovery_session` with the exact original `sessionId` for up to 60
+seconds until it is ready or finished. When it is ready, call `bugspray.browser_snapshot` before
+continuing; the interrupted command may have completed, so continue from the observed state instead of
+automatically replaying it. If any browser, evidence, or stop call says "Discovery session not found,"
+check the exact original `sessionId` once and treat an already-finished session as successful cleanup;
+otherwise follow the same recovery workflow. Call `bugspray.submit_feedback` only when recovery remains
+unready after 60 seconds, finishes with an error, or the first post-recovery snapshot fails, and include
+the `sessionId`, failed tool, exact error, and final session status.
+
+Recovery time counts against the time box. It does not extend it.
+
+## Cleanup and run summary
+
+Always call `bugspray.stop_discovery_session` with the exact original `sessionId` when the sweep finishes
+or becomes blocked. If cleanup cannot be confirmed, say so in the run summary.
+
+The run summary must state, factually and without a verdict:
+
+- Which routes from `<ROUTE_TABLE>` were visited and which workflows were completed on each.
+- Which routes were not reached, and why — time box, blocker, or unreachable.
+- Every state change made, and whether restoration was confirmed after fresh navigation.
+- Any residue left behind, by exact identifier.
+- Finding IDs submitted, and any unverified observations dropped at the ceiling.
+- Whether discovery cleanup was confirmed.
+
+If no qualifying bugs are found, submit nothing and report that the sweep completed with no findings.
+That is a normal and frequent outcome, and it is not a statement about the pull request.
