@@ -41,7 +41,7 @@ const discoveryContainerRecoveryMigration = await readFile(
 );
 const linearOauthMigration = await readFile(path.join(rootDir, "migrations/0018_linear_oauth.sql"), "utf8");
 const previewOriginMigration = await readFile(
-  path.join(rootDir, "migrations/0021_preview_origin_override.sql"),
+  path.join(rootDir, "migrations/0023_preview_origin_override.sql"),
   "utf8"
 );
 const database = new DatabaseSync(":memory:");

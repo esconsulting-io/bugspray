@@ -56,7 +56,7 @@ database.exec(await readFile(path.join(rootDir, "migrations/0014_agent_feedback_
 database.exec(await readFile(path.join(rootDir, "migrations/0015_repro_queue_observability.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0016_historical_repro_media_dedupe.sql"), "utf8"));
 database.exec(await readFile(path.join(rootDir, "migrations/0017_discovery_container_recovery.sql"), "utf8"));
-database.exec(await readFile(path.join(rootDir, "migrations/0021_preview_origin_override.sql"), "utf8"));
+database.exec(await readFile(path.join(rootDir, "migrations/0023_preview_origin_override.sql"), "utf8"));
 
 function boundStatement(sql: string, values: SqlValue[]) {
   const prepared = database.prepare(sql);
