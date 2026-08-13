@@ -1,3 +1,11 @@
+export function nowIso() {
+  return new Date().toISOString();
+}
+
+export function makeId(prefix: string) {
+  return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+}
+
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
 }

@@ -59,7 +59,7 @@ import {
   statement,
   validateDataKey
 } from "./cloudflare-storage.js";
-import { findingSearchPattern } from "./utils.js";
+import { findingSearchPattern, makeId, nowIso } from "./utils.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -79,6 +79,12 @@ import {
   listGitHubRepositories,
   readGitHubAppConfig
 } from "./github-app.js";
+import {
+  GITHUB_WEBHOOK_BODY_LIMIT,
+  GITHUB_WEBHOOK_PATH,
+  readGitHubWebhookHeaders
+} from "./github-webhook.js";
+import { receiveGitHubWebhook } from "./pr-gate.js";
 import {
   DEFAULT_SLACK_API_URL,
   exchangeSlackCode,
@@ -200,14 +206,6 @@ export type DiscoveryContainerEvent =
   | "recovery_started"
   | "recovery_succeeded"
   | "recovery_failed";
-
-function nowIso() {
-  return new Date().toISOString();
-}
-
-function makeId(prefix: string) {
-  return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-}
 
 function makeRunnerToken() {
   return `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
@@ -703,6 +701,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   );
 
   registerPublicBrokerRoutes(app, env);
+  registerPublicGitHubWebhookRoute(app, env);
   app.use(express.json({ limit: "42mb" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -786,6 +785,31 @@ function registerPublicGitHubRoutes(app: express.Express, env: BugsprayBindings)
     await writeAuditEventBestEffort(env, `github:${installation.account}`, "CONNECT_GITHUB", "/api/integrations/github", 200);
     res.redirect(302, "/settings?github=connected");
   }));
+}
+
+/**
+ * Inbound GitHub deliveries. Registered before the shared JSON body parser because signature
+ * verification needs the exact bytes GitHub signed, and left outside the Access-protected router
+ * because GitHub authenticates with the webhook secret rather than a tenant session.
+ */
+function registerPublicGitHubWebhookRoute(app: express.Express, env: BugsprayBindings) {
+  const parseWebhookBody = express.raw({ type: "application/json", limit: GITHUB_WEBHOOK_BODY_LIMIT });
+  app.post(
+    GITHUB_WEBHOOK_PATH,
+    (req, res, next) => parseWebhookBody(req, res, (error: unknown) => {
+      if (error) res.locals.githubWebhookBodyError = error instanceof Error ? error.message : String(error);
+      next();
+    }),
+    asyncRoute(async (req, res) => {
+      const result = await receiveGitHubWebhook(env, githubConfig(env), {
+        ...readGitHubWebhookHeaders((name) => req.header(name)),
+        body: Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : null,
+        bodyError: typeof res.locals.githubWebhookBodyError === "string" ? res.locals.githubWebhookBodyError : null
+      });
+      res.setHeader("Cache-Control", "no-store");
+      res.status(result.status).json(result.body);
+    })
+  );
 }
 
 function registerPublicSlackRoutes(app: express.Express, env: BugsprayBindings) {
@@ -1036,7 +1060,8 @@ function githubConfig(env: BugsprayBindings) {
     appId: env.BUGSPRAY_GITHUB_APP_ID,
     slug: env.BUGSPRAY_GITHUB_APP_SLUG,
     privateKey: env.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
-    apiUrl: env.GITHUB_API_URL
+    apiUrl: env.GITHUB_API_URL,
+    webhookSecret: env.BUGSPRAY_GITHUB_WEBHOOK_SECRET
   });
 }
 

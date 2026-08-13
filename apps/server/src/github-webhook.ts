@@ -1,0 +1,219 @@
+import type { PrRunTriggerSource } from "../../shared/types.js";
+import { z } from "zod";
+import { badRequest } from "./validation.js";
+
+export const GITHUB_WEBHOOK_PATH = "/api/integrations/github/webhook";
+export const GITHUB_WEBHOOK_EVENT_HEADER = "x-github-event";
+export const GITHUB_WEBHOOK_DELIVERY_HEADER = "x-github-delivery";
+export const GITHUB_WEBHOOK_SIGNATURE_HEADER = "x-hub-signature-256";
+/** GitHub caps deliveries at 25 MB; real pull request and comment payloads stay far below this. */
+export const GITHUB_WEBHOOK_BODY_LIMIT = "2mb";
+export const PR_GATE_LABEL = "bugspray";
+export const PR_GATE_MENTION = "@bugspray";
+export const GITHUB_WEBHOOK_HEADER_MAX_LENGTH = 100;
+
+const MENTION_PATTERN = /(?:^|[^A-Za-z0-9_@/-])@bugspray(?![A-Za-z0-9_-])/i;
+const SIGNATURE_PATTERN = /^sha256=[0-9a-f]{64}$/;
+const REPOSITORY_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
+
+export type GitHubWebhookHeaders = {
+  event: string;
+  deliveryId: string;
+  signature: string;
+};
+
+export type GitHubWebhookTrigger = "gate_requested" | "pull_request_closed" | "ignored";
+
+export type GitHubWebhookEvent = {
+  trigger: GitHubWebhookTrigger;
+  reason: string | null;
+  action: string;
+  installationId: number | null;
+  repositoryId: number;
+  repository: string;
+  pullRequestNumber: number;
+  pullRequestUrl: string;
+  /** Present on pull_request deliveries only. Comment triggers resolve the head through the API. */
+  headSha: string | null;
+  triggerSource: PrRunTriggerSource | null;
+  triggeredBy: string | null;
+};
+
+const repositorySchema = z.object({
+  id: z.number().int().positive(),
+  full_name: z.string().trim().regex(REPOSITORY_PATTERN, "repository.full_name must be owner/name.")
+});
+
+const installationSchema = z.object({ id: z.number().int().positive() });
+
+const senderSchema = z.object({ login: z.string().trim().min(1).max(200) });
+
+const httpUrl = z.string().trim().min(1).max(2000).refine(
+  (value) => URL.canParse(value) && ["http:", "https:"].includes(new URL(value).protocol),
+  "must be an absolute http or https URL."
+);
+
+const pullRequestEventSchema = z.object({
+  action: z.string().trim().min(1).max(100),
+  repository: repositorySchema,
+  installation: installationSchema.optional(),
+  sender: senderSchema.optional(),
+  label: z.object({ name: z.string().trim().min(1).max(200) }).optional(),
+  pull_request: z.object({
+    number: z.number().int().positive(),
+    html_url: httpUrl,
+    head: z.object({ sha: z.string().trim().regex(COMMIT_SHA_PATTERN, "head.sha must be a commit SHA.") })
+  })
+});
+
+const issueCommentEventSchema = z.object({
+  action: z.string().trim().min(1).max(100),
+  repository: repositorySchema,
+  installation: installationSchema.optional(),
+  sender: senderSchema.optional(),
+  comment: z.object({ body: z.string().max(262_144).nullable() }),
+  issue: z.object({
+    number: z.number().int().positive(),
+    html_url: httpUrl,
+    pull_request: z.object({ html_url: httpUrl.optional() }).optional()
+  })
+});
+
+/**
+ * Reads the delivery headers GitHub always sends. Values are truncated rather than rejected so an
+ * unverified attempt can still be logged with whatever the caller claimed.
+ */
+export function readGitHubWebhookHeaders(read: (name: string) => string | undefined): GitHubWebhookHeaders {
+  return {
+    event: truncateHeader(read(GITHUB_WEBHOOK_EVENT_HEADER)),
+    deliveryId: truncateHeader(read(GITHUB_WEBHOOK_DELIVERY_HEADER)),
+    signature: truncateHeader(read(GITHUB_WEBHOOK_SIGNATURE_HEADER))
+  };
+}
+
+export async function verifyGitHubWebhookSignature(secret: string, signature: string, body: Uint8Array) {
+  if (!secret || !SIGNATURE_PATTERN.test(signature)) return false;
+  return constantTimeEquals(await githubWebhookSignature(secret, body), signature);
+}
+
+export async function githubWebhookSignature(secret: string, body: Uint8Array) {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, body));
+  let digest = "";
+  for (const byte of mac) digest += byte.toString(16).padStart(2, "0");
+  return `sha256=${digest}`;
+}
+
+export function parseGitHubWebhookPayload(body: Uint8Array): unknown {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body);
+  } catch {
+    throw badRequest("The GitHub webhook payload must be UTF-8 encoded.");
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw badRequest("The GitHub webhook payload must be valid JSON.", [
+      error instanceof Error ? error.message : String(error)
+    ]);
+  }
+}
+
+/**
+ * Classifies a verified delivery. Supported triggers are the `bugspray` label on a pull request,
+ * an `@bugspray` comment on a pull request, and a closed pull request. Everything else, including
+ * unsupported events, is reported as ignored with a reason rather than treated as a failure.
+ */
+export function classifyGitHubWebhookEvent(event: string, payload: unknown): GitHubWebhookEvent | null {
+  if (event === "pull_request") return classifyPullRequestEvent(payload);
+  if (event === "issue_comment") return classifyIssueCommentEvent(payload);
+  return null;
+}
+
+function classifyPullRequestEvent(payload: unknown): GitHubWebhookEvent {
+  const parsed = parsePayload(pullRequestEventSchema, payload, "pull_request");
+  const base = {
+    action: parsed.action,
+    installationId: parsed.installation?.id ?? null,
+    repositoryId: parsed.repository.id,
+    repository: parsed.repository.full_name,
+    pullRequestNumber: parsed.pull_request.number,
+    pullRequestUrl: parsed.pull_request.html_url,
+    headSha: parsed.pull_request.head.sha,
+    triggeredBy: parsed.sender?.login ?? null
+  };
+  if (parsed.action === "closed") {
+    return { ...base, trigger: "pull_request_closed", reason: null, triggerSource: null };
+  }
+  if (parsed.action !== "labeled") {
+    return { ...base, trigger: "ignored", reason: `pull_request.${parsed.action} is not a gate trigger.`, triggerSource: null };
+  }
+  if (parsed.label?.name.trim().toLowerCase() !== PR_GATE_LABEL) {
+    return {
+      ...base,
+      trigger: "ignored",
+      reason: `Label ${parsed.label?.name || "(none)"} is not the ${PR_GATE_LABEL} gate label.`,
+      triggerSource: null
+    };
+  }
+  return { ...base, trigger: "gate_requested", reason: null, triggerSource: "label" };
+}
+
+function classifyIssueCommentEvent(payload: unknown): GitHubWebhookEvent {
+  const parsed = parsePayload(issueCommentEventSchema, payload, "issue_comment");
+  const base = {
+    action: parsed.action,
+    installationId: parsed.installation?.id ?? null,
+    repositoryId: parsed.repository.id,
+    repository: parsed.repository.full_name,
+    pullRequestNumber: parsed.issue.number,
+    pullRequestUrl: parsed.issue.pull_request?.html_url || parsed.issue.html_url,
+    headSha: null,
+    triggeredBy: parsed.sender?.login ?? null,
+    triggerSource: null
+  };
+  if (parsed.action !== "created") {
+    return { ...base, trigger: "ignored", reason: `issue_comment.${parsed.action} is not a gate trigger.` };
+  }
+  if (!parsed.issue.pull_request) {
+    return { ...base, trigger: "ignored", reason: "The comment is on an issue rather than a pull request." };
+  }
+  if (!MENTION_PATTERN.test(parsed.comment.body || "")) {
+    return { ...base, trigger: "ignored", reason: `The comment does not mention ${PR_GATE_MENTION}.` };
+  }
+  return { ...base, trigger: "gate_requested", reason: null, triggerSource: "comment" };
+}
+
+function parsePayload<T extends z.ZodType>(schema: T, payload: unknown, event: string): z.infer<T> {
+  const result = schema.safeParse(payload);
+  if (result.success) return result.data;
+  throw badRequest(`The ${event} payload does not match the GitHub webhook schema.`, result.error.issues.map(
+    (issue) => `${issue.path.join(".") || event}: ${issue.message}`
+  ));
+}
+
+function truncateHeader(value: string | undefined) {
+  return (value || "").trim().slice(0, GITHUB_WEBHOOK_HEADER_MAX_LENGTH);
+}
+
+/**
+ * Compares two equal-purpose strings without an early exit so a wrong signature cannot be
+ * recovered byte by byte from response timing.
+ */
+function constantTimeEquals(expected: string, candidate: string) {
+  const expectedBytes = new TextEncoder().encode(expected);
+  const candidateBytes = new TextEncoder().encode(candidate);
+  let mismatch = expectedBytes.length ^ candidateBytes.length;
+  for (let index = 0; index < expectedBytes.length; index += 1) {
+    mismatch |= expectedBytes[index]! ^ (candidateBytes[index] ?? 0);
+  }
+  return mismatch === 0;
+}

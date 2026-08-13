@@ -41,6 +41,7 @@ const discoveryContainerRecoveryMigration = await readFile(
 );
 const linearOauthMigration = await readFile(path.join(rootDir, "migrations/0018_linear_oauth.sql"), "utf8");
 const prRunsMigration = await readFile(path.join(rootDir, "migrations/0019_pr_runs.sql"), "utf8");
+const githubWebhookMigration = await readFile(path.join(rootDir, "migrations/0020_github_webhook_events.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -87,6 +88,7 @@ database.exec(historicalReproMediaMigration);
 database.exec(discoveryContainerRecoveryMigration);
 database.exec(linearOauthMigration);
 database.exec(prRunsMigration);
+database.exec(githubWebhookMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -120,6 +122,7 @@ for (const table of [
   "discovery_container_events",
   "discovery_sessions",
   "findings",
+  "github_webhook_events",
   "ingestion_events",
   "login_failures",
   "mcp_activity",
@@ -258,10 +261,31 @@ assert.throws(
   ).run("pr_run_completed", "finding_addressed", "ignored", timestamp),
   /CHECK constraint failed/
 );
+const insertWebhookEvent = database.prepare(
+  `INSERT INTO github_webhook_events
+    (id, created_at, outcome, delivery_id, event, action, repository, pull_request_number, sender, pr_run_id, error, reason)
+   VALUES (?, ?, ?, 'delivery-1', 'pull_request', 'labeled', 'acme/widgets', 1234, 'octocat', ?, ?, ?)`
+);
+insertWebhookEvent.run("gh_hook_accepted", timestamp, "accepted", "pr_run_completed", null, null);
+insertWebhookEvent.run("gh_hook_unverified", timestamp, "unverified", null, "Signature mismatch.", null);
+assert.throws(
+  () => insertWebhookEvent.run("gh_hook_invalid_outcome", timestamp, "processed", null, null, null),
+  /CHECK constraint failed/
+);
+assert.equal(
+  database.prepare("SELECT details FROM github_webhook_events WHERE id = 'gh_hook_accepted'").get()?.details,
+  "[]"
+);
+
 database.prepare("DELETE FROM pr_runs WHERE id = 'pr_run_completed'").run();
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_repro_runs").get()?.count, 0);
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_findings").get()?.count, 0);
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM repro_runs WHERE id = 'replacement_pending'").get()?.count, 1);
+assert.equal(
+  database.prepare("SELECT pr_run_id FROM github_webhook_events WHERE id = 'gh_hook_accepted'").get()?.pr_run_id,
+  null
+);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM github_webhook_events").get()?.count, 2);
 
 database.close();
 console.log("Cloudflare schema self-check passed");

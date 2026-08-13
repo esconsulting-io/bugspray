@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { readGitHubAppConfig } from "./github-app.js";
+import {
+  classifyGitHubWebhookEvent,
+  githubWebhookSignature,
+  parseGitHubWebhookPayload,
+  readGitHubWebhookHeaders,
+  verifyGitHubWebhookSignature,
+  GITHUB_WEBHOOK_HEADER_MAX_LENGTH
+} from "./github-webhook.js";
+import { HttpError } from "./validation.js";
+
+const secret = "self-check-webhook-secret";
+const encoder = new TextEncoder();
+const body = encoder.encode(JSON.stringify({ action: "labeled", zen: "Design for failure." }));
+
+// The digest must match GitHub's documented HMAC SHA-256 hex signature exactly.
+const expected = `sha256=${createHmac("sha256", secret).update(Buffer.from(body)).digest("hex")}`;
+assert.equal(await githubWebhookSignature(secret, body), expected);
+assert.equal(await verifyGitHubWebhookSignature(secret, expected, body), true);
+assert.equal(await verifyGitHubWebhookSignature(secret, expected.toUpperCase(), body), false);
+assert.equal(await verifyGitHubWebhookSignature(secret, expected.slice(0, -1) + "0", body), false);
+assert.equal(await verifyGitHubWebhookSignature(secret, expected.slice(0, -1), body), false);
+assert.equal(await verifyGitHubWebhookSignature(secret, `${expected}0`, body), false);
+assert.equal(await verifyGitHubWebhookSignature(secret, "", body), false);
+assert.equal(await verifyGitHubWebhookSignature(secret, "sha1=deadbeef", body), false);
+assert.equal(await verifyGitHubWebhookSignature("", expected, body), false);
+assert.equal(await verifyGitHubWebhookSignature("other-secret-value", expected, body), false);
+assert.equal(
+  await verifyGitHubWebhookSignature(secret, expected, encoder.encode(JSON.stringify({ action: "closed" }))),
+  false
+);
+// Whitespace-only differences in the body change the signature, so the raw bytes must be verified.
+const reserialized = encoder.encode(JSON.stringify(JSON.parse(new TextDecoder().decode(body)), null, 2));
+assert.equal(await verifyGitHubWebhookSignature(secret, expected, reserialized), false);
+
+const headers = readGitHubWebhookHeaders((name) => ({
+  "x-github-event": " pull_request ",
+  "x-github-delivery": "d1e7f6a0-0000-4000-8000-000000000000",
+  "x-hub-signature-256": expected
+} as Record<string, string>)[name]);
+assert.deepEqual(headers, {
+  event: "pull_request",
+  deliveryId: "d1e7f6a0-0000-4000-8000-000000000000",
+  signature: expected
+});
+const oversized = readGitHubWebhookHeaders(() => "x".repeat(500));
+assert.equal(oversized.event.length, GITHUB_WEBHOOK_HEADER_MAX_LENGTH);
+assert.deepEqual(readGitHubWebhookHeaders(() => undefined), { event: "", deliveryId: "", signature: "" });
+
+assert.throws(() => parseGitHubWebhookPayload(encoder.encode("{")), (error: unknown) => {
+  assert.ok(error instanceof HttpError);
+  assert.equal(error.status, 400);
+  return /must be valid JSON/.test(error.message);
+});
+assert.throws(
+  () => parseGitHubWebhookPayload(Uint8Array.from([0x7b, 0xff, 0x7d])),
+  /must be UTF-8 encoded/
+);
+
+const repository = { id: 456, full_name: "acme/widgets" };
+const installation = { id: 123 };
+const sender = { login: "octocat" };
+const pullRequest = {
+  number: 1234,
+  html_url: "https://github.com/acme/widgets/pull/1234",
+  head: { sha: "0123456789abcdef0123456789abcdef01234567" }
+};
+
+const labeled = classifyGitHubWebhookEvent("pull_request", {
+  action: "labeled",
+  repository,
+  installation,
+  sender,
+  label: { name: "Bugspray" },
+  pull_request: pullRequest
+});
+assert.deepEqual(labeled, {
+  trigger: "gate_requested",
+  reason: null,
+  action: "labeled",
+  installationId: 123,
+  repositoryId: 456,
+  repository: "acme/widgets",
+  pullRequestNumber: 1234,
+  pullRequestUrl: "https://github.com/acme/widgets/pull/1234",
+  headSha: "0123456789abcdef0123456789abcdef01234567",
+  triggerSource: "label",
+  triggeredBy: "octocat"
+});
+
+const otherLabel = classifyGitHubWebhookEvent("pull_request", {
+  action: "labeled",
+  repository,
+  installation,
+  label: { name: "needs-review" },
+  pull_request: pullRequest
+});
+assert.equal(otherLabel?.trigger, "ignored");
+assert.match(String(otherLabel?.reason), /needs-review/);
+
+assert.equal(classifyGitHubWebhookEvent("pull_request", {
+  action: "synchronize",
+  repository,
+  installation,
+  pull_request: pullRequest
+})?.trigger, "ignored");
+
+const closed = classifyGitHubWebhookEvent("pull_request", {
+  action: "closed",
+  repository,
+  installation,
+  pull_request: pullRequest
+});
+assert.equal(closed?.trigger, "pull_request_closed");
+assert.equal(closed?.triggerSource, null);
+
+const comment = (bodyText: string, overrides: Record<string, unknown> = {}) => classifyGitHubWebhookEvent(
+  "issue_comment",
+  {
+    action: "created",
+    repository,
+    installation,
+    sender,
+    comment: { body: bodyText },
+    issue: {
+      number: 1234,
+      html_url: "https://github.com/acme/widgets/issues/1234",
+      pull_request: { html_url: "https://github.com/acme/widgets/pull/1234" }
+    },
+    ...overrides
+  }
+);
+const mentioned = comment("Please take a look @bugspray");
+assert.equal(mentioned?.trigger, "gate_requested");
+assert.equal(mentioned?.triggerSource, "comment");
+assert.equal(mentioned?.headSha, null, "comment payloads carry no head commit");
+assert.equal(mentioned?.pullRequestUrl, "https://github.com/acme/widgets/pull/1234");
+assert.equal(comment("@bugspray run the gate")?.trigger, "gate_requested");
+assert.equal(comment("cc @BugSpray")?.trigger, "gate_requested");
+assert.equal(comment("@bugspray-staging please run")?.trigger, "ignored");
+assert.equal(comment("mail bugspray@example.com")?.trigger, "ignored");
+assert.equal(comment("no mention here")?.trigger, "ignored");
+assert.equal(comment("@bugspray", { action: "edited" })?.trigger, "ignored");
+assert.equal(comment("@bugspray", { issue: { number: 7, html_url: "https://github.com/acme/widgets/issues/7" } })?.trigger, "ignored");
+
+assert.equal(classifyGitHubWebhookEvent("ping", { zen: "Anything added dilutes everything else." }), null);
+assert.equal(classifyGitHubWebhookEvent("", {}), null);
+assert.throws(
+  () => classifyGitHubWebhookEvent("pull_request", { action: "labeled", repository: { id: 1, full_name: "acme" } }),
+  /does not match the GitHub webhook schema/
+);
+assert.throws(
+  () => classifyGitHubWebhookEvent("pull_request", {
+    action: "labeled",
+    repository,
+    pull_request: { number: 1, html_url: "javascript:alert(1)", head: { sha: "0123456" } }
+  }),
+  /does not match the GitHub webhook schema/
+);
+assert.throws(
+  () => classifyGitHubWebhookEvent("pull_request", {
+    action: "labeled",
+    repository,
+    pull_request: { number: 1, html_url: "https://github.com/acme/widgets/pull/1", head: { sha: "not-a-sha" } }
+  }),
+  (error: unknown) => {
+    assert.ok(error instanceof HttpError);
+    assert.deepEqual(error.details, ["pull_request.head.sha: head.sha must be a commit SHA."]);
+    return true;
+  }
+);
+
+const appConfig = {
+  appId: "321",
+  slug: "bugspray",
+  privateKey: "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----"
+};
+assert.equal(readGitHubAppConfig(appConfig)?.webhookSecret, "");
+assert.equal(readGitHubAppConfig({ ...appConfig, webhookSecret: ` ${secret} ` })?.webhookSecret, secret);
+assert.throws(
+  () => readGitHubAppConfig({ ...appConfig, webhookSecret: "too-short" }),
+  /BUGSPRAY_GITHUB_WEBHOOK_SECRET must contain at least 16 characters/
+);
+
+console.log("GitHub webhook self-check passed");

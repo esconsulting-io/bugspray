@@ -1,13 +1,18 @@
 import type { GitHubPullRequestStatus } from "../../shared/types.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
 
 export type GitHubAppConfig = {
   appId: string;
   slug: string;
   privateKey: string;
   apiUrl: string;
+  /** Empty when the deployment has not enabled inbound webhooks. */
+  webhookSecret: string;
 };
+
+const WEBHOOK_SECRET_MIN_LENGTH = 16;
 
 export type GitHubRepository = {
   id: number;
@@ -20,11 +25,16 @@ export function readGitHubAppConfig(values: {
   slug?: string;
   privateKey?: string;
   apiUrl?: string;
+  webhookSecret?: string;
 }): GitHubAppConfig | null {
   const appId = values.appId?.trim() || "";
   const slug = values.slug?.trim() || "";
   const privateKey = values.privateKey?.trim().replaceAll("\\n", "\n") || "";
+  const webhookSecret = values.webhookSecret?.trim() || "";
   if (!appId && !slug && !privateKey) return null;
+  if (webhookSecret && webhookSecret.length < WEBHOOK_SECRET_MIN_LENGTH) {
+    throw new Error(`BUGSPRAY_GITHUB_WEBHOOK_SECRET must contain at least ${WEBHOOK_SECRET_MIN_LENGTH} characters.`);
+  }
   if (!/^\d+$/.test(appId)) throw new Error("BUGSPRAY_GITHUB_APP_ID must be a numeric GitHub App ID.");
   if (!/^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/.test(slug)) {
     throw new Error("BUGSPRAY_GITHUB_APP_SLUG must be the GitHub App URL slug.");
@@ -36,7 +46,8 @@ export function readGitHubAppConfig(values: {
     appId,
     slug,
     privateKey,
-    apiUrl: (values.apiUrl?.trim() || "https://api.github.com").replace(/\/$/, "")
+    apiUrl: (values.apiUrl?.trim() || "https://api.github.com").replace(/\/$/, ""),
+    webhookSecret
   };
 }
 
@@ -94,9 +105,7 @@ export async function createGitHubAppIssue(
   body: string
 ) {
   const token = await createInstallationToken(config, installationId, repository.id);
-  const [owner, name, extra] = repository.fullName.split("/");
-  if (!owner || !name || extra) throw new GitHubApiError("The selected GitHub repository is invalid.");
-  const response = await githubFetch(config, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues`, {
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/issues`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -131,6 +140,30 @@ export async function getGitHubPullRequestStatus(
   if (result.state === "closed") return "closed";
   if (result.state === "open") return result.draft ? "draft" : "open";
   throw new GitHubApiError("GitHub did not return the expected pull request status.");
+}
+
+/**
+ * Reads the head commit of a pull request. Comment triggers carry no commit SHA, so the gate
+ * resolves the head it is about to check rather than guessing from the comment payload.
+ */
+export async function getGitHubPullRequestHead(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: string,
+  pullRequestNumber: number
+) {
+  if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
+    throw new GitHubApiError("The pull request number is invalid.");
+  }
+  const response = await githubFetch(config, `${repositoryPath(repository)}/pulls/${pullRequestNumber}`, {
+    headers: { Authorization: `Bearer ${await createInstallationToken(config, installationId)}` }
+  });
+  const result = await response.json() as { head?: { sha?: string }; html_url?: string };
+  const headSha = result.head?.sha || "";
+  if (!COMMIT_SHA_PATTERN.test(headSha) || !result.html_url) {
+    throw new GitHubApiError("GitHub did not return the expected pull request head commit.");
+  }
+  return { headSha, url: result.html_url };
 }
 
 async function createInstallationToken(config: GitHubAppConfig, installationId: number, repositoryId?: number) {
@@ -188,6 +221,12 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
 
 class GitHubApiError extends Error {
   status = 502;
+}
+
+function repositoryPath(fullName: string) {
+  const [owner, name, extra] = fullName.split("/");
+  if (!owner || !name || extra) throw new GitHubApiError("The selected GitHub repository is invalid.");
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
 }
 
 function pemBytes(value: string) {
