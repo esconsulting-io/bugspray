@@ -6,17 +6,23 @@
 //
 // The tier is deterministic by construction. Nothing here explores, samples, or asks a model
 // anything: the same findings, the same impact analysis, and the same replay outcomes always
-// produce the same conclusion. Only that property makes a blocking check defensible.
+// produce the same conclusion. That extends to repeating a run -- a replay is a hypothesis about
+// a diff and never writes back to the findings it read, so re-triggering an unchanged commit
+// reaches the same verdict. Only those properties make a blocking check defensible.
 //
 // The conclusion rules, in order:
 //
-//   failure  a finding that was `fixed` when the gate selected it reproduced on the preview.
-//            That is a regression this pull request introduced, and the only blocking outcome.
-//   neutral  the gate could not answer the question -- a diff no route reaches, a finding with
-//            no canonical repro script, a replay that could not start or produced no verdict,
-//            or no preview to replay against. A false pass is worse than no gate.
-//   success  every selected finding was replayed and none regressed, and every changed file
-//            the sweep cannot exercise is one that never ships to a route.
+//   failure   a finding that was `fixed` when the gate selected it reproduced on the preview.
+//             That is a regression this pull request introduced, and the only blocking outcome.
+//   neutral   the gate could not answer the question -- a diff no route reaches, no preview to
+//             replay against, an analysis that admits it could not resolve something, a finding
+//             with no usable repro script, or a replay that could not start or produced no
+//             verdict. A false pass is worse than no gate.
+//   timed_out the run stopped moving and the sweep closed it. Reported rather than left open,
+//             because a required check in progress blocks a merge and looks like progress.
+//   success   every selected finding was replayed and none regressed, and every changed file
+//             the sweep cannot exercise is one that never ships to a route. A finding that was
+//             already open and reproduced again does not block, and is named in the summary.
 
 import type {
   FindingStatus,

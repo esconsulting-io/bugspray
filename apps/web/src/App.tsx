@@ -3456,6 +3456,16 @@ function PrRunPage() {
               ))}
             </div>
           )}
+          {/* A route the analysis could not resolve is missing from the table above rather than
+              marked in it, and it is why this run cannot pass. */}
+          {impact && impact.warnings.length > 0 && (
+            <div className="mt-4 space-y-1 text-xs text-slate-600">
+              <p className="font-medium text-slate-700">Impact analysis could not resolve</p>
+              {impact.warnings.map((warning) => (
+                <p key={warning}>{warning}</p>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
 
