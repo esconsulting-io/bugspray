@@ -40,6 +40,10 @@ const discoveryContainerRecoveryMigration = await readFile(
   "utf8"
 );
 const linearOauthMigration = await readFile(path.join(rootDir, "migrations/0018_linear_oauth.sql"), "utf8");
+const previewOriginMigration = await readFile(
+  path.join(rootDir, "migrations/0021_preview_origin_override.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -85,6 +89,24 @@ database.exec(reproQueueObservabilityMigration);
 database.exec(historicalReproMediaMigration);
 database.exec(discoveryContainerRecoveryMigration);
 database.exec(linearOauthMigration);
+database.prepare(`INSERT INTO auth_profiles (id, name, login_url, verify_url, status, created_at, updated_at)
+  VALUES ('auth_legacy', 'Legacy profile', 'https://app.example.com/login', 'https://app.example.com/home',
+          'ready', '2026-01-01', '2026-01-01')`).run();
+database.prepare(`INSERT INTO discovery_sessions
+  (id, auth_profile_id, token_hash, token_expires_at, created_at, last_active_at, idle_expires_at, hard_expires_at)
+  VALUES ('discovery_legacy', 'auth_legacy', 'hash', '2026-01-02', '2026-01-01', '2026-01-01', '2026-01-02', '2026-01-02')`).run();
+database.exec(previewOriginMigration);
+assert.equal(
+  database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
+    .get()?.preview_origin_patterns,
+  "[]",
+  "existing profiles must default to no permitted preview origin override"
+);
+assert.equal(
+  database.prepare("SELECT application_origin FROM discovery_sessions WHERE id = 'discovery_legacy'")
+    .get()?.application_origin,
+  null
+);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -177,8 +199,13 @@ for (const column of [
   "automatic_reauth_credentials",
   "automatic_reauth_origins",
   "reauth_failure_count",
-  "reauth_blocked_until"
+  "reauth_blocked_until",
+  "preview_origin_patterns"
 ]) assert.ok(authProfileColumns.includes(column), `${column} column is missing`);
+assert.ok(
+  database.prepare("PRAGMA table_info(discovery_sessions)").all()
+    .map((row) => String(row.name)).includes("application_origin")
+);
 database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
   VALUES ('finding_default', 'Default validation state', '', 5, 'needs_review', '[]', '2026-01-01', '2026-01-01')`).run();
