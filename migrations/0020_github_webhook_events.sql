@@ -31,5 +31,10 @@ CREATE INDEX github_webhook_events_created_at_idx ON github_webhook_events(creat
 CREATE INDEX github_webhook_events_outcome_idx ON github_webhook_events(outcome, created_at);
 CREATE UNIQUE INDEX github_webhook_events_collapse_idx
   ON github_webhook_events(collapse_key) WHERE collapse_key IS NOT NULL;
-CREATE INDEX github_webhook_events_delivery_idx ON github_webhook_events(delivery_id);
+-- One row per verified delivery, so a captured delivery cannot be processed a second time.
+-- Restricted to verified rows on purpose: an unauthenticated caller chooses its own
+-- X-GitHub-Delivery value, so if unverified rows claimed the id too, squatting on one would make
+-- bugspray drop the real delivery when GitHub sent it.
+CREATE UNIQUE INDEX github_webhook_events_delivery_idx
+  ON github_webhook_events(delivery_id) WHERE verified = 1 AND delivery_id IS NOT NULL;
 CREATE INDEX github_webhook_events_pr_run_idx ON github_webhook_events(pr_run_id);

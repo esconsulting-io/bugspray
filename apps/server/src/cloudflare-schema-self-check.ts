@@ -249,6 +249,19 @@ assert.throws(
   () => insertPrRun.run("pr_run_duplicate_check", "label", "completed", "success", 99, timestamp, timestamp, timestamp),
   /UNIQUE constraint failed/
 );
+// Only one gate may be open per head commit. startPrGateRun selects then inserts, and on D1 that
+// select is a network round trip, so two concurrent deliveries can both miss it.
+assert.throws(
+  () => insertPrRun.run("pr_run_second_active", "comment", "running", null, null, null, timestamp, timestamp),
+  /UNIQUE constraint failed/
+);
+// The constraint is limited to open runs, so finishing one still allows a fresh trigger for the
+// same commit: re-running the gate on an unchanged head is deliberate behaviour.
+database.prepare(
+  "UPDATE pr_runs SET status = 'cancelled', completed_at = ? WHERE id = 'pr_run_queued'"
+).run(timestamp);
+insertPrRun.run("pr_run_rerun", "label", "queued", null, null, null, timestamp, timestamp);
+database.prepare("DELETE FROM pr_runs WHERE id IN ('pr_run_rerun', 'pr_run_queued')").run();
 database.prepare(
   "INSERT INTO pr_run_repro_runs (pr_run_id, repro_run_id, created_at) VALUES (?, ?, ?)"
 ).run("pr_run_completed", "replacement_pending", timestamp);
@@ -308,6 +321,27 @@ assert.throws(
   /CHECK constraint failed/
 );
 database.prepare("DELETE FROM github_webhook_events WHERE collapse_key IS NOT NULL").run();
+// One row per verified delivery, so a captured delivery cannot be processed a second time.
+const insertVerifiedDelivery = database.prepare(
+  `INSERT INTO github_webhook_events (id, created_at, outcome, verified, delivery_id)
+   VALUES (?, ?, 'accepted', 1, ?)`
+);
+insertVerifiedDelivery.run("gh_hook_delivery_first", timestamp, "delivery-unique");
+assert.throws(
+  () => insertVerifiedDelivery.run("gh_hook_delivery_replay", timestamp, "delivery-unique"),
+  /UNIQUE constraint failed/
+);
+// The uniqueness is scoped to verified rows on purpose. An unauthenticated caller can put any
+// delivery id it likes in the header, so if unverified rows claimed the id too, squatting on one
+// would make bugspray drop the real delivery when GitHub sent it.
+database.prepare(
+  `INSERT INTO github_webhook_events (id, created_at, outcome, verified, delivery_id, collapse_key)
+   VALUES (?, ?, 'unverified', 0, 'delivery-squatted', 'signature_mismatch:2026-08-13T13')`
+).run("gh_hook_delivery_squatted", timestamp);
+insertVerifiedDelivery.run("gh_hook_delivery_real", timestamp, "delivery-squatted");
+database.prepare(
+  "DELETE FROM github_webhook_events WHERE delivery_id IN ('delivery-unique', 'delivery-squatted')"
+).run();
 
 database.prepare("DELETE FROM pr_runs WHERE id = 'pr_run_completed'").run();
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_repro_runs").get()?.count, 0);

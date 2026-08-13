@@ -11,6 +11,7 @@ import {
   getPrRun,
   pruneGitHubWebhookEvents,
   readPrGateConnection,
+  startPrGateRun,
   GITHUB_WEBHOOK_EVENT_RETENTION_DAYS
 } from "./pr-gate.js";
 import { createWorkerApp } from "./worker-app.js";
@@ -119,16 +120,21 @@ const pullRequest = {
 };
 
 let deliveryCount = 0;
-async function deliver(event: string, payload: unknown, options: { signature?: string; contentType?: string } = {}) {
+async function deliver(
+  event: string,
+  payload: unknown,
+  options: { signature?: string; contentType?: string; deliveryId?: string } = {}
+) {
   deliveryCount += 1;
   const body = JSON.stringify(payload);
   const signature = options.signature ?? `sha256=${createHmac("sha256", webhookSecret).update(body).digest("hex")}`;
+  const deliveryId = options.deliveryId ?? `delivery-${deliveryCount}`;
   const response = await fetch(webhookUrl, {
     method: "POST",
     headers: {
       "Content-Type": options.contentType ?? "application/json",
       "X-GitHub-Event": event,
-      "X-GitHub-Delivery": `delivery-${deliveryCount}`,
+      ...(deliveryId ? { "X-GitHub-Delivery": deliveryId } : {}),
       ...(signature ? { "X-Hub-Signature-256": signature } : {})
     },
     body
@@ -388,10 +394,76 @@ assert.equal(storedFinished?.conclusion, "success");
 assert.equal(storedFinished?.summary, "No impacted route reproduced a known finding.");
 assert.ok(storedFinished?.completedAt);
 
+// A captured delivery replayed after its run finished must not open a second run or check run.
+// startPrGateRun only reuses runs that are still queued or running, so nothing else stops this.
+const replayPayload = {
+  ...labeledPayload,
+  pull_request: {
+    number: 4242,
+    html_url: "https://github.com/acme/widgets/pull/4242",
+    head: { sha: "cccccccccccccccccccccccccccccccccccccccc" }
+  }
+};
+const replayFirst = await deliver("pull_request", replayPayload, { deliveryId: "delivery-replayed" });
+assert.equal(replayFirst.status, 202);
+const replayRun = await getPrRun(bindings, String(replayFirst.body.prRunId));
+assert.ok(replayRun);
+await completePrGateRun(bindings, connection, replayRun, {
+  conclusion: "success",
+  output: { title: "No regressions", summary: "The gate finished." }
+});
+const prRunsBeforeReplay = database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count;
+const checkRunPosts = () => githubRequests.filter(
+  (request) => request.method === "POST" && request.pathname === "/repos/acme/widgets/check-runs"
+).length;
+const checkRunsBeforeReplay = checkRunPosts();
+const replayAttack = await deliver("pull_request", replayPayload, { deliveryId: "delivery-replayed" });
+assert.equal(replayAttack.status, 202);
+assert.match(String(replayAttack.body.ignored), /already processed/);
+assert.equal(
+  database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count,
+  prRunsBeforeReplay,
+  "a replayed delivery opens no second run"
+);
+assert.equal(checkRunPosts(), checkRunsBeforeReplay, "a replayed delivery opens no second check run");
+assert.equal(
+  Number(webhookEvents().find((event) => event.delivery_id === "delivery-replayed")?.attempts),
+  2,
+  "the replay is counted against the delivery it replays rather than dropped silently"
+);
+
+// GitHub sends X-GitHub-Delivery on every delivery, so a signed delivery without one is refused
+// rather than processed with nothing to deduplicate it against.
+const headerless = await deliver("pull_request", labeledPayload, { deliveryId: "" });
+assert.equal(headerless.status, 400);
+assert.match(String(headerless.body.error), /X-GitHub-Delivery/);
+
+// Two deliveries for one head commit racing the select-then-insert must still open one run. The
+// awaits inside startPrGateRun interleave here exactly as two D1 round trips would.
+const raceInput = {
+  repositoryId: 456,
+  repository: "acme/widgets",
+  pullRequestNumber: 7777,
+  pullRequestUrl: "https://github.com/acme/widgets/pull/7777",
+  headSha: "dddddddddddddddddddddddddddddddddddddddd",
+  triggerSource: "label" as const,
+  triggeredBy: "octocat"
+};
+const [raceA, raceB] = await Promise.all([
+  startPrGateRun(bindings, raceInput),
+  startPrGateRun(bindings, raceInput)
+]);
+assert.equal(raceA.id, raceB.id, "concurrent triggers for one head commit open one run");
+assert.equal(
+  database.prepare("SELECT COUNT(*) AS count FROM pr_runs WHERE pull_request_number = 7777").get()?.count,
+  1
+);
+
 // The route is public and sits ahead of requireApiAccess, so an unauthenticated flood must not be
 // able to grow the table. Identical pre-verification rejections collapse onto one row per hour and
 // count attempts instead.
 const rowsBeforeFlood = webhookEvents();
+const prRunsBeforeFlood = database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count;
 const mismatchError = "The X-Hub-Signature-256 header did not match the delivery body.";
 const mismatchAttempts = (rows: Array<Record<string, unknown>>) =>
   Number(rows.find((event) => event.error === mismatchError)?.attempts);
@@ -406,11 +478,11 @@ assert.equal(
   mismatchAttempts(rowsBeforeFlood) + 50,
   "the collapsed row counts every forged delivery"
 );
-assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count, 3);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count, prRunsBeforeFlood);
 
 // Every attempt, verified or not, is logged the way ingestion events are.
 const events = webhookEvents();
-assert.equal(events.length, 13, "one row per verified delivery, one per pre-verification rejection kind");
+assert.equal(events.length, 15, "one row per verified delivery, one per pre-verification rejection kind");
 assert.equal(
   events.reduce((total, event) => total + Number(event.attempts), 0),
   deliveryCount + 1,
@@ -419,7 +491,7 @@ assert.equal(
 // Only rows written after the signature matched are marked verified.
 assert.deepEqual(
   events.map((event) => Number(event.verified)),
-  [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
 );
 assert.deepEqual(
   events.filter((event) => event.collapse_key).map((event) => String(event.collapse_key).split(":")[0]),
@@ -440,7 +512,9 @@ assert.deepEqual(
     "ignored",
     "accepted",
     "accepted",
-    "accepted"
+    "accepted",
+    "accepted",
+    "invalid"
   ]
 );
 assert.deepEqual(
@@ -458,7 +532,9 @@ assert.deepEqual(
     "delivery-10",
     "delivery-11",
     "delivery-12",
-    "delivery-13"
+    "delivery-13",
+    "delivery-replayed",
+    null
   ]
 );
 const accepted = events.filter((event) => event.outcome === "accepted");
@@ -476,14 +552,14 @@ assert.match(String(events.find((event) => event.outcome === "ignored")?.reason)
 database.prepare(
   "INSERT INTO github_webhook_events (id, created_at, outcome, verified) VALUES (?, ?, 'unverified', 0)"
 ).run("gh_hook_ancient", new Date(Date.now() - (GITHUB_WEBHOOK_EVENT_RETENTION_DAYS + 1) * 86_400_000).toISOString());
-assert.equal(webhookEvents().length, 14);
+assert.equal(webhookEvents().length, 16);
 await pruneGitHubWebhookEvents(bindings, nowInAnHour());
 assert.equal(
   database.prepare("SELECT COUNT(*) AS count FROM github_webhook_events WHERE id = 'gh_hook_ancient'").get()?.count,
   0,
   "an attempt past the retention window is dropped"
 );
-assert.equal(webhookEvents().length, 13, "retention keeps every attempt inside the window");
+assert.equal(webhookEvents().length, 15, "retention keeps every attempt inside the window");
 
 function nowInAnHour() {
   return new Date(Date.now() + 3_600_000).toISOString();

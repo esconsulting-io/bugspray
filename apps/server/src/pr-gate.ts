@@ -119,6 +119,36 @@ export async function receiveGitHubWebhook(
     });
   }
   attempt.verified = true;
+  if (!attempt.deliveryId) {
+    return logWebhookAttempt(env, attempt, {
+      status: 400,
+      outcome: "invalid",
+      body: { error: "GitHub webhook deliveries must send an X-GitHub-Delivery header." },
+      error: "The delivery had no X-GitHub-Delivery header."
+    });
+  }
+  // A signed delivery stays valid forever, so anyone holding a captured one could replay it after
+  // its run finished and open a fresh run and check run on the same commit indefinitely.
+  const alreadyProcessed = await first<{ id: string; pr_run_id: string | null }>(
+    env.DB,
+    "SELECT id, pr_run_id FROM github_webhook_events WHERE delivery_id = ? AND verified = 1",
+    [attempt.deliveryId]
+  );
+  if (alreadyProcessed) {
+    await run(
+      env.DB,
+      "UPDATE github_webhook_events SET attempts = attempts + 1 WHERE id = ?",
+      [alreadyProcessed.id]
+    );
+    return {
+      status: 202,
+      outcome: "ignored",
+      body: {
+        ignored: `Delivery ${attempt.deliveryId} was already processed.`,
+        prRunId: alreadyProcessed.pr_run_id
+      }
+    };
+  }
 
   let event: GitHubWebhookEvent | null;
   try {
@@ -215,7 +245,48 @@ export async function startPrGateRun(
     triggeredBy: string | null;
   }
 ): Promise<PrRun> {
-  const existing = await first(
+  const existing = await readActivePrGateRun(env, input);
+  if (existing) return withPrRunLinks(env, asPrRun(existing));
+
+  const id = makeId("pr_run");
+  const createdAt = nowIso();
+  try {
+    await run(
+      env.DB,
+      `INSERT INTO pr_runs
+        (id, repository_id, repository, pull_request_number, pull_request_url, head_sha,
+         trigger_source, triggered_by, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+      [
+        id,
+        input.repositoryId,
+        input.repository,
+        input.pullRequestNumber,
+        input.pullRequestUrl,
+        input.headSha,
+        input.triggerSource || "label",
+        input.triggeredBy,
+        createdAt,
+        createdAt
+      ]
+    );
+  } catch (error) {
+    // pr_runs_active_head_idx rejected the insert, so a delivery that read the same empty result
+    // won the race. Adopt its run rather than reporting a failure for a gate that is now open.
+    const winner = await readActivePrGateRun(env, input);
+    if (!winner) throw error;
+    return withPrRunLinks(env, asPrRun(winner));
+  }
+  const created = await getPrRun(env, id);
+  if (!created) throw new HttpError(500, "The pull request gate run could not be created.");
+  return created;
+}
+
+function readActivePrGateRun(
+  env: BugsprayBindings,
+  input: { repositoryId: number; pullRequestNumber: number; headSha: string }
+) {
+  return first(
     env.DB,
     `SELECT * FROM pr_runs
       WHERE repository_id = ? AND pull_request_number = ? AND head_sha = ?
@@ -224,32 +295,6 @@ export async function startPrGateRun(
       LIMIT 1`,
     [input.repositoryId, input.pullRequestNumber, input.headSha, ...ACTIVE_PR_RUN_STATUSES]
   );
-  if (existing) return withPrRunLinks(env, asPrRun(existing));
-
-  const id = makeId("pr_run");
-  const createdAt = nowIso();
-  await run(
-    env.DB,
-    `INSERT INTO pr_runs
-      (id, repository_id, repository, pull_request_number, pull_request_url, head_sha,
-       trigger_source, triggered_by, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
-    [
-      id,
-      input.repositoryId,
-      input.repository,
-      input.pullRequestNumber,
-      input.pullRequestUrl,
-      input.headSha,
-      input.triggerSource || "label",
-      input.triggeredBy,
-      createdAt,
-      createdAt
-    ]
-  );
-  const created = await getPrRun(env, id);
-  if (!created) throw new HttpError(500, "The pull request gate run could not be created.");
-  return created;
 }
 
 /**
