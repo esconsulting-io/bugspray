@@ -1,13 +1,43 @@
-import type { GitHubPullRequestStatus } from "../../shared/types.js";
+import type {
+  GitHubCheckRun,
+  GitHubCheckRunConclusion,
+  GitHubCheckRunStatus,
+  GitHubPullRequestStatus
+} from "../../shared/types.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
+// GitHub truncates longer check run output; trimming here keeps the request body predictable.
+const CHECK_RUN_TITLE_MAX_LENGTH = 255;
+const CHECK_RUN_SUMMARY_MAX_LENGTH = 65_535;
+const CHECK_RUN_TEXT_MAX_LENGTH = 65_535;
+const COMMENT_BODY_MAX_LENGTH = 65_536;
+// A gate comment sits near the top of a thread; a pull request with more than this many comments
+// is well past the point where scanning further would find it.
+const COMMENT_PAGE_LIMIT = 10;
+
+export type GitHubCheckRunOutput = {
+  title: string;
+  summary: string;
+  text?: string;
+};
+
+/** The identity every scoped installation token needs: the numeric id to scope to, and the path to call. */
+export type GitHubRepositoryRef = {
+  id: number;
+  fullName: string;
+};
 
 export type GitHubAppConfig = {
   appId: string;
   slug: string;
   privateKey: string;
   apiUrl: string;
+  /** Empty when the deployment has not enabled inbound webhooks. */
+  webhookSecret: string;
 };
+
+const WEBHOOK_SECRET_MIN_LENGTH = 16;
 
 export type GitHubRepository = {
   id: number;
@@ -20,11 +50,16 @@ export function readGitHubAppConfig(values: {
   slug?: string;
   privateKey?: string;
   apiUrl?: string;
+  webhookSecret?: string;
 }): GitHubAppConfig | null {
   const appId = values.appId?.trim() || "";
   const slug = values.slug?.trim() || "";
   const privateKey = values.privateKey?.trim().replaceAll("\\n", "\n") || "";
+  const webhookSecret = values.webhookSecret?.trim() || "";
   if (!appId && !slug && !privateKey) return null;
+  if (webhookSecret && webhookSecret.length < WEBHOOK_SECRET_MIN_LENGTH) {
+    throw new Error(`BUGSPRAY_GITHUB_WEBHOOK_SECRET must contain at least ${WEBHOOK_SECRET_MIN_LENGTH} characters.`);
+  }
   if (!/^\d+$/.test(appId)) throw new Error("BUGSPRAY_GITHUB_APP_ID must be a numeric GitHub App ID.");
   if (!/^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/.test(slug)) {
     throw new Error("BUGSPRAY_GITHUB_APP_SLUG must be the GitHub App URL slug.");
@@ -36,7 +71,8 @@ export function readGitHubAppConfig(values: {
     appId,
     slug,
     privateKey,
-    apiUrl: (values.apiUrl?.trim() || "https://api.github.com").replace(/\/$/, "")
+    apiUrl: (values.apiUrl?.trim() || "https://api.github.com").replace(/\/$/, ""),
+    webhookSecret
   };
 }
 
@@ -93,10 +129,11 @@ export async function createGitHubAppIssue(
   title: string,
   body: string
 ) {
-  const token = await createInstallationToken(config, installationId, repository.id);
-  const [owner, name, extra] = repository.fullName.split("/");
-  if (!owner || !name || extra) throw new GitHubApiError("The selected GitHub repository is invalid.");
-  const response = await githubFetch(config, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues`, {
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { issues: "write" }
+  });
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/issues`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -133,16 +170,280 @@ export async function getGitHubPullRequestStatus(
   throw new GitHubApiError("GitHub did not return the expected pull request status.");
 }
 
-async function createInstallationToken(config: GitHubAppConfig, installationId: number, repositoryId?: number) {
+/**
+ * Reads the head commit of a pull request. Comment triggers carry no commit SHA, so the gate
+ * resolves the head it is about to check rather than guessing from the comment payload. The token
+ * is scoped to `pull_requests: read` on this repository alone: a comment is the cheapest way to
+ * reach this call, so it must never carry the rest of the installation's permissions.
+ */
+export async function getGitHubPullRequestHead(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  pullRequestNumber: number
+) {
+  if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
+    throw new GitHubApiError("The pull request number is invalid.");
+  }
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { pull_requests: "read" }
+  });
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  const result = await response.json() as { head?: { sha?: string }; html_url?: string };
+  const headSha = result.head?.sha || "";
+  if (!COMMIT_SHA_PATTERN.test(headSha) || !result.html_url) {
+    throw new GitHubApiError("GitHub did not return the expected pull request head commit.");
+  }
+  return { headSha, url: result.html_url };
+}
+
+/**
+ * Finds a check run bugspray already opened for this run, matched on the external id it stamps on
+ * every check run it creates. Creating the check run and persisting its id are two steps, so
+ * without this a failure between them would strand the created check run as queued on the pull
+ * request forever and mint a second one on the next attempt.
+ */
+export async function findGitHubCheckRun(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  input: { name: string; headSha: string; externalId: string }
+): Promise<GitHubCheckRun | null> {
+  if (!COMMIT_SHA_PATTERN.test(input.headSha)) throw new GitHubApiError("The check run head commit is invalid.");
+  const query = new URLSearchParams({ check_name: input.name, per_page: "100" });
+  const response = await githubFetch(
+    config,
+    `${repositoryPath(repository.fullName)}/commits/${input.headSha}/check-runs?${query}`,
+    { headers: { Authorization: `Bearer ${await checksToken(config, installationId, repository)}` } }
+  );
+  const body = await response.json() as { check_runs?: Array<{ external_id?: string }> };
+  const match = (body.check_runs || []).find((checkRun) => checkRun.external_id === input.externalId);
+  return match ? asCheckRun(match) : null;
+}
+
+/**
+ * Opens the gate's check run on the head commit. The token is scoped to `checks: write` on this
+ * repository alone so the gate cannot reuse the issue-creation path's permissions.
+ */
+export async function createGitHubCheckRun(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  input: {
+    name: string;
+    headSha: string;
+    status: GitHubCheckRunStatus;
+    detailsUrl?: string;
+    externalId?: string;
+    output?: GitHubCheckRunOutput;
+  }
+): Promise<GitHubCheckRun> {
+  if (!COMMIT_SHA_PATTERN.test(input.headSha)) throw new GitHubApiError("The check run head commit is invalid.");
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/check-runs`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${await checksToken(config, installationId, repository)}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      name: input.name,
+      head_sha: input.headSha,
+      status: input.status,
+      ...(input.detailsUrl ? { details_url: input.detailsUrl } : {}),
+      ...(input.externalId ? { external_id: input.externalId } : {}),
+      ...(input.output ? { output: checkRunOutput(input.output) } : {})
+    })
+  });
+  return asCheckRun(await response.json());
+}
+
+/** Advances an existing check run to in_progress, or completes it with a conclusion and summary. */
+export async function updateGitHubCheckRun(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  checkRunId: number,
+  input: {
+    status: GitHubCheckRunStatus;
+    conclusion?: GitHubCheckRunConclusion;
+    detailsUrl?: string;
+    output?: GitHubCheckRunOutput;
+  }
+): Promise<GitHubCheckRun> {
+  if (!Number.isSafeInteger(checkRunId) || checkRunId < 1) throw new GitHubApiError("The check run id is invalid.");
+  if (input.status === "completed" && !input.conclusion) {
+    throw new GitHubApiError("A completed check run requires a conclusion.");
+  }
+  const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/check-runs/${checkRunId}`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${await checksToken(config, installationId, repository)}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      status: input.status,
+      ...(input.conclusion ? { conclusion: input.conclusion } : {}),
+      ...(input.detailsUrl ? { details_url: input.detailsUrl } : {}),
+      ...(input.output ? { output: checkRunOutput(input.output) } : {})
+    })
+  });
+  return asCheckRun(await response.json());
+}
+
+function checksToken(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) {
+  return createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { checks: "write" }
+  });
+}
+
+export type GitHubComment = {
+  id: number;
+  url: string;
+  body: string;
+};
+
+/**
+ * Reads the pull request's conversation comments. The gate keeps exactly one comment per pull
+ * request, and re-triggering opens a new run, so the existing comment is recovered from the
+ * thread rather than assumed to be recorded locally.
+ */
+export async function listGitHubPullRequestComments(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  pullRequestNumber: number
+): Promise<GitHubComment[]> {
+  const token = await pullRequestsToken(config, installationId, repository);
+  const comments: GitHubComment[] = [];
+  let page = 1;
+  while (page <= COMMENT_PAGE_LIMIT) {
+    const response = await githubFetch(
+      config,
+      `${repositoryPath(repository.fullName)}/issues/${pullRequestNumber}/comments?per_page=100&page=${page}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const rows = await response.json() as Array<{ id?: number; html_url?: string; body?: string | null }>;
+    if (!Array.isArray(rows)) throw new GitHubApiError("GitHub did not return the expected comment list.");
+    for (const row of rows) {
+      if (Number.isSafeInteger(row.id) && row.html_url) {
+        comments.push({ id: row.id!, url: row.html_url, body: row.body || "" });
+      }
+    }
+    if (rows.length < 100) return comments;
+    page += 1;
+  }
+  return comments;
+}
+
+export async function createGitHubPullRequestComment(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  pullRequestNumber: number,
+  body: string
+): Promise<GitHubComment> {
+  const response = await githubFetch(
+    config,
+    `${repositoryPath(repository.fullName)}/issues/${pullRequestNumber}/comments`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${await pullRequestsToken(config, installationId, repository)}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ body: body.slice(0, COMMENT_BODY_MAX_LENGTH) })
+    }
+  );
+  return asComment(await response.json());
+}
+
+/** Rewrites the gate's existing comment. Returns null when it no longer exists. */
+export async function updateGitHubPullRequestComment(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  commentId: number,
+  body: string
+): Promise<GitHubComment | null> {
+  if (!Number.isSafeInteger(commentId) || commentId < 1) throw new GitHubApiError("The comment id is invalid.");
+  try {
+    const response = await githubFetch(
+      config,
+      `${repositoryPath(repository.fullName)}/issues/comments/${commentId}`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${await pullRequestsToken(config, installationId, repository)}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ body: body.slice(0, COMMENT_BODY_MAX_LENGTH) })
+      }
+    );
+    return asComment(await response.json());
+  } catch (error) {
+    if (error instanceof GitHubApiError && error.notFound) return null;
+    throw error;
+  }
+}
+
+/**
+ * The gate only ever comments on pull requests, so the token asks for pull request write rather
+ * than the broader issue write the finding-to-issue path uses.
+ */
+function pullRequestsToken(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) {
+  return createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { pull_requests: "write" }
+  });
+}
+
+function asComment(body: unknown): GitHubComment {
+  const result = body as { id?: number; html_url?: string; body?: string | null };
+  if (!Number.isSafeInteger(result.id) || !result.id || !result.html_url) {
+    throw new GitHubApiError("GitHub did not return the expected comment.");
+  }
+  return { id: result.id, url: result.html_url, body: result.body || "" };
+}
+
+function checkRunOutput(output: GitHubCheckRunOutput) {
+  return {
+    title: output.title.slice(0, CHECK_RUN_TITLE_MAX_LENGTH),
+    summary: output.summary.slice(0, CHECK_RUN_SUMMARY_MAX_LENGTH),
+    ...(output.text ? { text: output.text.slice(0, CHECK_RUN_TEXT_MAX_LENGTH) } : {})
+  };
+}
+
+function asCheckRun(body: unknown): GitHubCheckRun {
+  const result = body as { id?: number; html_url?: string };
+  if (!Number.isSafeInteger(result.id) || !result.id || !result.html_url) {
+    throw new GitHubApiError("GitHub did not return the expected check run.");
+  }
+  return { id: result.id, url: result.html_url };
+}
+
+/**
+ * Mints an installation token. A scope narrows the token to one repository and the permissions
+ * that call needs, so the check run path never carries issue write access and the issue path
+ * never carries check write access.
+ */
+async function createInstallationToken(
+  config: GitHubAppConfig,
+  installationId: number,
+  scope?: { repositoryId: number; permissions: Record<string, "read" | "write"> }
+) {
   const response = await githubFetch(config, `/app/installations/${installationId}/access_tokens`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${await createGitHubAppJwt(config)}`,
       "Content-Type": "application/json"
     },
-    body: repositoryId === undefined
+    body: scope === undefined
       ? undefined
-      : JSON.stringify({ repository_ids: [repositoryId], permissions: { issues: "write" } })
+      : JSON.stringify({ repository_ids: [scope.repositoryId], permissions: scope.permissions })
   });
   const body = await response.json() as { token?: string };
   if (!body.token) throw new GitHubApiError("GitHub did not return an installation access token.");
@@ -183,11 +484,27 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
   });
   if (response.ok) return response;
   const body = await response.clone().json().catch(() => null) as { message?: string } | null;
-  throw new GitHubApiError(`GitHub rejected the request${body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`}.`);
+  throw new GitHubApiError(
+    `GitHub rejected the request${body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`}.`,
+    response.status
+  );
 }
 
 class GitHubApiError extends Error {
   status = 502;
+  /** True when GitHub reported the resource gone, which a caller may treat as a recoverable state. */
+  notFound: boolean;
+
+  constructor(message: string, httpStatus = 0) {
+    super(message);
+    this.notFound = httpStatus === 404 || httpStatus === 410;
+  }
+}
+
+function repositoryPath(fullName: string) {
+  const [owner, name, extra] = fullName.split("/");
+  if (!owner || !name || extra) throw new GitHubApiError("The selected GitHub repository is invalid.");
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
 }
 
 function pemBytes(value: string) {

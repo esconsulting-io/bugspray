@@ -1,0 +1,815 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { once } from "node:events";
+import { createHmac, generateKeyPairSync } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import type { PrRunDetail, PrRunImpact, PrRunReplay } from "../../shared/types.js";
+import { hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
+import {
+  decidePrGateConclusion,
+  matchImpactedRoutePath,
+  parsePrGateImpact,
+  PR_GATE_RUN_TIMEOUT_MS,
+  PR_GATE_UNEXERCISABLE_CLASSIFICATIONS,
+  replayOutcome,
+  startPrGateReplays
+} from "./pr-gate-replay.js";
+import { getPrRun } from "./pr-gate.js";
+import { createWorkerApp, startWorkerFixVerification, sweepWorkerPrGateRuns } from "./worker-app.js";
+
+const rootDir = path.resolve(import.meta.dirname, "../../..");
+const migrationsDir = path.join(rootDir, "migrations");
+const database = new DatabaseSync(":memory:");
+database.exec("PRAGMA foreign_keys = ON");
+for (const file of (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort()) {
+  database.exec(await readFile(path.join(migrationsDir, file), "utf8"));
+}
+
+function boundStatement(sql: string, values: SqlValue[]) {
+  const prepared = database.prepare(sql);
+  return {
+    first: async () => (prepared.get(...values) as Record<string, unknown> | undefined) || null,
+    all: async () => ({ results: prepared.all(...values) as Record<string, unknown>[], success: true }),
+    run: async () => {
+      const result = prepared.run(...values);
+      return { success: true, meta: { changes: Number(result.changes) }, results: [] };
+    }
+  };
+}
+
+const db = {
+  prepare(sql: string) {
+    return { bind: (...values: SqlValue[]) => boundStatement(sql, values) };
+  },
+  async batch(statements: Array<{ run: () => Promise<unknown> }>) {
+    const results = [];
+    for (const statement of statements) results.push(await statement.run());
+    return results;
+  }
+};
+
+const objects = new Map<string, Uint8Array>();
+const artifacts = {
+  async put(key: string, value: ArrayBuffer | Uint8Array | string) {
+    objects.set(key, typeof value === "string"
+      ? new TextEncoder().encode(value)
+      : value instanceof Uint8Array ? value : new Uint8Array(value));
+  },
+  async get(key: string) {
+    const value = objects.get(key);
+    if (!value) return null;
+    return {
+      text: async () => new TextDecoder().decode(value),
+      arrayBuffer: async () => value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)
+    };
+  },
+  async delete(keys: string | string[]) {
+    for (const key of Array.isArray(keys) ? keys : [keys]) objects.delete(key);
+  }
+};
+
+const githubApiUrl = "https://github.self-check";
+const webhookSecret = "self-check-webhook-secret";
+const tenantId = "self-check";
+const apiToken = "local-cloudflare-token-at-least-32-characters";
+const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  .privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+
+const queued: RunnerQueueMessage[] = [];
+const bindings = {
+  ARTIFACTS: artifacts,
+  DB: db,
+  REPRO_QUEUE: { async send(message: RunnerQueueMessage) { queued.push(message); } },
+  BUGSPRAY_ADMIN_PASSWORD: "local-cloudflare-password",
+  BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  BUGSPRAY_GITHUB_APP_ID: "321",
+  BUGSPRAY_GITHUB_APP_SLUG: "bugspray",
+  BUGSPRAY_GITHUB_APP_PRIVATE_KEY: privateKey,
+  BUGSPRAY_GITHUB_WEBHOOK_SECRET: webhookSecret,
+  GITHUB_API_URL: githubApiUrl,
+  BUGSPRAY_TENANT_ID: tenantId,
+  BUGSPRAY_TENANT_NAME: "PR gate replay self-check",
+  QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
+  QA_SUITE_TOKEN: apiToken
+} as unknown as BugsprayBindings;
+
+// CI drives the gate with a managed service token, the same way it submits findings.
+const ciToken = "pr-gate-ci-service-token-value-0123456789";
+database.prepare(
+  `INSERT INTO service_tokens (id, name, token_hash, scopes, created_by, created_at)
+   VALUES ('svc_pr_gate', 'PR gate CI', ?, '["read","submit"]', 'self-check', ?)`
+).run(await hashToken(ciToken), new Date().toISOString());
+
+database.prepare(
+  `UPDATE settings SET github_installation_id = 123, github_account = 'acme',
+     github_repository_id = 456, github_repository = 'acme/widgets',
+     trusted_repro_execution = 1, app_base_url = 'https://app.example.com' WHERE id = 1`
+).run();
+
+type CheckRunUpdate = { checkRunId: number; status: string; conclusion?: string; output?: { title: string; summary: string; text?: string } };
+const checkRunUpdates: CheckRunUpdate[] = [];
+let nextCheckRunId = 900;
+let nextCommentId = 500;
+const originalFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.origin !== githubApiUrl) return originalFetch(input, init);
+  const method = (init?.method || "GET").toUpperCase();
+  const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+  if (url.pathname === "/app/installations/123/access_tokens") {
+    return Response.json({ token: "installation-token" }, { status: 201 });
+  }
+  // Before opening a check run the gate looks for a stranded one carrying this
+  // run's external_id, so a failed check_run_id write cannot orphan it. No run in
+  // this self-check is stranded, so the lookup finds nothing.
+  if (/^\/repos\/acme\/widgets\/commits\/[0-9a-f]+\/check-runs$/.test(url.pathname) && method === "GET") {
+    return Response.json({ check_runs: [] });
+  }
+  if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
+    nextCheckRunId += 1;
+    return Response.json(
+      { id: nextCheckRunId, html_url: `https://github.com/acme/widgets/runs/${nextCheckRunId}` },
+      { status: 201 }
+    );
+  }
+  const update = url.pathname.match(/^\/repos\/acme\/widgets\/check-runs\/(\d+)$/);
+  if (update && method === "PATCH") {
+    checkRunUpdates.push({ checkRunId: Number(update[1]), ...(body as Omit<CheckRunUpdate, "checkRunId">) });
+    return Response.json({ id: Number(update[1]), html_url: `https://github.com/acme/widgets/runs/${update[1]}` });
+  }
+  // The advisory comment rides along with every run; it has its own self-check.
+  const thread = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)\/comments$/);
+  if (thread && method === "GET") return Response.json([]);
+  if (thread && method === "POST") {
+    nextCommentId += 1;
+    return Response.json({ id: nextCommentId, html_url: `https://github.com/acme/widgets/pull/${thread[1]}#issuecomment-${nextCommentId}` }, { status: 201 });
+  }
+  const comment = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/comments\/(\d+)$/);
+  if (comment && method === "PATCH") {
+    return Response.json({ id: Number(comment[1]), html_url: `https://github.com/acme/widgets/pull/1#issuecomment-${comment[1]}` });
+  }
+  throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
+};
+
+const app = createWorkerApp(bindings, async () => {});
+const server = app.listen(0, "127.0.0.1");
+await once(server, "listening");
+const address = server.address();
+assert.ok(address && typeof address === "object");
+const origin = `http://127.0.0.1:${address.port}`;
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const now = new Date().toISOString();
+
+function addFinding(input: {
+  id: string;
+  title: string;
+  url: string;
+  status: string;
+  withScript: boolean;
+  validation?: string;
+}) {
+  database.prepare(
+    `INSERT INTO findings (id, title, description, url, severity, status, repro_steps, tags,
+       requires_auth, created_at, updated_at, repro_validation_status)
+     VALUES (?, ?, 'Self-check finding.', ?, 5.0, ?, '["Open the page"]', '[]', 0, ?, ?, ?)`
+  ).run(input.id, input.title, input.url, input.status, now, now, input.validation || "passed");
+  if (!input.withScript) return;
+  const artifactId = `artifact_${input.id}`;
+  const objectKey = `findings/${input.id}/repro.spec.ts`;
+  objects.set(objectKey, new TextEncoder().encode("// step 1\nimport { test } from '@playwright/test';\n"));
+  database.prepare(
+    `INSERT INTO artifacts (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+     VALUES (?, ?, NULL, 'repro_script', 'repro.spec.ts', 'text/plain', 64, ?, ?)`
+  ).run(artifactId, input.id, objectKey, now);
+  database.prepare("UPDATE findings SET active_repro_script_artifact_id = ? WHERE id = ?").run(artifactId, input.id);
+}
+
+addFinding({ id: "f_forecast_fixed", title: "Forecast totals wrong", url: "https://app.example.com/revenue/forecast", status: "fixed", withScript: true });
+addFinding({ id: "f_forecast_open", title: "Forecast export stalls", url: "https://app.example.com/revenue/forecast", status: "open", withScript: true });
+addFinding({ id: "f_records_noscript", title: "Records filter resets", url: "https://app.example.com/records", status: "fixed", withScript: false });
+addFinding({ id: "f_account_fixed", title: "Account header blank", url: "https://app.example.com/accounts/9f2", status: "fixed", withScript: true });
+addFinding({ id: "f_dismissed", title: "Not worth replaying", url: "https://app.example.com/revenue/forecast", status: "dismissed", withScript: true });
+addFinding({ id: "f_settings_open", title: "Settings toggle flaps", url: "https://app.example.com/settings", status: "open", withScript: true });
+// Selection is ordered by finding id, so these two put the regressing finding last -- the
+// position that exposes a run settled before the selection was finished.
+addFinding({ id: "f_exports_a_open", title: "Export filter forgets", url: "https://app.example.com/exports", status: "open", withScript: true });
+addFinding({ id: "f_exports_b_fixed", title: "Export totals wrong", url: "https://app.example.com/exports", status: "fixed", withScript: true });
+// Fixed findings whose repro script is mid-validation. The gate cannot trust the script, but it
+// still has to say so: silently dropping them asserts there was nothing on the route to regress.
+addFinding({ id: "f_billing_a_pending", title: "Billing total drifts", url: "https://app.example.com/billing", status: "fixed", withScript: true, validation: "pending" });
+addFinding({ id: "f_billing_b_action", title: "Billing invoice blank", url: "https://app.example.com/billing", status: "fixed", withScript: true, validation: "action_required" });
+// Same path, a different deployment. Its bug says nothing about this preview.
+addFinding({ id: "f_forecast_other_host", title: "Forecast broken elsewhere", url: "https://staging.other-app.test/revenue/forecast", status: "fixed", withScript: true });
+
+const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/billing", "/:pathMatch(.*)*"];
+
+function impact(input: {
+  coverage: PrRunImpact["coverage"];
+  paths: string[];
+  uncovered?: PrRunImpact["uncoveredChanges"];
+}): PrRunImpact {
+  return {
+    coverage: input.coverage,
+    routePaths,
+    impactedRoutes: input.paths.map((routePath, index) => ({
+      path: routePath,
+      name: routePath.replace(/\W+/g, " ").trim() || null,
+      changedFiles: ["src/router/views/revenue/forecast.vue"],
+      reasons: [{
+        changedFile: "src/router/views/revenue/forecast.vue",
+        componentFile: "src/router/views/revenue/forecast.vue",
+        via: "route-component",
+        distance: 0,
+        chain: ["src/router/views/revenue/forecast.vue"]
+      }],
+      weight: 4 - index,
+      budgetShare: 1 / input.paths.length
+    })),
+    uncoveredChanges: input.uncovered || [],
+    changedFiles: ["src/router/views/revenue/forecast.vue", ...(input.uncovered || []).map(({ file }) => file)],
+    warnings: []
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Route matching: the impacted subset never gets to claim a URL a more specific
+// untouched route owns.
+// ---------------------------------------------------------------------------
+
+const forecastImpact = impact({ coverage: "covered", paths: ["/revenue/forecast"] });
+assert.equal(matchImpactedRoutePath(forecastImpact, "https://app.example.com/revenue/forecast"), "/revenue/forecast");
+assert.equal(matchImpactedRoutePath(forecastImpact, "https://app.example.com/revenue"), null);
+assert.equal(matchImpactedRoutePath(forecastImpact, "https://app.example.com/records"), null);
+assert.equal(matchImpactedRoutePath(forecastImpact, null), null);
+
+const catchAllImpact = impact({ coverage: "covered", paths: ["/:pathMatch(.*)*"] });
+assert.equal(
+  matchImpactedRoutePath(catchAllImpact, "https://app.example.com/records"),
+  null,
+  "a catch-all route does not claim a URL that a declared route owns"
+);
+assert.equal(
+  matchImpactedRoutePath(catchAllImpact, "https://app.example.com/nowhere/at/all"),
+  "/:pathMatch(.*)*",
+  "a URL no declared route owns still belongs to the catch-all"
+);
+assert.equal(
+  matchImpactedRoutePath(impact({ coverage: "covered", paths: ["/accounts/:uuid"] }), "https://app.example.com/accounts/9f2"),
+  "/accounts/:uuid"
+);
+
+// ---------------------------------------------------------------------------
+// Outcome rules
+// ---------------------------------------------------------------------------
+
+assert.equal(replayOutcome("replayed", "fixed", "reproduced"), "regressed");
+assert.equal(replayOutcome("replayed", "open", "reproduced"), "reproduced", "an already open finding is not a regression");
+assert.equal(replayOutcome("replayed", "in_progress", "reproduced"), "reproduced");
+assert.equal(replayOutcome("replayed", "fixed", "not_reproduced"), "not_reproduced");
+assert.equal(replayOutcome("replayed", "fixed", "inconclusive"), "inconclusive");
+assert.equal(replayOutcome("replayed", "fixed", "failed_to_run"), "inconclusive");
+assert.equal(replayOutcome("replayed", "fixed", null), "pending");
+assert.equal(replayOutcome("uncovered", "fixed", null), "uncovered");
+assert.equal(replayOutcome("blocked", "fixed", null), "blocked");
+
+// A partly covered diff whose unreachable files still ship nowhere may pass; one that
+// touches code no route can reach may not.
+function conclusionFor(
+  coverage: PrRunImpact["coverage"],
+  unexercisable: string[],
+  replays: PrRunReplay[] = [],
+  warnings: string[] = []
+) {
+  return decidePrGateConclusion({
+    coverage,
+    previewUrl: "https://pr-1.next.syncly-dev.net",
+    impactedRouteCount: 1,
+    unexercisableChanges: unexercisable,
+    warnings,
+    replays
+  });
+}
+assert.equal(conclusionFor("covered", []).conclusion, "success");
+assert.equal(conclusionFor("partial", []).conclusion, "success", "documentation and tests do not withhold a pass");
+assert.equal(conclusionFor("partial", ["api/src/schema.ts"]).conclusion, "neutral");
+assert.equal(conclusionFor("not_covered", []).conclusion, "neutral");
+assert.equal(
+  conclusionFor("covered", [], [], ["unresolved-component: src/router/index.ts names a component no file exports"]).conclusion,
+  "neutral",
+  "an analysis that admits it could not see something cannot be the basis of a pass"
+);
+assert.equal(
+  decidePrGateConclusion({
+    coverage: "covered",
+    previewUrl: null,
+    impactedRouteCount: 1,
+    unexercisableChanges: [],
+    warnings: [],
+    replays: []
+  }).conclusion,
+  "neutral",
+  "with no preview deployment there is nothing to replay and nothing to pass"
+);
+assert.ok(PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes("backend"));
+assert.equal(PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes("docs"), false);
+
+// ---------------------------------------------------------------------------
+// End to end, through the real webhook, endpoint, and runner callback
+// ---------------------------------------------------------------------------
+
+let deliveryCount = 0;
+async function trigger(pullRequestNumber: number, headSha: string) {
+  deliveryCount += 1;
+  const body = JSON.stringify({
+    action: "labeled",
+    repository: { id: 456, full_name: "acme/widgets" },
+    installation: { id: 123 },
+    sender: { login: "octocat" },
+    label: { name: "bugspray" },
+    pull_request: {
+      number: pullRequestNumber,
+      html_url: `https://github.com/acme/widgets/pull/${pullRequestNumber}`,
+      head: { sha: headSha }
+    }
+  });
+  const response = await fetch(`${origin}/api/integrations/github/webhook`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-GitHub-Event": "pull_request",
+      "X-GitHub-Delivery": `delivery-${deliveryCount}`,
+      "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(body).digest("hex")}`
+    },
+    body
+  });
+  assert.equal(response.status, 202);
+  return String((await response.json() as { prRunId: string }).prRunId);
+}
+
+async function startReplays(prRunId: string, input: { previewUrl: string | null; impact: PrRunImpact }) {
+  const response = await fetch(`${origin}/api/pr-runs/${prRunId}/replays`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ciToken}` },
+    body: JSON.stringify(input)
+  });
+  assert.equal(response.status, 202, `starting replays for ${prRunId}`);
+  return await response.json() as PrRunDetail;
+}
+
+async function readPrRun(prRunId: string) {
+  const response = await fetch(`${origin}/api/pr-runs/${prRunId}`, {
+    headers: { Authorization: `Bearer ${ciToken}` }
+  });
+  assert.equal(response.status, 200);
+  return await response.json() as PrRunDetail;
+}
+
+/** Finishes a queued replay the way the container does, video evidence included. */
+async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_reproduced") {
+  const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(reproRunId) as { id: string };
+  const message = queued.find((entry) => entry.jobId === job.id);
+  assert.ok(message, `the replay for ${reproRunId} was queued`);
+  database.prepare(
+    `INSERT INTO artifacts (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+     VALUES (?, NULL, ?, 'video', 'run.webm', 'video/webm', 2048, ?, ?)`
+  ).run(`artifact_video_${reproRunId}`, reproRunId, `runs/${reproRunId}/run.webm`, new Date().toISOString());
+  const response = await fetch(`${origin}/api/internal/repro-runs/${job.id}/complete`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${message.token}`,
+      "X-Bugspray-Tenant": tenantId
+    },
+    body: JSON.stringify({ outcome, summary: "Self-check replay finished.", exitCode: outcome === "reproduced" ? 1 : 0 })
+  });
+  assert.equal(response.status, 200, await response.text());
+}
+
+function replayFor(detail: PrRunDetail, findingId: string) {
+  const replay = detail.replays.find((entry) => entry.findingId === findingId);
+  assert.ok(replay, `${findingId} was selected for replay`);
+  return replay;
+}
+
+function lastCheckRun(checkRunId: number | null) {
+  const update = checkRunUpdates.filter((entry) => entry.checkRunId === checkRunId).at(-1);
+  assert.ok(update, `check run ${checkRunId} was updated`);
+  return update;
+}
+
+// 1. A previously fixed finding that reproduces on the preview fails the check.
+const regressionRunId = await trigger(1001, "a".repeat(40));
+const regressionStarted = await startReplays(regressionRunId, {
+  previewUrl: "https://pr-1001.next.syncly-dev.net",
+  impact: forecastImpact
+});
+assert.deepEqual(
+  regressionStarted.replays.map((replay) => replay.findingId),
+  ["f_forecast_fixed", "f_forecast_open"],
+  "only findings on the impacted route of this deployment are selected; dismissed findings and " +
+  "findings from another host never are"
+);
+assert.equal(replayFor(regressionStarted, "f_forecast_fixed").selection, "replayed");
+assert.equal(replayFor(regressionStarted, "f_forecast_fixed").outcome, "pending");
+assert.equal(regressionStarted.status, "running", "the gate stays open while replays are in flight");
+assert.equal(regressionStarted.previewUrl, "https://pr-1001.next.syncly-dev.net");
+assert.equal(regressionStarted.impact?.coverage, "covered");
+assert.deepEqual(regressionStarted.findings, [
+  { findingId: "f_forecast_fixed", relationship: "replayed" },
+  { findingId: "f_forecast_open", relationship: "replayed" }
+]);
+
+const fixedReplay = replayFor(regressionStarted, "f_forecast_fixed");
+const openReplay = replayFor(regressionStarted, "f_forecast_open");
+assert.ok(fixedReplay.reproRunId && openReplay.reproRunId);
+assert.deepEqual(
+  regressionStarted.reproRunIds.slice().sort(),
+  [fixedReplay.reproRunId, openReplay.reproRunId].sort(),
+  "the replays are linked to the run"
+);
+
+await finishReplay(openReplay.reproRunId, "reproduced");
+const halfway = await readPrRun(regressionRunId);
+assert.equal(halfway.status, "running", "the check waits for every replay before concluding");
+assert.equal(halfway.conclusion, null);
+
+await finishReplay(fixedReplay.reproRunId, "reproduced");
+const regressed = await readPrRun(regressionRunId);
+assert.equal(regressed.status, "completed");
+assert.equal(regressed.conclusion, "failure");
+assert.equal(replayFor(regressed, "f_forecast_fixed").outcome, "regressed");
+assert.equal(
+  replayFor(regressed, "f_forecast_open").outcome,
+  "reproduced",
+  "a bug that was already open is reported, not blamed on this pull request"
+);
+assert.equal(
+  replayFor(regressed, "f_forecast_fixed").selectedStatus,
+  "fixed",
+  "the status the gate selected on survives the replay rewriting findings.status"
+);
+assert.equal(
+  database.prepare("SELECT status FROM findings WHERE id = 'f_forecast_fixed'").get()?.status,
+  "fixed",
+  "a gate replay asks what a diff would do, so it never rewrites the finding's canonical status"
+);
+assert.equal(
+  database.prepare("SELECT last_repro_run_id FROM findings WHERE id = 'f_forecast_fixed'").get()?.last_repro_run_id,
+  null,
+  "nor does it become the finding's latest canonical verification"
+);
+const regressionCheck = lastCheckRun(regressed.checkRunId);
+assert.equal(regressionCheck.status, "completed");
+assert.equal(regressionCheck.conclusion, "failure");
+assert.equal(regressionCheck.output?.title, "1 regression");
+assert.match(String(regressionCheck.output?.text), /Forecast totals wrong/);
+assert.match(String(regressionCheck.output?.text), /Regressed/);
+
+// 1b. Re-running the same commit reaches the same verdict. Re-triggering a red check is the
+// first thing a developer tries, and it must never be the way a regression turns green.
+const rerunRunId = await trigger(1001, "a".repeat(40));
+assert.notEqual(rerunRunId, regressionRunId, "a completed run is not reused for a new trigger");
+const rerunStarted = await startReplays(rerunRunId, {
+  previewUrl: "https://pr-1001.next.syncly-dev.net",
+  impact: forecastImpact
+});
+assert.equal(
+  replayFor(rerunStarted, "f_forecast_fixed").selectedStatus,
+  "fixed",
+  "the second run selects on the same status the first one saw"
+);
+await finishReplay(replayFor(rerunStarted, "f_forecast_open").reproRunId!, "reproduced");
+await finishReplay(replayFor(rerunStarted, "f_forecast_fixed").reproRunId!, "reproduced");
+const rerun = await readPrRun(rerunRunId);
+assert.equal(rerun.conclusion, "failure", "re-running an unchanged commit reaches the same conclusion");
+assert.equal(replayFor(rerun, "f_forecast_fixed").outcome, "regressed");
+
+// 1c. A replay that does not reproduce never resolves a finding this pull request did not fix,
+// which would otherwise hand the blame for it to whichever pull request the gate sees next.
+const flakyRunId = await trigger(1008, "9".repeat(40));
+const flaky = await startReplays(flakyRunId, {
+  previewUrl: "https://pr-1008.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+await finishReplay(replayFor(flaky, "f_settings_open").reproRunId!, "not_reproduced");
+assert.equal(
+  database.prepare("SELECT status FROM findings WHERE id = 'f_settings_open'").get()?.status,
+  "open",
+  "a clean gate replay does not mark an open finding fixed for the next pull request to be blamed for"
+);
+
+// 1d. A runner callback that lands while the selection is still being written must not settle
+// the run on a partial list. This starter returns the previous replay's result before the next
+// finding has been selected, which is what a fast container does; the finding selected after it
+// then regresses, and a run already concluded successful would never take the correction back.
+const raceRunId = await trigger(1009, "8".repeat(40));
+const raceRun = await getPrRun(bindings, raceRunId);
+assert.ok(raceRun);
+const inFlight: string[] = [];
+await startPrGateReplays(
+  bindings,
+  raceRun,
+  { previewUrl: "https://pr-1009.next.syncly-dev.net", impact: impact({ coverage: "covered", paths: ["/exports"] }) },
+  async (findingId, input) => {
+    for (const previous of inFlight.splice(0)) await finishReplay(previous, "not_reproduced");
+    const started = await startWorkerFixVerification(bindings, findingId, input, { hypothetical: true });
+    inFlight.push(started.reproRunId);
+    return { reproRunId: started.reproRunId };
+  }
+);
+const midSelection = await readPrRun(raceRunId);
+assert.equal(midSelection.status, "running", "a partial selection never settles the run");
+assert.equal(midSelection.conclusion, null);
+await finishReplay(replayFor(midSelection, "f_exports_b_fixed").reproRunId!, "reproduced");
+const raced = await readPrRun(raceRunId);
+assert.equal(raced.conclusion, "failure", "the regression selected last still fails the check");
+assert.equal(replayFor(raced, "f_exports_b_fixed").outcome, "regressed");
+
+// 2. A finding with no canonical repro script is reported as uncovered, never as a pass.
+const uncoveredRunId = await trigger(1002, "b".repeat(40));
+const uncovered = await startReplays(uncoveredRunId, {
+  previewUrl: "https://pr-1002.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/records"] })
+});
+assert.deepEqual(uncovered.replays.map((replay) => replay.findingId), ["f_records_noscript"]);
+assert.equal(replayFor(uncovered, "f_records_noscript").selection, "uncovered");
+assert.equal(replayFor(uncovered, "f_records_noscript").outcome, "uncovered");
+assert.match(String(replayFor(uncovered, "f_records_noscript").reason), /no canonical repro script/);
+assert.equal(uncovered.status, "completed");
+assert.equal(uncovered.conclusion, "neutral", "an uncovered finding is never counted as a pass");
+assert.equal(lastCheckRun(uncovered.checkRunId).output?.title, "Incomplete coverage");
+
+// 2b. A finding whose repro script is still being validated cannot be replayed, but it is
+// reported rather than dropped: leaving it out of the selection entirely lets the gate assert
+// there was nothing on the route to regress when there plainly was.
+const midValidationRunId = await trigger(1011, "6".repeat(40));
+const midValidation = await startReplays(midValidationRunId, {
+  previewUrl: "https://pr-1011.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/billing"] })
+});
+assert.deepEqual(
+  midValidation.replays.map((replay) => replay.findingId),
+  ["f_billing_a_pending", "f_billing_b_action"],
+  "a finding mid-validation is still selected"
+);
+for (const findingId of ["f_billing_a_pending", "f_billing_b_action"]) {
+  assert.equal(replayFor(midValidation, findingId).selection, "uncovered", findingId);
+  assert.match(String(replayFor(midValidation, findingId).reason), /validation/i, findingId);
+}
+assert.equal(midValidation.conclusion, "neutral");
+assert.equal(lastCheckRun(midValidation.checkRunId).output?.title, "Incomplete coverage");
+assert.doesNotMatch(
+  String(midValidation.summary),
+  /nothing to regress/,
+  "the gate never claims an empty route when it dropped every finding on it"
+);
+
+// 3. A diff no route can reach concludes neutral rather than success.
+const backendRunId = await trigger(1003, "c".repeat(40));
+const backend = await startReplays(backendRunId, {
+  previewUrl: "https://pr-1003.next.syncly-dev.net",
+  impact: impact({
+    coverage: "not_covered",
+    paths: [],
+    uncovered: [{
+      file: "api/src/utils/requestGuards.ts",
+      classification: "backend",
+      reason: "Backend code is outside the frontend route graph; a frontend sweep cannot exercise it."
+    }]
+  })
+});
+assert.deepEqual(backend.replays, []);
+assert.equal(backend.status, "completed");
+assert.equal(backend.conclusion, "neutral");
+const backendCheck = lastCheckRun(backend.checkRunId);
+assert.equal(backendCheck.output?.title, "Not covered");
+assert.match(String(backendCheck.output?.summary), /cannot report a pass/);
+assert.match(String(backendCheck.output?.text), /api\/src\/utils\/requestGuards\.ts/);
+
+// 4. A clean replay on a fully covered diff passes.
+const cleanRunId = await trigger(1004, "d".repeat(40));
+const clean = await startReplays(cleanRunId, {
+  previewUrl: "https://pr-1004.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/accounts/:uuid"] })
+});
+assert.deepEqual(clean.replays.map((replay) => replay.findingId), ["f_account_fixed"]);
+await finishReplay(replayFor(clean, "f_account_fixed").reproRunId!, "not_reproduced");
+const passed = await readPrRun(cleanRunId);
+assert.equal(passed.conclusion, "success");
+assert.equal(replayFor(passed, "f_account_fixed").outcome, "not_reproduced");
+assert.equal(lastCheckRun(passed.checkRunId).output?.title, "No regressions");
+assert.match(String(passed.summary), /none of them reproduced/);
+
+// 4a. A replayed repro run must stay deletable. The replay row records the gate's verdict and
+// outlives the evidence behind it; a schema in which the row can neither release the run nor be
+// removed with it makes every repro run a gate ever replayed permanently undeletable.
+const cleanupReplay = replayFor(passed, "f_account_fixed");
+assert.equal(cleanupReplay.outcome, "not_reproduced");
+database.prepare("DELETE FROM repro_runs WHERE id = ?").run(cleanupReplay.reproRunId);
+const afterCleanup = await readPrRun(cleanRunId);
+assert.equal(replayFor(afterCleanup, "f_account_fixed").reproRunId, null);
+assert.equal(
+  replayFor(afterCleanup, "f_account_fixed").outcome,
+  "not_reproduced",
+  "the verdict the gate concluded on survives its evidence being cleaned up"
+);
+assert.equal((await readPrRun(cleanRunId)).conclusion, "success", "and the run keeps its conclusion");
+
+// 4b. A known open finding that still reproduces is not a regression and does not block, but
+// the summary has to say it happened. Reporting it as though everything came back clean is the
+// gate telling a reviewer something it did not observe.
+const knownOpenRunId = await trigger(1010, "7".repeat(40));
+const knownOpen = await startReplays(knownOpenRunId, {
+  previewUrl: "https://pr-1010.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+await finishReplay(replayFor(knownOpen, "f_settings_open").reproRunId!, "reproduced");
+const knownOpenDone = await readPrRun(knownOpenRunId);
+assert.equal(replayFor(knownOpenDone, "f_settings_open").outcome, "reproduced");
+assert.equal(knownOpenDone.conclusion, "success", "a bug that was already open does not fail this pull request");
+assert.match(
+  String(knownOpenDone.summary),
+  /1 still reproduced and was already open/,
+  "the summary accounts for the finding that reproduced instead of implying every replay came back clean"
+);
+assert.doesNotMatch(String(knownOpenDone.summary), /none of them reproduced/);
+
+// 4c. A route whose component the analysis could not resolve is invisible to selection while
+// coverage still reads `covered`. The gate has to consume that admission: a clean replay of the
+// findings it could see is not evidence about the findings it could not.
+const blindRunId = await trigger(1012, "5".repeat(40));
+const blindWarning = "unresolved-component: src/router/index.ts names a component no file exports";
+const blind = await startReplays(blindRunId, {
+  previewUrl: "https://pr-1012.next.syncly-dev.net",
+  impact: { ...impact({ coverage: "covered", paths: ["/accounts/:uuid"] }), warnings: [blindWarning] }
+});
+await finishReplay(replayFor(blind, "f_account_fixed").reproRunId!, "not_reproduced");
+const blindDone = await readPrRun(blindRunId);
+assert.equal(replayFor(blindDone, "f_account_fixed").outcome, "not_reproduced");
+assert.equal(blindDone.conclusion, "neutral", "a warned analysis cannot reach success");
+const blindCheck = lastCheckRun(blindDone.checkRunId);
+assert.equal(blindCheck.output?.title, "Incomplete evidence");
+assert.match(String(blindCheck.output?.text), /unresolved-component/, "the warning is shown, not just counted");
+
+// 5. A replay that cannot start concludes the check instead of leaving it in progress forever.
+database.prepare("UPDATE settings SET trusted_repro_execution = 0 WHERE id = 1").run();
+const blockedRunId = await trigger(1005, "e".repeat(40));
+const blocked = await startReplays(blockedRunId, {
+  previewUrl: "https://pr-1005.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/accounts/:uuid"] })
+});
+assert.equal(replayFor(blocked, "f_account_fixed").selection, "blocked");
+assert.equal(replayFor(blocked, "f_account_fixed").outcome, "blocked");
+assert.match(String(replayFor(blocked, "f_account_fixed").reason), /trusted repro execution/i);
+assert.equal(blocked.status, "completed");
+assert.equal(blocked.conclusion, "neutral");
+database.prepare("UPDATE settings SET trusted_repro_execution = 1 WHERE id = 1").run();
+
+// 6. Without a preview deployment nothing is replayed and nothing passes.
+const noPreviewRunId = await trigger(1006, "f".repeat(40));
+const noPreview = await startReplays(noPreviewRunId, {
+  previewUrl: null,
+  impact: impact({ coverage: "covered", paths: ["/accounts/:uuid"] })
+});
+assert.equal(replayFor(noPreview, "f_account_fixed").selection, "blocked");
+assert.equal(noPreview.conclusion, "neutral");
+assert.equal(lastCheckRun(noPreview.checkRunId).output?.title, "No preview");
+
+// A malformed impact payload is rejected with a descriptive error rather than a silent pass.
+const malformedRunId = await trigger(1007, "1".repeat(40));
+const malformed = await fetch(`${origin}/api/pr-runs/${malformedRunId}/replays`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${ciToken}` },
+  body: JSON.stringify({ previewUrl: "https://pr-1007.next.syncly-dev.net", impact: { coverage: "maybe" } })
+});
+assert.equal(malformed.status, 400);
+const malformedBody = await malformed.json() as { error: string; details?: string[] };
+assert.match(malformedBody.error, /route impact analysis/);
+assert.ok(malformedBody.details?.some((detail) => detail.startsWith("impact.coverage")));
+assert.equal((await readPrRun(malformedRunId)).status, "running", "a rejected payload leaves the gate open");
+
+// Every field the gate reads is required. A defaulted field is a field a caller can leave out,
+// and each omission here is a silent behaviour change rather than an error: no routePaths means
+// route matching runs against the impacted subset alone, which is the catch-all over-selection
+// the whole-table match exists to prevent, and no warnings means the gate cannot tell whether
+// the analysis admitted to blind spots.
+const wholeImpact = impact({ coverage: "covered", paths: ["/revenue/forecast"] });
+for (const field of ["routePaths", "impactedRoutes", "uncoveredChanges", "changedFiles", "warnings"]) {
+  const partial = { ...wholeImpact, [field]: undefined };
+  assert.throws(
+    () => parsePrGateImpact(partial),
+    (error: unknown) => (error as { details?: string[] }).details?.some((detail) => detail.startsWith(`impact.${field}`)) === true,
+    `impact without ${field} is rejected`
+  );
+}
+assert.throws(() => parsePrGateImpact({ coverage: "covered" }), /route impact analysis/);
+assert.throws(
+  () => parsePrGateImpact({ ...wholeImpact, routePaths: [] }),
+  /route impact analysis/,
+  "an empty route table means no URL can be resolved, which is a broken analysis rather than a pass"
+);
+// Impact analysis still owns fields the gate does not read.
+assert.equal(parsePrGateImpact({ ...wholeImpact, routeCount: 12, scannedFileCount: 340 }).coverage, "covered");
+
+// The preview deployment is a URL a pull request author controls, and the gate hands it to a
+// browser carrying the deployment's authenticated session. It is constrained on the way in.
+const previewRunId = await trigger(1014, "3".repeat(40));
+for (const rejected of [
+  "http://pr-1014.next.syncly-dev.net",
+  "ftp://pr-1014.next.syncly-dev.net",
+  "https://user:pass@pr-1014.next.syncly-dev.net",
+  "https://pr-1014.next.syncly-dev.net:8443",
+  "https://pr-1014.next.syncly-dev.net?token=leak",
+  "https://pr-1014.next.syncly-dev.net#leak",
+  "https://localhost",
+  "https://127.0.0.1",
+  "https://169.254.169.254",
+  "https://pr-1014",
+  "https://-bad.next.syncly-dev.net",
+  "https://pr-1014.next.syncly-dev.net."
+]) {
+  const response = await fetch(`${origin}/api/pr-runs/${previewRunId}/replays`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ciToken}` },
+    body: JSON.stringify({ previewUrl: rejected, impact: forecastImpact })
+  });
+  assert.equal(response.status, 400, rejected);
+  assert.match((await response.json() as { error: string }).error, /previewUrl/, rejected);
+}
+assert.equal((await readPrRun(previewRunId)).status, "running", "a rejected preview leaves the gate open");
+const previewAccepted = await startReplays(previewRunId, {
+  previewUrl: "https://pr-1014.next.syncly-dev.net/app",
+  impact: forecastImpact
+});
+assert.equal(previewAccepted.previewUrl, "https://pr-1014.next.syncly-dev.net/app", "a path is part of a deployment");
+for (const replay of previewAccepted.replays) await finishReplay(replay.reproRunId!, "not_reproduced");
+
+// With no application URL configured the gate cannot tell which findings belong to the
+// deployment it is gating, so it says so rather than replaying whatever it has.
+database.prepare("UPDATE settings SET app_base_url = '' WHERE id = 1").run();
+const unknownHostRunId = await trigger(1013, "4".repeat(40));
+const unknownHost = await startReplays(unknownHostRunId, {
+  previewUrl: "https://pr-1013.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+await finishReplay(replayFor(unknownHost, "f_settings_open").reproRunId!, "not_reproduced");
+const unknownHostDone = await readPrRun(unknownHostRunId);
+assert.equal(unknownHostDone.conclusion, "neutral", "an unknown application host cannot reach a pass");
+assert.match(String(lastCheckRun(unknownHostDone.checkRunId).output?.text), /application URL/);
+database.prepare("UPDATE settings SET app_base_url = 'https://app.example.com' WHERE id = 1").run();
+
+// ---------------------------------------------------------------------------
+// 7. Every run reaches a terminal conclusion. A required check left in progress
+// blocks a merge indefinitely and nobody can tell it from one still working.
+// ---------------------------------------------------------------------------
+
+// A replay whose result landed but whose settle was lost -- a callback that failed midway, a
+// worker restarted between the two -- is concluded on the evidence already recorded.
+const lostRunId = await trigger(1016, "0".repeat(40));
+const lost = await startReplays(lostRunId, {
+  previewUrl: "https://pr-1016.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/accounts/:uuid"] })
+});
+database.prepare(
+  "UPDATE repro_runs SET outcome = 'not_reproduced', finished_at = ?, runner_status = 'finished' WHERE id = ?"
+).run(new Date().toISOString(), replayFor(lost, "f_account_fixed").reproRunId);
+assert.equal((await readPrRun(lostRunId)).status, "running");
+await sweepWorkerPrGateRuns(bindings);
+const recovered = await readPrRun(lostRunId);
+assert.equal(recovered.status, "completed", "a lost settle is picked up by the sweep");
+assert.equal(recovered.conclusion, "success");
+
+// A replay that never reports at all is concluded once the run outlives its timeout.
+const stuckRunId = await trigger(1015, "2".repeat(40));
+const stuck = await startReplays(stuckRunId, {
+  previewUrl: "https://pr-1015.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/settings"] })
+});
+assert.equal(stuck.status, "running");
+await sweepWorkerPrGateRuns(bindings);
+assert.equal(
+  (await readPrRun(stuckRunId)).status,
+  "running",
+  "a run still inside its timeout is left to finish"
+);
+await sweepWorkerPrGateRuns(bindings, { now: new Date(Date.now() + PR_GATE_RUN_TIMEOUT_MS + 60_000) });
+const swept = await readPrRun(stuckRunId);
+assert.equal(swept.status, "completed");
+assert.equal(swept.conclusion, "timed_out");
+assert.equal(replayFor(swept, "f_settings_open").outcome, "blocked");
+assert.match(String(replayFor(swept, "f_settings_open").reason), /timed out/i);
+assert.equal(lastCheckRun(swept.checkRunId).status, "completed");
+assert.equal(lastCheckRun(swept.checkRunId).conclusion, "timed_out");
+
+const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
+assert.equal(missing.status, 404);
+
+server.close();
+globalThis.fetch = originalFetch;
+database.close();
+console.log("PR gate replay self-check passed");

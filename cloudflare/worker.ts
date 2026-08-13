@@ -18,6 +18,7 @@ import {
   persistWorkerDiscoveryState,
   recordDiscoveryContainerEvent,
   recordAutomaticReauthFailure,
+  sweepWorkerPrGateRuns,
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
@@ -527,6 +528,11 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
       console.error(`Could not clean staged upload ${String(upload.id)}:`, error);
     }
   }
+
+  // Runner jobs above are finished by expiry, but a pull request gate run concludes from its
+  // last replay's callback, so a job finished here leaves the check in progress unless the run
+  // that was waiting on it is concluded too.
+  await sweepWorkerPrGateRuns(requestBindings);
 
   const deletedMedia = await backfillHistoricalReproMedia(requestBindings);
   if (deletedMedia !== null) {
