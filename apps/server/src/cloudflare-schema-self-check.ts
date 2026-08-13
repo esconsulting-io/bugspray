@@ -40,6 +40,7 @@ const discoveryContainerRecoveryMigration = await readFile(
   "utf8"
 );
 const linearOauthMigration = await readFile(path.join(rootDir, "migrations/0018_linear_oauth.sql"), "utf8");
+const prRunsMigration = await readFile(path.join(rootDir, "migrations/0019_pr_runs.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -85,6 +86,7 @@ database.exec(reproQueueObservabilityMigration);
 database.exec(historicalReproMediaMigration);
 database.exec(discoveryContainerRecoveryMigration);
 database.exec(linearOauthMigration);
+database.exec(prRunsMigration);
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -121,6 +123,9 @@ for (const table of [
   "ingestion_events",
   "login_failures",
   "mcp_activity",
+  "pr_run_findings",
+  "pr_run_repro_runs",
+  "pr_runs",
   "repro_runs",
   "runner_jobs",
   "service_tokens",
@@ -211,6 +216,52 @@ database.prepare(
    VALUES (?, ?, ?, ?, ?, ?, ?)`
 ).run("token_1", "CI agent", "hashed-value", '["read"]', new Date(Date.now() + 60_000).toISOString(), "owner@example.com", timestamp);
 assert.equal(database.prepare("SELECT token_hash FROM service_tokens WHERE id = ?").get("token_1")?.token_hash, "hashed-value");
+
+const insertPrRun = database.prepare(
+  `INSERT INTO pr_runs
+    (id, repository_id, repository, pull_request_number, pull_request_url, head_sha, trigger_source,
+     triggered_by, status, conclusion, check_run_id, completed_at, created_at, updated_at)
+   VALUES (?, 456, 'acme/widgets', 1234, 'https://github.com/acme/widgets/pull/1234',
+           '0123456789abcdef0123456789abcdef01234567', ?, 'octocat', ?, ?, ?, ?, ?, ?)`
+);
+insertPrRun.run("pr_run_queued", "label", "queued", null, null, null, timestamp, timestamp);
+assert.equal(
+  database.prepare("SELECT impacted_routes FROM pr_runs WHERE id = 'pr_run_queued'").get()?.impacted_routes,
+  null
+);
+assert.throws(
+  () => insertPrRun.run("pr_run_invalid_trigger", "push", "queued", null, null, null, timestamp, timestamp),
+  /CHECK constraint failed/
+);
+assert.throws(
+  () => insertPrRun.run("pr_run_no_conclusion", "label", "completed", null, 99, timestamp, timestamp, timestamp),
+  /CHECK constraint failed/
+);
+assert.throws(
+  () => insertPrRun.run("pr_run_no_completed_at", "label", "completed", "success", 99, null, timestamp, timestamp),
+  /CHECK constraint failed/
+);
+insertPrRun.run("pr_run_completed", "comment", "completed", "failure", 99, timestamp, timestamp, timestamp);
+assert.throws(
+  () => insertPrRun.run("pr_run_duplicate_check", "label", "completed", "success", 99, timestamp, timestamp, timestamp),
+  /UNIQUE constraint failed/
+);
+database.prepare(
+  "INSERT INTO pr_run_repro_runs (pr_run_id, repro_run_id, created_at) VALUES (?, ?, ?)"
+).run("pr_run_completed", "replacement_pending", timestamp);
+database.prepare(
+  "INSERT INTO pr_run_findings (pr_run_id, finding_id, relationship, created_at) VALUES (?, ?, ?, ?)"
+).run("pr_run_completed", "finding_default", "replayed", timestamp);
+assert.throws(
+  () => database.prepare(
+    "INSERT INTO pr_run_findings (pr_run_id, finding_id, relationship, created_at) VALUES (?, ?, ?, ?)"
+  ).run("pr_run_completed", "finding_addressed", "ignored", timestamp),
+  /CHECK constraint failed/
+);
+database.prepare("DELETE FROM pr_runs WHERE id = 'pr_run_completed'").run();
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_repro_runs").get()?.count, 0);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_findings").get()?.count, 0);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM repro_runs WHERE id = 'replacement_pending'").get()?.count, 1);
 
 database.close();
 console.log("Cloudflare schema self-check passed");
