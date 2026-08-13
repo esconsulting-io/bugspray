@@ -159,22 +159,34 @@ Phase 0 collapsed this phase. With DNS, TLS, Auth0, and the routing Lambda all a
 accepting arbitrary preview hosts, a preview is four ordinary S3 operations. **No Terraform, no
 Lambda redeploy, no DNS record, no Auth0 change.**
 
-### Open question: what makes a preview a *tenant*?
+### Resolved: tenant identity, and the API guard that blocks previews anyway
 
-Serving the PR's code at a new host is solved. Making that host resolve to a tenant with data is
-**not yet confirmed**, and this is the one thing that could still reshape Phase 1.
+**Tenant comes from user identity, not the hostname.** `snc-spa/src/state/modules/auth.js` reads
+the Auth0 claim `https://syncly.us/tenant`; the API resolves it from `/userinfo` and caches it in
+DynamoDB `user-tenants-next`. GraphQL is a single shared endpoint. No hostname-to-tenant
+resolution exists anywhere. The `{{TENANT}}` substitution in `deploy-next.yml` is confirmed a
+no-op — no such placeholder exists in the SPA — so every tenant's shell is byte-identical and a
+preview needs no per-tenant build.
 
-`deploy-next.yml` generates each tenant's shell by copying `dist/index.html` and running
-`sed s|{{TENANT}}|${tenant}|g`. But **no `{{TENANT}}` placeholder exists anywhere in the SPA
-repo**, so that substitution is a no-op and every tenant's shell is byte-identical. No frontend
-hostname-to-tenant resolution was found in `src/` either. Tenant identity therefore appears to be
-resolved somewhere other than the build — most likely server-side from the `Host`/`Origin` header
-or from Auth0 token claims.
+That should make previews work. **It doesn't**, because of a gate the original Phase 0 never
+probed: `isTenantOriginMismatch` in `api/src/utils/requestGuards.ts`.
 
-If it is hostname-derived, `pr-1234.next.syncly-dev.net` maps to a tenant `pr-1234` that does not
-exist, and the preview will load the right code against no data. Candidate answers if so: name
-the preview host after a real QA tenant, provision a throwaway tenant per PR, or pass tenant
-explicitly. **W4 opens with a spike to settle this before the workflow is written.**
+`TENANT_ORIGIN_PATTERN` is `^([a-z0-9-]+)(?:\.next)?\.(domains)$`, so
+`pr-1234.next.syncly-dev.net` yields the slug `pr-1234`. That slug is not in
+`SHARED_ORIGIN_SUBDOMAINS` (`app`, `syncly`, `auth`, `api`, `www`), so it is returned and then
+compared against the token's tenant. They disagree, and **every authenticated request is
+rejected**. The failure is worse than a plain error: the SPA routes the resulting
+`NO_ACCOUNT_FOUND` to the onboarding origin, so a preview loads, logs in, then ejects the user.
+
+**W15 (new, `api` repo): exempt `pr-<digits>` subdomains from the tenant/origin veto**, exactly
+as shared app hosts are already exempt. This is a security control, so the match must be narrow
+(digits only — a real tenant could be named `pr-something`) and should be scoped away from
+production domains. Previews are blocked until this ships.
+
+Alternatives were considered and are worse. Naming the preview host after a real QA tenant
+serializes previews to one at a time, because the routing Lambda maps subdomain to S3 prefix. A
+nested host such as `pr-1234.syncly.next.syncly-dev.net` is not covered by the
+`*.next.syncly-dev.net` wildcard certificate.
 
 ### W4. PR preview deploy workflow — `snc-spa`
 
@@ -361,10 +373,19 @@ needs its own security review.
 
 ## Risks
 
-- **Tenant resolution for a preview host is unconfirmed.** See the open question in Phase 1. If
-  tenant identity turns out to be hostname-derived, preview hosts need a different naming scheme
-  or per-PR tenant provisioning, which adds real work to Phase 1. This is the largest remaining
-  design risk in the plan.
+- **Previews are blocked until W15 ships in the `api` repo.** Resolved and understood, but it is
+  a genuine cross-repo dependency on a security-sensitive guard, and it is the critical path for
+  the whole advisory tier.
+- **CI holds administrative AWS credentials.** The `github-role` assumed by GitHub Actions has
+  `AdministratorAccess` on account 248119505362, and its trust policy accepts
+  `repo:SynclyUS/*:environment:*` — any repository in the organisation. This is pre-existing and
+  not caused by this work, but the preview workflow executes pull-request head code in a job that
+  can assume it, which materially widens the blast radius. The preview PR guards itself (fork PRs
+  refused, triggering user must have write access, SHA pinned); a role scoped to the preview
+  prefixes is the durable fix and is proposed separately.
+- **The preview S3 bucket has versioning disabled**, so a bad `routing.json` write is not
+  recoverable. This raises the stakes on the atomic-write requirement in W5 from "correctness" to
+  "no undo".
 - **`routing.json` is a shared mutable file with a demonstrated history of unsafe writes.** This
   is now the largest technical risk in Phase 1. A careless preview registration can break SPA
   routing for every dev-next tenant at once. Treat the atomic-write requirement in W5 as
