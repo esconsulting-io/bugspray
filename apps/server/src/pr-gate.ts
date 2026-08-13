@@ -50,18 +50,33 @@ export type PrGateConnection = {
 type WebhookAttempt = {
   deliveryId: string;
   event: string;
+  /** True once the delivery signature matched, which is the point its payload becomes trustworthy. */
+  verified: boolean;
   classified?: GitHubWebhookEvent;
 };
+
+/**
+ * The rejections bugspray reaches before it has verified a signature. Every one of them is
+ * reachable by anyone on the internet, so each is a fixed, enumerable bucket rather than a free
+ * string: the set of collapse keys has to stay small for the collapse to bound anything.
+ */
+type PreVerificationRejection = "unconfigured" | "body" | "signature_missing" | "signature_mismatch";
 
 type WebhookLogInput = GitHubWebhookResult & {
   error?: string | null;
   reason?: string | null;
   details?: string[];
   prRunId?: string | null;
+  /** Present only before verification. Collapses identical rejections within one hour onto one row. */
+  collapse?: PreVerificationRejection;
 };
 
 const ACTIVE_PR_RUN_STATUSES: PrRunStatus[] = ["queued", "running"];
 export const PR_GATE_CHECK_NAME = "PR quality gate";
+/** Webhook attempts are an audit trail, not a permanent record; a month covers any investigation. */
+export const GITHUB_WEBHOOK_EVENT_RETENTION_DAYS = 30;
+/** A ceiling for the pathological case, independent of age. */
+export const GITHUB_WEBHOOK_EVENT_MAX_ROWS = 5_000;
 
 /**
  * Handles one inbound GitHub webhook delivery. Every attempt is written to github_webhook_events,
@@ -73,13 +88,14 @@ export async function receiveGitHubWebhook(
   config: GitHubAppConfig | null,
   request: GitHubWebhookRequest
 ): Promise<GitHubWebhookResult> {
-  const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event };
+  const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
   if (!config?.webhookSecret) {
     return logWebhookAttempt(env, attempt, {
       status: 409,
       outcome: "error",
       body: { error: "The GitHub webhook is not configured for this deployment." },
-      error: "BUGSPRAY_GITHUB_WEBHOOK_SECRET is not configured."
+      error: "BUGSPRAY_GITHUB_WEBHOOK_SECRET is not configured.",
+      collapse: "unconfigured"
     });
   }
   if (request.bodyError || !request.body) {
@@ -87,7 +103,8 @@ export async function receiveGitHubWebhook(
       status: 415,
       outcome: "invalid",
       body: { error: "GitHub webhook deliveries must send an application/json body." },
-      error: request.bodyError || "The delivery had no application/json body."
+      error: request.bodyError || "The delivery had no application/json body.",
+      collapse: "body"
     });
   }
   if (!await verifyGitHubWebhookSignature(config.webhookSecret, request.signature, request.body)) {
@@ -97,9 +114,11 @@ export async function receiveGitHubWebhook(
       body: { error: "The GitHub webhook signature could not be verified." },
       error: request.signature
         ? "The X-Hub-Signature-256 header did not match the delivery body."
-        : "The X-Hub-Signature-256 header was missing."
+        : "The X-Hub-Signature-256 header was missing.",
+      collapse: request.signature ? "signature_mismatch" : "signature_missing"
     });
   }
+  attempt.verified = true;
 
   let event: GitHubWebhookEvent | null;
   try {
@@ -470,29 +489,67 @@ async function logWebhookAttempt(
   attempt: WebhookAttempt,
   input: WebhookLogInput
 ): Promise<GitHubWebhookResult> {
+  const createdAt = nowIso();
+  const values = [
+    makeId("gh_hook"),
+    createdAt,
+    input.outcome,
+    attempt.verified ? 1 : 0,
+    input.collapse ? `${input.collapse}:${hourBucket(createdAt)}` : null,
+    attempt.deliveryId || null,
+    attempt.event || null,
+    attempt.classified?.action || null,
+    attempt.classified?.repository || null,
+    attempt.classified?.pullRequestNumber ?? null,
+    attempt.classified?.triggeredBy || null,
+    input.prRunId || null,
+    input.error || null,
+    input.reason || null,
+    JSON.stringify(input.details || [])
+  ];
   await run(
     env.DB,
     `INSERT INTO github_webhook_events
-      (id, created_at, outcome, delivery_id, event, action, repository, pull_request_number,
-       sender, pr_run_id, error, reason, details)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      makeId("gh_hook"),
-      nowIso(),
-      input.outcome,
-      attempt.deliveryId || null,
-      attempt.event || null,
-      attempt.classified?.action || null,
-      attempt.classified?.repository || null,
-      attempt.classified?.pullRequestNumber ?? null,
-      attempt.classified?.triggeredBy || null,
-      input.prRunId || null,
-      input.error || null,
-      input.reason || null,
-      JSON.stringify(input.details || [])
-    ]
+      (id, created_at, outcome, verified, collapse_key, delivery_id, event, action, repository,
+       pull_request_number, sender, pr_run_id, error, reason, details)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(collapse_key) WHERE collapse_key IS NOT NULL
+       DO UPDATE SET attempts = attempts + 1`,
+    values
   );
+  await pruneGitHubWebhookEvents(env, createdAt);
   return { status: input.status, outcome: input.outcome, body: input.body };
+}
+
+/**
+ * Drops attempts past the retention window and past the absolute row ceiling. Collapsing already
+ * bounds how fast an unauthenticated caller can add rows; this bounds how long they survive.
+ * Throttled to the first write of each hour per isolate so a flood cannot turn one forged request
+ * into two database statements.
+ */
+let lastPrunedBucket = "";
+
+export async function pruneGitHubWebhookEvents(env: BugsprayBindings, now = nowIso()) {
+  const bucket = hourBucket(now);
+  if (bucket === lastPrunedBucket) return;
+  lastPrunedBucket = bucket;
+  const oldest = new Date(Date.parse(now) - GITHUB_WEBHOOK_EVENT_RETENTION_DAYS * 86_400_000).toISOString();
+  await run(
+    env.DB,
+    `DELETE FROM github_webhook_events
+      WHERE created_at < ?
+         OR id IN (
+           SELECT id FROM github_webhook_events
+            ORDER BY created_at DESC, id DESC
+            LIMIT -1 OFFSET ?
+         )`,
+    [oldest, GITHUB_WEBHOOK_EVENT_MAX_ROWS]
+  );
+}
+
+/** `2026-08-13T11`, the bucket identical pre-verification rejections share. */
+function hourBucket(timestamp: string) {
+  return timestamp.slice(0, 13);
 }
 
 function placeholders(values: readonly unknown[]) {

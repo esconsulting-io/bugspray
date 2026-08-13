@@ -276,6 +276,38 @@ assert.equal(
   database.prepare("SELECT details FROM github_webhook_events WHERE id = 'gh_hook_accepted'").get()?.details,
   "[]"
 );
+// A logged attempt is unverified and counts one delivery until it says otherwise.
+assert.equal(database.prepare("SELECT verified FROM github_webhook_events WHERE id = 'gh_hook_unverified'").get()?.verified, 0);
+assert.equal(database.prepare("SELECT attempts FROM github_webhook_events WHERE id = 'gh_hook_unverified'").get()?.attempts, 1);
+assert.throws(
+  () => database.prepare("UPDATE github_webhook_events SET verified = 2 WHERE id = 'gh_hook_unverified'").run(),
+  /CHECK constraint failed/
+);
+assert.throws(
+  () => database.prepare("UPDATE github_webhook_events SET attempts = 0 WHERE id = 'gh_hook_unverified'").run(),
+  /CHECK constraint failed/
+);
+// Rows written before verification collapse onto one row per rejection kind per hour, so an
+// unauthenticated flood increments a counter instead of adding rows without bound.
+const insertCollapsed = database.prepare(
+  `INSERT INTO github_webhook_events (id, created_at, outcome, verified, collapse_key, error)
+   VALUES (?, ?, ?, 0, ?, ?)`
+);
+insertCollapsed.run("gh_hook_collapsed", timestamp, "unverified", "signature_mismatch:2026-08-13T11", "Signature mismatch.");
+assert.throws(
+  () => insertCollapsed.run("gh_hook_collapsed_again", timestamp, "unverified", "signature_mismatch:2026-08-13T11", "Signature mismatch."),
+  /UNIQUE constraint failed/
+);
+insertCollapsed.run("gh_hook_collapsed_next_hour", timestamp, "unverified", "signature_mismatch:2026-08-13T12", "Signature mismatch.");
+// A verified row is a real delivery and must never claim a collapse bucket.
+assert.throws(
+  () => database.prepare(
+    `INSERT INTO github_webhook_events (id, created_at, outcome, verified, collapse_key)
+     VALUES (?, ?, 'invalid', 1, 'body:2026-08-13T11')`
+  ).run("gh_hook_verified_collapsed", timestamp),
+  /CHECK constraint failed/
+);
+database.prepare("DELETE FROM github_webhook_events WHERE collapse_key IS NOT NULL").run();
 
 database.prepare("DELETE FROM pr_runs WHERE id = 'pr_run_completed'").run();
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_run_repro_runs").get()?.count, 0);

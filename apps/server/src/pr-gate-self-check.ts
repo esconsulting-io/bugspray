@@ -6,7 +6,13 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BugsprayBindings, RunnerQueueMessage, SqlValue } from "./cloudflare-storage.js";
 import { readGitHubAppConfig } from "./github-app.js";
-import { completePrGateRun, getPrRun, readPrGateConnection } from "./pr-gate.js";
+import {
+  completePrGateRun,
+  getPrRun,
+  pruneGitHubWebhookEvents,
+  readPrGateConnection,
+  GITHUB_WEBHOOK_EVENT_RETENTION_DAYS
+} from "./pr-gate.js";
 import { createWorkerApp } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -382,13 +388,46 @@ assert.equal(storedFinished?.conclusion, "success");
 assert.equal(storedFinished?.summary, "No impacted route reproduced a known finding.");
 assert.ok(storedFinished?.completedAt);
 
+// The route is public and sits ahead of requireApiAccess, so an unauthenticated flood must not be
+// able to grow the table. Identical pre-verification rejections collapse onto one row per hour and
+// count attempts instead.
+const rowsBeforeFlood = webhookEvents();
+const mismatchError = "The X-Hub-Signature-256 header did not match the delivery body.";
+const mismatchAttempts = (rows: Array<Record<string, unknown>>) =>
+  Number(rows.find((event) => event.error === mismatchError)?.attempts);
+for (let index = 0; index < 50; index += 1) {
+  const flooded = await deliver("pull_request", labeledPayload, { signature: `sha256=${"1".repeat(64)}` });
+  assert.equal(flooded.status, 401);
+}
+const rowsAfterFlood = webhookEvents();
+assert.equal(rowsAfterFlood.length, rowsBeforeFlood.length, "50 forged deliveries add no rows");
+assert.equal(
+  mismatchAttempts(rowsAfterFlood),
+  mismatchAttempts(rowsBeforeFlood) + 50,
+  "the collapsed row counts every forged delivery"
+);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM pr_runs").get()?.count, 3);
+
 // Every attempt, verified or not, is logged the way ingestion events are.
 const events = webhookEvents();
-assert.equal(events.length, deliveryCount + 1, "one row per delivery, including the malformed body");
+assert.equal(events.length, 13, "one row per verified delivery, one per pre-verification rejection kind");
+assert.equal(
+  events.reduce((total, event) => total + Number(event.attempts), 0),
+  deliveryCount + 1,
+  "no attempt is lost: the rows account for every delivery, including the malformed body"
+);
+// Only rows written after the signature matched are marked verified.
+assert.deepEqual(
+  events.map((event) => Number(event.verified)),
+  [0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+);
+assert.deepEqual(
+  events.filter((event) => event.collapse_key).map((event) => String(event.collapse_key).split(":")[0]),
+  ["signature_missing", "signature_mismatch", "body"]
+);
 assert.deepEqual(
   events.map((event) => event.outcome),
   [
-    "unverified",
     "unverified",
     "unverified",
     "invalid",
@@ -409,7 +448,6 @@ assert.deepEqual(
   [
     "delivery-1",
     "delivery-2",
-    "delivery-3",
     "delivery-4",
     "delivery-malformed",
     "delivery-5",
@@ -432,6 +470,24 @@ assert.equal(events[0]?.error, "The X-Hub-Signature-256 header was missing.");
 assert.equal(events[1]?.error, "The X-Hub-Signature-256 header did not match the delivery body.");
 assert.equal(events[0]?.repository, null, "unverified payloads are never trusted for log fields");
 assert.match(String(events.find((event) => event.outcome === "ignored")?.reason), /not a pull request gate event/);
+
+// Retention bounds the log in age as well as in rate. The prune is throttled to the first write of
+// each hour, so a flood cannot turn one forged request into two database statements.
+database.prepare(
+  "INSERT INTO github_webhook_events (id, created_at, outcome, verified) VALUES (?, ?, 'unverified', 0)"
+).run("gh_hook_ancient", new Date(Date.now() - (GITHUB_WEBHOOK_EVENT_RETENTION_DAYS + 1) * 86_400_000).toISOString());
+assert.equal(webhookEvents().length, 14);
+await pruneGitHubWebhookEvents(bindings, nowInAnHour());
+assert.equal(
+  database.prepare("SELECT COUNT(*) AS count FROM github_webhook_events WHERE id = 'gh_hook_ancient'").get()?.count,
+  0,
+  "an attempt past the retention window is dropped"
+);
+assert.equal(webhookEvents().length, 13, "retention keeps every attempt inside the window");
+
+function nowInAnHour() {
+  return new Date(Date.now() + 3_600_000).toISOString();
+}
 
 server.close();
 globalThis.fetch = originalFetch;
