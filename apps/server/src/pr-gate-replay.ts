@@ -56,6 +56,9 @@ export const PR_GATE_UNEXERCISABLE_CLASSIFICATIONS = [
 /** Statuses whose findings are eligible for replay. Drafts and closed findings are not. */
 const REPLAYABLE_FINDING_STATUSES: FindingStatus[] = ["open", "in_progress", "fixed"];
 
+/** Repro validation states whose script the gate is willing to replay. */
+const REPLAYABLE_VALIDATION_STATUSES = ["not_required", "passed"];
+
 export type PrGateReplayCandidate = {
   findingId: string;
   title: string;
@@ -63,6 +66,7 @@ export type PrGateReplayCandidate = {
   status: FindingStatus;
   routePath: string;
   hasReproScript: boolean;
+  validationStatus: string;
 };
 
 export type PrGateFixVerificationStarter = (
@@ -151,21 +155,24 @@ export async function selectPrGateReplayCandidates(
   impact: PrRunImpact
 ): Promise<PrGateReplayCandidate[]> {
   if (!impact.impactedRoutes.length) return [];
+  // Repro validation state is read, not filtered on. A finding whose script is mid-validation
+  // cannot be replayed, but dropping it here would leave it out of the selection entirely, and
+  // the gate would then report that nothing on the route was available to regress.
   const rows = await all<{
     id: string;
     title: string;
     url: string | null;
     status: string;
+    repro_validation_status: string;
     active_repro_script_artifact_id: string | null;
   }>(
     env.DB,
     `SELECT findings.id, findings.title, findings.url, findings.status,
-            findings.active_repro_script_artifact_id
+            findings.repro_validation_status, findings.active_repro_script_artifact_id
        FROM findings
       WHERE findings.archived_at IS NULL
         AND findings.url IS NOT NULL AND findings.url != ''
         AND findings.status IN (${REPLAYABLE_FINDING_STATUSES.map(() => "?").join(", ")})
-        AND findings.repro_validation_status IN ('not_required', 'passed')
       ORDER BY findings.id`,
     [...REPLAYABLE_FINDING_STATUSES]
   );
@@ -179,7 +186,8 @@ export async function selectPrGateReplayCandidates(
       url: String(row.url),
       status: String(row.status) as FindingStatus,
       routePath,
-      hasReproScript: Boolean(row.active_repro_script_artifact_id)
+      hasReproScript: Boolean(row.active_repro_script_artifact_id),
+      validationStatus: String(row.repro_validation_status)
     });
   }
   return candidates;
@@ -269,6 +277,13 @@ async function startCandidateReplay(
       selection: "uncovered",
       reproRunId: null,
       reason: "The finding has no canonical repro script, so the gate cannot replay it."
+    };
+  }
+  if (!REPLAYABLE_VALIDATION_STATUSES.includes(candidate.validationStatus)) {
+    return {
+      selection: "uncovered",
+      reproRunId: null,
+      reason: `The finding's repro script validation is ${candidate.validationStatus}, so the gate cannot trust it to replay.`
     };
   }
   if (!previewUrl) {

@@ -157,12 +157,19 @@ const origin = `http://127.0.0.1:${address.port}`;
 
 const now = new Date().toISOString();
 
-function addFinding(input: { id: string; title: string; url: string; status: string; withScript: boolean }) {
+function addFinding(input: {
+  id: string;
+  title: string;
+  url: string;
+  status: string;
+  withScript: boolean;
+  validation?: string;
+}) {
   database.prepare(
     `INSERT INTO findings (id, title, description, url, severity, status, repro_steps, tags,
        requires_auth, created_at, updated_at, repro_validation_status)
-     VALUES (?, ?, 'Self-check finding.', ?, 5.0, ?, '["Open the page"]', '[]', 0, ?, ?, 'passed')`
-  ).run(input.id, input.title, input.url, input.status, now, now);
+     VALUES (?, ?, 'Self-check finding.', ?, 5.0, ?, '["Open the page"]', '[]', 0, ?, ?, ?)`
+  ).run(input.id, input.title, input.url, input.status, now, now, input.validation || "passed");
   if (!input.withScript) return;
   const artifactId = `artifact_${input.id}`;
   const objectKey = `findings/${input.id}/repro.spec.ts`;
@@ -184,8 +191,12 @@ addFinding({ id: "f_settings_open", title: "Settings toggle flaps", url: "https:
 // position that exposes a run settled before the selection was finished.
 addFinding({ id: "f_exports_a_open", title: "Export filter forgets", url: "https://app.example.com/exports", status: "open", withScript: true });
 addFinding({ id: "f_exports_b_fixed", title: "Export totals wrong", url: "https://app.example.com/exports", status: "fixed", withScript: true });
+// Fixed findings whose repro script is mid-validation. The gate cannot trust the script, but it
+// still has to say so: silently dropping them asserts there was nothing on the route to regress.
+addFinding({ id: "f_billing_a_pending", title: "Billing total drifts", url: "https://app.example.com/billing", status: "fixed", withScript: true, validation: "pending" });
+addFinding({ id: "f_billing_b_action", title: "Billing invoice blank", url: "https://app.example.com/billing", status: "fixed", withScript: true, validation: "action_required" });
 
-const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/:pathMatch(.*)*"];
+const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/billing", "/:pathMatch(.*)*"];
 
 function impact(input: {
   coverage: PrRunImpact["coverage"];
@@ -509,6 +520,31 @@ assert.match(String(replayFor(uncovered, "f_records_noscript").reason), /no cano
 assert.equal(uncovered.status, "completed");
 assert.equal(uncovered.conclusion, "neutral", "an uncovered finding is never counted as a pass");
 assert.equal(lastCheckRun(uncovered.checkRunId).output?.title, "Incomplete coverage");
+
+// 2b. A finding whose repro script is still being validated cannot be replayed, but it is
+// reported rather than dropped: leaving it out of the selection entirely lets the gate assert
+// there was nothing on the route to regress when there plainly was.
+const midValidationRunId = await trigger(1011, "6".repeat(40));
+const midValidation = await startReplays(midValidationRunId, {
+  previewUrl: "https://pr-1011.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/billing"] })
+});
+assert.deepEqual(
+  midValidation.replays.map((replay) => replay.findingId),
+  ["f_billing_a_pending", "f_billing_b_action"],
+  "a finding mid-validation is still selected"
+);
+for (const findingId of ["f_billing_a_pending", "f_billing_b_action"]) {
+  assert.equal(replayFor(midValidation, findingId).selection, "uncovered", findingId);
+  assert.match(String(replayFor(midValidation, findingId).reason), /validation/i, findingId);
+}
+assert.equal(midValidation.conclusion, "neutral");
+assert.equal(lastCheckRun(midValidation.checkRunId).output?.title, "Incomplete coverage");
+assert.doesNotMatch(
+  String(midValidation.summary),
+  /nothing to regress/,
+  "the gate never claims an empty route when it dropped every finding on it"
+);
 
 // 3. A diff no route can reach concludes neutral rather than success.
 const backendRunId = await trigger(1003, "c".repeat(40));
