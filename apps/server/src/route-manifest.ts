@@ -1,0 +1,326 @@
+// Static reader for a Vue Router route table declared as `path` + lazy `component`
+// pairs. The PR gate needs a reproducible route list, so the table is recovered by
+// parsing the source rather than by executing it or asking a model to infer it.
+
+import {
+  firstStringWithin,
+  maskSource,
+  parseArrayLiteral,
+  parseImportBindings,
+  parseObjectLiteral,
+  propertyRange,
+  type MaskedSource,
+  type SourceRange,
+} from "./js-source-scan.js";
+
+export type RouteComponentKind = "lazy-import" | "identifier" | "unresolved";
+
+export type RouteComponent = {
+  kind: RouteComponentKind;
+  specifier: string | null;
+  file: string | null;
+  declaredBy: string;
+};
+
+export type RouteRecord = {
+  path: string;
+  name: string | null;
+  depth: number;
+  isRedirect: boolean;
+  ownComponent: RouteComponent | null;
+  components: RouteComponent[];
+  componentFiles: string[];
+};
+
+export type RouteManifestWarning = {
+  code: "dynamic-route-source" | "missing-route-path" | "unresolved-component";
+  detail: string;
+};
+
+export type RouteManifest = {
+  routes: RouteRecord[];
+  warnings: RouteManifestWarning[];
+};
+
+export type ParseRouteManifestOptions = {
+  arrayName?: string;
+  resolveSpecifier?: (specifier: string) => string | null;
+};
+
+export function parseAliasMap(source: string): Record<string, string> {
+  const masked = maskSource(source);
+  const declaration = masked.masked.match(/\baliases\s*=\s*/);
+  if (!declaration || declaration.index === undefined) {
+    return {};
+  }
+  const braceStart = masked.masked.indexOf("{", declaration.index + declaration[0].length);
+  const object = braceStart === -1 ? null : parseObjectLiteral(masked, braceStart);
+  if (!object) {
+    return {};
+  }
+  const aliases: Record<string, string> = {};
+  for (const property of object.properties) {
+    const value = firstStringWithin(masked, property);
+    if (value !== null) {
+      aliases[property.key] = value;
+    }
+  }
+  return aliases;
+}
+
+export function parseRouteManifest(
+  source: string,
+  options: ParseRouteManifestOptions = {}
+): RouteManifest {
+  const { arrayName = "routes", resolveSpecifier } = options;
+  const masked = maskSource(source);
+  const bindings = new Map(
+    parseImportBindings(masked).map(({ local, specifier }) => [local, specifier])
+  );
+  const routes: RouteRecord[] = [];
+  const warnings: RouteManifestWarning[] = [];
+  const arrayStart = findRouteArray(masked, arrayName);
+  if (arrayStart === -1) {
+    return { routes, warnings: [{ code: "dynamic-route-source", detail: `No \`${arrayName}\` array literal found.` }] };
+  }
+  collectRoutes({
+    masked,
+    bindings,
+    elements: parseArrayLiteral(masked, arrayStart) ?? [],
+    parentPath: "",
+    inherited: [],
+    depth: 0,
+    resolveSpecifier,
+    routes,
+    warnings,
+  });
+  return { routes, warnings };
+}
+
+export function joinRoutePath(parentPath: string, childPath: string): string {
+  if (childPath.startsWith("/")) {
+    return normalizeRoutePath(childPath);
+  }
+  if (childPath === "") {
+    return parentPath === "" ? "/" : parentPath;
+  }
+  const base = parentPath === "/" ? "" : parentPath.replace(/\/$/, "");
+  return normalizeRoutePath(`${base}/${childPath}`);
+}
+
+export function normalizeRoutePath(path: string): string {
+  const collapsed = path.replace(/\/{2,}/g, "/");
+  if (collapsed.length > 1 && collapsed.endsWith("/")) {
+    return collapsed.slice(0, -1);
+  }
+  return collapsed === "" ? "/" : collapsed;
+}
+
+export function routePathToRegExp(routePath: string): RegExp {
+  const segments = normalizeRoutePath(routePath).split("/").filter(Boolean);
+  let pattern = "";
+  for (const segment of segments) {
+    const parameter = segment.match(/^:([A-Za-z0-9_]+)(?:\(([\s\S]*)\))?([?+*])?$/);
+    if (!parameter) {
+      pattern += `/${escapeRegExp(segment)}`;
+      continue;
+    }
+    const [, , , modifier] = parameter;
+    if (modifier === "*") {
+      pattern += "(?:/[^/]+)*";
+    } else if (modifier === "+") {
+      pattern += "(?:/[^/]+)+";
+    } else if (modifier === "?") {
+      pattern += "(?:/[^/]+)?";
+    } else {
+      pattern += "/[^/]+";
+    }
+  }
+  return new RegExp(`^${pattern === "" ? "/" : pattern}$`);
+}
+
+export function routeSpecificity(routePath: string): number {
+  const segments = normalizeRoutePath(routePath).split("/").filter(Boolean);
+  let score = 0;
+  for (const segment of segments) {
+    if (!segment.startsWith(":")) {
+      score += 10;
+      continue;
+    }
+    score += /[*+]$/.test(segment) ? -100 : 1;
+  }
+  return score;
+}
+
+export function urlToRoutePath(url: string): string | null {
+  const raw = url.trim();
+  if (raw === "") {
+    return null;
+  }
+  try {
+    return normalizeRoutePath(new URL(raw).pathname);
+  } catch {
+    if (!raw.startsWith("/")) {
+      return null;
+    }
+    return normalizeRoutePath(raw.split(/[?#]/)[0]);
+  }
+}
+
+export function matchRouteForUrl(routes: RouteRecord[], url: string): RouteRecord | null {
+  const path = urlToRoutePath(url);
+  if (path === null) {
+    return null;
+  }
+  const matches = routes.filter((route) => routePathToRegExp(route.path).test(path));
+  if (matches.length === 0) {
+    return null;
+  }
+  return [...matches].sort(compareRouteMatches)[0];
+}
+
+function compareRouteMatches(left: RouteRecord, right: RouteRecord) {
+  const specificity = routeSpecificity(right.path) - routeSpecificity(left.path);
+  if (specificity !== 0) {
+    return specificity;
+  }
+  const depth = right.depth - left.depth;
+  if (depth !== 0) {
+    return depth;
+  }
+  return left.path.localeCompare(right.path);
+}
+
+type CollectRoutesInput = {
+  masked: MaskedSource;
+  bindings: Map<string, string>;
+  elements: SourceRange[];
+  parentPath: string;
+  inherited: RouteComponent[];
+  depth: number;
+  resolveSpecifier?: (specifier: string) => string | null;
+  routes: RouteRecord[];
+  warnings: RouteManifestWarning[];
+};
+
+function collectRoutes(input: CollectRoutesInput) {
+  const { masked, bindings, elements, parentPath, inherited, depth, resolveSpecifier, routes, warnings } = input;
+  for (const element of elements) {
+    const braceOffset = masked.masked.indexOf("{", element.start);
+    const isObject = braceOffset !== -1 && braceOffset < element.end
+      && masked.masked.slice(element.start, braceOffset).trim() === "";
+    if (!isObject) {
+      warnings.push({
+        code: "dynamic-route-source",
+        detail: `Route entry \`${masked.masked.slice(element.start, element.end).trim().slice(0, 80)}\` is not a static object literal and cannot be enumerated.`,
+      });
+      continue;
+    }
+    const object = parseObjectLiteral(masked, braceOffset);
+    if (!object) {
+      continue;
+    }
+    const pathRange = propertyRange(object, "path");
+    const rawPath = pathRange ? firstStringWithin(masked, pathRange) : null;
+    if (rawPath === null) {
+      warnings.push({ code: "missing-route-path", detail: "Route object without a static `path` string was skipped." });
+      continue;
+    }
+    const path = joinRoutePath(parentPath, rawPath);
+    const nameRange = propertyRange(object, "name");
+    const name = nameRange ? firstStringWithin(masked, nameRange) : null;
+    const componentRange = propertyRange(object, "component");
+    const ownComponent = componentRange
+      ? readComponent({ masked, bindings, range: componentRange, resolveSpecifier, path, warnings })
+      : null;
+    const components = ownComponent ? [...inherited, ownComponent] : [...inherited];
+    routes.push({
+      path,
+      name,
+      depth,
+      isRedirect: propertyRange(object, "redirect") !== null,
+      ownComponent,
+      components,
+      componentFiles: [...new Set(components.map(({ file }) => file).filter((file): file is string => file !== null))],
+    });
+    const childrenRange = propertyRange(object, "children");
+    if (!childrenRange) {
+      continue;
+    }
+    const childArrayStart = masked.masked.indexOf("[", childrenRange.start);
+    const childElements = childArrayStart === -1 || childArrayStart >= childrenRange.end
+      ? null
+      : parseArrayLiteral(masked, childArrayStart);
+    if (!childElements) {
+      continue;
+    }
+    collectRoutes({ ...input, elements: childElements, parentPath: path, inherited: components, depth: depth + 1 });
+  }
+}
+
+type ReadComponentInput = {
+  masked: MaskedSource;
+  bindings: Map<string, string>;
+  range: SourceRange;
+  resolveSpecifier?: (specifier: string) => string | null;
+  path: string;
+  warnings: RouteManifestWarning[];
+};
+
+function readComponent({ masked, bindings, range, resolveSpecifier, path, warnings }: ReadComponentInput): RouteComponent {
+  const text = masked.masked.slice(range.start, range.end);
+  const resolve = (specifier: string | null) =>
+    specifier === null ? null : resolveSpecifier?.(specifier) ?? null;
+  if (/\bimport\s*\(/.test(text)) {
+    const specifier = firstStringWithin(masked, range);
+    const file = resolve(specifier);
+    if (specifier === null || file === null) {
+      warnings.push({
+        code: "unresolved-component",
+        detail: `Route \`${path}\` imports \`${specifier ?? "<unknown>"}\`, which did not resolve to a file.`,
+      });
+    }
+    return { kind: "lazy-import", specifier, file, declaredBy: path };
+  }
+  const identifier = text.trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(identifier)) {
+    const specifier = bindings.get(identifier) ?? null;
+    const file = resolve(specifier);
+    if (file === null) {
+      warnings.push({
+        code: "unresolved-component",
+        detail: `Route \`${path}\` uses component reference \`${identifier}\`, which did not resolve to a file.`,
+      });
+    }
+    return { kind: "identifier", specifier, file, declaredBy: path };
+  }
+  warnings.push({
+    code: "unresolved-component",
+    detail: `Route \`${path}\` declares a component expression that is not statically resolvable.`,
+  });
+  return { kind: "unresolved", specifier: null, file: null, declaredBy: path };
+}
+
+function findRouteArray(masked: MaskedSource, arrayName: string): number {
+  const declaration = masked.masked.match(
+    new RegExp(`\\b(?:const|let|var)\\s+${escapeRegExp(arrayName)}\\b[^=]*=\\s*`)
+  );
+  if (declaration && declaration.index !== undefined) {
+    const bracket = masked.masked.indexOf("[", declaration.index + declaration[0].length);
+    if (bracket !== -1) {
+      return bracket;
+    }
+  }
+  const fallback = masked.masked.match(/\bexport\s+default\s*/);
+  if (fallback && fallback.index !== undefined) {
+    const bracket = masked.masked.indexOf("[", fallback.index + fallback[0].length);
+    if (bracket !== -1) {
+      return bracket;
+    }
+  }
+  return -1;
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
