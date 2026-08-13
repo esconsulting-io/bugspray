@@ -213,23 +213,18 @@ export async function startPrGateReplays(
   );
   await run(env.DB, "DELETE FROM pr_run_replays WHERE pr_run_id = ?", [prRun.id]);
 
-  for (const candidate of await selectPrGateReplayCandidates(env, input.impact)) {
-    const started = await startCandidateReplay(env, prRun, candidate, input.previewUrl, startFixVerification);
+  // The whole selection is recorded before the first replay starts. Writing each row as its
+  // replay begins leaves a window between one finding and the next: a callback landing in it
+  // settles the run on the findings selected so far, and because a settled run is never
+  // revisited, a finding selected afterwards can no longer correct that conclusion.
+  const candidates = await selectPrGateReplayCandidates(env, input.impact);
+  for (const candidate of candidates) {
     await run(
       env.DB,
       `INSERT INTO pr_run_replays
-        (pr_run_id, finding_id, route_path, selected_status, selection, repro_run_id, reason, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        prRun.id,
-        candidate.findingId,
-        candidate.routePath,
-        candidate.status,
-        started.selection,
-        started.reproRunId,
-        started.reason,
-        nowIso()
-      ]
+        (pr_run_id, finding_id, route_path, selected_status, selection, created_at)
+       VALUES (?, ?, ?, ?, 'pending', ?)`,
+      [prRun.id, candidate.findingId, candidate.routePath, candidate.status, timestamp]
     );
     await run(
       env.DB,
@@ -238,12 +233,22 @@ export async function startPrGateReplays(
        ON CONFLICT (pr_run_id, finding_id) DO NOTHING`,
       [prRun.id, candidate.findingId, timestamp]
     );
+  }
+
+  for (const candidate of candidates) {
+    const started = await startCandidateReplay(env, prRun, candidate, input.previewUrl, startFixVerification);
+    await run(
+      env.DB,
+      `UPDATE pr_run_replays SET selection = ?, repro_run_id = ?, reason = ?
+        WHERE pr_run_id = ? AND finding_id = ?`,
+      [started.selection, started.reproRunId, started.reason, prRun.id, candidate.findingId]
+    );
     if (started.reproRunId) {
       await run(
         env.DB,
         `INSERT INTO pr_run_repro_runs (pr_run_id, repro_run_id, created_at) VALUES (?, ?, ?)
          ON CONFLICT (pr_run_id, repro_run_id) DO NOTHING`,
-        [prRun.id, started.reproRunId, timestamp]
+        [prRun.id, started.reproRunId, nowIso()]
       );
     }
   }
@@ -335,6 +340,8 @@ export function replayOutcome(
   selectedStatus: FindingStatus,
   reproOutcome: ReproOutcome | null
 ): PrRunReplayOutcome {
+  // Selected, not yet started. It holds the run open exactly as an in-flight replay does.
+  if (selection === "pending") return "pending";
   if (selection === "uncovered") return "uncovered";
   if (selection === "blocked") return "blocked";
   if (reproOutcome === null) return "pending";

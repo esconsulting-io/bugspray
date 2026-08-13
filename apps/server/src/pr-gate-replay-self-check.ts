@@ -10,9 +10,11 @@ import {
   decidePrGateConclusion,
   matchImpactedRoutePath,
   PR_GATE_UNEXERCISABLE_CLASSIFICATIONS,
-  replayOutcome
+  replayOutcome,
+  startPrGateReplays
 } from "./pr-gate-replay.js";
-import { createWorkerApp } from "./worker-app.js";
+import { getPrRun } from "./pr-gate.js";
+import { createWorkerApp, startWorkerFixVerification } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const migrationsDir = path.join(rootDir, "migrations");
@@ -178,8 +180,12 @@ addFinding({ id: "f_records_noscript", title: "Records filter resets", url: "htt
 addFinding({ id: "f_account_fixed", title: "Account header blank", url: "https://app.example.com/accounts/9f2", status: "fixed", withScript: true });
 addFinding({ id: "f_dismissed", title: "Not worth replaying", url: "https://app.example.com/revenue/forecast", status: "dismissed", withScript: true });
 addFinding({ id: "f_settings_open", title: "Settings toggle flaps", url: "https://app.example.com/settings", status: "open", withScript: true });
+// Selection is ordered by finding id, so these two put the regressing finding last -- the
+// position that exposes a run settled before the selection was finished.
+addFinding({ id: "f_exports_a_open", title: "Export filter forgets", url: "https://app.example.com/exports", status: "open", withScript: true });
+addFinding({ id: "f_exports_b_fixed", title: "Export totals wrong", url: "https://app.example.com/exports", status: "fixed", withScript: true });
 
-const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/:pathMatch(.*)*"];
+const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/:pathMatch(.*)*"];
 
 function impact(input: {
   coverage: PrRunImpact["coverage"];
@@ -462,6 +468,33 @@ assert.equal(
   "open",
   "a clean gate replay does not mark an open finding fixed for the next pull request to be blamed for"
 );
+
+// 1d. A runner callback that lands while the selection is still being written must not settle
+// the run on a partial list. This starter returns the previous replay's result before the next
+// finding has been selected, which is what a fast container does; the finding selected after it
+// then regresses, and a run already concluded successful would never take the correction back.
+const raceRunId = await trigger(1009, "8".repeat(40));
+const raceRun = await getPrRun(bindings, raceRunId);
+assert.ok(raceRun);
+const inFlight: string[] = [];
+await startPrGateReplays(
+  bindings,
+  raceRun,
+  { previewUrl: "https://pr-1009.next.syncly-dev.net", impact: impact({ coverage: "covered", paths: ["/exports"] }) },
+  async (findingId, input) => {
+    for (const previous of inFlight.splice(0)) await finishReplay(previous, "not_reproduced");
+    const started = await startWorkerFixVerification(bindings, findingId, input, { hypothetical: true });
+    inFlight.push(started.reproRunId);
+    return { reproRunId: started.reproRunId };
+  }
+);
+const midSelection = await readPrRun(raceRunId);
+assert.equal(midSelection.status, "running", "a partial selection never settles the run");
+assert.equal(midSelection.conclusion, null);
+await finishReplay(replayFor(midSelection, "f_exports_b_fixed").reproRunId!, "reproduced");
+const raced = await readPrRun(raceRunId);
+assert.equal(raced.conclusion, "failure", "the regression selected last still fails the check");
+assert.equal(replayFor(raced, "f_exports_b_fixed").outcome, "regressed");
 
 // 2. A finding with no canonical repro script is reported as uncovered, never as a pass.
 const uncoveredRunId = await trigger(1002, "b".repeat(40));

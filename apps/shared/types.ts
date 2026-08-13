@@ -183,7 +183,11 @@ export type PrRunFindingLink = {
   relationship: PrRunFindingRelationship;
 };
 
-export type PrRunReplaySelection = "replayed" | "uncovered" | "blocked";
+/**
+ * How the gate acted on one selected finding. `pending` is the state every selected finding is
+ * written in before any replay starts, so a run is never settled on a half-written selection.
+ */
+export type PrRunReplaySelection = "pending" | "replayed" | "uncovered" | "blocked";
 
 /**
  * What one selected finding did on the preview. `regressed` is the only blocking outcome:
