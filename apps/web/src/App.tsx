@@ -46,7 +46,6 @@ import {
   Play,
   RotateCcw,
   Search,
-  Settings as SettingsIcon,
   Square,
   Trash2,
   Volume2,
@@ -2920,24 +2919,13 @@ function SettingsPage({ session }: { session: Session }) {
   if (!settings) return <div className="mx-auto max-w-5xl"><Skeleton className="h-72" /></div>;
   return (
     <div className="content-reveal mx-auto max-w-5xl space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm">
-            <SettingsIcon aria-hidden="true" className="h-5 w-5" />
-          </span>
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-950">Settings</h1>
-            <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
-              Configure how Bugspray runs repros, signs in to protected apps, and sends findings to your tools.
-            </p>
-          </div>
-        </div>
-        {settingsSaveStatus !== "idle" && (
+      {settingsSaveStatus !== "idle" && (
+        <div className="flex justify-end">
           <span role="status" className="inline-flex h-9 items-center gap-2 rounded-full border border-slate-200 bg-white px-3 text-sm text-slate-600 shadow-sm">
             {settingsSaveStatus === "saving" ? "Saving…" : <><Check aria-hidden="true" className="h-4 w-4 text-emerald-600" /> Saved</>}
           </span>
-        )}
-      </header>
+        </div>
+      )}
 
       <div className="space-y-5">
           <McpSetupCard />
