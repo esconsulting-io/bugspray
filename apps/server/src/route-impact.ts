@@ -16,8 +16,10 @@ import {
   buildImportGraph,
   createFileSystemSourceTree,
   createSpecifierResolver,
+  findHubModules,
   findImportChains,
   normalizeRepoPath,
+  type HubModule,
   type ImportGraph,
   type SourceTree,
 } from "./import-graph.js";
@@ -166,6 +168,16 @@ export type UncoveredChange = {
   blocking: boolean;
 };
 
+/**
+ * The classification for a changed file whose only path to a route ran through a dispatch hub.
+ *
+ * It is not the same as `unreachable-source`, and saying so matters: the file is imported, and
+ * the analysis declined to follow the edge rather than failing to find one. It blocks, because
+ * "we could not attribute this" and "this is safe" are different answers and only one of them
+ * is true here.
+ */
+export const HUB_MEDIATED_CLASSIFICATION = "hub-mediated";
+
 // A route whose component could not be resolved to a file. It is enumerable -- its URL is
 // known -- but no changed file can ever be shown to reach it, so its absence from
 // `impactedRoutes` proves nothing. Reported separately from `warnings` so a caller can act
@@ -216,6 +228,9 @@ export type RouteImpactAnalysis = {
   // Routes the reader enumerated but could not resolve a component for. Being absent from
   // `impactedRoutes` says nothing about these; the analysis could not look.
   unresolvedRoutes: UnresolvedRoute[];
+  // The dispatch hubs whose edges were not followed, with the measurements that made them hubs.
+  // Published so a reader can audit the call rather than take a smaller route set on trust.
+  hubModules: HubModule[];
   // Findings excluded from route history, with the reason. Never silently discarded.
   ignoredFindings: IgnoredFinding[];
   changedFiles: string[];
@@ -244,6 +259,9 @@ export type RouteImpactInput = {
   // history. Omitted means no host check, which is only safe when the findings were
   // already scoped to this application.
   allowedFindingHosts?: string[];
+  // Thresholds for dispatch-hub detection. Exposed so a repository whose shape defeats the
+  // defaults can be tuned without a fork; `minImports: Infinity` turns the rule off entirely.
+  hubDetection?: { minImports?: number; minReachRatio?: number };
 };
 
 export type AnalyzeSpaOptions = {
@@ -257,6 +275,7 @@ export type AnalyzeSpaOptions = {
   classificationRules?: ChangedFileRule[];
   maxDepth?: number;
   allowedFindingHosts?: string[];
+  hubDetection?: { minImports?: number; minReachRatio?: number };
 };
 
 export function toFindingRouteSignal(finding: Finding): FindingRouteSignal {
@@ -305,6 +324,7 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     manifestFiles = [],
     maxDepth = 15,
     allowedFindingHosts,
+    hubDetection,
   } = input;
   const weights = { ...DEFAULT_IMPACT_WEIGHTS, ...input.weights };
   const changedFiles = [...new Set(input.changedFiles.map((file) => normalizeRepoPath(file)))]
@@ -322,6 +342,18 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
       componentFiles.add(file);
     }
   }
+
+  // A central store, an icon registry or a route table sits upstream of most of the
+  // application, so following its edges transitively reports most of the application as
+  // impacted by almost any change. Those edges are cut here, once, for every changed file.
+  const hubModules = findHubModules(graph, componentFiles, {
+    ...hubDetection,
+    maxDepth,
+    exclude: normalizedManifestFiles,
+  });
+  const hubFiles = new Set(hubModules.map(({ file }) => file));
+  // Which hubs absorbed each changed file, so a file that reached nothing can say why.
+  const hubBarriersByFile = new Map<string, Set<string>>();
 
   // componentFile -> how each changed file reaches it.
   const reachedComponents = new Map<string, ImpactReason[]>();
@@ -343,6 +375,12 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     const chains = findImportChains(graph, changedFile, componentFiles, {
       maxDepth,
       exclude: normalizedManifestFiles,
+      barriers: hubFiles,
+      onBarrier: (barrier) => {
+        const barriers = hubBarriersByFile.get(changedFile) ?? new Set<string>();
+        barriers.add(barrier);
+        hubBarriersByFile.set(changedFile, barriers);
+      },
     });
     for (const chain of chains.values()) {
       const reasons = reachedComponents.get(chain.target) ?? [];
@@ -402,9 +440,12 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
   }
   impactedRoutes.sort((left, right) => right.weight - left.weight || left.path.localeCompare(right.path));
 
-  const uncoveredChanges = changedFiles
-    .filter((file) => !reachedChangedFiles.has(file))
-    .map((file) => classifyUncoveredChange(file, null, classificationRules));
+  const uncoveredChanges = applyHubMediation(
+    changedFiles
+      .filter((file) => !reachedChangedFiles.has(file))
+      .map((file) => classifyUncoveredChange(file, null, classificationRules)),
+    hubBarriersByFile
+  );
   if (changedFiles.length === 0) {
     warnings.push("No changed files were supplied, so no route impact could be established.");
   }
@@ -416,6 +457,7 @@ export function analyzeRouteImpact(input: RouteImpactInput): RouteImpactAnalysis
     uncoveredClassifications: [...new Set(uncoveredChanges.map(({ classification }) => classification))].sort(),
     blockingClassifications: blockingClassificationsOf(uncoveredChanges),
     unresolvedRoutes: collectUnresolvedRoutes(routes, manifest.warnings),
+    hubModules,
     ignoredFindings,
     changedFiles,
     routePaths: routes.map((route) => route.path).sort(),
@@ -438,6 +480,7 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
     classificationRules,
     maxDepth,
     allowedFindingHosts,
+    hubDetection,
   } = options;
   const aliasSource = tree.readFile(aliasesFile);
   const aliases = aliasSource === null ? {} : parseAliasMap(aliasSource);
@@ -469,10 +512,18 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
     manifestFiles: [routesFile, aliasesFile],
     maxDepth,
     allowedFindingHosts,
+    hubDetection,
   });
-  const uncoveredChanges = analysis.uncoveredChanges.map(({ file }) =>
-    classifyUncoveredChange(file, tree, classificationRules)
-  );
+  // Re-classified now that a checkout is available, which separates "deleted or renamed" from
+  // "present but unreachable". A hub verdict is kept when the re-read still finds no route for
+  // the file, because the checkout cannot answer what the traversal already declined to.
+  const uncoveredChanges = analysis.uncoveredChanges.map((change) => {
+    const reclassified = classifyUncoveredChange(change.file, tree, classificationRules);
+    return change.classification === HUB_MEDIATED_CLASSIFICATION &&
+      reclassified.classification === "unreachable-source"
+      ? change
+      : reclassified;
+  });
   return {
     ...analysis,
     uncoveredChanges,
@@ -483,6 +534,36 @@ export function analyzeSpaRouteImpact(options: AnalyzeSpaOptions): RouteImpactAn
 
 function blockingClassificationsOf(changes: UncoveredChange[]): string[] {
   return [...new Set(changes.filter(({ blocking }) => blocking).map(({ classification }) => classification))].sort();
+}
+
+/**
+ * Relabels "no route imports this" as "a hub absorbed it" for the files where that is what
+ * actually happened.
+ *
+ * Only `unreachable-source` is rewritten. A test file or a README that also happened to touch a
+ * hub is still a test file or a README, and stays non-blocking; a path that is not in the
+ * checkout at all is better described as missing than as hub-mediated. Both replacement and
+ * original block, so this changes what the gate says, never whether it passes.
+ */
+function applyHubMediation(
+  changes: UncoveredChange[],
+  hubBarriersByFile: Map<string, Set<string>>
+): UncoveredChange[] {
+  return changes.map((change) => {
+    const barriers = hubBarriersByFile.get(change.file);
+    if (change.classification !== "unreachable-source" || !barriers?.size) return change;
+    const named = [...barriers].sort();
+    const listed = named.slice(0, 3).map((file) => `\`${file}\``).join(", ");
+    return {
+      file: change.file,
+      classification: HUB_MEDIATED_CLASSIFICATION,
+      reason:
+        `Every route this file reaches runs through ${listed}${named.length > 3 ? ` and ${named.length - 3} more` : ""}, ` +
+        "which hand their importers one member of a collection rather than all of it. " +
+        "The routes that use this member cannot be identified from imports alone, so no route claim is made for it.",
+      blocking: true,
+    };
+  });
 }
 
 export function analyzeCheckoutRouteImpact(
