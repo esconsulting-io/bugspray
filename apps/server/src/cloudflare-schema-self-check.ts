@@ -394,4 +394,51 @@ assert.equal(
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM github_webhook_events").get()?.count, 2);
 
 database.close();
+
+// 0019 and 0020 were amended after they had already been applied, and Wrangler
+// records applied migrations by filename, so the edits never ran where the
+// originals had. 0025 repairs that. This rebuilds the pre-amendment shape and
+// asserts the repair reaches the same schema a fresh deployment gets -- the live
+// tenant rejected every webhook delivery with "no column named verified" until it
+// ran.
+const drifted = new DatabaseSync(":memory:");
+drifted.exec(`CREATE TABLE pr_runs (
+  id TEXT PRIMARY KEY, repository_id INTEGER NOT NULL, pull_request_number INTEGER NOT NULL,
+  head_sha TEXT NOT NULL, status TEXT NOT NULL
+);`);
+drifted.exec(`CREATE TABLE github_webhook_events (
+  id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('accepted', 'ignored', 'unverified', 'invalid', 'error')),
+  delivery_id TEXT, event TEXT, action TEXT, repository TEXT, pull_request_number INTEGER,
+  sender TEXT, pr_run_id TEXT, error TEXT, reason TEXT, details TEXT NOT NULL DEFAULT '[]'
+);`);
+drifted.prepare(
+  "INSERT INTO github_webhook_events (id, created_at, outcome, event) VALUES ('evt_drift', ?, 'unverified', 'ping')"
+).run(timestamp);
+drifted.exec(await readFile(path.join(rootDir, "migrations/0025_pr_gate_schema_repair.sql"), "utf8"));
+
+const repairedColumns = drifted.prepare(
+  "SELECT name FROM pragma_table_info('github_webhook_events')"
+).all().map((row) => String(row.name));
+for (const column of ["verified", "attempts", "collapse_key"]) {
+  assert.ok(repairedColumns.includes(column), `the repair must add ${column}`);
+}
+assert.equal(
+  drifted.prepare("SELECT COUNT(*) AS count FROM github_webhook_events WHERE id = 'evt_drift'").get()?.count,
+  1,
+  "the repair must preserve existing audit rows"
+);
+assert.equal(
+  drifted.prepare("SELECT verified FROM github_webhook_events WHERE id = 'evt_drift'").get()?.verified,
+  0,
+  "rows written before verification tracking must not be marked verified"
+);
+assert.throws(
+  () => drifted.prepare(
+    "INSERT INTO github_webhook_events (id, created_at, outcome, verified, collapse_key) VALUES ('bad', ?, 'error', 1, 'k')"
+  ).run(timestamp),
+  "the repair must restore the CHECK tying collapse_key to unverified rows"
+);
+drifted.close();
+
 console.log("Cloudflare schema self-check passed");
