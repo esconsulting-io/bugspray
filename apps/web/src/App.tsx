@@ -2524,7 +2524,6 @@ function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
 function editableSettings(settings: Settings) {
   return {
     appBaseUrl: settings.appBaseUrl,
-    trustedReproExecution: settings.trustedReproExecution,
     reproTimeoutSeconds: settings.reproTimeoutSeconds,
     linearTeamId: settings.linearTeamId,
     autoCreateLinearIssues: settings.autoCreateLinearIssues,
@@ -3474,27 +3473,6 @@ function SettingsPage({ session }: { session: Session }) {
               <h2 className="text-base font-semibold text-slate-950">Reproduction</h2>
               <p className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</p>
             </div>
-            <label className={cn(
-              "flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
-              settings.reproExecutionAvailable ? "cursor-pointer" : "cursor-not-allowed opacity-70"
-            )}>
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-slate-800">Trusted repro execution</span>
-                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                  {settings.reproExecutionAvailable
-                    ? "Allow attached Playwright scripts to run on this server."
-                    : "Disabled by the deployment environment. Uploaded scripts cannot run."}
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                role="switch"
-                className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-                checked={settings.trustedReproExecution}
-                disabled={!settings.reproExecutionAvailable}
-                onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
-              />
-            </label>
             <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Timeout</span>
@@ -4255,7 +4233,6 @@ function statusColor(status: FindingStatus) {
 function reproExecutionUnavailableReason(settings: Settings | null) {
   if (!settings) return "Checking repro availability";
   if (!settings.reproExecutionAvailable) return "Repro execution is disabled for this deployment";
-  if (!settings.trustedReproExecution) return "Trusted repro execution is disabled in Settings";
   return null;
 }
 

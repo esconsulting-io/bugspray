@@ -583,7 +583,6 @@ assert.equal(objects.size, 1, "a rejected submission should remove its uploaded 
 const statsAfterFailure = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: statsAfterFailure.successes, errors: statsAfterFailure.errors }, { successes: 1, errors: 2 });
 
-database.prepare("UPDATE settings SET trusted_repro_execution = 1 WHERE id = 1").run();
 const validationMetadata = {
   ...metadata,
   title: "Validation-gated worker finding",

@@ -272,7 +272,7 @@ Apply `migrations/0006_authenticated_discovery.sql` before deploying this capabi
 
 ## Repro execution
 
-An administrator must enable **Trusted repro execution** in Settings before an attached script can run. Each request is written to D1, sent through the Queue, and assigned its own disposable Container. The runner:
+Attached repro scripts run automatically. Each request is written to D1, sent through the Queue, and assigned its own disposable Container. The runner:
 
 - receives a single-use, 15-minute callback token;
 - downloads only its job bundle and selected encrypted authentication state;

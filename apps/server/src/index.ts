@@ -959,7 +959,6 @@ function getSettings(): Settings {
   return {
     appBaseUrl: String(row.app_base_url || ""),
     mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
-    trustedReproExecution: Number(row.trusted_repro_execution) === 1,
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
     automaticReauthAvailable: false,
@@ -1929,10 +1928,6 @@ app.patch("/api/settings", async (req, res, next) => {
     const current = getSettings();
     const appBaseUrl =
       typeof req.body.appBaseUrl === "string" ? req.body.appBaseUrl.trim() : current.appBaseUrl;
-    const trustedReproExecution =
-      typeof req.body.trustedReproExecution === "boolean"
-        ? req.body.trustedReproExecution
-        : current.trustedReproExecution;
     const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
@@ -2023,7 +2018,7 @@ app.patch("/api/settings", async (req, res, next) => {
     }
     db.prepare(
       `UPDATE settings
-       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, repro_timeout_seconds = ?,
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?,
@@ -2032,7 +2027,6 @@ app.patch("/api/settings", async (req, res, next) => {
        WHERE id = 1`
     ).run(
       appBaseUrl,
-      trustedReproExecution ? 1 : 0,
       Math.floor(timeout),
       linearTeamId,
       linearTeamName,
@@ -2210,9 +2204,8 @@ app.post(
       if (metadata.reproValidationRequired) {
         enforceReproScriptPreflight(fs.readFileSync(scriptFiles[0].path, "utf8"), metadata.reproSteps.length);
       }
-      const settings = getSettings();
-      if (metadata.reproValidationRequired && (!REPRO_EXECUTION_AVAILABLE || !settings.trustedReproExecution)) {
-        throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
+      if (metadata.reproValidationRequired && !REPRO_EXECUTION_AVAILABLE) {
+        throw new HttpError(409, "Attached repro validation is unavailable because repro execution is disabled for this deployment.");
       }
 
       findingId = makeId("finding");
@@ -2706,9 +2699,6 @@ app.post("/api/findings/:id/repro", (req, res, next) => {
     if (!REPRO_EXECUTION_AVAILABLE) {
       throw new HttpError(409, "Repro execution is disabled for this deployment.");
     }
-    if (!getSettings().trustedReproExecution) {
-      throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
-    }
     const script = finding.activeReproScriptArtifactId ? db.prepare(
       "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'"
     ).get(finding.activeReproScriptArtifactId, finding.id) as { id: string } | undefined : undefined;
@@ -2787,9 +2777,6 @@ app.post("/api/findings/:id/fix-verifications", (req, res, next) => {
     if (!REPRO_EXECUTION_AVAILABLE) {
       throw new HttpError(409, "Repro execution is disabled for this deployment.");
     }
-    if (!getSettings().trustedReproExecution) {
-      throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
-    }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
     const canonicalScript = input.reproScript || !finding.activeReproScriptArtifactId ? null : db.prepare(
       "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'"
@@ -2862,8 +2849,8 @@ app.post("/api/findings/:id/repro-validation", (req, res, next) => {
     if (!["action_required", "platform_error"].includes(finding.reproValidationStatus)) {
       throw new HttpError(409, "Only an action_required or platform_error validation draft can be retried.");
     }
-    if (!REPRO_EXECUTION_AVAILABLE || !getSettings().trustedReproExecution) {
-      throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
+    if (!REPRO_EXECUTION_AVAILABLE) {
+      throw new HttpError(409, "Attached repro validation is unavailable because repro execution is disabled for this deployment.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
     if (finding.reproValidationStatus === "platform_error") {
@@ -2938,8 +2925,8 @@ app.post("/api/findings/:id/repro-script", (req, res, next) => {
       .get(finding.id)) {
       throw new HttpError(409, "A repro script replacement is already being validated.");
     }
-    if (!REPRO_EXECUTION_AVAILABLE || !getSettings().trustedReproExecution) {
-      throw new HttpError(409, "Repro script replacement is unavailable until trusted repro execution is enabled.");
+    if (!REPRO_EXECUTION_AVAILABLE) {
+      throw new HttpError(409, "Repro script replacement is disabled for this deployment.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
     const expectedOutcome = finding.status === "fixed" ? "not_reproduced" : "reproduced";
@@ -3324,14 +3311,12 @@ async function runRepro(reproRunId: string) {
       });
       return;
     }
-    if (!REPRO_EXECUTION_AVAILABLE || !settings.trustedReproExecution) {
+    if (!REPRO_EXECUTION_AVAILABLE) {
       finishRepro(reproRunId, {
         outcome: "failed_to_run",
         summary: "Repro execution is disabled.",
         exitCode: null,
-        error: REPRO_EXECUTION_AVAILABLE
-          ? "Enable trusted repro execution in Settings to run uploaded scripts."
-          : "Enable repro execution in the deployment environment before running uploaded scripts.",
+        error: "Enable repro execution in the deployment environment before running uploaded scripts.",
         artifactIds: []
       });
       return;

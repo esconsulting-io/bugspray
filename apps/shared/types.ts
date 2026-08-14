@@ -357,7 +357,6 @@ export type FindingDetail = Finding & {
 export type Settings = {
   appBaseUrl: string;
   mcpActivityAvailable: boolean;
-  trustedReproExecution: boolean;
   reproExecutionAvailable: boolean;
   localAuthBrowserAvailable: boolean;
   automaticReauthAvailable: boolean;
