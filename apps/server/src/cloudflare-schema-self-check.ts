@@ -49,6 +49,10 @@ const previewOriginMigration = await readFile(
   path.join(rootDir, "migrations/0023_preview_origin_override.sql"),
   "utf8"
 );
+const automaticIssueCreationMigration = await readFile(
+  path.join(rootDir, "migrations/0024_automatic_issue_creation.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -106,6 +110,7 @@ database.prepare(`INSERT INTO discovery_sessions
   (id, auth_profile_id, token_hash, token_expires_at, created_at, last_active_at, idle_expires_at, hard_expires_at)
   VALUES ('discovery_legacy', 'auth_legacy', 'hash', '2026-01-02', '2026-01-01', '2026-01-01', '2026-01-02', '2026-01-02')`).run();
 database.exec(previewOriginMigration);
+database.exec(automaticIssueCreationMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -171,7 +176,7 @@ const settings = database.prepare(
   `SELECT github_token, github_installation_id, github_account, github_repository_id,
           slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name, linear_api_key,
           linear_oauth_tokens, linear_workspace_id, linear_workspace_name, linear_app_user_id, linear_team_name,
-          repro_media_backfilled_at
+          repro_media_backfilled_at, auto_create_linear_issues, auto_create_github_issues
    FROM settings WHERE id = 1`
 ).get();
 assert.equal(settings?.github_token, null);
@@ -190,6 +195,8 @@ assert.equal(settings?.linear_workspace_name, "");
 assert.equal(settings?.linear_app_user_id, "");
 assert.equal(settings?.linear_team_name, "");
 assert.equal(settings?.repro_media_backfilled_at, null);
+assert.equal(settings?.auto_create_linear_issues, 0);
+assert.equal(settings?.auto_create_github_issues, 0);
 const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map((row) => String(row.name));
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));
 const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").all().map((row) => String(row.name));

@@ -367,11 +367,13 @@ export type Settings = {
   linearWorkspaceName: string;
   linearTeamId: string;
   linearTeamName: string;
+  autoCreateLinearIssues: boolean;
   githubAppAvailable: boolean;
   githubConnected: boolean;
   githubAccount: string;
   githubRepositoryId: number | null;
   githubRepository: string;
+  autoCreateGitHubIssues: boolean;
   slackAppAvailable: boolean;
   slackConnected: boolean;
   slackTeamName: string;

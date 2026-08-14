@@ -2668,6 +2668,8 @@ function SettingsPage({ session }: { session: Session }) {
       trustedReproExecution: settings.trustedReproExecution,
       reproTimeoutSeconds: settings.reproTimeoutSeconds,
       linearTeamId: settings.linearTeamId,
+      autoCreateLinearIssues: settings.autoCreateLinearIssues,
+      autoCreateGitHubIssues: settings.autoCreateGitHubIssues,
       ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
       ...(settings.slackConnected ? { slackChannelId: settings.slackChannelId } : {})
     });
@@ -3252,7 +3254,8 @@ function SettingsPage({ session }: { session: Session }) {
                       setSettings({
                         ...settings,
                         linearTeamId: team?.id ?? "",
-                        linearTeamName: team?.name ?? ""
+                        linearTeamName: team?.name ?? "",
+                        autoCreateLinearIssues: Boolean(team) && settings.autoCreateLinearIssues
                       });
                     }}
                   >
@@ -3261,6 +3264,26 @@ function SettingsPage({ session }: { session: Session }) {
                       <option key={team.id} value={team.id}>{team.key ? `${team.key} — ` : ""}{team.name}</option>
                     ))}
                   </select>
+                </label>
+                <label className={cn(
+                  "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
+                  settings.linearAppAvailable && settings.linearTeamId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+                )}>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-slate-800">Automatically create Linear issues</span>
+                    <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+                      Create an issue for every finding after it is published.
+                    </span>
+                  </span>
+                  <input
+                    data-testid="auto-create-linear-issues"
+                    type="checkbox"
+                    role="switch"
+                    className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                    checked={settings.autoCreateLinearIssues}
+                    disabled={!settings.linearAppAvailable || !settings.linearTeamId}
+                    onChange={(event) => setSettings({ ...settings, autoCreateLinearIssues: event.target.checked })}
+                  />
                 </label>
                 <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
                   <Trash2 className="h-4 w-4" /> Disconnect Linear
@@ -3347,26 +3370,49 @@ function SettingsPage({ session }: { session: Session }) {
               <>
                 <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
                 {settings.githubAppAvailable ? (
-                  <label className="block max-w-sm space-y-2">
-                    <span className="block text-sm font-medium text-slate-700">Repository</span>
-                    <select
-                      className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                      value={settings.githubRepositoryId ?? ""}
-                      onChange={(event) => {
-                        const repository = githubRepositories.find(({ id }) => id === Number(event.target.value));
-                        setSettings({
-                          ...settings,
-                          githubRepositoryId: repository?.id ?? null,
-                          githubRepository: repository?.fullName ?? ""
-                        });
-                      }}
-                    >
-                      <option value="">Select a repository</option>
-                      {githubRepositories.map((repository) => (
-                        <option key={repository.id} value={repository.id}>{repository.fullName}</option>
-                      ))}
-                    </select>
-                  </label>
+                  <>
+                    <label className="block max-w-sm space-y-2">
+                      <span className="block text-sm font-medium text-slate-700">Repository</span>
+                      <select
+                        className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                        value={settings.githubRepositoryId ?? ""}
+                        onChange={(event) => {
+                          const repository = githubRepositories.find(({ id }) => id === Number(event.target.value));
+                          setSettings({
+                            ...settings,
+                            githubRepositoryId: repository?.id ?? null,
+                            githubRepository: repository?.fullName ?? "",
+                            autoCreateGitHubIssues: Boolean(repository) && settings.autoCreateGitHubIssues
+                          });
+                        }}
+                      >
+                        <option value="">Select a repository</option>
+                        {githubRepositories.map((repository) => (
+                          <option key={repository.id} value={repository.id}>{repository.fullName}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={cn(
+                      "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
+                      settings.githubRepositoryId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+                    )}>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium text-slate-800">Automatically create GitHub issues</span>
+                        <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+                          Create an issue for every finding after it is published.
+                        </span>
+                      </span>
+                      <input
+                        data-testid="auto-create-github-issues"
+                        type="checkbox"
+                        role="switch"
+                        className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                        checked={settings.autoCreateGitHubIssues}
+                        disabled={!settings.githubRepositoryId}
+                        onChange={(event) => setSettings({ ...settings, autoCreateGitHubIssues: event.target.checked })}
+                      />
+                    </label>
+                  </>
                 ) : (
                   <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                     Restore the GitHub App deployment secrets before creating issues.

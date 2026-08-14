@@ -17,6 +17,7 @@ const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 const githubPort = await availablePort();
 const slackPort = await availablePort();
+const linearPort = await availablePort();
 const githubKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const githubPrivateKey = githubKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const githubRequests: Array<{
@@ -30,6 +31,10 @@ const slackRequests: Array<{
   pathname: string;
   authorization: string | undefined;
   body: Record<string, unknown>;
+}> = [];
+const linearRequests: Array<{
+  authorization: string | undefined;
+  body: { query?: string; variables?: { input?: { title?: string } } };
 }> = [];
 let failSlackPosts = false;
 let failSlackUploads = false;
@@ -116,6 +121,28 @@ const slackServer = createServer(async (req, res) => {
   }
   sendJson(res, 401, { ok: false, error: "bad_test_slack_request" });
 });
+const linearServer = createServer(async (req, res) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
+    query?: string;
+    variables?: { input?: { title?: string } };
+  };
+  linearRequests.push({ authorization: req.headers.authorization, body });
+  if (String(body.query).includes("BugsprayCreateIssue")) {
+    return sendJson(res, 200, { data: { issueCreate: {
+      success: true,
+      issue: { id: "issue-1", identifier: "APP-1", url: "https://linear.app/acme/issue/APP-1" }
+    } } });
+  }
+  if (String(body.query).includes("BugsprayLinearTeams")) {
+    return sendJson(res, 200, { data: { teams: {
+      nodes: [{ id: "team-1", key: "APP", name: "App" }],
+      pageInfo: { hasNextPage: false, endCursor: null }
+    } } });
+  }
+  sendJson(res, 400, { errors: [{ message: "Bad test Linear request" }] });
+});
 
 function githubAppJwtIsValid(authorization: string | undefined) {
   const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
@@ -141,6 +168,10 @@ await new Promise<void>((resolve, reject) => {
 await new Promise<void>((resolve, reject) => {
   slackServer.once("error", reject);
   slackServer.listen(slackPort, "127.0.0.1", resolve);
+});
+await new Promise<void>((resolve, reject) => {
+  linearServer.once("error", reject);
+  linearServer.listen(linearPort, "127.0.0.1", resolve);
 });
 const validDescription = [
   "What happened:\nThe finding was submitted.",
@@ -180,7 +211,10 @@ const testServer = startTestServer(rootDir, {
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY: githubPrivateKey,
   SLACK_API_URL: `http://127.0.0.1:${slackPort}`,
   BUGSPRAY_SLACK_CLIENT_ID: "123.456",
-  BUGSPRAY_SLACK_CLIENT_SECRET: "slack-client-secret"
+  BUGSPRAY_SLACK_CLIENT_SECRET: "slack-client-secret",
+  BUGSPRAY_LINEAR_CLIENT_ID: "linear-client",
+  BUGSPRAY_LINEAR_CLIENT_SECRET: "linear-secret",
+  LINEAR_API_URL: `http://127.0.0.1:${linearPort}/graphql`
 });
 const server = testServer.child;
 
@@ -196,16 +230,18 @@ try {
     localAuthBrowserAvailable: true,
     automaticReauthAvailable: false,
     reproTimeoutSeconds: 90,
-    linearAppAvailable: false,
+    linearAppAvailable: true,
     linearConnected: false,
     linearWorkspaceName: "",
     linearTeamId: "",
     linearTeamName: "",
+    autoCreateLinearIssues: false,
     githubAppAvailable: true,
     githubConnected: false,
     githubAccount: "",
     githubRepositoryId: null,
     githubRepository: "",
+    autoCreateGitHubIssues: false,
     slackAppAvailable: true,
     slackConnected: false,
     slackTeamName: "",
@@ -214,6 +250,8 @@ try {
   });
   const hiddenMcpActivity = await fetch(`${baseUrl}/api/mcp-activity`);
   assert.equal(hiddenMcpActivity.status, 404);
+  await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateLinearIssues: true }), 400);
+  await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateGitHubIssues: true }), 400);
 
   const submittedFeedback = await json<{ id: string; received: true }>(`${baseUrl}/api/agent-feedback`, {
     method: "POST",
@@ -355,10 +393,56 @@ try {
   assert.equal(configuredSettings.slackChannelName, "bugs");
   assert.equal("slackAccessToken" in configuredSettings, false);
 
+  const linearSettingsDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  linearSettingsDb.prepare(
+    `UPDATE settings
+     SET linear_oauth_tokens = ?, linear_workspace_name = 'Acme', linear_team_id = 'team-1', linear_team_name = 'App'
+     WHERE id = 1`
+  ).run(JSON.stringify({ accessToken: "linear-access", refreshToken: "linear-refresh", expiresAt: Date.now() + 3_600_000 }));
+  linearSettingsDb.close();
+  const automaticIssueSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
+    autoCreateLinearIssues: true,
+    autoCreateGitHubIssues: true
+  }));
+  assert.equal(automaticIssueSettings.autoCreateLinearIssues, true);
+  assert.equal(automaticIssueSettings.autoCreateGitHubIssues, true);
+  const automaticFindingForm = new FormData();
+  automaticFindingForm.set("metadata", JSON.stringify({
+    title: "Automatic issue finding",
+    description: validDescription,
+    url: `${baseUrl}/settings`,
+    severity: 6,
+    reproSteps: ["Open settings", "Observe the finding"],
+    tags: ["settings"],
+    agentName: "api-self-check"
+  }));
+  const automaticFinding = await json<{ id: string }>(
+    `${baseUrl}/api/findings`,
+    { method: "POST", body: automaticFindingForm },
+    201
+  );
+  const linkedAutomaticFinding = await json<{
+    linearIssueIdentifier: string | null;
+    githubIssueNumber: number | null;
+  }>(`${baseUrl}/api/findings/${automaticFinding.id}`);
+  assert.equal(linkedAutomaticFinding.linearIssueIdentifier, "APP-1");
+  assert.equal(linkedAutomaticFinding.githubIssueNumber, 42);
+  assert.equal(linearRequests.at(-1)?.authorization, "Bearer linear-access");
+  assert.equal(linearRequests.at(-1)?.body.variables?.input?.title, "Automatic issue finding");
+  assert.ok(githubRequests.some(({ pathname, body }) =>
+    pathname === "/repos/acme/widgets/issues" && (body as { title?: string })?.title === "Automatic issue finding"
+  ));
+  await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
+    autoCreateLinearIssues: false,
+    autoCreateGitHubIssues: false
+  }));
+
   for (const invalidSettings of [
     { linearApiKey: "lin_api_test-secret" },
     { linearTeamId: "team_test" },
     { linearTeamId: 123 },
+    { autoCreateLinearIssues: "true" },
+    { autoCreateGitHubIssues: "true" },
     { githubRepositoryId: "456" },
     { githubRepositoryId: 999 },
     { slackChannelId: 123 },
@@ -386,7 +470,7 @@ try {
   const storedSettings = settingsDb.prepare(
     `SELECT linear_api_key, github_token, github_installation_id, github_repository_id,
             github_repository, slack_access_token, slack_team_id, slack_team_name, slack_channel_id,
-            slack_channel_name
+            slack_channel_name, auto_create_linear_issues, auto_create_github_issues
      FROM settings WHERE id = 1`
   ).get() as Record<string, unknown>;
   settingsDb.exec(`
@@ -405,6 +489,8 @@ try {
   assert.equal(storedSettings.slack_team_name, "Test Workspace");
   assert.equal(storedSettings.slack_channel_id, "CBUGS");
   assert.equal(storedSettings.slack_channel_name, "bugs");
+  assert.equal(storedSettings.auto_create_linear_issues, 0);
+  assert.equal(storedSettings.auto_create_github_issues, 0);
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
   const legacyStatus = await json<Record<string, unknown>>(`${baseUrl}/api/findings/finding_legacy?view=status`);
@@ -428,7 +514,9 @@ try {
     method: "POST"
   });
   assert.equal(existingGithub.created, false);
-  const issueRequest = githubRequests.find(({ pathname }) => pathname === "/repos/acme/widgets/issues");
+  const issueRequest = githubRequests.find(({ pathname, body }) =>
+    pathname === "/repos/acme/widgets/issues" && (body as { title?: string })?.title === "Legacy finding"
+  );
   assert.equal(issueRequest?.headers.authorization, "Bearer installation-token");
   assert.equal(issueRequest?.headers.accept, "application/vnd.github+json");
   assert.equal(issueRequest?.headers["x-github-api-version"], "2026-03-10");
@@ -536,11 +624,13 @@ try {
   authDb.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = ?").run(authProfile.id);
   authDb.close();
 
+  await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateGitHubIssues: true }));
   const disconnectedSettings = await json<Settings>(`${baseUrl}/api/integrations/github`, { method: "DELETE" });
   assert.equal(disconnectedSettings.githubConnected, false);
   assert.equal(disconnectedSettings.githubAccount, "");
   assert.equal(disconnectedSettings.githubRepositoryId, null);
   assert.equal(disconnectedSettings.githubRepository, "");
+  assert.equal(disconnectedSettings.autoCreateGitHubIssues, false);
   const clearedDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const clearedKey = clearedDb.prepare(
     "SELECT github_token, github_installation_id FROM settings WHERE id = 1"
@@ -1258,6 +1348,7 @@ test("verify proposed fix", async ({ page }) => {
   }
   await new Promise<void>((resolve, reject) => githubServer.close((error) => error ? reject(error) : resolve()));
   await new Promise<void>((resolve, reject) => slackServer.close((error) => error ? reject(error) : resolve()));
+  await new Promise<void>((resolve, reject) => linearServer.close((error) => error ? reject(error) : resolve()));
   await rm(dataDir, { recursive: true, force: true });
 }
 

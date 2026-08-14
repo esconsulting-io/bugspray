@@ -890,7 +890,8 @@ function registerPublicGitHubRoutes(app: express.Express, env: BugsprayBindings)
     await run(
       env.DB,
       `UPDATE settings
-       SET github_installation_id = ?, github_account = ?, github_repository_id = NULL, github_repository = ''
+       SET github_installation_id = ?, github_account = ?, github_repository_id = NULL, github_repository = '',
+           auto_create_github_issues = 0
        WHERE id = 1`,
       [installation.id, installation.account]
     );
@@ -996,7 +997,7 @@ function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings)
       env.DB,
       `UPDATE settings
        SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
-           linear_team_id = '', linear_team_name = ''
+           linear_team_id = '', linear_team_name = '', auto_create_linear_issues = 0
        WHERE id = 1`,
       [
         await encryptJson(env.BUGSPRAY_DATA_KEY, connection.tokens),
@@ -1061,6 +1062,7 @@ function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings)
       env.DB,
       `UPDATE settings
        SET github_installation_id = ?, github_account = ?, github_repository_id = NULL, github_repository = '',
+           auto_create_github_issues = 0,
            github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
        WHERE id = 1 AND github_setup_state_hash = ? AND github_setup_state_expires_at >= ?`,
       [payload.installationId, payload.account, await hashToken(payload.tenantState), Date.now()]
@@ -1092,7 +1094,7 @@ function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings)
       env.DB,
       `UPDATE settings
        SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
-           linear_team_id = '', linear_team_name = '',
+           linear_team_id = '', linear_team_name = '', auto_create_linear_issues = 0,
            linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
        WHERE id = 1 AND linear_setup_state_hash = ? AND linear_setup_state_expires_at >= ?`,
       [
@@ -1249,6 +1251,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     linearWorkspaceName: String(row.linear_workspace_name || ""),
     linearTeamId: String(row.linear_team_id || ""),
     linearTeamName: String(row.linear_team_name || ""),
+    autoCreateLinearIssues: Number(row.auto_create_linear_issues) === 1,
     githubAppAvailable: Boolean(broker || githubConfig(env)),
     githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
     githubAccount: String(row.github_account || ""),
@@ -1256,6 +1259,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
       ? null
       : Number(row.github_repository_id),
     githubRepository: String(row.github_repository || ""),
+    autoCreateGitHubIssues: Number(row.auto_create_github_issues) === 1,
     slackAppAvailable: Boolean(broker || slackConfig(env)),
     slackConnected: Boolean(row.slack_access_token),
     slackTeamName: String(row.slack_team_name || ""),
@@ -2609,7 +2613,8 @@ function registerApplicationRoutes(
       env.DB,
       `UPDATE settings
        SET github_installation_id = NULL, github_account = '', github_repository_id = NULL,
-           github_repository = '', github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
+           github_repository = '', auto_create_github_issues = 0,
+           github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
        WHERE id = 1`
     );
     await writeAuditEvent(env, responseActor(res), "DISCONNECT_GITHUB", "/api/integrations/github", 200);
@@ -2714,7 +2719,7 @@ function registerApplicationRoutes(
       env.DB,
       `UPDATE settings
        SET linear_oauth_tokens = NULL, linear_workspace_id = '', linear_workspace_name = '', linear_app_user_id = '',
-           linear_team_id = '', linear_team_name = '',
+           linear_team_id = '', linear_team_name = '', auto_create_linear_issues = 0,
            linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
        WHERE id = 1`
     );
@@ -2735,6 +2740,13 @@ function registerApplicationRoutes(
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
+    for (const key of ["autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
+      if (req.body[key] !== undefined && typeof req.body[key] !== "boolean") {
+        throw badRequest(`${key} must be a boolean.`);
+      }
+    }
+    const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
+    const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
     if (req.body.linearApiKey !== undefined) {
       throw badRequest("linearApiKey is not supported. Connect Linear with OAuth.");
     }
@@ -2816,13 +2828,20 @@ function registerApplicationRoutes(
         }
       }
     }
+    if (autoCreateLinearIssues && (!current.linearAppAvailable || !current.linearConnected || !linearTeamId)) {
+      throw badRequest("Connect Linear and select a team before enabling automatic Linear issue creation.");
+    }
+    if (autoCreateGitHubIssues && (!current.githubAppAvailable || !current.githubConnected || !githubRepositoryId)) {
+      throw badRequest("Connect GitHub and select a repository before enabling automatic GitHub issue creation.");
+    }
     await run(
       env.DB,
       `UPDATE settings
        SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
-           slack_channel_id = ?, slack_channel_name = ?
+           slack_channel_id = ?, slack_channel_name = ?,
+           auto_create_linear_issues = ?, auto_create_github_issues = ?
        WHERE id = 1`,
       [
         appBaseUrl,
@@ -2833,7 +2852,9 @@ function registerApplicationRoutes(
         githubRepositoryId,
         githubRepository,
         slackChannelId,
-        slackChannelName
+        slackChannelName,
+        autoCreateLinearIssues ? 1 : 0,
+        autoCreateGitHubIssues ? 1 : 0
       ]
     );
     await writeAuditEvent(env, responseActor(res), "UPDATE_SETTINGS", "/api/settings", 200);
@@ -3463,7 +3484,13 @@ async function createFinding(
       validationStatus = "platform_error";
     }
   } else {
-    await tryNotifyWorkerSlackFinding(env, findingId, metadata);
+    const finding = await getWorkerFinding(env, findingId);
+    if (finding) {
+      await Promise.all([
+        tryNotifyWorkerSlackFinding(env, findingId, finding),
+        tryCreateWorkerAutomaticIssues(env, finding)
+      ]);
+    }
   }
   return {
     id: findingId,
@@ -3946,16 +3973,11 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       url: finding.linearIssueUrl
     } });
     const actor = responseActor(res);
-    const created = await createLinearIssue(
+    const created = await createAndLinkWorkerLinearIssue(
       env,
       finding,
       `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`,
       responseAttribution(res)
-    );
-    await run(
-      env.DB,
-      `UPDATE findings SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ? WHERE id = ?`,
-      [created.id, created.identifier, created.url, nowIso(), finding.id]
     );
     await writeAuditEvent(env, actor, "CREATE_LINEAR_ISSUE", `${finding.id}:${created.identifier}`, 201);
     res.status(201).json({ created: true, issue: created });
@@ -3968,11 +3990,10 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       number: finding.githubIssueNumber || 0,
       url: finding.githubIssueUrl
     } });
-    const created = await createGitHubIssue(env, finding, `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`);
-    await run(
-      env.DB,
-      "UPDATE findings SET github_issue_number = ?, github_issue_url = ?, updated_at = ? WHERE id = ?",
-      [created.number, created.url, nowIso(), finding.id]
+    const created = await createAndLinkWorkerGitHubIssue(
+      env,
+      finding,
+      `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`
     );
     res.status(201).json({ created: true, issue: created });
   }));
@@ -4656,6 +4677,54 @@ async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugspr
   );
 }
 
+async function createAndLinkWorkerLinearIssue(
+  env: BugsprayBindings,
+  finding: Finding,
+  bugsprayUrl: string,
+  createdBy?: string
+) {
+  const issue = await createLinearIssue(env, finding, bugsprayUrl, createdBy);
+  await run(
+    env.DB,
+    `UPDATE findings SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ? WHERE id = ?`,
+    [issue.id, issue.identifier, issue.url, nowIso(), finding.id]
+  );
+  return issue;
+}
+
+async function createAndLinkWorkerGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string) {
+  const issue = await createGitHubIssue(env, finding, bugsprayUrl);
+  await run(
+    env.DB,
+    "UPDATE findings SET github_issue_number = ?, github_issue_url = ?, updated_at = ? WHERE id = ?",
+    [issue.number, issue.url, nowIso(), finding.id]
+  );
+  return issue;
+}
+
+async function tryCreateWorkerAutomaticIssues(env: BugsprayBindings, finding: Finding) {
+  let settings: Settings;
+  try {
+    settings = await getWorkerSettings(env);
+  } catch (error) {
+    console.error(`Could not load automatic issue settings for finding ${finding.id}:`, error instanceof Error ? error.message : error);
+    return;
+  }
+  const bugsprayUrl = `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`;
+  await Promise.all([
+    settings.autoCreateLinearIssues
+      ? createAndLinkWorkerLinearIssue(env, finding, bugsprayUrl).catch((error) => {
+          console.error(`Could not create a Linear issue for finding ${finding.id}:`, error instanceof Error ? error.message : error);
+        })
+      : undefined,
+    settings.autoCreateGitHubIssues
+      ? createAndLinkWorkerGitHubIssue(env, finding, bugsprayUrl).catch((error) => {
+          console.error(`Could not create a GitHub issue for finding ${finding.id}:`, error instanceof Error ? error.message : error);
+        })
+      : undefined
+  ]);
+}
+
 async function createRunnerJob(
   env: BugsprayBindings,
   input: { kind: "repro"; reproRunId: string } | { kind: "validate_auth"; authProfileId: string },
@@ -5110,7 +5179,12 @@ export async function completeWorkerReproValidation(
     );
     if (Number(published.meta.changes || 0)) {
       const finding = await getWorkerFinding(env, findingId);
-      if (finding) await tryNotifyWorkerSlackFinding(env, findingId, finding);
+      if (finding) {
+        await Promise.all([
+          tryNotifyWorkerSlackFinding(env, findingId, finding),
+          tryCreateWorkerAutomaticIssues(env, finding)
+        ]);
+      }
     }
     return;
   }
