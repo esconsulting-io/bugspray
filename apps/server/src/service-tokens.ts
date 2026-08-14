@@ -36,6 +36,13 @@ export function requiredServiceTokenScope(method: string, pathname: string): Ser
   if (method === "PUT" && /^\/api\/uploads\/[^/]+\/parts\/\d+$/.test(pathname)) return "submit";
   if (method === "PUT" && /^\/api\/auth-profiles\/[^/]+\/storage-state$/.test(pathname)) return "auth_state";
   if (method !== "GET" && method !== "HEAD") return null;
+  // Resolving a run id from the commit CI just built is the first half of posting that run's
+  // impact analysis, and must be reachable with the token that posts it. Deliberately `submit`
+  // and not `read`: the read scope also opens every finding, artifact and repro run this tenant
+  // holds, and a credential living in another repository's CI should carry the one gate run it
+  // is about to advance and nothing else. Ordered before the collection rule below, which would
+  // otherwise claim this path for `read`.
+  if (pathname === "/api/pr-runs/lookup") return "submit";
   if (pathname === "/api/ingestion-stats") return "read";
   if (/^\/api\/agent-feedback\/[^/]+$/.test(pathname)) return "read";
   if (/^\/api\/(?:findings|auth-profiles|artifacts|repro-runs|pr-runs)(?:\/[^/]+)?$/.test(pathname)) return "read";

@@ -477,6 +477,44 @@ export async function getPrRun(env: BugsprayBindings, id: string): Promise<PrRun
   return row ? withPrRunLinks(env, asPrRun(row)) : null;
 }
 
+export type PrGateRunQuery = {
+  repository: string;
+  pullRequestNumber: number;
+  headSha: string;
+};
+
+/**
+ * The run a CI caller means, addressed the way CI can address it.
+ *
+ * A workflow knows the repository, the pull request and the commit it built; it has no way to
+ * learn the run id, which is minted by the webhook that opened the check run. Without this the
+ * caller cannot reach `POST /api/pr-runs/:id/replays` at all, and every gate run sits in progress
+ * until the stall sweep closes it neutral.
+ *
+ * Scoped to `env.DB`, which is this tenant's database, so a caller can only ever name a run its
+ * own tenant owns. Comparisons are case-insensitive because a repository's full name and a commit
+ * SHA are both case-insensitive identifiers that reach us from two different sources -- the
+ * webhook payload and a workflow expression -- and a case difference between them is not a
+ * different commit.
+ *
+ * Active runs sort first: at most one run per commit may be active (`pr_runs_active_head_idx`),
+ * and that is the one a caller can still advance. Finished runs remain addressable rather than
+ * hidden, so the caller can tell "already concluded" apart from "never existed" and report the
+ * difference instead of guessing.
+ */
+export async function findPrGateRun(env: BugsprayBindings, query: PrGateRunQuery): Promise<PrRun | null> {
+  const row = await first(
+    env.DB,
+    `SELECT * FROM pr_runs
+      WHERE lower(repository) = lower(?) AND pull_request_number = ? AND lower(head_sha) = lower(?)
+      ORDER BY CASE WHEN status IN (${placeholders(ACTIVE_PR_RUN_STATUSES)}) THEN 0 ELSE 1 END,
+        created_at DESC
+      LIMIT 1`,
+    [query.repository, query.pullRequestNumber, query.headSha, ...ACTIVE_PR_RUN_STATUSES]
+  );
+  return row ? withPrRunLinks(env, asPrRun(row)) : null;
+}
+
 /** Reads the GitHub installation and repository this tenant connected in Settings. */
 export async function readPrGateConnection(env: BugsprayBindings): Promise<PrGateConnection | null> {
   const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);

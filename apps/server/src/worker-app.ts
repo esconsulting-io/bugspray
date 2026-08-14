@@ -86,7 +86,7 @@ import {
   GITHUB_WEBHOOK_PATH,
   readGitHubWebhookHeaders
 } from "./github-webhook.js";
-import { getPrRun, readPrGateConnection, receiveGitHubWebhook } from "./pr-gate.js";
+import { findPrGateRun, getPrRun, readPrGateConnection, receiveGitHubWebhook } from "./pr-gate.js";
 import {
   getPrRunDetail,
   parsePrGateImpact,
@@ -2942,6 +2942,17 @@ function registerApplicationRoutes(
  * here together with the preview deployment the replays run against.
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
+  // Registered before `/api/pr-runs/:id`, which would otherwise match `lookup` as a run id.
+  app.get("/api/pr-runs/lookup", asyncRoute(async (req, res) => {
+    const prRun = await findPrGateRun(env, {
+      repository: prGateRepositoryQuery(req.query.repository),
+      pullRequestNumber: prGatePullRequestQuery(req.query.pullRequest),
+      headSha: prGateHeadShaQuery(req.query.headSha)
+    });
+    if (!prRun) return res.status(404).json({ error: "No pull request gate run matches that commit." });
+    res.json(await getPrRunDetail(env, prRun.id));
+  }));
+
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
     const detail = await getPrRunDetail(env, routeParam(req.params.id));
     if (!detail) return res.status(404).json({ error: "PR gate run not found." });
@@ -2971,6 +2982,32 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
     await publishWorkerPrGateComment(env, connection, settled);
     res.status(202).json(await getPrRunDetail(env, settled.id));
   }));
+}
+
+// The lookup's three coordinates. Each is validated to the shape the gate itself stores, so an
+// unusable value is a 400 naming the parameter rather than a 404 the caller reads as "no run for
+// this commit" -- which is the one answer it is allowed to act on by doing nothing.
+const REPOSITORY_FULL_NAME = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const COMMIT_SHA = /^[0-9a-fA-F]{7,64}$/;
+
+function prGateRepositoryQuery(value: unknown) {
+  if (typeof value !== "string" || !REPOSITORY_FULL_NAME.test(value)) {
+    throw badRequest("repository must be a GitHub repository full name, such as `owner/name`.");
+  }
+  return value;
+}
+
+function prGatePullRequestQuery(value: unknown) {
+  const parsed = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < 1) throw badRequest("pullRequest must be a positive integer.");
+  return parsed;
+}
+
+function prGateHeadShaQuery(value: unknown) {
+  if (typeof value !== "string" || !COMMIT_SHA.test(value)) {
+    throw badRequest("headSha must be a hexadecimal commit SHA of 7 to 64 characters.");
+  }
+  return value;
 }
 
 /**
