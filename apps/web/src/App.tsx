@@ -819,8 +819,8 @@ function Dashboard() {
           </div>
           {(bulkResult.skipped.length > 0 || bulkResult.failed.length > 0) && (
             <ul className="mt-2 list-disc space-y-1 pl-5">
-              {bulkResult.skipped.map((item) => <li key={`skipped-${item.id}`}><strong>{item.title}</strong>: {item.reason}</li>)}
-              {bulkResult.failed.map((item) => <li key={`failed-${item.id}`}><strong>{item.title}</strong>: {item.reason}</li>)}
+              {bulkResult.skipped.map((item) => <li key={`skipped-${item.id}`}><strong><InlineCodeText>{item.title}</InlineCodeText></strong>: {item.reason}</li>)}
+              {bulkResult.failed.map((item) => <li key={`failed-${item.id}`}><strong><InlineCodeText>{item.title}</InlineCodeText></strong>: {item.reason}</li>)}
             </ul>
           )}
         </div>
@@ -907,7 +907,7 @@ function Dashboard() {
                     </Td>
                     <Td className="min-w-[320px]">
                       {selectionMode
-                        ? <span className="font-medium text-slate-950">{finding.title}</span>
+                        ? <span className="font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></span>
                         : <Link
                             viewTransition
                             id={`finding-title-${finding.id}`}
@@ -921,7 +921,7 @@ function Dashboard() {
                               }
                             }}
                           >
-                            {finding.title}
+                            <InlineCodeText>{finding.title}</InlineCodeText>
                           </Link>}
                       <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
                     </Td>
@@ -1173,7 +1173,7 @@ function FindingPage() {
       <div className="space-y-4">
         {transitionTitle && (
           <h1 id="finding-detail-title" className="finding-transition-target text-2xl font-semibold tracking-normal text-slate-950">
-            {transitionTitle}
+            <InlineCodeText>{transitionTitle}</InlineCodeText>
           </h1>
         )}
         <Skeleton className="h-96" />
@@ -1372,7 +1372,7 @@ function FindingPage() {
                 id="finding-detail-title"
                 className={cn("text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
               >
-                {detail.title}
+                <InlineCodeText>{detail.title}</InlineCodeText>
               </h1>
             </div>
             <FindingTags tags={detail.tags} />
@@ -1721,7 +1721,7 @@ function FalsePositiveDialog({
           <div>
             <h2 id="false-positive-title" className="text-lg font-semibold text-slate-950">False positive feedback</h2>
             <p id="false-positive-description" className="mt-1 text-sm text-slate-600">
-              Explain why “{finding?.title}” is not a bug so future reviews can avoid the same false positive.
+              Explain why “{finding && <InlineCodeText>{finding.title}</InlineCodeText>}” is not a bug so future reviews can avoid the same false positive.
             </p>
           </div>
           <label className="block text-sm font-medium text-slate-900" htmlFor="false-positive-feedback">
@@ -2340,7 +2340,7 @@ function FindingsSideNav({
                 finding.id === currentFinding.id ? "border-slate-900 bg-slate-50" : "border-transparent"
               )}
             >
-              <div className="line-clamp-2 font-medium text-slate-950">{finding.title}</div>
+              <div className="line-clamp-2 font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></div>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <StatusBadge status={finding.status} />
                 <SeverityBadge severity={finding.severity} />
@@ -3569,7 +3569,7 @@ function PrRunPage() {
                     <tr key={replay.findingId}>
                       <Td>
                         <Link viewTransition to={`/findings/${replay.findingId}`} className="text-blue-700 hover:underline">
-                          {replay.findingTitle}
+                          <InlineCodeText>{replay.findingTitle}</InlineCodeText>
                         </Link>
                       </Td>
                       <Td className="whitespace-nowrap font-mono text-xs">{replay.routePath}</Td>
@@ -3645,7 +3645,7 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
                     <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
                     <Td><IngestionOutcomeBadge outcome={event.outcome} /></Td>
                     <Td>{event.agentName || "Unknown"}</Td>
-                    <Td className="max-w-xs truncate">{event.metadataTitle || event.findingId || "No title"}</Td>
+                    <Td className="max-w-xs truncate"><InlineCodeText>{event.metadataTitle || event.findingId || "No title"}</InlineCodeText></Td>
                     <Td className="max-w-lg">
                       <IngestionReason event={event} />
                     </Td>
