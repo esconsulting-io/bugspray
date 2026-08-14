@@ -604,9 +604,12 @@ for (const file of [
 // Only a change that provably cannot alter shipped behavior may be non-blocking. Anything
 // unrecognized, and any classification a future rule introduces without saying otherwise,
 // has to block.
+// Test code, CI configuration and documentation, and nothing else. Assets ship to the client;
+// infrastructure decides what the application runs on. The route walk reached neither, so
+// neither can be reported as verified.
 assert.deepEqual(
   DEFAULT_CHANGED_FILE_RULES.filter(({ nonBlocking }) => nonBlocking).map(({ id }) => id).sort(),
-  ["ci", "docs", "infrastructure", "test"]
+  ["ci", "docs", "test"]
 );
 for (const rule of DEFAULT_CHANGED_FILE_RULES) {
   assert.equal(typeof rule.nonBlocking, "boolean", `rule ${rule.id} must state whether it blocks`);
@@ -617,6 +620,13 @@ assert.equal(classifyUncoveredChange("api/handlers/records.ts", null).blocking, 
 assert.equal(classifyUncoveredChange("public/logo.svg", null).blocking, true);
 assert.equal(classifyUncoveredChange("vite.config.ts", null).blocking, true);
 assert.equal(classifyUncoveredChange("docs/architecture.md", null).blocking, false);
+// Infrastructure changes what the application runs on and how it is served. No import edge
+// reaches it, which is the reason it blocks rather than a reason to wave it through.
+assert.equal(classifyUncoveredChange("infra/terraform/main.tf", null).classification, "infrastructure");
+assert.equal(classifyUncoveredChange("infra/terraform/main.tf", null).blocking, true);
+assert.equal(classifyUncoveredChange("Dockerfile", null).blocking, true);
+assert.equal(classifyUncoveredChange("k8s/deployment.yaml", null).blocking, true);
+assert.equal(classifyUncoveredChange("src/assets/hero.png", null).blocking, true);
 // A rule added without an explicit verdict blocks rather than passing silently.
 assert.equal(
   classifyUncoveredChange("weird/thing.xyz", null, [

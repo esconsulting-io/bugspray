@@ -13,6 +13,14 @@
 
 import type { Finding } from "../../shared/types.js";
 import {
+  changedFileClassificationBlocks,
+  DEFAULT_CHANGED_FILE_RULES,
+  HUB_MEDIATED_CLASSIFICATION,
+  MISSING_FROM_CHECKOUT_CLASSIFICATION,
+  UNREACHABLE_SOURCE_CLASSIFICATION,
+  type ChangedFileRule,
+} from "./changed-file-taxonomy.js";
+import {
   buildImportGraph,
   createFileSystemSourceTree,
   createSpecifierResolver,
@@ -82,82 +90,19 @@ export const DEFAULT_IMPACT_WEIGHTS: ImpactWeights = {
   severity: 0.5,
 };
 
-export type ChangedFileRule = {
-  id: string;
-  pattern: RegExp;
-  reason: string;
-  // True only when the file provably cannot alter shipped application behavior, which is
-  // the sole ground for a caller to treat an unexercisable change as non-blocking.
-  // Required, and never defaulted: a rule added later without a verdict blocks, because a
-  // classification taxonomy that fails open is worse than one that is noisy.
-  nonBlocking: boolean;
-};
-
-// First match wins. Exported and overridable so the taxonomy is data, not policy.
-export const DEFAULT_CHANGED_FILE_RULES: ChangedFileRule[] = [
-  {
-    id: "test",
-    // `__tests__`, `__mocks__`, `e2e` and `cypress` are unambiguous anywhere in the tree.
-    // A bare `test`/`tests` directory is only a test location at the repository root: a
-    // product feature directory may legitimately be named `tests`, and treating it as test
-    // code hid shipped source from the gate.
-    pattern: /(^|\/)(__tests__|__mocks__|e2e|cypress)\/|^tests?\/|\.(spec|test)\.[cm]?[jt]sx?$/,
-    reason: "Test code is not shipped to a route.",
-    nonBlocking: true,
-  },
-  {
-    id: "backend",
-    pattern: /^(api|apis|server|backend|lambda|lambdas|functions|workers?|migrations)\//,
-    reason: "Backend code is outside the frontend route graph; a frontend sweep cannot exercise it.",
-    // The UI renders what the backend returns, so a backend change is observable through
-    // the routes even though no import edge reaches it. A false pass here is the worst
-    // outcome this analysis can produce.
-    nonBlocking: false,
-  },
-  {
-    id: "ci",
-    pattern: /^\.github\/|^\.circleci\/|^\.gitlab-ci\.yml$/,
-    reason: "CI configuration does not ship to the application.",
-    nonBlocking: true,
-  },
-  {
-    id: "infrastructure",
-    pattern: /^(infra|infrastructure|terraform|deploy|charts?|k8s)\/|(^|\/)(Dockerfile|docker-compose\.ya?ml)$/,
-    reason: "Infrastructure changes are not observable through the SPA route graph.",
-    nonBlocking: true,
-  },
-  {
-    id: "build-config",
-    pattern:
-      /^[^/]*\.(config|conf)\.[cm]?[jt]s$|^(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|jsconfig\.json|\.nvmrc|\.npmrc|\.eslintrc[^/]*|\.prettierrc[^/]*)$/,
-    reason: "Build or tooling configuration can change the whole bundle; route impact cannot be attributed statically.",
-    // Unattributable is not the same as harmless: this can change every route at once.
-    nonBlocking: false,
-  },
-  {
-    id: "docs",
-    // `.mdx` is deliberately excluded: it compiles into a real page in an MDX-routed app,
-    // so only a plain `.md` file, or anything under a documentation directory, is docs.
-    pattern: /\.md$|^docs\/|^instructions\/|^\.agents\/|^generators\//,
-    reason: "Documentation does not ship to a route.",
-    nonBlocking: true,
-  },
-  {
-    id: "assets",
-    pattern: /^public\/|^src\/assets\//,
-    reason: "Static assets are referenced outside the module graph.",
-    // Assets ship and are user-visible. That the module graph cannot attribute them to a
-    // route is exactly why they cannot be waved through.
-    nonBlocking: false,
-  },
-];
-
-// Classifications a caller may treat as non-blocking. Derived from the rules so the list
-// cannot drift from the taxonomy, and deliberately an allowlist: `unreachable-source` and
-// `missing-from-checkout` are absent, and so is any classification added later.
-export const NON_BLOCKING_CLASSIFICATIONS: string[] = DEFAULT_CHANGED_FILE_RULES.filter(
-  ({ nonBlocking }) => nonBlocking
-).map(({ id }) => id);
+// The taxonomy itself lives in `changed-file-taxonomy.ts`, which the gate reads too. Re-exported
+// here because this module is where a reader of the analysis looks for it, and because there must
+// be exactly one definition for the two of them to agree on.
+export {
+  changedFileClassificationBlocks,
+  changedFileClassifications,
+  DEFAULT_CHANGED_FILE_RULES,
+  HUB_MEDIATED_CLASSIFICATION,
+  MISSING_FROM_CHECKOUT_CLASSIFICATION,
+  NON_BLOCKING_CLASSIFICATIONS,
+  UNREACHABLE_SOURCE_CLASSIFICATION,
+  type ChangedFileRule,
+} from "./changed-file-taxonomy.js";
 
 export type UncoveredChange = {
   file: string;
@@ -167,16 +112,6 @@ export type UncoveredChange = {
   // shipped behavior. Anything unrecognized blocks.
   blocking: boolean;
 };
-
-/**
- * The classification for a changed file whose only path to a route ran through a dispatch hub.
- *
- * It is not the same as `unreachable-source`, and saying so matters: the file is imported, and
- * the analysis declined to follow the edge rather than failing to find one. It blocks, because
- * "we could not attribute this" and "this is safe" are different answers and only one of them
- * is true here.
- */
-export const HUB_MEDIATED_CLASSIFICATION = "hub-mediated";
 
 // A route whose component could not be resolved to a file. It is enumerable -- its URL is
 // known -- but no changed file can ever be shown to reach it, so its absence from
@@ -295,23 +230,30 @@ export function classifyUncoveredChange(
 ): UncoveredChange {
   for (const rule of rules) {
     if (rule.pattern.test(file)) {
-      // `=== true` rather than a falsy check: a rule that omits the verdict blocks.
-      return { file, classification: rule.id, reason: rule.reason, blocking: rule.nonBlocking !== true };
+      // The verdict comes from the shared taxonomy rather than being read off the rule here, so
+      // the analysis and the gate cannot answer this question differently. A rule that omits
+      // `nonBlocking` blocks.
+      return {
+        file,
+        classification: rule.id,
+        reason: rule.reason,
+        blocking: changedFileClassificationBlocks(rule.id, rules),
+      };
     }
   }
   if (tree && !tree.exists(file)) {
     return {
       file,
-      classification: "missing-from-checkout",
+      classification: MISSING_FROM_CHECKOUT_CLASSIFICATION,
       reason: "The changed path does not exist in the analyzed checkout (deleted, renamed, or outside it).",
-      blocking: true,
+      blocking: changedFileClassificationBlocks(MISSING_FROM_CHECKOUT_CLASSIFICATION, rules),
     };
   }
   return {
     file,
-    classification: "unreachable-source",
+    classification: UNREACHABLE_SOURCE_CLASSIFICATION,
     reason: "The file exists but no route component imports it, directly or transitively.",
-    blocking: true,
+    blocking: changedFileClassificationBlocks(UNREACHABLE_SOURCE_CLASSIFICATION, rules),
   };
 }
 
@@ -551,7 +493,7 @@ function applyHubMediation(
 ): UncoveredChange[] {
   return changes.map((change) => {
     const barriers = hubBarriersByFile.get(change.file);
-    if (change.classification !== "unreachable-source" || !barriers?.size) return change;
+    if (change.classification !== UNREACHABLE_SOURCE_CLASSIFICATION || !barriers?.size) return change;
     const named = [...barriers].sort();
     const listed = named.slice(0, 3).map((file) => `\`${file}\``).join(", ");
     return {
@@ -561,7 +503,7 @@ function applyHubMediation(
         `Every route this file reaches runs through ${listed}${named.length > 3 ? ` and ${named.length - 3} more` : ""}, ` +
         "which hand their importers one member of a collection rather than all of it. " +
         "The routes that use this member cannot be identified from imports alone, so no route claim is made for it.",
-      blocking: true,
+      blocking: changedFileClassificationBlocks(HUB_MEDIATED_CLASSIFICATION),
     };
   });
 }

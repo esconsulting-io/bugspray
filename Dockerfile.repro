@@ -23,6 +23,7 @@ COPY playwright.repro.config.ts ./
 # the repository with ship with it. They are the same files the server uses, not a copy, so the
 # gate cannot drift between where it is tested and where it runs.
 COPY apps/server/src/route-impact.ts apps/server/src/route-impact.ts
+COPY apps/server/src/changed-file-taxonomy.ts apps/server/src/changed-file-taxonomy.ts
 COPY apps/server/src/import-graph.ts apps/server/src/import-graph.ts
 COPY apps/server/src/route-manifest.ts apps/server/src/route-manifest.ts
 COPY apps/server/src/js-source-scan.ts apps/server/src/js-source-scan.ts
@@ -32,7 +33,6 @@ COPY apps/repro-runner/src/recording-self-check.ts apps/repro-runner/src/recordi
 RUN mkdir -p /app/run && chown node:node /app/run
 RUN QA_REPRO_RECORDING_SELF_CHECK_DIR=/app/run \
   node node_modules/tsx/dist/cli.mjs apps/repro-runner/src/recording-self-check.ts
-
 # Discovery sessions serve browser commands here; one-shot repro jobs simply leave the port unused.
 EXPOSE 8080
 

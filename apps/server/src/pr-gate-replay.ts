@@ -38,6 +38,7 @@ import type {
 } from "../../shared/types.js";
 import { prRunReplayOutcomeLabel } from "../../shared/pr-gate.js";
 import { z } from "zod";
+import { changedFileClassificationBlocks } from "./changed-file-taxonomy.js";
 import { all, first, run, type BugsprayBindings } from "./cloudflare-storage.js";
 import type { GitHubCheckRunOutput } from "./github-app.js";
 import { completePrGateRun, getPrRun, type PrGateConnection } from "./pr-gate.js";
@@ -46,19 +47,26 @@ import { nowIso } from "./utils.js";
 import { badRequest, HttpError } from "./validation.js";
 
 /**
- * Uncovered-change classifications that keep a run away from success. These are changes a
- * frontend sweep genuinely cannot exercise, so the gate has no evidence about them. The
- * classifications left out -- tests, CI, docs, static assets -- never ship to a route, so
- * leaving them unexercised costs the gate nothing.
+ * Whether an uncovered change keeps this run away from success.
+ *
+ * Derived from the route impact taxonomy rather than restated here. The gate used to keep its own
+ * array of blocking classifications, and the two lists disagreed in both directions -- the
+ * analysis called `infrastructure` harmless while the gate blocked it, the gate waved `assets`
+ * through while the analysis blocked it -- and `hub-mediated`, introduced later, was in neither,
+ * so a change whose route claim the analysis had explicitly declined to make was reported green.
+ *
+ * There is nothing to keep in step now: the safe set is whatever the taxonomy marks `nonBlocking`,
+ * which is `test`, `ci` and `docs`. Everything else blocks, including any classification added
+ * after this was written, because the question is answered by omission from an allowlist rather
+ * than by presence in a denylist somebody has to remember to extend.
+ *
+ * The classification is read from the payload; the verdict never is. `uncoveredChangeSchema`
+ * deliberately does not accept the analysis's own `blocking` flag, so a caller cannot hand the
+ * gate a backend change that calls itself safe.
  */
-export const PR_GATE_UNEXERCISABLE_CLASSIFICATIONS = [
-  "backend",
-  "build-config",
-  "hub-mediated",
-  "infrastructure",
-  "missing-from-checkout",
-  "unreachable-source"
-];
+export function prGateChangeIsUnexercisable(classification: string): boolean {
+  return changedFileClassificationBlocks(classification);
+}
 
 /** Statuses whose findings are eligible for replay. Drafts and closed findings are not. */
 const REPLAYABLE_FINDING_STATUSES: FindingStatus[] = ["open", "in_progress", "fixed"];
@@ -694,7 +702,7 @@ export async function evaluatePrGateRun(env: BugsprayBindings, prRun: PrRun): Pr
     previewUrlTemplate: await prGatePreviewUrlTemplate(env),
     impactedRouteCount: prRun.impact?.impactedRoutes.length || 0,
     unexercisableChanges: uncoveredChanges
-      .filter((change) => PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes(change.classification))
+      .filter((change) => prGateChangeIsUnexercisable(change.classification))
       .map((change) => change.file),
     warnings: [...(prRun.impact?.warnings || []), ...gateWarnings],
     replays
