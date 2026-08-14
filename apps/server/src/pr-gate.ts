@@ -9,14 +9,11 @@ import type {
 import type { GitHubCheckRunConclusion } from "../../shared/types.js";
 import { all, first, run, type BugsprayBindings } from "./cloudflare-storage.js";
 import {
-  createGitHubCheckRun,
-  findGitHubCheckRun,
-  getGitHubPullRequestHead,
-  updateGitHubCheckRun,
-  type GitHubAppConfig,
+  readGitHubWebhookSecret,
   type GitHubCheckRunOutput,
   type GitHubRepositoryRef
 } from "./github-app.js";
+import { readPrGateGitHub, type PrGateGitHub } from "./pr-gate-github.js";
 import {
   classifyGitHubWebhookEvent,
   parseGitHubWebhookPayload,
@@ -42,7 +39,12 @@ export type GitHubWebhookResult = {
 };
 
 export type PrGateConnection = {
-  config: GitHubAppConfig;
+  /**
+   * How this deployment reaches GitHub. A self-hosted deployment calls the API with its own App
+   * credentials; a brokered tenant holds none and goes through the integration broker. Everything
+   * below this line works the same either way.
+   */
+  github: PrGateGitHub;
   webhookSecret: string;
   installationId: number;
   repository: string;
@@ -92,12 +94,12 @@ export const GITHUB_WEBHOOK_EVENT_MAX_ROWS = 5_000;
  */
 export async function receiveGitHubWebhook(
   env: BugsprayBindings,
-  config: GitHubAppConfig | null,
   request: GitHubWebhookRequest,
   publish?: PrGateRunPublisher
 ): Promise<GitHubWebhookResult> {
   const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
-  if (!config?.webhookSecret) {
+  const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+  if (!webhookSecret) {
     return logWebhookAttempt(env, attempt, {
       status: 409,
       outcome: "error",
@@ -115,7 +117,7 @@ export async function receiveGitHubWebhook(
       collapse: "body"
     });
   }
-  if (!await verifyGitHubWebhookSignature(config.webhookSecret, request.signature, request.body)) {
+  if (!await verifyGitHubWebhookSignature(webhookSecret, request.signature, request.body)) {
     return logWebhookAttempt(env, attempt, {
       status: 401,
       outcome: "unverified",
@@ -177,7 +179,7 @@ export async function receiveGitHubWebhook(
   }
 
   attempt.classified = event;
-  const connection = await readPrGateConnection(env, config);
+  const connection = await readPrGateConnection(env);
   if (!connection) {
     const reason = "No GitHub repository is connected to bugspray.";
     return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
@@ -241,9 +243,7 @@ async function triggerPrGateRun(
   connection: PrGateConnection,
   event: GitHubWebhookEvent
 ) {
-  const headSha = event.headSha || (await getGitHubPullRequestHead(
-    connection.config,
-    connection.installationId,
+  const headSha = event.headSha || (await connection.github.getPullRequestHead(
     { id: event.repositoryId, fullName: event.repository },
     event.pullRequestNumber
   )).headSha;
@@ -333,14 +333,10 @@ export async function openPrGateCheckRun(
   if (!current.checkRunId) {
     // A previous attempt may have created the check run and failed before storing its id. GitHub
     // is the record of what exists, so ask it before creating another one.
-    const checkRun = await findGitHubCheckRun(
-      connection.config,
-      connection.installationId,
+    const checkRun = await connection.github.findCheckRun(
       checkRunRepository(current),
       { name: PR_GATE_CHECK_NAME, headSha: current.headSha, externalId: current.id }
-    ) || await createGitHubCheckRun(
-      connection.config,
-      connection.installationId,
+    ) || await connection.github.createCheckRun(
       checkRunRepository(current),
       {
         name: PR_GATE_CHECK_NAME,
@@ -365,9 +361,7 @@ export async function openPrGateCheckRun(
   const checkRunId = current.checkRunId;
   if (!checkRunId || current.status !== "queued") return current;
 
-  await updateGitHubCheckRun(
-    connection.config,
-    connection.installationId,
+  await connection.github.updateCheckRun(
     checkRunRepository(current),
     checkRunId,
     {
@@ -401,9 +395,7 @@ export async function completePrGateRun(
 ): Promise<PrRun> {
   const status = input.status || "completed";
   if (prRun.checkRunId) {
-    await updateGitHubCheckRun(
-      connection.config,
-      connection.installationId,
+    await connection.github.updateCheckRun(
       checkRunRepository(prRun),
       prRun.checkRunId,
       { status: "completed", conclusion: input.conclusion, output: input.output }
@@ -486,11 +478,9 @@ export async function getPrRun(env: BugsprayBindings, id: string): Promise<PrRun
 }
 
 /** Reads the GitHub installation and repository this tenant connected in Settings. */
-export async function readPrGateConnection(
-  env: BugsprayBindings,
-  config: GitHubAppConfig | null
-): Promise<PrGateConnection | null> {
-  if (!config?.webhookSecret) return null;
+export async function readPrGateConnection(env: BugsprayBindings): Promise<PrGateConnection | null> {
+  const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+  if (!webhookSecret) return null;
   const settings = await first<{ github_installation_id: number | null; github_repository: string }>(
     env.DB,
     "SELECT github_installation_id, github_repository FROM settings WHERE id = 1"
@@ -498,7 +488,9 @@ export async function readPrGateConnection(
   const installationId = Number(settings?.github_installation_id || 0);
   const repository = String(settings?.github_repository || "");
   if (!installationId || !repository) return null;
-  return { config, webhookSecret: config.webhookSecret, installationId, repository };
+  const github = await readPrGateGitHub(env, installationId);
+  if (!github) return null;
+  return { github, webhookSecret, installationId, repository };
 }
 
 export function asPrRun(row: Record<string, unknown>): PrRun {

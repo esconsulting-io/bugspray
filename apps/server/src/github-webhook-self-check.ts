@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { readGitHubAppConfig } from "./github-app.js";
+import { readGitHubAppConfig, readGitHubWebhookSecret } from "./github-app.js";
 import {
   classifyGitHubWebhookEvent,
   githubWebhookSignature,
@@ -264,6 +264,19 @@ assert.equal(readGitHubAppConfig({ ...appConfig, webhookSecret: ` ${secret} ` })
 assert.throws(
   () => readGitHubAppConfig({ ...appConfig, webhookSecret: "too-short" }),
   /BUGSPRAY_GITHUB_WEBHOOK_SECRET must contain at least 16 characters/
+);
+
+// A brokered tenant holds the webhook secret without holding the App: the App's private key lives
+// on the integration broker. Reading the secret must not depend on the App config, or every hosted
+// deployment would be unable to verify a delivery it is configured to receive.
+assert.equal(readGitHubAppConfig({ webhookSecret: secret }), null, "the secret alone is not an App config");
+assert.equal(readGitHubWebhookSecret(` ${secret} `), secret);
+assert.equal(readGitHubWebhookSecret(undefined), "");
+assert.equal(readGitHubWebhookSecret(""), "");
+assert.throws(
+  () => readGitHubWebhookSecret("too-short"),
+  /BUGSPRAY_GITHUB_WEBHOOK_SECRET must contain at least 16 characters/,
+  "a secret too short to be worth verifying against is refused with no App config in sight"
 );
 
 console.log("GitHub webhook self-check passed");

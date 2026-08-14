@@ -17,12 +17,7 @@
 import type { Finding, PrRun, PrRunDetail, PrRunImpact } from "../../shared/types.js";
 import { prRunReplayOutcomeLabel } from "../../shared/pr-gate.js";
 import { all, run, type BugsprayBindings } from "./cloudflare-storage.js";
-import {
-  createGitHubPullRequestComment,
-  listGitHubPullRequestComments,
-  updateGitHubPullRequestComment,
-  type GitHubRepositoryRef
-} from "./github-app.js";
+import type { GitHubRepositoryRef } from "./github-app.js";
 import { getPrRun, type PrGateConnection } from "./pr-gate.js";
 import { getPrRunDetail } from "./pr-gate-replay.js";
 import { nowIso } from "./utils.js";
@@ -214,19 +209,8 @@ export async function publishPrGateComment(
   });
   const repository: GitHubRepositoryRef = { id: prRun.repositoryId, fullName: prRun.repository };
   const existingId = await findPrGateCommentId(env, connection, prRun, repository);
-  const comment = (existingId && await updateGitHubPullRequestComment(
-    connection.config,
-    connection.installationId,
-    repository,
-    existingId,
-    body
-  )) || await createGitHubPullRequestComment(
-    connection.config,
-    connection.installationId,
-    repository,
-    prRun.pullRequestNumber,
-    body
-  );
+  const comment = (existingId && await connection.github.updateComment(repository, existingId, body))
+    || await connection.github.createComment(repository, prRun.pullRequestNumber, body);
   await run(
     env.DB,
     "UPDATE pr_runs SET comment_id = ?, comment_url = ?, updated_at = ? WHERE id = ?",
@@ -276,12 +260,7 @@ async function findPrGateCommentId(
   );
   const recorded = Number(rows[0]?.comment_id || 0);
   if (recorded > 0) return recorded;
-  const comments = await listGitHubPullRequestComments(
-    connection.config,
-    connection.installationId,
-    repository,
-    prRun.pullRequestNumber
-  );
+  const comments = await connection.github.listComments(repository, prRun.pullRequestNumber);
   return comments.find((comment) => comment.body.includes(PR_GATE_COMMENT_MARKER))?.id ?? null;
 }
 

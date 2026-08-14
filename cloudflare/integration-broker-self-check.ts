@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { generateKeyPairSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
@@ -97,10 +98,24 @@ const invalidState = await broker.fetch!(new Request("https://integrations.bugsp
 }), env as never, {} as never);
 assert.equal(invalidState.status, 400);
 
+// The gate's proxy endpoints reach the real GitHub REST API, so the broker signs an App JWT and
+// mints installation tokens against this stand-in. The key has to be a usable PKCS#8 RSA key
+// rather than the placeholder the OAuth routes get by with.
+const githubApiUrl = "https://github.self-check";
+const githubAppPrivateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  .privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+const gateEnv = { ...env, BUGSPRAY_GITHUB_APP_PRIVATE_KEY: githubAppPrivateKey, GITHUB_API_URL: githubApiUrl };
+const tokenRequests: Array<Record<string, unknown> | null> = [];
+const checkRuns = new Map<number, { id: number; head_sha: string; name: string; external_id: string }>();
+const gateComments = new Map<number, { id: number; body: string }>();
+let nextCheckRunId = 900;
+let nextCommentId = 500;
+
 const originalFetch = globalThis.fetch;
 let deliveredLinearResult = "";
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.origin === githubApiUrl) return githubStandIn(url, init);
   if (url.hostname === "slack.com") {
     return new Response(JSON.stringify({
       ok: true,
@@ -134,6 +149,74 @@ globalThis.fetch = async (input, init) => {
   }
   throw new Error(`Unexpected fetch in broker self-check: ${url}`);
 };
+
+function githubStandIn(url: URL, init: RequestInit | undefined) {
+  const method = (init?.method || "GET").toUpperCase();
+  const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+  if (url.pathname === "/app/installations/123/access_tokens") {
+    tokenRequests.push(body);
+    return Response.json({ token: "installation-token" }, { status: 201 });
+  }
+  if (url.pathname === "/repos/acme/widgets/pulls/77" && method === "GET") {
+    return Response.json({
+      html_url: "https://github.com/acme/widgets/pull/77",
+      head: { sha: "b".repeat(40) }
+    });
+  }
+  if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
+    nextCheckRunId += 1;
+    const created = {
+      id: nextCheckRunId,
+      head_sha: String(body?.head_sha),
+      name: String(body?.name),
+      external_id: String(body?.external_id)
+    };
+    checkRuns.set(created.id, created);
+    return Response.json({ ...created, html_url: `https://github.com/acme/widgets/runs/${created.id}` }, { status: 201 });
+  }
+  const listing = url.pathname.match(/^\/repos\/acme\/widgets\/commits\/([0-9a-f]+)\/check-runs$/);
+  if (listing && method === "GET") {
+    return Response.json({
+      check_runs: [...checkRuns.values()]
+        .filter((checkRun) => checkRun.head_sha === listing[1])
+        .map((checkRun) => ({ ...checkRun, html_url: `https://github.com/acme/widgets/runs/${checkRun.id}` }))
+    });
+  }
+  const update = url.pathname.match(/^\/repos\/acme\/widgets\/check-runs\/(\d+)$/);
+  if (update && method === "PATCH") {
+    return Response.json({ id: Number(update[1]), html_url: `https://github.com/acme/widgets/runs/${update[1]}` });
+  }
+  const thread = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)\/comments$/);
+  if (thread && method === "GET") {
+    return Response.json([...gateComments.values()].map((comment) => ({
+      id: comment.id,
+      html_url: `https://github.com/acme/widgets/pull/${thread[1]}#issuecomment-${comment.id}`,
+      body: comment.body
+    })));
+  }
+  if (thread && method === "POST") {
+    nextCommentId += 1;
+    gateComments.set(nextCommentId, { id: nextCommentId, body: String(body?.body || "") });
+    return Response.json({
+      id: nextCommentId,
+      html_url: `https://github.com/acme/widgets/pull/${thread[1]}#issuecomment-${nextCommentId}`,
+      body: body?.body
+    }, { status: 201 });
+  }
+  const edit = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/comments\/(\d+)$/);
+  if (edit && method === "PATCH") {
+    const existing = gateComments.get(Number(edit[1]));
+    if (!existing) return Response.json({ message: "Not Found" }, { status: 404 });
+    existing.body = String(body?.body || "");
+    return Response.json({
+      id: existing.id,
+      html_url: `https://github.com/acme/widgets/pull/77#issuecomment-${existing.id}`,
+      body: existing.body
+    });
+  }
+  throw new Error(`Unexpected GitHub request in broker self-check: ${method} ${url.pathname}`);
+}
+
 try {
   const callback = await broker.fetch!(new Request(
     `https://integrations.bugspray.io/oauth/slack/callback?state=${encodeURIComponent(state)}&code=slack-code`
@@ -231,6 +314,195 @@ try {
   assert.equal(
     database.prepare("SELECT tenant_id FROM broker_slack_workspaces WHERE team_id = ?").get("T_SHARED")?.tenant_id,
     "abc-corp"
+  );
+
+  // -------------------------------------------------------------------------
+  // The pull request gate's proxy endpoints. A brokered tenant holds no GitHub
+  // App credentials, so these are the only route it has to a check run or a
+  // comment.
+  // -------------------------------------------------------------------------
+
+  database.prepare(
+    `INSERT INTO broker_github_installations (installation_id, tenant_id, account, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(123, "abc-corp", "acme", now, now);
+
+  async function gate(
+    pathname: string,
+    body: Record<string, unknown>,
+    options: { tenant?: string; token?: string } = {}
+  ) {
+    const response = await broker.fetch!(new Request(`https://integrations.bugspray.io${pathname}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${options.token || tenantToken}`,
+        "Content-Type": "application/json",
+        "X-Bugspray-Tenant": options.tenant || "abc-corp"
+      },
+      body: JSON.stringify(body)
+    }), gateEnv as never, {} as never);
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  }
+
+  const target = { installationId: 123, repositoryId: 456, repository: "acme/widgets" };
+  const headSha = "a".repeat(40);
+
+  // Nothing has been opened yet, so the stranded-check-run lookup finds nothing.
+  const missing = await gate("/internal/github/check-runs/find", {
+    ...target,
+    name: "PR quality gate",
+    headSha,
+    externalId: "pr_run_1"
+  });
+  assert.equal(missing.status, 200);
+  assert.equal(missing.body.checkRun, null);
+
+  const opened = await gate("/internal/github/check-runs/create", {
+    ...target,
+    name: "PR quality gate",
+    headSha,
+    status: "queued",
+    detailsUrl: "https://abc-corp.bugspray.io",
+    externalId: "pr_run_1",
+    output: { title: "Queued", summary: "Bugspray queued the pull request quality gate." }
+  });
+  assert.equal(opened.status, 201);
+  const openedCheckRun = opened.body.checkRun as { id: number; url: string };
+  assert.equal(openedCheckRun.url, `https://github.com/acme/widgets/runs/${openedCheckRun.id}`);
+
+  const found = await gate("/internal/github/check-runs/find", {
+    ...target,
+    name: "PR quality gate",
+    headSha,
+    externalId: "pr_run_1"
+  });
+  assert.deepEqual(found.body.checkRun, openedCheckRun, "the check run the gate stranded is recoverable by external id");
+
+  const concluded = await gate("/internal/github/check-runs/update", {
+    ...target,
+    checkRunId: openedCheckRun.id,
+    status: "completed",
+    conclusion: "success",
+    output: { title: "No regressions", summary: "No impacted route reproduced a known finding." }
+  });
+  assert.equal(concluded.status, 200);
+  assert.equal((concluded.body.checkRun as { id: number }).id, openedCheckRun.id);
+
+  const head = await gate("/internal/github/pull-request/head", { ...target, pullRequestNumber: 77 });
+  assert.equal(head.status, 200);
+  assert.deepEqual(head.body, { headSha: "b".repeat(40), url: "https://github.com/acme/widgets/pull/77" });
+
+  const emptyThread = await gate("/internal/github/comments/list", { ...target, pullRequestNumber: 77 });
+  assert.deepEqual(emptyThread.body.comments, []);
+
+  const commented = await gate("/internal/github/comments/create", {
+    ...target,
+    pullRequestNumber: 77,
+    body: "<!-- bugspray-pr-gate -->\nRunning."
+  });
+  assert.equal(commented.status, 201);
+  const publishedComment = commented.body.comment as { id: number; url: string; body: string };
+  assert.match(publishedComment.body, /bugspray-pr-gate/);
+  assert.deepEqual(
+    (await gate("/internal/github/comments/list", { ...target, pullRequestNumber: 77 })).body.comments,
+    [publishedComment],
+    "the gate can recover its own comment from the thread"
+  );
+
+  const rewritten = await gate("/internal/github/comments/update", {
+    ...target,
+    commentId: publishedComment.id,
+    body: "<!-- bugspray-pr-gate -->\nPassed."
+  });
+  assert.equal(rewritten.status, 200);
+  assert.match(String((rewritten.body.comment as { body: string }).body), /Passed/);
+
+  // A comment somebody deleted reports as gone rather than as an error, so the gate writes a new
+  // one instead of failing the publish.
+  const deleted = await gate("/internal/github/comments/update", { ...target, commentId: 4242, body: "gone" });
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.comment, null);
+
+  // Every token the gate's calls mint through the broker is pinned to the connected repository and
+  // to the one permission that call needs. `checks: write` cannot reach the issue path.
+  assert.ok(tokenRequests.length > 0);
+  for (const tokenBody of tokenRequests) {
+    assert.ok(tokenBody, "no installation token is minted without a scope");
+    assert.deepEqual(tokenBody.repository_ids, [456], "tokens are scoped to the connected repository");
+  }
+  assert.deepEqual(
+    [...new Set(tokenRequests.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
+    ['{"checks":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+  );
+
+  // Another tenant cannot borrow this installation, whichever gate endpoint it asks through.
+  for (const pathname of [
+    "/internal/github/check-runs/find",
+    "/internal/github/check-runs/create",
+    "/internal/github/check-runs/update",
+    "/internal/github/comments/list",
+    "/internal/github/comments/create",
+    "/internal/github/comments/update",
+    "/internal/github/pull-request/head"
+  ]) {
+    const borrowed = await gate(pathname, {
+      ...target,
+      name: "PR quality gate",
+      headSha,
+      externalId: "pr_run_1",
+      status: "queued",
+      checkRunId: openedCheckRun.id,
+      commentId: publishedComment.id,
+      pullRequestNumber: 77,
+      body: "borrowed"
+    }, { tenant: "acme", token: acmeToken });
+    assert.equal(borrowed.status, 403, `${pathname} refuses another tenant's installation`);
+    assert.match(String(borrowed.body.error), /does not belong to this tenant/);
+  }
+
+  // Input is validated before anything reaches GitHub.
+  assert.equal((await gate("/internal/github/check-runs/create", {
+    installationId: 123,
+    name: "PR quality gate",
+    headSha,
+    status: "queued"
+  })).status, 400, "a check run without a repository is refused");
+  assert.equal((await gate("/internal/github/check-runs/create", {
+    ...target,
+    name: "PR quality gate",
+    headSha: "not-a-sha",
+    status: "queued"
+  })).status, 400, "a check run head commit is validated");
+  assert.equal((await gate("/internal/github/check-runs/update", {
+    ...target,
+    checkRunId: openedCheckRun.id,
+    status: "completed"
+  })).status, 400, "a completed check run without a conclusion is refused");
+  assert.equal((await gate("/internal/github/comments/create", {
+    ...target,
+    pullRequestNumber: 0,
+    body: "hello"
+  })).status, 400, "a comment needs a pull request number");
+  assert.equal((await gate("/internal/github/comments/create", {
+    ...target,
+    pullRequestNumber: 77,
+    body: ""
+  })).status, 400, "an empty comment body is refused");
+
+  // The writes are audited the way issue creation is; the reads are not, matching /repositories.
+  assert.deepEqual(
+    database.prepare(
+      `SELECT action, status FROM broker_audit_events
+        WHERE tenant_id = 'abc-corp' AND (action LIKE '%CHECK_RUN' OR action LIKE '%PR_COMMENT')
+        ORDER BY rowid`
+    ).all().map((row) => ({ action: String(row.action), status: Number(row.status) })),
+    [
+      { action: "CREATE_GITHUB_CHECK_RUN", status: 201 },
+      { action: "UPDATE_GITHUB_CHECK_RUN", status: 200 },
+      { action: "CREATE_GITHUB_PR_COMMENT", status: 201 },
+      { action: "UPDATE_GITHUB_PR_COMMENT", status: 200 },
+      { action: "UPDATE_GITHUB_PR_COMMENT", status: 404 }
+    ]
   );
 } finally {
   globalThis.fetch = originalFetch;
