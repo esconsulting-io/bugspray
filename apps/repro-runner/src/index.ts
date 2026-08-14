@@ -1575,9 +1575,20 @@ async function downloadTarball(url: URL, headers: Record<string, string>, target
         throw new Error(`Repository tarball exceeds the ${Math.floor(MAX_TARBALL_BYTES / (1024 * 1024))} MiB limit.`);
       }
       if (!handle.write(chunk)) {
+        // Both listeners are removed on either outcome. Leaving the error listener attached
+        // added one per backpressure pause, which a real repository tarball triggers hundreds
+        // of times -- the container warned about a leak on the first archive it ever streamed.
         await new Promise<void>((resolve, reject) => {
-          handle.once("drain", () => resolve());
-          handle.once("error", reject);
+          const done = (error?: Error) => {
+            handle.off("drain", onDrain);
+            handle.off("error", onError);
+            if (error) reject(error);
+            else resolve();
+          };
+          const onDrain = () => done();
+          const onError = (error: Error) => done(error);
+          handle.once("drain", onDrain);
+          handle.once("error", onError);
         });
       }
     }
