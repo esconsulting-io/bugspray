@@ -15,6 +15,15 @@ assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/fix-veri
 assert.equal(requiredServiceTokenScope("GET", "/api/agent-feedback/feedback_1"), "read");
 assert.equal(requiredServiceTokenScope("GET", "/api/agent-feedback"), null);
 
+// The gate's CI caller resolves a run and then posts to it, so one `submit` token has to reach
+// both. The lookup rule sits ahead of the pr-runs collection rule; if it ever moves after it,
+// the path silently becomes `read` and the CI token stops being able to find its own run.
+assert.equal(requiredServiceTokenScope("GET", "/api/pr-runs/lookup"), "submit");
+assert.equal(requiredServiceTokenScope("POST", "/api/pr-runs/pr_run_1/replays"), "submit");
+// Reading a run by id stays a read, and the lookup rule must not have widened that.
+assert.equal(requiredServiceTokenScope("GET", "/api/pr-runs/pr_run_1"), "read");
+assert.equal(requiredServiceTokenScope("POST", "/api/pr-runs/lookup"), null);
+
 assert.equal(
   (await authenticateManagedServiceToken(tenantA, tenantAToken, "GET", "/api/findings"))?.id,
   "token-tenant-a"
