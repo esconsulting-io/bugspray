@@ -288,6 +288,7 @@ function conclusionFor(
   return decidePrGateConclusion({
     coverage,
     previewUrl: "https://pr-1.next.syncly-dev.net",
+    previewUrlTemplate: "https://pr-{number}.next.syncly-dev.net",
     impactedRouteCount: 1,
     unexercisableChanges: unexercisable,
     warnings,
@@ -307,6 +308,7 @@ assert.equal(
   decidePrGateConclusion({
     coverage: "covered",
     previewUrl: null,
+    previewUrlTemplate: "https://pr-{number}.next.syncly-dev.net",
     impactedRouteCount: 1,
     unexercisableChanges: [],
     warnings: [],

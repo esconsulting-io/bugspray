@@ -83,6 +83,13 @@ export type PrGateFixVerificationStarter = (
 export type PrGateConclusionInput = {
   coverage: PrRunRouteCoverage;
   previewUrl: string | null;
+  /**
+   * The deployment's preview URL template, or null when none is configured. The gate derives the
+   * preview deployment from it, so its absence is why there was nothing to replay -- and the one
+   * thing an operator can act on. Required rather than defaulted: a caller that leaves it out is
+   * a caller telling an operator to fix something that may not be broken.
+   */
+  previewUrlTemplate: string | null;
   impactedRouteCount: number;
   unexercisableChanges: string[];
   /**
@@ -181,6 +188,90 @@ export function parsePrGatePreviewUrl(value: unknown): string {
   return trimmed;
 }
 
+/** The only placeholder a preview URL template may contain. */
+const PR_PREVIEW_URL_NUMBER_PLACEHOLDER = "{number}";
+
+/**
+ * The pull request number a template is validated with.
+ *
+ * Deliberately a short, ordinary number rather than a worst case: a template is accepted for the
+ * shape it produces, and `renderPrGatePreviewUrl` re-validates every URL it actually builds. A
+ * template that fits inside a 63-character DNS label at this number but not at a five-digit one is
+ * caught there, on the pull request it fails for, instead of being rejected for every deployment
+ * whose numbers never get that long.
+ */
+const PR_PREVIEW_URL_PROBE_NUMBER = 1;
+
+const PREVIEW_URL_TEMPLATE_HELP =
+  `prPreviewUrlTemplate must contain ${PR_PREVIEW_URL_NUMBER_PLACEHOLDER}, contain no other ` +
+  "placeholder, and with the pull request number substituted be an absolute HTTPS URL on a " +
+  "public host, optionally with a path, and without credentials, a port, a query, or a fragment.";
+
+/**
+ * The per-deployment template the gate derives a pull request's preview URL from.
+ *
+ * Validated by rendering it and running the result through `parsePrGatePreviewUrl`, so a template
+ * can never be stored that produces a URL the concrete validator would reject -- the gate hands
+ * that URL to a browser carrying the deployment's authenticated session, and the two must agree on
+ * what is safe to visit. Rendering happens before parsing because `{` and `}` are not valid in a
+ * hostname: `https://pr-{number}.example.com` parses with a mangled host rather than failing, so
+ * validating the raw template would check a string no pull request ever produces.
+ *
+ * An unknown placeholder is an error rather than a literal. `https://pr-{pr}.example.com` is a
+ * typo, and accepting it would hand every pull request the same URL with `{pr}` in the hostname.
+ */
+export function parsePrGatePreviewUrlTemplate(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) throw badRequest(PREVIEW_URL_TEMPLATE_HELP);
+  const trimmed = value.trim();
+  if (!trimmed.includes(PR_PREVIEW_URL_NUMBER_PLACEHOLDER)) {
+    throw badRequest(PREVIEW_URL_TEMPLATE_HELP, [
+      `The template does not contain ${PR_PREVIEW_URL_NUMBER_PLACEHOLDER}, so every pull request would share one preview URL.`
+    ]);
+  }
+  const residue = trimmed.replaceAll(PR_PREVIEW_URL_NUMBER_PLACEHOLDER, "");
+  if (residue.includes("{") || residue.includes("}")) {
+    throw badRequest(PREVIEW_URL_TEMPLATE_HELP, [
+      `${PR_PREVIEW_URL_NUMBER_PLACEHOLDER} is the only placeholder the gate substitutes, and every other brace would be left in the URL literally.`
+    ]);
+  }
+  const rendered = substitutePrNumber(trimmed, PR_PREVIEW_URL_PROBE_NUMBER);
+  try {
+    parsePrGatePreviewUrl(rendered);
+  } catch {
+    throw badRequest(PREVIEW_URL_TEMPLATE_HELP, [`The template renders ${rendered}, which is not a preview URL the gate may visit.`]);
+  }
+  return trimmed;
+}
+
+/**
+ * This pull request's preview URL.
+ *
+ * The rendered URL is validated again rather than trusted from the stored template, because the
+ * two are not the same claim: a template accepted at one number can still render a URL that is
+ * not one at another -- an overlong DNS label is the ordinary way -- and the column could have
+ * been written by something other than the settings endpoint. The gate must fail loudly there and
+ * conclude neutral, never replay against an unvalidated URL.
+ */
+export function renderPrGatePreviewUrl(template: string, pullRequestNumber: number): string {
+  if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
+    throw badRequest("pullRequestNumber must be a positive integer to render a preview URL.");
+  }
+  const rendered = substitutePrNumber(parsePrGatePreviewUrlTemplate(template), pullRequestNumber);
+  try {
+    return parsePrGatePreviewUrl(rendered);
+  } catch {
+    throw new Error(
+      `The configured preview URL template renders ${rendered} for pull request ${pullRequestNumber}, ` +
+      "which is not a URL the gate may visit."
+    );
+  }
+}
+
+/** Substitutes every occurrence, so a template that names the number twice renders both. */
+function substitutePrNumber(template: string, pullRequestNumber: number): string {
+  return template.replaceAll(PR_PREVIEW_URL_NUMBER_PLACEHOLDER, String(pullRequestNumber));
+}
+
 export function parsePrGateImpact(value: unknown): PrRunImpact {
   const result = impactSchema.safeParse(value);
   if (!result.success) {
@@ -222,6 +313,20 @@ export async function prGateApplicationHost(env: BugsprayBindings): Promise<stri
   );
   const configured = String(row?.app_base_url || "").trim();
   return configured && URL.canParse(configured) ? new URL(configured).hostname.toLowerCase() : null;
+}
+
+/**
+ * The deployment's preview URL template, or null when none is configured.
+ *
+ * Read from settings on every use rather than captured on the run, so a template corrected after a
+ * run was triggered is the one the next evaluation reports on.
+ */
+export async function prGatePreviewUrlTemplate(env: BugsprayBindings): Promise<string | null> {
+  const row = await first<{ pr_preview_url_template: string | null }>(
+    env.DB,
+    "SELECT pr_preview_url_template FROM settings WHERE id = 1"
+  );
+  return String(row?.pr_preview_url_template || "").trim() || null;
 }
 
 /** A finding's host, or null when its URL is a bare path and so belongs to whatever serves it. */
@@ -489,13 +594,20 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
       }
     };
   }
+  // Terminal, and never a pass. The gate derives the preview deployment from the deployment's
+  // template, so an unconfigured template means nothing was verified at all -- the run must say
+  // so and point at the one setting that fixes it, rather than reporting a green check nobody
+  // asked a question of.
   if (!input.previewUrl) {
     return {
       conclusion: "neutral",
       settled: true,
       output: {
         title: "No preview",
-        summary: "No preview deployment was supplied, so nothing could be replayed.",
+        summary: input.previewUrlTemplate
+          ? "No preview deployment was supplied, so nothing could be replayed."
+          : "No preview URL template is configured, so the gate could not determine this pull request's " +
+            "preview deployment and nothing was replayed. Set the pull request preview URL in Settings.",
         text: detail
       }
     };
@@ -578,6 +690,7 @@ export async function evaluatePrGateRun(env: BugsprayBindings, prRun: PrRun): Pr
   return decidePrGateConclusion({
     coverage: prRun.impact?.coverage || "not_covered",
     previewUrl: prRun.previewUrl,
+    previewUrlTemplate: await prGatePreviewUrlTemplate(env),
     impactedRouteCount: prRun.impact?.impactedRoutes.length || 0,
     unexercisableChanges: uncoveredChanges
       .filter((change) => PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes(change.classification))

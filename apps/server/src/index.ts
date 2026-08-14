@@ -58,6 +58,7 @@ import {
   writeReproStepTimingArtifact
 } from "../../repro-runner/src/index.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
+import { parsePrGatePreviewUrlTemplate } from "./pr-gate-replay.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -516,6 +517,7 @@ ensureColumn("settings", "github_installation_id", "INTEGER");
 ensureColumn("settings", "github_account", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "github_repository_id", "INTEGER");
 ensureColumn("settings", "auto_create_github_issues", "INTEGER NOT NULL DEFAULT 0");
+ensureColumn("settings", "pr_preview_url_template", "TEXT");
 ensureColumn("settings", "github_setup_state_hash", "TEXT");
 ensureColumn("settings", "github_setup_state_expires_at", "INTEGER");
 ensureColumn("settings", "slack_access_token", "TEXT");
@@ -976,12 +978,27 @@ function getSettings(): Settings {
       : Number(row.github_repository_id),
     githubRepository: String(row.github_repository || ""),
     autoCreateGitHubIssues: Number(row.auto_create_github_issues) === 1,
+    prPreviewUrlTemplate: String(row.pr_preview_url_template || ""),
     slackAppAvailable: Boolean(SLACK_CONFIG),
     slackConnected: Boolean(row.slack_access_token),
     slackTeamName: String(row.slack_team_name || ""),
     slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : null,
     slackChannelName: String(row.slack_channel_name || "")
   };
+}
+
+/**
+ * The preview URL template to store, or null when the field was cleared.
+ *
+ * Cleared to NULL rather than an empty string so the gate has exactly one value that means "not
+ * configured", and validated here rather than on read: a template the gate cannot render is
+ * rejected at the boundary that accepted it, while it is still an operator's typo to fix.
+ */
+function prPreviewUrlTemplateSetting(value: unknown, current: string): string | null {
+  if (value === undefined) return current || null;
+  if (value === null) return null;
+  if (typeof value !== "string") throw badRequest("prPreviewUrlTemplate must be a string or null.");
+  return value.trim() ? parsePrGatePreviewUrlTemplate(value) : null;
 }
 
 function getAuthProfile(id: string) {
@@ -1927,6 +1944,7 @@ app.patch("/api/settings", async (req, res, next) => {
     }
     const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
     const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
+    const prPreviewUrlTemplate = prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
     if (req.body.linearApiKey !== undefined) {
       throw badRequest("linearApiKey is not supported. Connect Linear with OAuth.");
     }
@@ -2009,7 +2027,8 @@ app.patch("/api/settings", async (req, res, next) => {
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?,
-           auto_create_linear_issues = ?, auto_create_github_issues = ?
+           auto_create_linear_issues = ?, auto_create_github_issues = ?,
+           pr_preview_url_template = ?
        WHERE id = 1`
     ).run(
       appBaseUrl,
@@ -2022,7 +2041,8 @@ app.patch("/api/settings", async (req, res, next) => {
       slackChannelId,
       slackChannelName,
       autoCreateLinearIssues ? 1 : 0,
-      autoCreateGitHubIssues ? 1 : 0
+      autoCreateGitHubIssues ? 1 : 0,
+      prPreviewUrlTemplate
     );
     res.json(getSettings());
   } catch (error) {

@@ -242,6 +242,7 @@ try {
     githubRepositoryId: null,
     githubRepository: "",
     autoCreateGitHubIssues: false,
+    prPreviewUrlTemplate: "",
     slackAppAvailable: true,
     slackConnected: false,
     slackTeamName: "",
@@ -437,12 +438,25 @@ try {
     autoCreateGitHubIssues: false
   }));
 
+  const templateSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
+    prPreviewUrlTemplate: "  https://pr-{number}.next.syncly-dev.net  "
+  }));
+  assert.equal(templateSettings.prPreviewUrlTemplate, "https://pr-{number}.next.syncly-dev.net");
+  const clearedTemplateSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
+    prPreviewUrlTemplate: ""
+  }));
+  assert.equal(clearedTemplateSettings.prPreviewUrlTemplate, "");
+
   for (const invalidSettings of [
     { linearApiKey: "lin_api_test-secret" },
     { linearTeamId: "team_test" },
     { linearTeamId: 123 },
     { autoCreateLinearIssues: "true" },
     { autoCreateGitHubIssues: "true" },
+    { prPreviewUrlTemplate: "https://preview.example.com" },
+    { prPreviewUrlTemplate: "https://pr-{pr}.example.com" },
+    { prPreviewUrlTemplate: "http://pr-{number}.example.com" },
+    { prPreviewUrlTemplate: 42 },
     { githubRepositoryId: "456" },
     { githubRepositoryId: 999 },
     { slackChannelId: 123 },
@@ -470,7 +484,8 @@ try {
   const storedSettings = settingsDb.prepare(
     `SELECT linear_api_key, github_token, github_installation_id, github_repository_id,
             github_repository, slack_access_token, slack_team_id, slack_team_name, slack_channel_id,
-            slack_channel_name, auto_create_linear_issues, auto_create_github_issues
+            slack_channel_name, auto_create_linear_issues, auto_create_github_issues,
+            pr_preview_url_template
      FROM settings WHERE id = 1`
   ).get() as Record<string, unknown>;
   settingsDb.exec(`
@@ -491,6 +506,9 @@ try {
   assert.equal(storedSettings.slack_channel_name, "bugs");
   assert.equal(storedSettings.auto_create_linear_issues, 0);
   assert.equal(storedSettings.auto_create_github_issues, 0);
+  // Cleared to NULL, not to an empty string: the gate reads this column to decide whether it has a
+  // preview to derive, and a blank value it treated as configured would be a preview it cannot use.
+  assert.equal(storedSettings.pr_preview_url_template, null);
   const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
   const legacyStatus = await json<Record<string, unknown>>(`${baseUrl}/api/findings/finding_legacy?view=status`);
