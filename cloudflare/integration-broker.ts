@@ -1,11 +1,21 @@
 import { importJWK, jwtVerify, SignJWT, type JWK } from "jose";
+import type { GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
 import {
   createGitHubAppIssue,
+  createGitHubCheckRun,
+  createGitHubPullRequestComment,
+  findGitHubCheckRun,
   getGitHubInstallation,
+  getGitHubPullRequestHead,
   getGitHubPullRequestStatus,
   githubInstallationUrl,
+  listGitHubPullRequestComments,
   listGitHubRepositories,
-  readGitHubAppConfig
+  readGitHubAppConfig,
+  updateGitHubCheckRun,
+  updateGitHubPullRequestComment,
+  type GitHubCheckRunOutput,
+  type GitHubRepositoryRef
 } from "../apps/server/src/github-app.js";
 import { first, hashToken, run } from "../apps/server/src/cloudflare-storage.js";
 import {
@@ -48,6 +58,13 @@ type BrokerTenant = {
 };
 
 const TRANSACTION_TTL_SECONDS = 10 * 60;
+const CHECK_RUN_NAME_LIMIT = 255;
+const CHECK_RUN_TITLE_LIMIT = 255;
+const CHECK_RUN_TEXT_LIMIT = 65_535;
+const COMMENT_BODY_LIMIT = 65_536;
+const EXTERNAL_ID_LIMIT = 255;
+const CHECK_RUN_CONCLUSIONS: GitHubCheckRunConclusion[] =
+  ["success", "failure", "neutral", "cancelled", "timed_out", "action_required"];
 let signingKeys: Promise<{ privateKey: CryptoKey; publicKey: CryptoKey }> | null = null;
 
 export default {
@@ -72,6 +89,13 @@ export default {
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
+        if (url.pathname === "/internal/github/pull-request/head") return await githubPullRequestHead(env, tenant, body);
+        if (url.pathname === "/internal/github/check-runs/find") return await githubFindCheckRun(env, tenant, body);
+        if (url.pathname === "/internal/github/check-runs/create") return await githubCreateCheckRun(env, tenant, body);
+        if (url.pathname === "/internal/github/check-runs/update") return await githubUpdateCheckRun(env, tenant, body);
+        if (url.pathname === "/internal/github/comments/list") return await githubListComments(env, tenant, body);
+        if (url.pathname === "/internal/github/comments/create") return await githubCreateComment(env, tenant, body);
+        if (url.pathname === "/internal/github/comments/update") return await githubUpdateComment(env, tenant, body);
       }
       if (request.method === "GET" && url.pathname === "/oauth/slack/callback") return await slackCallback(env, url);
       if (request.method === "GET" && url.pathname === "/oauth/linear/callback") return await linearCallback(env, url);
@@ -239,6 +263,184 @@ async function githubPullRequest(env: BrokerBindings, tenant: BrokerTenant, body
   const pullRequestUrl = typeof body.pullRequestUrl === "string" ? body.pullRequestUrl : "";
   if (!pullRequestUrl) throw badRequest("pullRequestUrl is required.");
   return json({ status: await getGitHubPullRequestStatus(githubConfig(env), installationId, pullRequestUrl) });
+}
+
+// The pull request quality gate, proxied.
+//
+// A brokered tenant holds no GitHub App credentials, so every call the gate makes has to come
+// through here: reading the head a comment trigger names, opening and concluding the check run,
+// and keeping the advisory comment. Each one guards the installation against the calling tenant
+// first, then reuses the same github-app.ts function the self-hosted path calls directly -- so the
+// scoped installation tokens (`checks: write` for a check run, `pull_requests: read` for a head,
+// `pull_requests: write` for a comment, each pinned to the one repository) are minted identically
+// on both paths. Writes are audited; reads follow /repositories and /pull-request, which are not.
+
+async function githubPullRequestHead(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  return json(await getGitHubPullRequestHead(
+    githubConfig(env),
+    installationId,
+    repository,
+    requiredPositiveInteger(body.pullRequestNumber, "pullRequestNumber")
+  ));
+}
+
+async function githubFindCheckRun(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const checkRun = await findGitHubCheckRun(githubConfig(env), installationId, repository, {
+    name: requiredText(body.name, "name", CHECK_RUN_NAME_LIMIT),
+    headSha: requiredCommitSha(body.headSha),
+    externalId: requiredText(body.externalId, "externalId", EXTERNAL_ID_LIMIT)
+  });
+  return json({ checkRun });
+}
+
+async function githubCreateCheckRun(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const headSha = requiredCommitSha(body.headSha);
+  const checkRun = await createGitHubCheckRun(githubConfig(env), installationId, repository, {
+    name: requiredText(body.name, "name", CHECK_RUN_NAME_LIMIT),
+    headSha,
+    status: requiredCheckRunStatus(body.status),
+    ...(body.detailsUrl === undefined ? {} : { detailsUrl: requiredHttpUrl(body.detailsUrl, "detailsUrl") }),
+    ...(body.externalId === undefined ? {} : { externalId: requiredText(body.externalId, "externalId", EXTERNAL_ID_LIMIT) }),
+    ...(body.output === undefined ? {} : { output: requiredCheckRunOutput(body.output) })
+  });
+  await auditBestEffort(env, tenant.id, "CREATE_GITHUB_CHECK_RUN", `${repository.fullName}@${headSha}`, 201);
+  return json({ checkRun }, 201);
+}
+
+async function githubUpdateCheckRun(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const checkRunId = requiredPositiveInteger(body.checkRunId, "checkRunId");
+  const status = requiredCheckRunStatus(body.status);
+  const conclusion = optionalCheckRunConclusion(body.conclusion);
+  if (status === "completed" && !conclusion) throw badRequest("A completed check run requires a conclusion.");
+  const checkRun = await updateGitHubCheckRun(githubConfig(env), installationId, repository, checkRunId, {
+    status,
+    ...(conclusion ? { conclusion } : {}),
+    ...(body.detailsUrl === undefined ? {} : { detailsUrl: requiredHttpUrl(body.detailsUrl, "detailsUrl") }),
+    ...(body.output === undefined ? {} : { output: requiredCheckRunOutput(body.output) })
+  });
+  await auditBestEffort(env, tenant.id, "UPDATE_GITHUB_CHECK_RUN", `${repository.fullName}#${checkRunId}`, 200);
+  return json({ checkRun });
+}
+
+async function githubListComments(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  return json({
+    comments: await listGitHubPullRequestComments(
+      githubConfig(env),
+      installationId,
+      repository,
+      requiredPositiveInteger(body.pullRequestNumber, "pullRequestNumber")
+    )
+  });
+}
+
+async function githubCreateComment(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const pullRequestNumber = requiredPositiveInteger(body.pullRequestNumber, "pullRequestNumber");
+  const comment = await createGitHubPullRequestComment(
+    githubConfig(env),
+    installationId,
+    repository,
+    pullRequestNumber,
+    requiredText(body.body, "body", COMMENT_BODY_LIMIT)
+  );
+  await auditBestEffort(env, tenant.id, "CREATE_GITHUB_PR_COMMENT", `${repository.fullName}#${pullRequestNumber}`, 201);
+  return json({ comment }, 201);
+}
+
+/** Null rather than an error when the comment is gone: the gate writes a new one instead. */
+async function githubUpdateComment(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const commentId = requiredPositiveInteger(body.commentId, "commentId");
+  const comment = await updateGitHubPullRequestComment(
+    githubConfig(env),
+    installationId,
+    repository,
+    commentId,
+    requiredText(body.body, "body", COMMENT_BODY_LIMIT)
+  );
+  await auditBestEffort(
+    env,
+    tenant.id,
+    "UPDATE_GITHUB_PR_COMMENT",
+    `${repository.fullName}#${commentId}`,
+    comment ? 200 : 404
+  );
+  return json({ comment });
+}
+
+function githubRepositoryRef(body: Record<string, unknown>): GitHubRepositoryRef {
+  const id = Number(body.repositoryId);
+  const fullName = typeof body.repository === "string" ? body.repository.trim() : "";
+  if (!Number.isSafeInteger(id) || id < 1 || !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(fullName)) {
+    throw badRequest("A valid repositoryId and owner/name repository are required.");
+  }
+  return { id, fullName };
+}
+
+function requiredPositiveInteger(value: unknown, name: string) {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) throw badRequest(`${name} must be a positive integer.`);
+  return parsed;
+}
+
+function requiredText(value: unknown, name: string, maxLength: number) {
+  if (typeof value !== "string" || !value || value.length > maxLength) {
+    throw badRequest(`${name} must be a string of 1 to ${maxLength} characters.`);
+  }
+  return value;
+}
+
+function requiredCommitSha(value: unknown) {
+  if (typeof value !== "string" || !/^[0-9a-f]{7,64}$/.test(value)) throw badRequest("headSha must be a commit SHA.");
+  return value;
+}
+
+function requiredCheckRunStatus(value: unknown): GitHubCheckRunStatus {
+  if (value !== "queued" && value !== "in_progress" && value !== "completed") {
+    throw badRequest("status must be queued, in_progress, or completed.");
+  }
+  return value;
+}
+
+function optionalCheckRunConclusion(value: unknown): GitHubCheckRunConclusion | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!CHECK_RUN_CONCLUSIONS.includes(value as GitHubCheckRunConclusion)) {
+    throw badRequest(`conclusion must be one of ${CHECK_RUN_CONCLUSIONS.join(", ")}.`);
+  }
+  return value as GitHubCheckRunConclusion;
+}
+
+function requiredCheckRunOutput(value: unknown): GitHubCheckRunOutput {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw badRequest("output must be an object.");
+  const output = value as Record<string, unknown>;
+  return {
+    title: requiredText(output.title, "output.title", CHECK_RUN_TITLE_LIMIT),
+    summary: requiredText(output.summary, "output.summary", CHECK_RUN_TEXT_LIMIT),
+    ...(output.text === undefined ? {} : { text: requiredText(output.text, "output.text", CHECK_RUN_TEXT_LIMIT) })
+  };
+}
+
+function requiredHttpUrl(value: unknown, name: string) {
+  let url: URL;
+  try {
+    url = new URL(String(value));
+  } catch {
+    throw badRequest(`${name} must be an absolute URL.`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw badRequest(`${name} must be an HTTP URL.`);
+  return url.toString();
 }
 
 async function createTransaction(
