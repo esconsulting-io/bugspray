@@ -16,6 +16,12 @@ import {
   isMissingCaptureExecutableError,
   missingReproResultError,
   parseBundle,
+  repoRelativePath,
+  MAX_ANALYZE_CHANGED_FILES,
+  MAX_ANALYZE_TIMEOUT_SECONDS,
+  MAX_ANALYSIS_PAYLOAD_BYTES,
+  MAX_REPRO_TIMEOUT_SECONDS,
+  transportableImpact,
   prepareReproScript,
   readReproResult,
   recordVideoEnd,
@@ -118,7 +124,7 @@ assert.throws(
   ]),
   new RegExp(`${MAX_TOTAL_ARTIFACT_BYTES / 1024 / 1024} MiB`)
 );
-assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, or discovery/);
+assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, discovery, or analyze_routes/);
 assert.throws(() => parseBundle({
   findingId: "finding-1",
   appBaseUrl: "",
@@ -609,5 +615,138 @@ try {
   await once(authServer, "close");
   rmSync(authStateDir, { recursive: true, force: true });
 }
+
+// --- route impact analysis bundles -------------------------------------------------------
+// The changed-file list comes from a pull request diff, so on a public repository it is
+// attacker-controlled text that this runner is about to join onto a filesystem path.
+
+const analyze = parseBundle({
+  mode: "analyze_routes",
+  prRunId: "pr_run_123",
+  changedFiles: ["src/views/Alpha.vue", "./src/views/Beta.vue"],
+  timeoutSeconds: 120
+});
+assert.equal(analyze.mode, "analyze_routes");
+assert.deepEqual(
+  analyze.mode === "analyze_routes" ? analyze.changedFiles : [],
+  ["src/views/Alpha.vue", "src/views/Beta.vue"],
+  "a leading ./ is normalised away rather than reaching the filesystem"
+);
+assert.equal(analyze.mode === "analyze_routes" ? analyze.routesFile : "", "src/router/routes.ts");
+assert.equal(analyze.mode === "analyze_routes" ? analyze.aliasesFile : "", "aliases.config.js");
+assert.deepEqual(analyze.mode === "analyze_routes" ? analyze.roots : [], ["src"]);
+
+for (const escape of ["../../etc/passwd", "/etc/passwd", "src/../../etc/passwd", "C:/Windows"]) {
+  assert.throws(
+    () => parseBundle({ mode: "analyze_routes", prRunId: "pr_run_123", changedFiles: [escape] }),
+    /repository-relative path|parent-directory segment/,
+    `${escape} must not be accepted as a changed file`
+  );
+}
+assert.throws(
+  () => parseBundle({ mode: "analyze_routes", prRunId: "pr_run_123", changedFiles: ["src/a.ts"], routesFile: "../secrets.ts" }),
+  /parent-directory segment/,
+  "the route table path is guarded too, not only the diff"
+);
+assert.throws(
+  () => parseBundle({ mode: "analyze_routes", prRunId: "pr_run_123", changedFiles: [] , roots: [] }),
+  /roots must be a non-empty array/
+);
+assert.throws(
+  () => parseBundle({
+    mode: "analyze_routes",
+    prRunId: "pr_run_123",
+    changedFiles: Array.from({ length: MAX_ANALYZE_CHANGED_FILES + 1 }, (_, index) => `src/f${index}.ts`)
+  }),
+  /changedFiles exceeds/,
+  "an implausibly large diff is refused rather than scanned"
+);
+assert.throws(
+  () => parseBundle({ mode: "analyze_routes", changedFiles: ["src/a.ts"] }),
+  /prRunId/,
+  "an analysis bundle without a run to report against is refused"
+);
+assert.equal(repoRelativePath("src//nested/./file.ts", "path"), "src/nested/file.ts");
+
+// --- an analysis budget is not a repro budget --------------------------------------------
+// A repro drives a browser; an analysis downloads a repository under one five-minute timeout
+// and unpacks it under another, so it needs a budget longer than the repro cap. The gate sends
+// exactly MAX_ANALYZE_TIMEOUT_SECONDS, and it used to be refused here.
+assert.ok(MAX_ANALYZE_TIMEOUT_SECONDS > MAX_REPRO_TIMEOUT_SECONDS);
+const gateBudgetBundle = parseBundle({
+  mode: "analyze_routes",
+  prRunId: "pr_run_123",
+  changedFiles: ["src/a.ts"],
+  timeoutSeconds: MAX_ANALYZE_TIMEOUT_SECONDS
+});
+assert.equal(
+  gateBudgetBundle.mode === "analyze_routes" ? gateBudgetBundle.timeoutSeconds : 0,
+  MAX_ANALYZE_TIMEOUT_SECONDS,
+  "the analysis must accept the budget the gate sends"
+);
+assert.throws(
+  () => parseBundle({
+    mode: "analyze_routes",
+    prRunId: "pr_run_123",
+    changedFiles: ["src/a.ts"],
+    timeoutSeconds: MAX_ANALYZE_TIMEOUT_SECONDS + 1
+  }),
+  /timeoutSeconds/
+);
+// The repro cap is unchanged: a longer analysis budget must not lengthen a browser run.
+assert.throws(
+  () => parseBundle({
+    mode: "validate_auth",
+    timeoutSeconds: MAX_REPRO_TIMEOUT_SECONDS + 1,
+    storageState: { cookies: [] },
+    loginUrl: "https://app.example.com/login",
+    verifyUrl: "https://app.example.com/home"
+  }),
+  /timeoutSeconds must be an integer between 1 and 600/
+);
+
+// --- the analysis has to fit through the callback -----------------------------------------
+// Reasons grow with the diff multiplied by the route table, not with either, so a large pull
+// request against a large route table produced a body several times the gate's 8 MiB limit --
+// which 413s, exits this process non-zero, and leaves the run in progress for six hours. The
+// transported analysis keeps the most direct reasons and every changed file.
+const wideAnalysis = {
+  coverage: "covered",
+  impactedRoutes: Array.from({ length: 107 }, (_, route) => ({
+    path: `/route-${route}`,
+    changedFiles: Array.from({ length: 200 }, (_, file) => `src/features/area/file${file}.ts`),
+    reasons: Array.from({ length: 400 }, (_, file) => ({
+      changedFile: `src/features/area/file${file}.ts`,
+      componentFile: `src/views/View${route}.vue`,
+      via: "import-chain",
+      distance: file,
+      chain: Array.from({ length: 6 }, (_, step) => `src/features/area/step${step}.ts`),
+      specifiers: ["default"]
+    }))
+  }))
+};
+const transported = transportableImpact(wideAnalysis);
+assert.ok(
+  Buffer.byteLength(JSON.stringify(wideAnalysis)) > MAX_ANALYSIS_PAYLOAD_BYTES,
+  "the fixture has to be big enough to be refused, or this proves nothing"
+);
+assert.ok(
+  Buffer.byteLength(JSON.stringify(transported)) < MAX_ANALYSIS_PAYLOAD_BYTES,
+  "the transported analysis must fit through the gate's analysis endpoint"
+);
+for (const [index, route] of transported.impactedRoutes.entries()) {
+  assert.ok(route.reasons.length <= 8, "reasons are capped");
+  assert.deepEqual(
+    route.reasons,
+    wideAnalysis.impactedRoutes[index].reasons.slice(0, route.reasons.length),
+    "the reasons kept are the most direct ones, in order"
+  );
+  assert.deepEqual(
+    route.changedFiles,
+    wideAnalysis.impactedRoutes[index].changedFiles,
+    "which changed files reached a route is evidence and is never trimmed"
+  );
+}
+assert.equal(transported.coverage, wideAnalysis.coverage, "nothing else about the analysis changes");
 
 console.log("repro runner self-check passed");

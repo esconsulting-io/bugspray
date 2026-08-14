@@ -11,10 +11,17 @@ import {
   matchImpactedRoutePath,
   parsePrGateImpact,
   PR_GATE_RUN_TIMEOUT_MS,
-  PR_GATE_UNEXERCISABLE_CLASSIFICATIONS,
+  prGateChangeIsUnexercisable,
   replayOutcome,
   startPrGateReplays
 } from "./pr-gate-replay.js";
+import {
+  changedFileClassifications,
+  DEFAULT_CHANGED_FILE_RULES,
+  NON_BLOCKING_CLASSIFICATIONS,
+  type ChangedFileRule
+} from "./changed-file-taxonomy.js";
+import { classifyUncoveredChange } from "./route-impact.js";
 import { getPrRun } from "./pr-gate.js";
 import { createWorkerApp, startWorkerFixVerification, sweepWorkerPrGateRuns } from "./worker-app.js";
 
@@ -288,6 +295,7 @@ function conclusionFor(
   return decidePrGateConclusion({
     coverage,
     previewUrl: "https://pr-1.next.syncly-dev.net",
+    previewUrlTemplate: "https://pr-{number}.next.syncly-dev.net",
     impactedRouteCount: 1,
     unexercisableChanges: unexercisable,
     warnings,
@@ -307,6 +315,7 @@ assert.equal(
   decidePrGateConclusion({
     coverage: "covered",
     previewUrl: null,
+    previewUrlTemplate: "https://pr-{number}.next.syncly-dev.net",
     impactedRouteCount: 1,
     unexercisableChanges: [],
     warnings: [],
@@ -315,8 +324,76 @@ assert.equal(
   "neutral",
   "with no preview deployment there is nothing to replay and nothing to pass"
 );
-assert.ok(PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes("backend"));
-assert.equal(PR_GATE_UNEXERCISABLE_CLASSIFICATIONS.includes("docs"), false);
+// --- the gate and the analysis answer "does this block?" identically ----------------------
+// This is the check that fails if the two lists ever diverge again. The gate no longer keeps a
+// list to diverge with -- it derives its verdict from the taxonomy -- so what is asserted here
+// is that the derivation actually holds for every classification the analysis can emit, and
+// that a classification introduced later blocks on both sides without anyone editing anything.
+
+// The safe list is exactly these three. Assets ship to the client and change what a user sees;
+// infrastructure changes what the application runs on. The route walk touched neither, so
+// neither can be reported as verified.
+assert.deepEqual(NON_BLOCKING_CLASSIFICATIONS.slice().sort(), ["ci", "docs", "test"]);
+
+// Every classification the analysis can produce gets the same verdict from both sides.
+for (const classification of changedFileClassifications()) {
+  const safe = NON_BLOCKING_CLASSIFICATIONS.includes(classification);
+  assert.equal(
+    prGateChangeIsUnexercisable(classification),
+    !safe,
+    `the gate and the taxonomy must agree about ${classification}`
+  );
+}
+
+// The analysis's own per-file verdict agrees with the gate's per-classification verdict. These
+// are computed by different code from different inputs -- a path against the rule patterns, a
+// classification string against the rule ids -- so they can only agree by sharing the taxonomy.
+for (const [file, classification] of [
+  ["src/features/records/RecordsView.spec.ts", "test"],
+  ["api/handlers/records.ts", "backend"],
+  [".github/workflows/pr-build-main.yml", "ci"],
+  ["infra/terraform/main.tf", "infrastructure"],
+  ["Dockerfile", "infrastructure"],
+  ["vite.config.ts", "build-config"],
+  ["docs/architecture.md", "docs"],
+  ["public/logo.svg", "assets"],
+  ["src/assets/hero.png", "assets"]
+] as const) {
+  const change = classifyUncoveredChange(file, null);
+  assert.equal(change.classification, classification, `${file} should classify as ${classification}`);
+  assert.equal(
+    prGateChangeIsUnexercisable(change.classification),
+    change.blocking,
+    `the gate and the analysis disagree about ${file}`
+  );
+}
+
+// Both of the classifications the decision moved. `assets` blocks because it ships to the
+// client; `infrastructure` blocks because it changes runtime behaviour.
+assert.equal(prGateChangeIsUnexercisable("assets"), true);
+assert.equal(prGateChangeIsUnexercisable("infrastructure"), true);
+// And the one that went missing when there were two lists.
+assert.equal(prGateChangeIsUnexercisable("hub-mediated"), true);
+assert.equal(prGateChangeIsUnexercisable("backend"), true);
+assert.equal(prGateChangeIsUnexercisable("docs"), false);
+
+// A classification nobody has heard of blocks. This is the `hub-mediated` failure in the
+// abstract: a value reaching the gate that no list mentions must not be waved through.
+assert.equal(prGateChangeIsUnexercisable("something-invented-next-year"), true);
+assert.equal(prGateChangeIsUnexercisable(""), true);
+
+// A rule added later without a verdict blocks on both sides, with nothing else edited.
+const futureRules: ChangedFileRule[] = [
+  ...DEFAULT_CHANGED_FILE_RULES,
+  { id: "future", pattern: /^weird\//, reason: "A classification added later." } as ChangedFileRule
+];
+assert.equal(classifyUncoveredChange("weird/thing.xyz", null, futureRules).blocking, true);
+assert.equal(prGateChangeIsUnexercisable("future"), true);
+assert.deepEqual(changedFileClassifications(futureRules).includes("future"), true);
+
+// An unexercisable change is enough on its own to hold a run back from success.
+assert.equal(conclusionFor("covered", ["public/logo.svg"]).conclusion, "neutral");
+assert.equal(conclusionFor("covered", ["infra/terraform/main.tf"]).conclusion, "neutral");
 
 // ---------------------------------------------------------------------------
 // End to end, through the real webhook, endpoint, and runner callback

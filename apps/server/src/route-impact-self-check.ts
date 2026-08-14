@@ -13,6 +13,7 @@ import {
   analyzeSpaRouteImpact,
   classifyUncoveredChange,
   DEFAULT_CHANGED_FILE_RULES,
+  NON_BLOCKING_CLASSIFICATIONS,
   type ChangedFileRule,
   type FindingRouteSignal,
 } from "./route-impact.js";
@@ -603,9 +604,12 @@ for (const file of [
 // Only a change that provably cannot alter shipped behavior may be non-blocking. Anything
 // unrecognized, and any classification a future rule introduces without saying otherwise,
 // has to block.
+// Test code, CI configuration and documentation, and nothing else. Assets ship to the client;
+// infrastructure decides what the application runs on. The route walk reached neither, so
+// neither can be reported as verified.
 assert.deepEqual(
   DEFAULT_CHANGED_FILE_RULES.filter(({ nonBlocking }) => nonBlocking).map(({ id }) => id).sort(),
-  ["ci", "docs", "infrastructure", "test"]
+  ["ci", "docs", "test"]
 );
 for (const rule of DEFAULT_CHANGED_FILE_RULES) {
   assert.equal(typeof rule.nonBlocking, "boolean", `rule ${rule.id} must state whether it blocks`);
@@ -616,6 +620,13 @@ assert.equal(classifyUncoveredChange("api/handlers/records.ts", null).blocking, 
 assert.equal(classifyUncoveredChange("public/logo.svg", null).blocking, true);
 assert.equal(classifyUncoveredChange("vite.config.ts", null).blocking, true);
 assert.equal(classifyUncoveredChange("docs/architecture.md", null).blocking, false);
+// Infrastructure changes what the application runs on and how it is served. No import edge
+// reaches it, which is the reason it blocks rather than a reason to wave it through.
+assert.equal(classifyUncoveredChange("infra/terraform/main.tf", null).classification, "infrastructure");
+assert.equal(classifyUncoveredChange("infra/terraform/main.tf", null).blocking, true);
+assert.equal(classifyUncoveredChange("Dockerfile", null).blocking, true);
+assert.equal(classifyUncoveredChange("k8s/deployment.yaml", null).blocking, true);
+assert.equal(classifyUncoveredChange("src/assets/hero.png", null).blocking, true);
 // A rule added without an explicit verdict blocks rather than passing silently.
 assert.equal(
   classifyUncoveredChange("weird/thing.xyz", null, [
@@ -691,6 +702,118 @@ assert.deepEqual([...throughRoutes.keys()], ["src/router/views/records/RecordsVi
 assert.ok(
   findImportChains(graph, "src/router/views/records/RecordsView.vue", componentTargets).size > 1,
   "without the route-table exclusion the reverse graph fans out through the route table"
+);
+
+// --- a dispatch hub does not turn one changed file into the whole application --------------
+//
+// A store barrel that registers twelve modules sits upstream of every view, so following its
+// edges transitively reports every route for a change to any one module. Verified on the real
+// snc-spa checkout, where a ten-file journeys change reported 68 of 107 routes that way.
+// The fixture reproduces the shape: twelve modules behind one barrel behind one store, which
+// all four views import, alongside a shared component that four views import directly.
+
+const hubRoutesSource = `import type { RouteRecordRaw } from 'vue-router';
+const routes: ReadonlyArray<RouteRecordRaw> = [
+  { path: '/alpha', name: 'alpha', component: () => import('@views/AlphaView.vue') },
+  { path: '/beta', name: 'beta', component: () => import('@views/BetaView.vue') },
+  { path: '/gamma', name: 'gamma', component: () => import('@views/GammaView.vue') },
+  { path: '/delta', name: 'delta', component: () => import('@views/DeltaView.vue') },
+];
+export default routes;
+`;
+
+const storeModuleNames = Array.from({ length: 12 }, (_, index) => `module${String(index + 1).padStart(2, "0")}`);
+const hubFiles: Record<string, string> = {
+  "aliases.config.js": `const aliases = {
+  '@': '.',
+  '@components': 'src/components',
+  '@state': 'src/state',
+  '@views': 'src/views',
+};
+module.exports = { webpack: {} };
+`,
+  "src/router/routes.ts": hubRoutesSource,
+  // The barrel: twelve sibling modules merged into one namespace object. An importer reads
+  // the slice it asked for, so a change to one module is not a change to the other eleven.
+  "src/state/modules/index.js": `${storeModuleNames
+    .map((name) => `import ${name} from './${name}';`)
+    .join("\n")}
+export default { ${storeModuleNames.join(", ")} };
+`,
+  "src/state/store.ts": `import modules from './modules';\nexport default { modules };\n`,
+  // Imported by every view directly, and imports nothing. A change to it really does reach
+  // every route, and the analysis must keep saying so.
+  "src/components/SharedButton.vue": `<template><button /></template>`,
+};
+for (const name of storeModuleNames) {
+  hubFiles[`src/state/modules/${name}.js`] = `export default { state: () => ({ ${name}: true }) };\n`;
+}
+for (const view of ["AlphaView", "BetaView", "GammaView", "DeltaView"]) {
+  hubFiles[`src/views/${view}.vue`] = `<script setup>
+import store from '@state/store';
+import SharedButton from '@components/SharedButton.vue';
+</script>`;
+}
+
+const hubTree: SourceTree = {
+  exists: (path) => path in hubFiles,
+  readFile: (path) => hubFiles[path] ?? null,
+  listFiles: (root) => Object.keys(hubFiles).filter((path) => path.startsWith(`${root}/`)),
+};
+
+const analyzeHub = (changedFiles: string[], hubDetection?: { minImports?: number; minReachRatio?: number }) =>
+  analyzeSpaRouteImpact({ tree: hubTree, changedFiles, ...(hubDetection ? { hubDetection } : {}) });
+
+// The barrel is the hub, and it is the only one: the store re-exports it but collects nothing
+// itself, and the shared button collects nothing either.
+const hubDetected = analyzeHub(["src/state/modules/module01.js"]);
+assert.deepEqual(
+  hubDetected.hubModules.map(({ file }) => file),
+  ["src/state/modules/index.js"],
+  "the twelve-module barrel is the dispatch hub; the store and the shared button are not"
+);
+assert.equal(hubDetected.hubModules[0].importCount, 12);
+assert.equal(hubDetected.hubModules[0].routeReach, 4);
+
+// Without the rule the same change claims every route, which is what makes the gate useless.
+assert.equal(
+  analyzeHub(["src/state/modules/module01.js"], { minImports: Number.POSITIVE_INFINITY }).impactedRoutes.length,
+  4,
+  "with hub detection off, one store module reports every route -- the defect being fixed"
+);
+
+// With it, the change is reported as unattributable rather than as either safe or universal.
+assert.equal(hubDetected.impactedRoutes.length, 0);
+assert.deepEqual(
+  hubDetected.uncoveredChanges.map(({ file, classification, blocking }) => ({ file, classification, blocking })),
+  [{ file: "src/state/modules/module01.js", classification: "hub-mediated", blocking: true }],
+  "a hub-absorbed change is blocking and named for what happened, not reported as unimported"
+);
+assert.ok(
+  hubDetected.uncoveredChanges[0].reason.includes("src/state/modules/index.js"),
+  "the reason names the hub that absorbed the change so a reader can check the call"
+);
+assert.deepEqual(hubDetected.blockingClassifications, ["hub-mediated"]);
+assert.equal(hubDetected.coverage, "not_covered", "a hub-mediated change is never covered");
+assert.ok(
+  !NON_BLOCKING_CLASSIFICATIONS.includes("hub-mediated"),
+  "hub-mediated must never join the classifications a caller may wave through"
+);
+
+// A genuinely shared component still fans out honestly: it is not a hub, and cutting it would
+// hide real risk rather than false risk.
+assert.deepEqual(
+  analyzeHub(["src/components/SharedButton.vue"]).impactedRoutes.map(({ path }) => path).sort(),
+  ["/alpha", "/beta", "/delta", "/gamma"],
+  "a shared component every view imports still reports every route it reaches"
+);
+
+// Changing the hub itself is a real change to every importer, so the walk starts there and
+// fans out. Only paths that pass through a hub are cut, never paths that begin at one.
+assert.deepEqual(
+  analyzeHub(["src/state/modules/index.js"]).impactedRoutes.map(({ path }) => path).sort(),
+  ["/alpha", "/beta", "/delta", "/gamma"],
+  "a change to the hub itself still reaches every route that imports it"
 );
 
 console.log("route impact self-check passed");

@@ -56,6 +56,14 @@ export type PrGateConnection = {
  */
 export type PrGateRunPublisher = (connection: PrGateConnection, prRun: PrRun) => Promise<void>;
 
+/**
+ * Starts the run's route impact analysis. Injected for the same reason the publisher is: the
+ * analysis runs in a container reached through a queue, and this module has no business knowing
+ * that. A gate that could not start its analysis must conclude the run rather than throw, so an
+ * implementation reports its own failures and this module treats it as complete either way.
+ */
+export type PrGateAnalysisStarter = (connection: PrGateConnection, prRun: PrRun) => Promise<void>;
+
 type WebhookAttempt = {
   deliveryId: string;
   event: string;
@@ -95,7 +103,8 @@ export const GITHUB_WEBHOOK_EVENT_MAX_ROWS = 5_000;
 export async function receiveGitHubWebhook(
   env: BugsprayBindings,
   request: GitHubWebhookRequest,
-  publish?: PrGateRunPublisher
+  publish?: PrGateRunPublisher,
+  startAnalysis?: PrGateAnalysisStarter
 ): Promise<GitHubWebhookResult> {
   const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
   const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
@@ -221,6 +230,10 @@ export async function receiveGitHubWebhook(
       publish
     });
     const prRun = await openPrGateCheckRun(env, connection, triggered);
+    // The gate now analyses the diff itself, so this is where the work actually starts. Without
+    // it the run would sit in progress until the sweep timed it out, which is how a gate that
+    // depends on nobody calling it still reports nothing.
+    if (startAnalysis) await startAnalysis(connection, prRun);
     return logWebhookAttempt(env, attempt, {
       status: 202,
       outcome: "accepted",

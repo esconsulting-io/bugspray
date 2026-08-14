@@ -2544,6 +2544,7 @@ function SettingsPage({ session }: { session: Session }) {
   const [agentFeedback, setAgentFeedback] = useState<AgentFeedback[] | null>(null);
   const [feedbackError, setFeedbackError] = useState("");
   const [error, setError] = useState("");
+  const [prPreviewUrlTemplateError, setPrPreviewUrlTemplateError] = useState("");
   const authNameInputRef = useRef<HTMLInputElement>(null);
   const [success, setSuccess] = useState(
     new URLSearchParams(window.location.search).get("linear") === "connected"
@@ -2655,9 +2656,15 @@ function SettingsPage({ session }: { session: Session }) {
         body: JSON.stringify(body)
       }));
       setError("");
+      setPrPreviewUrlTemplateError("");
       setSuccess("Settings saved.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      // The server owns the template's rules, so its rejection is shown against the field that
+      // caused it rather than only in the banner above the whole form.
+      const message = err instanceof Error ? err.message : String(err);
+      const templateRejected = message.startsWith("prPreviewUrlTemplate");
+      setPrPreviewUrlTemplateError(templateRejected ? message : "");
+      setError(templateRejected ? "" : message);
     }
   }
 
@@ -2670,6 +2677,7 @@ function SettingsPage({ session }: { session: Session }) {
       linearTeamId: settings.linearTeamId,
       autoCreateLinearIssues: settings.autoCreateLinearIssues,
       autoCreateGitHubIssues: settings.autoCreateGitHubIssues,
+      prPreviewUrlTemplate: settings.prPreviewUrlTemplate,
       ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
       ...(settings.slackConnected ? { slackChannelId: settings.slackChannelId } : {})
     });
@@ -3412,6 +3420,28 @@ function SettingsPage({ session }: { session: Session }) {
                         onChange={(event) => setSettings({ ...settings, autoCreateGitHubIssues: event.target.checked })}
                       />
                     </label>
+                    <div className="max-w-xl space-y-2">
+                      <label className="block space-y-2">
+                        <span className="block text-sm font-medium text-slate-700">Pull request preview URL</span>
+                        <Input
+                          data-testid="pr-preview-url-template"
+                          className="w-full"
+                          aria-describedby="pr-preview-url-template-help"
+                          aria-invalid={prPreviewUrlTemplateError ? true : undefined}
+                          value={settings.prPreviewUrlTemplate}
+                          placeholder="https://pr-{number}.example.com"
+                          onChange={(event) => setSettings({ ...settings, prPreviewUrlTemplate: event.target.value })}
+                        />
+                      </label>
+                      <p id="pr-preview-url-template-help" className="text-xs leading-5 text-slate-500">
+                        The pull request quality gate replays known findings against this deployment.{" "}
+                        <code>{"{number}"}</code> is replaced with the pull request number. Leave it blank and the gate
+                        reports no verdict rather than a pass.
+                      </p>
+                      {prPreviewUrlTemplateError && (
+                        <p role="alert" className="text-xs text-red-700">{prPreviewUrlTemplateError}</p>
+                      )}
+                    </div>
                   </>
                 ) : (
                   <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">

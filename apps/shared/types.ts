@@ -374,6 +374,8 @@ export type Settings = {
   githubRepositoryId: number | null;
   githubRepository: string;
   autoCreateGitHubIssues: boolean;
+  /** `{number}` is substituted with the pull request number. Empty when no template is configured. */
+  prPreviewUrlTemplate: string;
   slackAppAvailable: boolean;
   slackConnected: boolean;
   slackTeamName: string;

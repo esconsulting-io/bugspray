@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
+import { analyzeCheckoutRouteImpact } from "../../server/src/route-impact.js";
 
 const execFileAsync = promisify(execFile);
 const scriptOutcomes = new Set(["reproduced", "not_reproduced", "inconclusive"]);
@@ -22,6 +23,31 @@ const REPRO_CHILD_MAX_BUFFER_BYTES = 25 * 1024 * 1024;
 const AUTH_CHILD_MAX_BUFFER_BYTES = 1024 * 1024;
 const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 const APPLICATION_UNAVAILABLE_ERROR_PREFIX = "Application unavailable during authentication validation: ";
+/** A repository tarball larger than this is refused rather than filling the container's disk. */
+export const MAX_TARBALL_BYTES = 512 * 1024 * 1024;
+/** A diff longer than this is a branch mistake, not a reviewable pull request. */
+export const MAX_ANALYZE_CHANGED_FILES = 5_000;
+const TARBALL_DOWNLOAD_TIMEOUT_MS = 300_000;
+const TARBALL_EXTRACT_TIMEOUT_MS = 300_000;
+/**
+ * The longest a repro may run. A repro drives a browser through a handful of steps, so one that
+ * has not finished inside ten minutes is stuck rather than slow.
+ */
+export const MAX_REPRO_TIMEOUT_SECONDS = 600;
+/**
+ * The longest a route analysis may take, derived from the steps it has to contain rather than
+ * chosen. The analysis downloads a repository tarball under one five-minute timeout and unpacks
+ * it under another, so any budget at or below the repro cap would be shorter than the two steps
+ * it exists to bound -- and the gate would be refusing its own bundle before reading it.
+ *
+ * It was: the gate sent 900 and this parser accepted at most 600, so every real analysis run
+ * died on `parseBundle` before it fetched anything. Both sides were covered -- the runner's
+ * self-check parses a bundle it writes itself, the gate's self-check reads the bundle off the
+ * wire -- and neither put one through the other. `pr-gate-brokered-self-check` now does, so the
+ * two numbers cannot drift apart again without a test failing.
+ */
+export const MAX_ANALYZE_TIMEOUT_SECONDS =
+  (TARBALL_DOWNLOAD_TIMEOUT_MS + TARBALL_EXTRACT_TIMEOUT_MS) / 1000 + 300;
 export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
 const RUN_ROOT = path.resolve("run");
@@ -122,7 +148,24 @@ type DiscoveryBundle = {
   automaticReauth?: AutomaticReauth;
 };
 
-export type RunnerBundle = ReproBundle | ValidateAuthBundle | DiscoveryBundle;
+/**
+ * Route impact analysis for the pull request quality gate.
+ *
+ * A repository tarball and a scan of a few thousand files fit neither the CPU nor the memory a
+ * Worker gets, so the analysis runs here, on the same disposable-container path as a repro. No
+ * browser and no credentials are involved: the container reads source and returns a verdict.
+ */
+type AnalyzeRoutesBundle = {
+  mode: "analyze_routes";
+  prRunId: string;
+  changedFiles: string[];
+  routesFile: string;
+  aliasesFile: string;
+  roots: string[];
+  timeoutSeconds: number;
+};
+
+export type RunnerBundle = ReproBundle | ValidateAuthBundle | DiscoveryBundle | AnalyzeRoutesBundle;
 
 type Completion = {
   outcome: ReproOutcome;
@@ -141,6 +184,25 @@ type OutputArtifact = {
   data?: Buffer;
   path?: string;
 };
+
+/**
+ * A repository-relative path that cannot escape the extracted checkout.
+ *
+ * These strings arrive from a pull request diff, so they are attacker-influenced on any public
+ * repository. Absolute paths and `..` segments are refused outright rather than normalised away,
+ * because a caller that meant one of those meant something this runner must not do.
+ */
+export function repoRelativePath(value: unknown, name: string) {
+  const raw = requiredString(value, name, 4096);
+  if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || raw.includes("\0")) {
+    throw new Error(`${name} must be a repository-relative path.`);
+  }
+  const segments = raw.split("/");
+  if (segments.some((segment) => segment === "..")) {
+    throw new Error(`${name} must not contain a parent-directory segment.`);
+  }
+  return segments.filter((segment) => segment !== "" && segment !== ".").join("/");
+}
 
 function requiredString(value: unknown, name: string, maxLength = 2048) {
   if (typeof value !== "string" || !value.trim() || value.length > maxLength) {
@@ -163,9 +225,9 @@ function httpUrl(value: unknown, name: string) {
   return parsed.toString();
 }
 
-function timeoutSeconds(value: unknown) {
-  if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 600) {
-    throw new Error("timeoutSeconds must be an integer between 1 and 600.");
+function timeoutSeconds(value: unknown, maximum: number = MAX_REPRO_TIMEOUT_SECONDS) {
+  if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > maximum) {
+    throw new Error(`timeoutSeconds must be an integer between 1 and ${maximum}.`);
   }
   return Number(value);
 }
@@ -243,7 +305,33 @@ export function parseBundle(value: unknown): RunnerBundle {
     }
     return parsed;
   }
-  if (mode !== "repro") throw new Error("mode must be repro, validate_auth, or discovery.");
+  if (mode === "analyze_routes") {
+    const changedFiles = Array.isArray(input.changedFiles) ? input.changedFiles : null;
+    if (!changedFiles) throw new Error("changedFiles must be an array.");
+    if (changedFiles.length > MAX_ANALYZE_CHANGED_FILES) {
+      throw new Error(`changedFiles exceeds the ${MAX_ANALYZE_CHANGED_FILES} entry limit.`);
+    }
+    const roots = input.roots === undefined ? ["src"] : input.roots;
+    if (!Array.isArray(roots) || roots.length === 0) throw new Error("roots must be a non-empty array.");
+    return {
+      mode,
+      prRunId: requiredString(input.prRunId, "prRunId", 255),
+      // Every path is checked here rather than where it is joined onto the checkout: a path
+      // that escapes the extracted tree must be refused before anything reads it.
+      changedFiles: changedFiles.map((file, index) => repoRelativePath(file, `changedFiles[${index}]`)),
+      routesFile: repoRelativePath(
+        input.routesFile === undefined ? "src/router/routes.ts" : input.routesFile,
+        "routesFile"
+      ),
+      aliasesFile: repoRelativePath(
+        input.aliasesFile === undefined ? "aliases.config.js" : input.aliasesFile,
+        "aliasesFile"
+      ),
+      roots: roots.map((root, index) => repoRelativePath(root, `roots[${index}]`)),
+      timeoutSeconds: timeoutSeconds(input.timeoutSeconds, MAX_ANALYZE_TIMEOUT_SECONDS)
+    };
+  }
+  if (mode !== "repro") throw new Error("mode must be repro, validate_auth, discovery, or analyze_routes.");
   if (!input.script || typeof input.script !== "object" || Array.isArray(input.script)) {
     throw new Error("script must be an object.");
   }
@@ -1467,6 +1555,139 @@ function endpoint(baseUrl: string, runId: string, suffix: string) {
   return new URL(`/api/internal/repro-runs/${encodeURIComponent(runId)}/${suffix}`, baseUrl);
 }
 
+/**
+ * Streams the repository tarball to disk under a hard byte ceiling.
+ *
+ * The body is written as it arrives rather than buffered: the container is sized for a browser,
+ * not for a copy of the repository in memory. The ceiling is enforced against bytes actually
+ * received, so a response that lies about its length still cannot fill the disk.
+ */
+async function downloadTarball(url: URL, headers: Record<string, string>, target: string) {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(TARBALL_DOWNLOAD_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`Repository tarball fetch failed: ${await responseError(response)}`);
+  if (!response.body) throw new Error("Repository tarball fetch returned no body.");
+  const handle = fs.createWriteStream(target);
+  let received = 0;
+  try {
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      received += chunk.length;
+      if (received > MAX_TARBALL_BYTES) {
+        throw new Error(`Repository tarball exceeds the ${Math.floor(MAX_TARBALL_BYTES / (1024 * 1024))} MiB limit.`);
+      }
+      if (!handle.write(chunk)) {
+        // Both listeners are removed on either outcome. Leaving the error listener attached
+        // added one per backpressure pause, which a real repository tarball triggers hundreds
+        // of times -- the container warned about a leak on the first archive it ever streamed.
+        await new Promise<void>((resolve, reject) => {
+          const done = (error?: Error) => {
+            handle.off("drain", onDrain);
+            handle.off("error", onError);
+            if (error) reject(error);
+            else resolve();
+          };
+          const onDrain = () => done();
+          const onError = (error: Error) => done(error);
+          handle.once("drain", onDrain);
+          handle.once("error", onError);
+        });
+      }
+    }
+  } finally {
+    await new Promise<void>((resolve) => handle.end(resolve));
+  }
+  if (received === 0) throw new Error("Repository tarball was empty.");
+  return received;
+}
+
+/**
+ * Runs the route impact analysis for one pull request gate run.
+ *
+ * Every failure here -- the tarball not arriving, the archive not unpacking, the checkout not
+ * looking like the repository the gate was told to analyse -- throws. The caller turns that into
+ * a reported failure, because a gate that cannot see the diff must say so rather than conclude
+ * anything about it.
+ */
+async function runRouteAnalysis(
+  runId: string,
+  bundle: AnalyzeRoutesBundle,
+  baseUrl: string,
+  headers: Record<string, string>
+) {
+  const runDir = prepareRunDirectory(runId);
+  const archivePath = path.join(runDir, "repository.tar.gz");
+  const extractDir = path.join(runDir, "checkout");
+  fs.mkdirSync(extractDir, { recursive: true });
+
+  const bytes = await downloadTarball(endpoint(baseUrl, runId, "tarball"), headers, archivePath);
+
+  // `--no-same-owner` and `--no-same-permissions` stop archive metadata from deciding anything
+  // about the container's filesystem; extraction is into a directory that holds nothing else,
+  // so a member that tries to climb out has nowhere to land.
+  try {
+    await execFileAsync(
+      "tar",
+      ["-xzf", archivePath, "-C", extractDir, "--no-same-owner", "--no-same-permissions"],
+      { timeout: TARBALL_EXTRACT_TIMEOUT_MS, maxBuffer: 1024 * 1024 }
+    );
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Repository tarball could not be unpacked: ${detail}`);
+  }
+  fs.rmSync(archivePath, { force: true });
+
+  // A GitHub source tarball holds exactly one top-level `owner-repo-sha` directory. Anything
+  // else means this is not the archive the gate asked for, and guessing which directory to
+  // analyse would silently analyse the wrong tree.
+  const entries = fs.readdirSync(extractDir, { withFileTypes: true }).filter((entry) => !entry.name.startsWith("."));
+  const directories = entries.filter((entry) => entry.isDirectory());
+  if (directories.length !== 1 || directories.length !== entries.length) {
+    throw new Error(
+      `Repository tarball did not contain a single top-level directory (found ${entries.length} entries).`
+    );
+  }
+  const repoRoot = path.join(extractDir, directories[0].name);
+
+  const analysis = analyzeCheckoutRouteImpact(repoRoot, {
+    changedFiles: bundle.changedFiles,
+    routesFile: bundle.routesFile,
+    aliasesFile: bundle.aliasesFile,
+    roots: bundle.roots
+  });
+  return { analysis, bytes, repoRoot };
+}
+
+/**
+ * The analysis as it goes over the wire.
+ *
+ * Every impacted route carries one reason per changed file that reaches it, each with its import
+ * chain, so the payload grows with the product of the diff and the route table rather than with
+ * either. A 3,000-file diff against the 107-route snc-spa checkout produced 18,019 reasons and a
+ * 13.9 MiB body -- against a gate endpoint that accepts 8 MiB. That is a size no local test sees,
+ * because the reason count depends on a real repository and a real diff, and its consequence is
+ * the worst kind: the callback 413s, the runner exits non-zero, and the run stays in progress
+ * until the six-hour sweep closes it.
+ *
+ * Reasons are presentation, not evidence. The pull request comment renders three per route and
+ * the run page renders four; nothing reads further, and nothing decides anything from them --
+ * coverage, the impacted route set and the replay selection are all unaffected. They arrive
+ * sorted by distance, so the ones kept are the most direct. Which changed files reached a route
+ * is preserved in full in `changedFiles`, so nothing about what the diff touches is lost.
+ */
+const MAX_TRANSPORTED_REASONS_PER_ROUTE = 8;
+
+/** Matches `express.json({ limit: "8mb" })` on the gate's analysis endpoint. */
+export const MAX_ANALYSIS_PAYLOAD_BYTES = 8 * 1024 * 1024;
+
+export function transportableImpact<T extends { impactedRoutes: { reasons: unknown[] }[] }>(analysis: T): T {
+  return {
+    ...analysis,
+    impactedRoutes: analysis.impactedRoutes.map((route) => ({
+      ...route,
+      reasons: route.reasons.slice(0, MAX_TRANSPORTED_REASONS_PER_ROUTE)
+    }))
+  };
+}
+
 async function responseError(response: Response) {
   const body = (await response.text()).slice(0, 2000);
   return `${response.status} ${response.statusText}${body ? `: ${body}` : ""}`;
@@ -1523,6 +1744,50 @@ async function main() {
       await runDiscoveryServer(bundle);
       return;
     }
+    // The analysis reports through its own callback rather than the repro completion shape:
+    // it produces a route impact analysis, not an outcome plus artifacts. Its failures are
+    // reported through the same callback so a run can never be left in progress.
+    if (bundle.mode === "analyze_routes") {
+      const deadline = AbortSignal.timeout(bundle.timeoutSeconds * 1000);
+      let analysisBody: Record<string, unknown>;
+      try {
+        const { analysis, bytes } = await Promise.race([
+          runRouteAnalysis(runId, bundle, baseUrl, headers),
+          new Promise<never>((_resolve, reject) => {
+            deadline.addEventListener("abort", () => {
+              reject(new Error(`Route impact analysis exceeded its ${bundle.timeoutSeconds}s budget.`));
+            });
+          })
+        ]);
+        analysisBody = { ok: true, impact: transportableImpact(analysis), tarballBytes: bytes };
+      } catch (error) {
+        analysisBody = {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+      let serialized = JSON.stringify(analysisBody);
+      // A body the gate will refuse is worse than no body: the callback fails, this process
+      // exits non-zero, and the run sits in progress until the six-hour sweep closes it. So the
+      // size is checked here, and an analysis that will not fit is reported as a failure --
+      // which concludes neutral, with a reason an operator can read.
+      if (Buffer.byteLength(serialized) > MAX_ANALYSIS_PAYLOAD_BYTES && analysisBody.ok === true) {
+        serialized = JSON.stringify({
+          ok: false,
+          error:
+            `The route impact analysis produced ${Buffer.byteLength(serialized)} bytes, more than the ` +
+            `${MAX_ANALYSIS_PAYLOAD_BYTES}-byte limit the gate accepts, so it could not be reported.`
+        });
+      }
+      const response = await fetch(endpoint(baseUrl, runId, "analysis"), {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: serialized,
+        signal: AbortSignal.timeout(60_000)
+      });
+      if (!response.ok) throw new Error(`Analysis callback failed: ${await responseError(response)}`);
+      return;
+    }
     if (bundle.mode === "validate_auth") {
       completion = await runAuthValidation(runId, bundle);
     } else {
@@ -1574,7 +1839,10 @@ async function main() {
       }
     }
   } catch (error) {
-    if (runnerMode === "discovery") throw error;
+    // Neither of these reports through the repro completion shape, so there is nothing
+    // truthful to post here. Rethrowing exits non-zero and leaves the job for the reaper,
+    // which is better than recording a repro outcome for a run that never ran one.
+    if (runnerMode === "discovery" || runnerMode === "analyze_routes") throw error;
     completion = {
       outcome: "failed_to_run",
       summary: "The disposable runner failed.",
