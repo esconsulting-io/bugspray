@@ -30,9 +30,16 @@ COPY apps/server/src/js-source-scan.ts apps/server/src/js-source-scan.ts
 COPY apps/repro-runner/src/index.ts apps/repro-runner/src/index.ts
 COPY apps/repro-runner/src/video-cursor.mjs apps/repro-runner/src/video-cursor.mjs
 COPY apps/repro-runner/src/recording-self-check.ts apps/repro-runner/src/recording-self-check.ts
+COPY apps/repro-runner/src/route-analysis-self-check.ts apps/repro-runner/src/route-analysis-self-check.ts
 RUN mkdir -p /app/run && chown node:node /app/run
 RUN QA_REPRO_RECORDING_SELF_CHECK_DIR=/app/run \
   node node_modules/tsx/dist/cli.mjs apps/repro-runner/src/recording-self-check.ts
+# The modules above are named one by one, so a module the analysis starts importing is a module
+# somebody has to remember to add. This runs the analysis against a real checkout in the image
+# being built, so forgetting fails the build instead of a customer's gate run.
+RUN QA_ROUTE_ANALYSIS_SELF_CHECK_DIR=/app/run \
+  node node_modules/tsx/dist/cli.mjs apps/repro-runner/src/route-analysis-self-check.ts
+
 # Discovery sessions serve browser commands here; one-shot repro jobs simply leave the port unused.
 EXPOSE 8080
 
