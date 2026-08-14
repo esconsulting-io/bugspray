@@ -29,6 +29,25 @@ export const MAX_TARBALL_BYTES = 512 * 1024 * 1024;
 export const MAX_ANALYZE_CHANGED_FILES = 5_000;
 const TARBALL_DOWNLOAD_TIMEOUT_MS = 300_000;
 const TARBALL_EXTRACT_TIMEOUT_MS = 300_000;
+/**
+ * The longest a repro may run. A repro drives a browser through a handful of steps, so one that
+ * has not finished inside ten minutes is stuck rather than slow.
+ */
+export const MAX_REPRO_TIMEOUT_SECONDS = 600;
+/**
+ * The longest a route analysis may take, derived from the steps it has to contain rather than
+ * chosen. The analysis downloads a repository tarball under one five-minute timeout and unpacks
+ * it under another, so any budget at or below the repro cap would be shorter than the two steps
+ * it exists to bound -- and the gate would be refusing its own bundle before reading it.
+ *
+ * It was: the gate sent 900 and this parser accepted at most 600, so every real analysis run
+ * died on `parseBundle` before it fetched anything. Both sides were covered -- the runner's
+ * self-check parses a bundle it writes itself, the gate's self-check reads the bundle off the
+ * wire -- and neither put one through the other. `pr-gate-brokered-self-check` now does, so the
+ * two numbers cannot drift apart again without a test failing.
+ */
+export const MAX_ANALYZE_TIMEOUT_SECONDS =
+  (TARBALL_DOWNLOAD_TIMEOUT_MS + TARBALL_EXTRACT_TIMEOUT_MS) / 1000 + 300;
 export const MAX_ARTIFACT_BYTES = 90 * 1024 * 1024;
 export const MAX_TOTAL_ARTIFACT_BYTES = 500 * 1024 * 1024;
 const RUN_ROOT = path.resolve("run");
@@ -206,9 +225,9 @@ function httpUrl(value: unknown, name: string) {
   return parsed.toString();
 }
 
-function timeoutSeconds(value: unknown) {
-  if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > 600) {
-    throw new Error("timeoutSeconds must be an integer between 1 and 600.");
+function timeoutSeconds(value: unknown, maximum: number = MAX_REPRO_TIMEOUT_SECONDS) {
+  if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > maximum) {
+    throw new Error(`timeoutSeconds must be an integer between 1 and ${maximum}.`);
   }
   return Number(value);
 }
@@ -309,7 +328,7 @@ export function parseBundle(value: unknown): RunnerBundle {
         "aliasesFile"
       ),
       roots: roots.map((root, index) => repoRelativePath(root, `roots[${index}]`)),
-      timeoutSeconds: timeoutSeconds(input.timeoutSeconds)
+      timeoutSeconds: timeoutSeconds(input.timeoutSeconds, MAX_ANALYZE_TIMEOUT_SECONDS)
     };
   }
   if (mode !== "repro") throw new Error("mode must be repro, validate_auth, discovery, or analyze_routes.");
@@ -1626,6 +1645,38 @@ async function runRouteAnalysis(
   return { analysis, bytes, repoRoot };
 }
 
+/**
+ * The analysis as it goes over the wire.
+ *
+ * Every impacted route carries one reason per changed file that reaches it, each with its import
+ * chain, so the payload grows with the product of the diff and the route table rather than with
+ * either. A 3,000-file diff against the 107-route snc-spa checkout produced 18,019 reasons and a
+ * 13.9 MiB body -- against a gate endpoint that accepts 8 MiB. That is a size no local test sees,
+ * because the reason count depends on a real repository and a real diff, and its consequence is
+ * the worst kind: the callback 413s, the runner exits non-zero, and the run stays in progress
+ * until the six-hour sweep closes it.
+ *
+ * Reasons are presentation, not evidence. The pull request comment renders three per route and
+ * the run page renders four; nothing reads further, and nothing decides anything from them --
+ * coverage, the impacted route set and the replay selection are all unaffected. They arrive
+ * sorted by distance, so the ones kept are the most direct. Which changed files reached a route
+ * is preserved in full in `changedFiles`, so nothing about what the diff touches is lost.
+ */
+const MAX_TRANSPORTED_REASONS_PER_ROUTE = 8;
+
+/** Matches `express.json({ limit: "8mb" })` on the gate's analysis endpoint. */
+export const MAX_ANALYSIS_PAYLOAD_BYTES = 8 * 1024 * 1024;
+
+export function transportableImpact<T extends { impactedRoutes: { reasons: unknown[] }[] }>(analysis: T): T {
+  return {
+    ...analysis,
+    impactedRoutes: analysis.impactedRoutes.map((route) => ({
+      ...route,
+      reasons: route.reasons.slice(0, MAX_TRANSPORTED_REASONS_PER_ROUTE)
+    }))
+  };
+}
+
 async function responseError(response: Response) {
   const body = (await response.text()).slice(0, 2000);
   return `${response.status} ${response.statusText}${body ? `: ${body}` : ""}`;
@@ -1697,17 +1748,30 @@ async function main() {
             });
           })
         ]);
-        analysisBody = { ok: true, impact: analysis, tarballBytes: bytes };
+        analysisBody = { ok: true, impact: transportableImpact(analysis), tarballBytes: bytes };
       } catch (error) {
         analysisBody = {
           ok: false,
           error: error instanceof Error ? error.message : String(error)
         };
       }
+      let serialized = JSON.stringify(analysisBody);
+      // A body the gate will refuse is worse than no body: the callback fails, this process
+      // exits non-zero, and the run sits in progress until the six-hour sweep closes it. So the
+      // size is checked here, and an analysis that will not fit is reported as a failure --
+      // which concludes neutral, with a reason an operator can read.
+      if (Buffer.byteLength(serialized) > MAX_ANALYSIS_PAYLOAD_BYTES && analysisBody.ok === true) {
+        serialized = JSON.stringify({
+          ok: false,
+          error:
+            `The route impact analysis produced ${Buffer.byteLength(serialized)} bytes, more than the ` +
+            `${MAX_ANALYSIS_PAYLOAD_BYTES}-byte limit the gate accepts, so it could not be reported.`
+        });
+      }
       const response = await fetch(endpoint(baseUrl, runId, "analysis"), {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify(analysisBody),
+        body: serialized,
         signal: AbortSignal.timeout(60_000)
       });
       if (!response.ok) throw new Error(`Analysis callback failed: ${await responseError(response)}`);

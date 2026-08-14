@@ -17,6 +17,7 @@ import type { PrRunDetail, PrRunImpact } from "../../shared/types.js";
 import brokerWorker from "../../../cloudflare/integration-broker.js";
 import { hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
 import { githubAppConfig } from "./github-app.js";
+import { parseBundle } from "../../repro-runner/src/index.js";
 import { PR_GATE_COMMENT_MARKER } from "./pr-gate-comment.js";
 import { readPrGateGitHub } from "./pr-gate-github.js";
 import { createWorkerApp } from "./worker-app.js";
@@ -571,6 +572,29 @@ assert.deepEqual(
 assert.ok(
   brokerRequests.includes("/internal/github/pull-request/files"),
   "the changed files were fetched through the broker"
+);
+
+// The bundle the gate actually sends, through the parser the container actually runs.
+//
+// Reading the JSON and asserting fields off it is not the same test: this endpoint sent a
+// `timeoutSeconds` the runner refused, so every real analysis died in `parseBundle` before it
+// fetched anything, and no test noticed -- the runner's self-check parses a bundle it writes
+// itself, and this one only ever read the wire. The two are joined here so a field this endpoint
+// starts sending, or a bound the runner starts enforcing, has to satisfy the other one.
+const parsedAnalysisBundle = parseBundle(analysisBundle);
+assert.equal(parsedAnalysisBundle.mode, "analyze_routes");
+assert.equal(
+  parsedAnalysisBundle.mode === "analyze_routes" ? parsedAnalysisBundle.prRunId : "",
+  autonomousRunId
+);
+assert.deepEqual(
+  parsedAnalysisBundle.mode === "analyze_routes" ? parsedAnalysisBundle.changedFiles : [],
+  ["src/features/revenue/totals.ts"]
+);
+assert.equal(
+  parsedAnalysisBundle.timeoutSeconds,
+  analysisBundle.timeoutSeconds,
+  "the runner must run on the budget the gate gave it, not a clamped one"
 );
 
 const tarballResponse = await originalFetch(runnerEndpoint("tarball"), { headers: runnerHeaders });
