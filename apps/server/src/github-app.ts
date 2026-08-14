@@ -4,6 +4,7 @@ import type {
   GitHubCheckRunStatus,
   GitHubPullRequestStatus
 } from "../../shared/types.js";
+import type { BugsprayBindings } from "./cloudflare-storage.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
 // GitHub rejects any REST request without a User-Agent, with a 403 and an HTML
@@ -61,11 +62,8 @@ export function readGitHubAppConfig(values: {
   const appId = values.appId?.trim() || "";
   const slug = values.slug?.trim() || "";
   const privateKey = values.privateKey?.trim().replaceAll("\\n", "\n") || "";
-  const webhookSecret = values.webhookSecret?.trim() || "";
   if (!appId && !slug && !privateKey) return null;
-  if (webhookSecret && webhookSecret.length < WEBHOOK_SECRET_MIN_LENGTH) {
-    throw new Error(`BUGSPRAY_GITHUB_WEBHOOK_SECRET must contain at least ${WEBHOOK_SECRET_MIN_LENGTH} characters.`);
-  }
+  const webhookSecret = readGitHubWebhookSecret(values.webhookSecret);
   if (!/^\d+$/.test(appId)) throw new Error("BUGSPRAY_GITHUB_APP_ID must be a numeric GitHub App ID.");
   if (!/^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/.test(slug)) {
     throw new Error("BUGSPRAY_GITHUB_APP_SLUG must be the GitHub App URL slug.");
@@ -80,6 +78,33 @@ export function readGitHubAppConfig(values: {
     apiUrl: (values.apiUrl?.trim() || "https://api.github.com").replace(/\/$/, ""),
     webhookSecret
   };
+}
+
+/** Reads the deployment's GitHub App config from its bindings. */
+export function githubAppConfig(env: BugsprayBindings) {
+  return readGitHubAppConfig({
+    appId: env.BUGSPRAY_GITHUB_APP_ID,
+    slug: env.BUGSPRAY_GITHUB_APP_SLUG,
+    privateKey: env.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
+    apiUrl: env.GITHUB_API_URL,
+    webhookSecret: env.BUGSPRAY_GITHUB_WEBHOOK_SECRET
+  });
+}
+
+/**
+ * The shared secret GitHub signs webhook deliveries with, read on its own.
+ *
+ * Verifying a delivery needs this secret and nothing else -- not the App id, and not the private
+ * key. A brokered tenant holds neither of those by design, because the App's key lives only on the
+ * integration broker, so reading the secret through the App config would leave every hosted tenant
+ * unable to verify a delivery it is correctly configured to receive.
+ */
+export function readGitHubWebhookSecret(value?: string) {
+  const webhookSecret = value?.trim() || "";
+  if (webhookSecret && webhookSecret.length < WEBHOOK_SECRET_MIN_LENGTH) {
+    throw new Error(`BUGSPRAY_GITHUB_WEBHOOK_SECRET must contain at least ${WEBHOOK_SECRET_MIN_LENGTH} characters.`);
+  }
+  return webhookSecret;
 }
 
 export function githubInstallationUrl(config: GitHubAppConfig, state: string) {

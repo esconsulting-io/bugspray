@@ -77,8 +77,9 @@ import {
   getGitHubPullRequestStatus,
   githubInstallationUrl,
   hashGitHubState,
+  githubAppConfig,
   listGitHubRepositories,
-  readGitHubAppConfig
+  readGitHubWebhookSecret
 } from "./github-app.js";
 import {
   GITHUB_WEBHOOK_BODY_LIMIT,
@@ -871,7 +872,7 @@ function asyncRoute(
 
 function registerPublicGitHubRoutes(app: express.Express, env: BugsprayBindings) {
   app.get("/api/integrations/github/callback", asyncRoute(async (req, res) => {
-    const config = githubConfig(env);
+    const config = githubAppConfig(env);
     if (!config) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
     const state = typeof req.query.state === "string" ? req.query.state : "";
     const installationId = Number(req.query.installation_id);
@@ -916,7 +917,6 @@ function registerPublicGitHubWebhookRoute(app: express.Express, env: BugsprayBin
     asyncRoute(async (req, res) => {
       const result = await receiveGitHubWebhook(
         env,
-        githubConfig(env),
         {
           ...readGitHubWebhookHeaders((name) => req.header(name)),
           body: Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : null,
@@ -1131,7 +1131,10 @@ function validateBindings(env: BugsprayBindings) {
   }
   if (env.QA_SUITE_TOKEN.length < 32) throw new Error("QA_SUITE_TOKEN must contain at least 32 characters.");
   validateDataKey(env.BUGSPRAY_DATA_KEY);
-  githubConfig(env);
+  githubAppConfig(env);
+  // Validated on its own as well: a brokered tenant has no App config to carry the secret, and an
+  // unusable webhook secret has to fail here rather than at the first delivery.
+  readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
   slackConfig(env);
 }
 
@@ -1172,16 +1175,6 @@ function normalizeEmail(value: unknown) {
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 320 ? email : null;
-}
-
-function githubConfig(env: BugsprayBindings) {
-  return readGitHubAppConfig({
-    appId: env.BUGSPRAY_GITHUB_APP_ID,
-    slug: env.BUGSPRAY_GITHUB_APP_SLUG,
-    privateKey: env.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
-    apiUrl: env.GITHUB_API_URL,
-    webhookSecret: env.BUGSPRAY_GITHUB_WEBHOOK_SECRET
-  });
 }
 
 function slackConfig(env: BugsprayBindings) {
@@ -1252,7 +1245,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     linearTeamId: String(row.linear_team_id || ""),
     linearTeamName: String(row.linear_team_name || ""),
     autoCreateLinearIssues: Number(row.auto_create_linear_issues) === 1,
-    githubAppAvailable: Boolean(broker || githubConfig(env)),
+    githubAppAvailable: Boolean(broker || githubAppConfig(env)),
     githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
     githubAccount: String(row.github_account || ""),
     githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
@@ -2570,7 +2563,7 @@ function registerApplicationRoutes(
 
   app.get("/api/integrations/github/install", asyncRoute(async (_req, res) => {
     const broker = await readIntegrationBrokerConfig(env);
-    const config = githubConfig(env);
+    const config = githubAppConfig(env);
     if (!broker && !config) throw new HttpError(409, "Configure the Bugspray integration broker or GitHub App first.");
     const state = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
     await run(
@@ -2591,7 +2584,7 @@ function registerApplicationRoutes(
 
   app.get("/api/integrations/github/repositories", asyncRoute(async (_req, res) => {
     const broker = await readIntegrationBrokerConfig(env);
-    const config = githubConfig(env);
+    const config = githubAppConfig(env);
     const settings = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
     const installationId = Number(settings?.github_installation_id);
     if ((!config && !broker) || !Number.isSafeInteger(installationId) || installationId < 1) {
@@ -2780,7 +2773,7 @@ function registerApplicationRoutes(
         const requestedId = req.body.githubRepositoryId;
         const installation = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
         const installationId = Number(installation?.github_installation_id);
-        const config = githubConfig(env);
+        const config = githubAppConfig(env);
         if (typeof requestedId !== "number" || !Number.isSafeInteger(requestedId) || requestedId < 1) {
           throw badRequest("githubRepositoryId must be a positive integer or null.");
         }
@@ -2956,7 +2949,7 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   }));
 
   app.post("/api/pr-runs/:id/replays", asyncRoute(async (req, res) => {
-    const connection = await readPrGateConnection(env, githubConfig(env));
+    const connection = await readPrGateConnection(env);
     if (!connection) throw new HttpError(409, "No GitHub repository is connected to bugspray.");
     const prRun = await getPrRun(env, routeParam(req.params.id));
     if (!prRun) return res.status(404).json({ error: "PR gate run not found." });
@@ -3007,7 +3000,7 @@ async function publishWorkerPrGateComment(
  */
 export async function sweepWorkerPrGateRuns(env: BugsprayBindings, options: { now?: Date } = {}) {
   try {
-    const connection = await readPrGateConnection(env, githubConfig(env));
+    const connection = await readPrGateConnection(env);
     if (!connection) return;
     await sweepPrGateRuns(env, connection, {
       now: options.now,
@@ -3022,7 +3015,7 @@ async function settleWorkerPrGateRun(env: BugsprayBindings, reproRunId: string) 
   try {
     const prRun = await prGateRunForReproRun(env, reproRunId);
     if (!prRun) return;
-    const connection = await readPrGateConnection(env, githubConfig(env));
+    const connection = await readPrGateConnection(env);
     if (!connection) return;
     await settlePrGateRun(env, connection, prRun, (settled) => publishWorkerPrGateComment(env, connection, settled));
   } catch (error) {
@@ -4046,7 +4039,7 @@ async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestU
   const settings = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
   const installationId = Number(settings?.github_installation_id);
   const broker = await readIntegrationBrokerConfig(env);
-  const config = githubConfig(env);
+  const config = githubAppConfig(env);
   if (!pullRequestUrl || (!broker && !config) || !Number.isSafeInteger(installationId) || installationId < 1) return null;
   try {
     if (broker) {
@@ -4650,7 +4643,7 @@ async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugspr
   const repositoryId = Number(settings?.github_repository_id);
   const repository = String(settings?.github_repository || "");
   const broker = await readIntegrationBrokerConfig(env);
-  const config = githubConfig(env);
+  const config = githubAppConfig(env);
   if (
     (!config && !broker) ||
     !Number.isSafeInteger(installationId) || installationId < 1 ||

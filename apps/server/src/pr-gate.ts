@@ -12,6 +12,8 @@ import {
   createGitHubCheckRun,
   findGitHubCheckRun,
   getGitHubPullRequestHead,
+  githubAppConfig,
+  readGitHubWebhookSecret,
   updateGitHubCheckRun,
   type GitHubAppConfig,
   type GitHubCheckRunOutput,
@@ -92,12 +94,12 @@ export const GITHUB_WEBHOOK_EVENT_MAX_ROWS = 5_000;
  */
 export async function receiveGitHubWebhook(
   env: BugsprayBindings,
-  config: GitHubAppConfig | null,
   request: GitHubWebhookRequest,
   publish?: PrGateRunPublisher
 ): Promise<GitHubWebhookResult> {
   const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
-  if (!config?.webhookSecret) {
+  const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+  if (!webhookSecret) {
     return logWebhookAttempt(env, attempt, {
       status: 409,
       outcome: "error",
@@ -115,7 +117,7 @@ export async function receiveGitHubWebhook(
       collapse: "body"
     });
   }
-  if (!await verifyGitHubWebhookSignature(config.webhookSecret, request.signature, request.body)) {
+  if (!await verifyGitHubWebhookSignature(webhookSecret, request.signature, request.body)) {
     return logWebhookAttempt(env, attempt, {
       status: 401,
       outcome: "unverified",
@@ -177,7 +179,7 @@ export async function receiveGitHubWebhook(
   }
 
   attempt.classified = event;
-  const connection = await readPrGateConnection(env, config);
+  const connection = await readPrGateConnection(env);
   if (!connection) {
     const reason = "No GitHub repository is connected to bugspray.";
     return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
@@ -486,11 +488,10 @@ export async function getPrRun(env: BugsprayBindings, id: string): Promise<PrRun
 }
 
 /** Reads the GitHub installation and repository this tenant connected in Settings. */
-export async function readPrGateConnection(
-  env: BugsprayBindings,
-  config: GitHubAppConfig | null
-): Promise<PrGateConnection | null> {
-  if (!config?.webhookSecret) return null;
+export async function readPrGateConnection(env: BugsprayBindings): Promise<PrGateConnection | null> {
+  const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+  const config = githubAppConfig(env);
+  if (!config || !webhookSecret) return null;
   const settings = await first<{ github_installation_id: number | null; github_repository: string }>(
     env.DB,
     "SELECT github_installation_id, github_repository FROM settings WHERE id = 1"
@@ -498,7 +499,7 @@ export async function readPrGateConnection(
   const installationId = Number(settings?.github_installation_id || 0);
   const repository = String(settings?.github_repository || "");
   if (!installationId || !repository) return null;
-  return { config, webhookSecret: config.webhookSecret, installationId, repository };
+  return { config, webhookSecret, installationId, repository };
 }
 
 export function asPrRun(row: Record<string, unknown>): PrRun {

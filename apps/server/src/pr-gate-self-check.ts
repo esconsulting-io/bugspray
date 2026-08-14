@@ -5,7 +5,6 @@ import { createHmac, generateKeyPairSync } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BugsprayBindings, RunnerQueueMessage, SqlValue } from "./cloudflare-storage.js";
-import { readGitHubAppConfig } from "./github-app.js";
 import {
   completePrGateRun,
   getPrRun,
@@ -425,13 +424,7 @@ const evaluated = await deliver("pull_request", {
 });
 const evaluatedRun = await getPrRun(bindings, String(evaluated.body.prRunId));
 assert.ok(evaluatedRun);
-const connection = await readPrGateConnection(bindings, readGitHubAppConfig({
-  appId: bindings.BUGSPRAY_GITHUB_APP_ID,
-  slug: bindings.BUGSPRAY_GITHUB_APP_SLUG,
-  privateKey: bindings.BUGSPRAY_GITHUB_APP_PRIVATE_KEY,
-  apiUrl: githubApiUrl,
-  webhookSecret
-}));
+const connection = await readPrGateConnection(bindings);
 assert.ok(connection);
 const finished = await completePrGateRun(bindings, connection, evaluatedRun, {
   conclusion: "success",
