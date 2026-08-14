@@ -18,6 +18,7 @@ import brokerWorker from "../../../cloudflare/integration-broker.js";
 import { hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
 import { githubAppConfig } from "./github-app.js";
 import { PR_GATE_COMMENT_MARKER } from "./pr-gate-comment.js";
+import { readPrGateGitHub } from "./pr-gate-github.js";
 import { createWorkerApp } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -160,9 +161,20 @@ const comments = new Map<number, { id: number; body: string; pullRequestNumber: 
 let nextCheckRunId = 900;
 let nextCommentId = 500;
 
+// GitHub serves repository archives from a host of its own, which the tarball endpoint redirects
+// to. Nothing about that host is authenticated with the installation token.
+const codeloadOrigin = "https://codeload.self-check";
+const archiveBytes = new Uint8Array([0x1f, 0x8b, 8, 0, 7, 6, 5, 4]);
+let archiveAuthorization: string | null = "not-requested";
+
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.origin === codeloadOrigin) {
+    assert.ok(insideBroker, `the tenant downloaded the archive directly: ${url.pathname}`);
+    archiveAuthorization = new Headers(init?.headers).get("authorization");
+    return new Response(archiveBytes, { headers: { "Content-Type": "application/x-gzip" } });
+  }
   if (url.origin !== githubApiUrl) return originalFetch(input, init);
   const method = (init?.method || "GET").toUpperCase();
   const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
@@ -175,6 +187,18 @@ globalThis.fetch = async (input, init) => {
   assert.equal(String(new Headers(init?.headers).get("authorization")), "Bearer installation-token");
   if (url.pathname === "/repos/acme/widgets/pulls/1234" && method === "GET") {
     return Response.json({ html_url: "https://github.com/acme/widgets/pull/1234", head: { sha: "b".repeat(40) } });
+  }
+  if (url.pathname === "/repos/acme/widgets/pulls/1234/files" && method === "GET") {
+    return Response.json(Number(url.searchParams.get("page")) === 1
+      ? [{ filename: "src/features/revenue/totals.ts" }]
+      : []);
+  }
+  const tarball = url.pathname.match(/^\/repos\/acme\/widgets\/tarball\/([0-9a-f]+)$/);
+  if (tarball && method === "GET") {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${codeloadOrigin}/acme/widgets/legacy.tar.gz/${tarball[1]}?token=signed` }
+    });
   }
   if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
     nextCheckRunId += 1;
@@ -402,11 +426,45 @@ assert.match(
 assert.ok(brokerRequests.includes("/internal/github/comments/update"), "the comment was rewritten through the broker");
 
 // ---------------------------------------------------------------------------
+// What the gate has to read to analyse a pull request at all: the changed
+// files, and the repository tree at the head commit. A tenant with no App
+// credentials reaches both only through the broker.
+// ---------------------------------------------------------------------------
+
+const github = await readPrGateGitHub(tenantBindings, 123);
+assert.ok(github, "a brokered tenant still resolves a way to reach GitHub");
+const repositoryRef = { id: 456, fullName: "acme/widgets" };
+
+assert.deepEqual(
+  await github.listChangedFiles(repositoryRef, 1234),
+  { files: ["src/features/revenue/totals.ts"], truncated: false }
+);
+assert.ok(
+  brokerRequests.includes("/internal/github/pull-request/files"),
+  "the changed files were listed through the broker rather than directly"
+);
+
+const archive = await github.fetchTarball(repositoryRef, "b".repeat(40));
+assert.equal(archive.headers.get("content-type"), "application/gzip");
+assert.deepEqual(
+  new Uint8Array(await archive.arrayBuffer()),
+  archiveBytes,
+  "the archive arrives byte for byte through the broker"
+);
+assert.ok(
+  brokerRequests.includes("/internal/github/repository/tarball"),
+  "the archive was streamed through the broker rather than downloaded directly"
+);
+assert.equal(archiveAuthorization, null, "the installation token is not carried to the archive host");
+assert.ok(githubCalls.includes(`GET /repos/acme/widgets/tarball/${"b".repeat(40)}`));
+
+// ---------------------------------------------------------------------------
 // What the broker minted on the tenant's behalf.
 // ---------------------------------------------------------------------------
 
 // Token scoping survives the extra hop: the broker mints the same narrow tokens the self-hosted
-// path does, one repository each, and never issue write.
+// path does, one repository each, and never issue write. Reading the tree adds `contents: read`
+// and nothing else -- it is a read of one repository, not a key to the installation.
 assert.ok(tokenRequests.length > 0);
 for (const tokenBody of tokenRequests) {
   assert.ok(tokenBody, "no installation token is minted without a scope");
@@ -414,15 +472,37 @@ for (const tokenBody of tokenRequests) {
 }
 assert.deepEqual(
   [...new Set(tokenRequests.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
-  ['{"checks":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+  ['{"checks":"write"}', '{"contents":"read"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+);
+const archiveTokens = tokenRequests.filter(
+  (tokenBody) => JSON.stringify(tokenBody?.permissions) === '{"contents":"read"}'
+);
+assert.equal(archiveTokens.length, 1, "the archive minted exactly one token");
+assert.equal(
+  (archiveTokens[0]!.repository_ids as number[]).length,
+  1,
+  "the archive token reaches exactly one repository"
 );
 
-// The broker recorded what it did with the shared App on this tenant's behalf.
+// The broker recorded what it did with the shared App on this tenant's behalf. The archive is
+// audited alongside the writes: it takes source out of GitHub.
 assert.deepEqual(
   [...new Set(controlDatabase.prepare(
     "SELECT action FROM broker_audit_events WHERE tenant_id = ? ORDER BY rowid"
   ).all(tenantId).map((row) => String(row.action)))].sort(),
-  ["CREATE_GITHUB_CHECK_RUN", "CREATE_GITHUB_PR_COMMENT", "UPDATE_GITHUB_CHECK_RUN", "UPDATE_GITHUB_PR_COMMENT"]
+  [
+    "CREATE_GITHUB_CHECK_RUN",
+    "CREATE_GITHUB_PR_COMMENT",
+    "READ_GITHUB_TARBALL",
+    "UPDATE_GITHUB_CHECK_RUN",
+    "UPDATE_GITHUB_PR_COMMENT"
+  ]
+);
+assert.equal(
+  controlDatabase.prepare(
+    "SELECT target FROM broker_audit_events WHERE tenant_id = ? AND action = 'READ_GITHUB_TARBALL'"
+  ).get(tenantId)?.target,
+  `acme/widgets@${"b".repeat(40)}`
 );
 
 server.close();

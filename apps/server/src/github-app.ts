@@ -22,6 +22,15 @@ const COMMENT_BODY_MAX_LENGTH = 65_536;
 // A gate comment sits near the top of a thread; a pull request with more than this many comments
 // is well past the point where scanning further would find it.
 const COMMENT_PAGE_LIMIT = 10;
+// GitHub's own ceiling for the changed-file listing is 3000 files, which 30 pages of 100 reaches
+// exactly. Stopping there is a real limit rather than an arbitrary one, and it is reported to the
+// caller instead of being hidden: a silently short changed-file list would make the pull request
+// gate analyze the wrong diff and pass a change it never looked at.
+const PULL_REQUEST_FILE_PAGE_LIMIT = 30;
+// Guards the wait for the archive's response headers and nothing after them. An archive of a large
+// repository can legitimately take minutes to stream, so a timeout that covered the download would
+// fail healthy transfers for being big; a stalled connection still fails fast.
+const ARCHIVE_HEADERS_TIMEOUT_MS = 30_000;
 
 export type GitHubCheckRunOutput = {
   title: string;
@@ -229,6 +238,108 @@ export async function getGitHubPullRequestHead(
     throw new GitHubApiError("GitHub did not return the expected pull request head commit.");
   }
   return { headSha, url: result.html_url };
+}
+
+/**
+ * Lists the paths a pull request changes. The gate computes route impact from this diff, so a list
+ * that is short without saying so is worse than no list at all -- it would report a clean verdict
+ * for files it never looked at. Paging stops at the same 3000 files GitHub itself stops listing at
+ * and reports `truncated` rather than pretending the tail does not exist.
+ *
+ * The token is scoped to `pull_requests: read` on this repository alone, matching the head lookup.
+ */
+export async function listGitHubPullRequestFiles(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  pullRequestNumber: number
+): Promise<{ files: string[]; truncated: boolean }> {
+  if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
+    throw new GitHubApiError("The pull request number is invalid.");
+  }
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { pull_requests: "read" }
+  });
+  const files: string[] = [];
+  let page = 1;
+  while (page <= PULL_REQUEST_FILE_PAGE_LIMIT) {
+    const response = await githubFetch(
+      config,
+      `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}/files?per_page=100&page=${page}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const rows = await response.json() as Array<{ filename?: string }>;
+    if (!Array.isArray(rows)) throw new GitHubApiError("GitHub did not return the expected changed file list.");
+    for (const row of rows) {
+      if (typeof row.filename === "string" && row.filename) files.push(row.filename);
+    }
+    if (rows.length < 100) return { files, truncated: false };
+    page += 1;
+  }
+  return { files, truncated: true };
+}
+
+/**
+ * Opens the repository archive at a commit, as a response whose body is still unread so the caller
+ * can stream it. The gate reads the tree at the head SHA to work out which routes a change reaches,
+ * which is why it needs `contents: read` at all; the token is pinned to this one repository like
+ * every other call here.
+ *
+ * The archive is never buffered. Returning the `Response` rather than its bytes is the whole point:
+ * a repository tarball is arbitrarily large and both the worker and the broker hand the body on as
+ * a stream at constant memory.
+ */
+export async function getGitHubRepositoryTarball(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  ref: string
+): Promise<Response> {
+  if (!COMMIT_SHA_PATTERN.test(ref)) throw new GitHubApiError("The repository archive ref must be a commit SHA.");
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { contents: "read" }
+  });
+  // The timer only ever guards the wait for headers. It is cleared as soon as a response is in
+  // hand, so the body that is returned streams for as long as it needs to.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), ARCHIVE_HEADERS_TIMEOUT_MS);
+  try {
+    // GitHub answers this endpoint with a 302 to a short-lived, pre-signed codeload URL, and fetch
+    // would follow it automatically. We follow it by hand instead, and deliberately do not carry
+    // the Authorization header across: the redirect target authenticates with the signed token in
+    // its own URL, so the installation token buys nothing there. Whether a runtime strips
+    // Authorization on a cross-origin redirect is a Fetch-spec detail each implementation has to
+    // get right, and `apiUrl` is deployment-configurable -- an installation token is not something
+    // to hand to whatever host a redirect names on the strength of that.
+    const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/tarball/${ref}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      redirect: "manual",
+      signal: controller.signal
+    });
+    const location = response.status >= 300 && response.status < 400
+      ? response.headers.get("location") || ""
+      : "";
+    // A 2xx means the archive came back inline rather than by redirect, which a GitHub Enterprise
+    // host or a proxy may do. Its body is already the stream we want.
+    if (!location) {
+      if (response.ok) return response;
+      throw new GitHubApiError("GitHub did not return a repository archive location.");
+    }
+    const archiveUrl = new URL(location, `${config.apiUrl}/`);
+    if (archiveUrl.protocol !== "https:") {
+      throw new GitHubApiError("The repository archive location is not an HTTPS URL.");
+    }
+    const archive = await fetch(archiveUrl, {
+      headers: { "User-Agent": GITHUB_USER_AGENT },
+      signal: controller.signal
+    });
+    if (!archive.ok) throw await githubApiError(archive, archiveUrl.pathname);
+    return archive;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /**
@@ -512,9 +623,18 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
       "X-GitHub-Api-Version": GITHUB_API_VERSION,
       ...init.headers
     },
-    signal: AbortSignal.timeout(15_000)
+    // A caller streaming a response body brings its own signal, because this one covers the whole
+    // exchange and would cut a healthy download short. Every other call wants the flat 15s.
+    signal: init.signal || AbortSignal.timeout(15_000)
   });
-  if (response.ok) return response;
+  // A caller that opted out of automatic redirects asked for the 3xx itself; handing it the
+  // "GitHub rejected the request" path instead would turn a normal redirect into an error.
+  if (response.ok || (init.redirect === "manual" && response.status >= 300 && response.status < 400)) return response;
+  throw await githubApiError(response, pathname);
+}
+
+/** The one place a failed GitHub response is turned into a diagnosable error. */
+async function githubApiError(response: Response, pathname: string) {
   // Read the body as text first. GitHub answers most failures with JSON carrying a
   // `message`, but an edge rejection -- abuse detection, a secondary rate limit, a
   // blocked caller -- answers with HTML and no message at all. Parsing straight to
@@ -540,7 +660,7 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
       detail
     })
   );
-  throw new GitHubApiError(
+  return new GitHubApiError(
     `GitHub rejected the request${message ? `: ${message}` : ` with HTTP ${response.status}`}.`,
     response.status
   );

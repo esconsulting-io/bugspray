@@ -8,8 +8,10 @@ import {
   getGitHubInstallation,
   getGitHubPullRequestHead,
   getGitHubPullRequestStatus,
+  getGitHubRepositoryTarball,
   githubInstallationUrl,
   listGitHubPullRequestComments,
+  listGitHubPullRequestFiles,
   listGitHubRepositories,
   readGitHubAppConfig,
   updateGitHubCheckRun,
@@ -90,6 +92,8 @@ export default {
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/head") return await githubPullRequestHead(env, tenant, body);
+        if (url.pathname === "/internal/github/pull-request/files") return await githubPullRequestFiles(env, tenant, body);
+        if (url.pathname === "/internal/github/repository/tarball") return await githubRepositoryTarball(env, tenant, body);
         if (url.pathname === "/internal/github/check-runs/find") return await githubFindCheckRun(env, tenant, body);
         if (url.pathname === "/internal/github/check-runs/create") return await githubCreateCheckRun(env, tenant, body);
         if (url.pathname === "/internal/github/check-runs/update") return await githubUpdateCheckRun(env, tenant, body);
@@ -268,12 +272,14 @@ async function githubPullRequest(env: BrokerBindings, tenant: BrokerTenant, body
 // The pull request quality gate, proxied.
 //
 // A brokered tenant holds no GitHub App credentials, so every call the gate makes has to come
-// through here: reading the head a comment trigger names, opening and concluding the check run,
-// and keeping the advisory comment. Each one guards the installation against the calling tenant
-// first, then reuses the same github-app.ts function the self-hosted path calls directly -- so the
-// scoped installation tokens (`checks: write` for a check run, `pull_requests: read` for a head,
-// `pull_requests: write` for a comment, each pinned to the one repository) are minted identically
-// on both paths. Writes are audited; reads follow /repositories and /pull-request, which are not.
+// through here: reading the head a comment trigger names, listing the changed files and reading
+// the tree it has to analyze, opening and concluding the check run, and keeping the advisory
+// comment. Each one guards the installation against the calling tenant first, then reuses the same
+// github-app.ts function the self-hosted path calls directly -- so the scoped installation tokens
+// (`checks: write` for a check run, `pull_requests: read` for a head or a changed-file list,
+// `pull_requests: write` for a comment, `contents: read` for the archive, each pinned to the one
+// repository) are minted identically on both paths. Writes are audited; reads follow /repositories
+// and /pull-request, which are not -- except the archive, which leaves with source in it.
 
 async function githubPullRequestHead(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
@@ -284,6 +290,48 @@ async function githubPullRequestHead(env: BrokerBindings, tenant: BrokerTenant, 
     repository,
     requiredPositiveInteger(body.pullRequestNumber, "pullRequestNumber")
   ));
+}
+
+async function githubPullRequestFiles(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  return json(await listGitHubPullRequestFiles(
+    githubConfig(env),
+    installationId,
+    repository,
+    requiredPositiveInteger(body.pullRequestNumber, "pullRequestNumber")
+  ));
+}
+
+/**
+ * The repository archive at a commit, streamed straight through to the tenant.
+ *
+ * The tenant holds no GitHub credentials, and this endpoint exists so that stays true: the broker
+ * mints the `contents: read` token, spends it here, and passes on bytes -- it never hands the
+ * tenant a token to fetch the archive with itself. Nothing is buffered on the way. `smallJson`'s
+ * 64KB cap applies to the request body, which really is small JSON, and says nothing about the
+ * response; a Worker can return an upstream `body` as a ReadableStream at constant memory however
+ * large the archive is, and reading the request first does not change that.
+ *
+ * Unlike the other reads this one is audited: it takes a copy of the customer's source out of
+ * GitHub, so it needs to be as visible in the audit trail as a write.
+ */
+async function githubRepositoryTarball(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const ref = requiredCommitSha(body.ref, "ref");
+  const upstream = await getGitHubRepositoryTarball(githubConfig(env), installationId, repository, ref);
+  await auditBestEffort(env, tenant.id, "READ_GITHUB_TARBALL", `${repository.fullName}@${ref}`, 200);
+  // Not json(): that would read the archive into a string. The body is handed on as it arrives.
+  return new Response(upstream.body, {
+    status: 200,
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": "application/gzip",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff"
+    }
+  });
 }
 
 async function githubFindCheckRun(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
@@ -402,8 +450,8 @@ function requiredText(value: unknown, name: string, maxLength: number) {
   return value;
 }
 
-function requiredCommitSha(value: unknown) {
-  if (typeof value !== "string" || !/^[0-9a-f]{7,64}$/.test(value)) throw badRequest("headSha must be a commit SHA.");
+function requiredCommitSha(value: unknown, name = "headSha") {
+  if (typeof value !== "string" || !/^[0-9a-f]{7,64}$/.test(value)) throw badRequest(`${name} must be a commit SHA.`);
   return value;
 }
 

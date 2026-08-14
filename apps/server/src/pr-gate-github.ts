@@ -18,8 +18,10 @@ import {
   createGitHubPullRequestComment,
   findGitHubCheckRun,
   getGitHubPullRequestHead,
+  getGitHubRepositoryTarball,
   githubAppConfig,
   listGitHubPullRequestComments,
+  listGitHubPullRequestFiles,
   updateGitHubCheckRun,
   updateGitHubPullRequestComment,
   type GitHubAppConfig,
@@ -27,7 +29,12 @@ import {
   type GitHubComment,
   type GitHubRepositoryRef
 } from "./github-app.js";
-import { brokerRequest, readIntegrationBrokerConfig, type IntegrationBrokerConfig } from "./integration-broker.js";
+import {
+  brokerRequest,
+  brokerStream,
+  readIntegrationBrokerConfig,
+  type IntegrationBrokerConfig
+} from "./integration-broker.js";
 
 export type PrGateCheckRunInput = {
   name: string;
@@ -51,6 +58,20 @@ export type PrGateGitHub = {
     repository: GitHubRepositoryRef,
     pullRequestNumber: number
   ): Promise<{ headSha: string; url: string }>;
+  /**
+   * The paths a pull request changes. `truncated` is true when the pull request changes more files
+   * than GitHub will list, and the caller has to say so rather than treat the short list as the
+   * whole diff.
+   */
+  listChangedFiles(
+    repository: GitHubRepositoryRef,
+    pullRequestNumber: number
+  ): Promise<{ files: string[]; truncated: boolean }>;
+  /**
+   * The repository archive at a commit, so the gate can read the tree itself rather than ask the
+   * customer's CI for it. The body is unread: the caller streams it and must consume or cancel it.
+   */
+  fetchTarball(repository: GitHubRepositoryRef, ref: string): Promise<Response>;
   /** The check run a previous attempt may have opened, matched on the run's external id. */
   findCheckRun(
     repository: GitHubRepositoryRef,
@@ -96,6 +117,9 @@ export function directPrGateGitHub(config: GitHubAppConfig, installationId: numb
   return {
     getPullRequestHead: (repository, pullRequestNumber) =>
       getGitHubPullRequestHead(config, installationId, repository, pullRequestNumber),
+    listChangedFiles: (repository, pullRequestNumber) =>
+      listGitHubPullRequestFiles(config, installationId, repository, pullRequestNumber),
+    fetchTarball: (repository, ref) => getGitHubRepositoryTarball(config, installationId, repository, ref),
     findCheckRun: (repository, input) => findGitHubCheckRun(config, installationId, repository, input),
     createCheckRun: (repository, input) => createGitHubCheckRun(config, installationId, repository, input),
     updateCheckRun: (repository, checkRunId, input) =>
@@ -125,6 +149,24 @@ export function brokeredPrGateGitHub(
   return {
     getPullRequestHead: (repository, pullRequestNumber) =>
       call<{ headSha: string; url: string }>("/internal/github/pull-request/head", repository, { pullRequestNumber }),
+    listChangedFiles: (repository, pullRequestNumber) =>
+      call<{ files: string[]; truncated: boolean }>(
+        "/internal/github/pull-request/files",
+        repository,
+        { pullRequestNumber }
+      ),
+    /**
+     * The one call that cannot go through `call`: the broker streams the archive back, so the
+     * response is taken whole rather than parsed as JSON. The tenant still receives no GitHub
+     * credential -- the broker spends the token and forwards bytes.
+     */
+    fetchTarball: (repository, ref) =>
+      brokerStream(broker, "/internal/github/repository/tarball", tenantId, {
+        installationId,
+        repositoryId: repository.id,
+        repository: repository.fullName,
+        ref
+      }),
     async findCheckRun(repository, input) {
       return (await call<{ checkRun: GitHubCheckRun | null }>(
         "/internal/github/check-runs/find",

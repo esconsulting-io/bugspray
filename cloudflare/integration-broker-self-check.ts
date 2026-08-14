@@ -102,6 +102,9 @@ assert.equal(invalidState.status, 400);
 // mints installation tokens against this stand-in. The key has to be a usable PKCS#8 RSA key
 // rather than the placeholder the OAuth routes get by with.
 const githubApiUrl = "https://github.self-check";
+// Where the tarball endpoint's 302 points. GitHub serves archives from a different host than the
+// REST API, which is the whole reason the redirect and its Authorization header need handling.
+const codeloadOrigin = "https://codeload.self-check";
 const githubAppPrivateKey = generateKeyPairSync("rsa", { modulusLength: 2048 })
   .privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const gateEnv = { ...env, BUGSPRAY_GITHUB_APP_PRIVATE_KEY: githubAppPrivateKey, GITHUB_API_URL: githubApiUrl };
@@ -110,12 +113,41 @@ const checkRuns = new Map<number, { id: number; head_sha: string; name: string; 
 const gateComments = new Map<number, { id: number; body: string }>();
 let nextCheckRunId = 900;
 let nextCommentId = 500;
+const changedFilePages: number[] = [];
+
+// The archive body, handed out one chunk at a time so the self-check can tell a stream that was
+// passed through from one that was read into memory first.
+const archiveChunks = [new Uint8Array([0x1f, 0x8b, 1, 2, 3]), new Uint8Array([4, 5, 6, 7, 8])];
+let archivePulls = 0;
+let archiveDrained = false;
+let archiveAuthorization: string | null = "not-requested";
+function archiveStream() {
+  archivePulls = 0;
+  archiveDrained = false;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (archivePulls < archiveChunks.length) {
+        controller.enqueue(archiveChunks[archivePulls]!);
+        archivePulls += 1;
+        return;
+      }
+      archiveDrained = true;
+      controller.close();
+    }
+  });
+}
 
 const originalFetch = globalThis.fetch;
 let deliveredLinearResult = "";
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.origin === githubApiUrl) return githubStandIn(url, init);
+  if (url.origin === codeloadOrigin) {
+    // The pre-signed archive URL authenticates itself. The installation token must not follow it
+    // here, whatever the runtime does with Authorization on a cross-origin redirect.
+    archiveAuthorization = new Headers(init?.headers).get("authorization");
+    return new Response(archiveStream(), { headers: { "Content-Type": "application/x-gzip" } });
+  }
   if (url.hostname === "slack.com") {
     return new Response(JSON.stringify({
       ok: true,
@@ -161,6 +193,26 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
     return Response.json({
       html_url: "https://github.com/acme/widgets/pull/77",
       head: { sha: "b".repeat(40) }
+    });
+  }
+  // Pull request 77 changes two files and fits on one page. Pull request 78 never runs out of
+  // pages, which is how a diff larger than GitHub will list looks from here.
+  if (url.pathname === "/repos/acme/widgets/pulls/77/files" && method === "GET") {
+    return Response.json(Number(url.searchParams.get("page")) === 1
+      ? [{ filename: "src/router/views/revenue.vue" }, { filename: "src/features/revenue/totals.ts" }]
+      : []);
+  }
+  if (url.pathname === "/repos/acme/widgets/pulls/78/files" && method === "GET") {
+    const page = Number(url.searchParams.get("page"));
+    changedFilePages.push(page);
+    return Response.json(Array.from({ length: 100 }, (_value, index) => ({ filename: `src/f${page}-${index}.ts` })));
+  }
+  const archive = url.pathname.match(/^\/repos\/acme\/widgets\/tarball\/([0-9a-f]+)$/);
+  if (archive && method === "GET") {
+    // GitHub answers with a redirect to a short-lived signed URL rather than the bytes.
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${codeloadOrigin}/acme/widgets/legacy.tar.gz/${archive[1]}?token=signed` }
     });
   }
   if (url.pathname === "/repos/acme/widgets/check-runs" && method === "POST") {
@@ -423,8 +475,59 @@ try {
   assert.equal(deleted.status, 200);
   assert.equal(deleted.body.comment, null);
 
+  // -------------------------------------------------------------------------
+  // What the gate analyses: the changed files, and the tree at the head commit.
+  // -------------------------------------------------------------------------
+
+  const changed = await gate("/internal/github/pull-request/files", { ...target, pullRequestNumber: 77 });
+  assert.equal(changed.status, 200);
+  assert.deepEqual(changed.body, {
+    files: ["src/router/views/revenue.vue", "src/features/revenue/totals.ts"],
+    truncated: false
+  });
+
+  // A pull request with more changed files than GitHub will list says so. Reporting the short list
+  // as complete would have the gate clear a diff it never saw.
+  const huge = await gate("/internal/github/pull-request/files", { ...target, pullRequestNumber: 78 });
+  assert.equal(huge.status, 200);
+  assert.equal((huge.body.files as string[]).length, 3000, "paging stops at GitHub's own 3000 file ceiling");
+  assert.equal(huge.body.truncated, true, "a diff past the ceiling is reported truncated, not silently short");
+  assert.deepEqual(changedFilePages, Array.from({ length: 30 }, (_value, index) => index + 1));
+
+  // The archive is proxied as a stream. `gate` cannot be used: it parses JSON.
+  const tarballResponse = await broker.fetch!(new Request(
+    "https://integrations.bugspray.io/internal/github/repository/tarball",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tenantToken}`,
+        "Content-Type": "application/json",
+        "X-Bugspray-Tenant": "abc-corp"
+      },
+      body: JSON.stringify({ ...target, ref: headSha })
+    }
+  ), gateEnv as never, {} as never);
+  assert.equal(tarballResponse.status, 200);
+  assert.equal(tarballResponse.headers.get("content-type"), "application/gzip");
+  assert.equal(archiveAuthorization, null, "the installation token never travels to the archive host");
+  // The broker answered before the archive finished arriving, which it could not have done if it
+  // had buffered the body. Reading it afterwards still yields every byte, in order.
+  assert.equal(archiveDrained, false, "the broker responded without draining the archive first");
+  assert.ok(archivePulls < archiveChunks.length, `the archive was consumed ahead of the reader (${archivePulls})`);
+  assert.deepEqual(
+    new Uint8Array(await tarballResponse.arrayBuffer()),
+    new Uint8Array([...archiveChunks[0]!, ...archiveChunks[1]!]),
+    "the archive bytes are passed through unchanged"
+  );
+  assert.equal(archiveDrained, true, "the reader drained the upstream stream itself");
+
+  // A ref that is not a commit SHA is refused before an installation token is minted for it.
+  assert.equal((await gate("/internal/github/repository/tarball", { ...target, ref: "main" })).status, 400);
+  assert.equal((await gate("/internal/github/repository/tarball", { ...target })).status, 400);
+
   // Every token the gate's calls mint through the broker is pinned to the connected repository and
-  // to the one permission that call needs. `checks: write` cannot reach the issue path.
+  // to the one permission that call needs. `checks: write` cannot reach the issue path, and reading
+  // the tree cannot reach anything but this one repository's contents.
   assert.ok(tokenRequests.length > 0);
   for (const tokenBody of tokenRequests) {
     assert.ok(tokenBody, "no installation token is minted without a scope");
@@ -432,7 +535,16 @@ try {
   }
   assert.deepEqual(
     [...new Set(tokenRequests.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
-    ['{"checks":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+    ['{"checks":"write"}', '{"contents":"read"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+  );
+  const archiveTokens = tokenRequests.filter(
+    (tokenBody) => JSON.stringify(tokenBody?.permissions) === '{"contents":"read"}'
+  );
+  assert.equal(archiveTokens.length, 1, "the archive minted exactly one token");
+  assert.equal(
+    (archiveTokens[0]!.repository_ids as number[]).length,
+    1,
+    "the archive token reaches exactly one repository"
   );
 
   // Another tenant cannot borrow this installation, whichever gate endpoint it asks through.
@@ -443,12 +555,15 @@ try {
     "/internal/github/comments/list",
     "/internal/github/comments/create",
     "/internal/github/comments/update",
-    "/internal/github/pull-request/head"
+    "/internal/github/pull-request/head",
+    "/internal/github/pull-request/files",
+    "/internal/github/repository/tarball"
   ]) {
     const borrowed = await gate(pathname, {
       ...target,
       name: "PR quality gate",
       headSha,
+      ref: headSha,
       externalId: "pr_run_1",
       status: "queued",
       checkRunId: openedCheckRun.id,
@@ -503,6 +618,15 @@ try {
       { action: "UPDATE_GITHUB_PR_COMMENT", status: 200 },
       { action: "UPDATE_GITHUB_PR_COMMENT", status: 404 }
     ]
+  );
+
+  // The archive is the one read that is audited: it takes source out of GitHub, so it has to be as
+  // visible as a write. The refused refs never reached GitHub, so they never reached the trail.
+  assert.deepEqual(
+    database.prepare(
+      "SELECT target, status FROM broker_audit_events WHERE tenant_id = 'abc-corp' AND action = 'READ_GITHUB_TARBALL'"
+    ).all().map((row) => ({ target: String(row.target), status: Number(row.status) })),
+    [{ target: `acme/widgets@${headSha}`, status: 200 }]
   );
 } finally {
   globalThis.fetch = originalFetch;
