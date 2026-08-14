@@ -380,6 +380,8 @@ try {
   assert.match(submitTool?.description || "", /passing locator assertion does not establish the reporting bar/i);
   assert.match(submitTool?.description || "", /every required precondition must be reachable/i);
   assert.match(submitTool?.description || "", /hidden fixture, database, DevTools, or raw internal API state/i);
+  assert.match(submitTool?.description || "", /plausible user goal/i);
+  assert.match(submitTool?.description || "", /name or force an internal tool or implementation detail/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(!submitTool?.inputSchema.required?.includes("visualEvidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
@@ -445,6 +447,9 @@ try {
     /Finding bar/,
     /every required precondition must be reachable/,
     /raw internal GraphQL or API calls/,
+    /plausible user goal/,
+    /main purpose is to name or force an internal tool or implementation detail/,
+    /Reproduce the issue through natural user intent before submission/,
     /Do not spend time collecting evidence for them/,
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /accessible name.*aria-label.*title.*automation locator text.*visible product label/i,
