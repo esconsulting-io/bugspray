@@ -483,9 +483,33 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
     signal: AbortSignal.timeout(15_000)
   });
   if (response.ok) return response;
-  const body = await response.clone().json().catch(() => null) as { message?: string } | null;
+  // Read the body as text first. GitHub answers most failures with JSON carrying a
+  // `message`, but an edge rejection -- abuse detection, a secondary rate limit, a
+  // blocked caller -- answers with HTML and no message at all. Parsing straight to
+  // JSON discarded exactly the cases that are hardest to diagnose, leaving only
+  // "with HTTP 403" and no way to tell why.
+  const text = await response.text().catch(() => "");
+  let message = "";
+  try {
+    message = String((JSON.parse(text) as { message?: string }).message || "");
+  } catch {
+    message = "";
+  }
+  // x-github-request-id is what GitHub support needs to identify a blocked request.
+  const requestId = response.headers.get("x-github-request-id") || "";
+  const detail = message || (text ? `${text.replace(/\s+/g, " ").trim().slice(0, 200)}` : "no response body");
+  console.error(
+    `GitHub ${response.status} for ${pathname}`,
+    JSON.stringify({
+      requestId,
+      contentType: response.headers.get("content-type"),
+      rateLimitRemaining: response.headers.get("x-ratelimit-remaining"),
+      retryAfter: response.headers.get("retry-after"),
+      detail
+    })
+  );
   throw new GitHubApiError(
-    `GitHub rejected the request${body?.message ? `: ${body.message}` : ` with HTTP ${response.status}`}.`,
+    `GitHub rejected the request${message ? `: ${message}` : ` with HTTP ${response.status}`}.`,
     response.status
   );
 }
