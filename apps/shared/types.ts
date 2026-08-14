@@ -66,6 +66,7 @@ export type Finding = {
   appBaseUrl: string | null;
   requiresAuth: boolean;
   authProfileId: string | null;
+  notifySlack: boolean | null;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;

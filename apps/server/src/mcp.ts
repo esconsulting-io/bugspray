@@ -272,6 +272,9 @@ const submitBaseSchema = z.object({
   agentName: z.string().trim().min(1).optional(),
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
+  notifySlack: z.boolean().optional().describe(
+    "Override Slack delivery for this finding. Omit to follow the deployment default."
+  ),
   authentication: authenticationSchema.describe(
     "Declare whether the finding runs logged out or uses a ready configured profile."
   ),
@@ -1111,6 +1114,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         agentName: input.agentName || "bugspray-mcp",
         sourceRunId: input.sourceRunId || null,
         appBaseUrl: input.appBaseUrl || null,
+        ...(input.notifySlack === undefined ? {} : { notifySlack: input.notifySlack }),
         requiresAuth: input.authentication.mode !== "none",
         authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null,
         reproValidationRequired: true

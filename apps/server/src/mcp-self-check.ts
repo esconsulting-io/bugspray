@@ -792,7 +792,7 @@ try {
 
   const submission = await client.callTool({
     name: "submit_finding",
-    arguments: validSubmission()
+    arguments: validSubmission({ notifySlack: false })
   });
   assert.match(JSON.stringify(submission.content), /finding_2/);
   assert.match(JSON.stringify(submission.content), /Validation draft only/);
@@ -856,6 +856,7 @@ try {
   assert.match(submittedBody, /MCP self-check finding/);
   assert.match(submittedBody, /requiresAuth/);
   assert.match(submittedBody, /reproValidationRequired/);
+  assert.match(submittedBody, /"notifySlack":false/);
   assert.match(submittedBody, /auth_member/);
   assert.doesNotMatch(submittedBody, /finalStateVerified/);
   const activity = activityBodies.map((body) => JSON.parse(body) as Record<string, unknown>);

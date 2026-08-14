@@ -441,25 +441,40 @@ globalThis.fetch = async (_input, init) => {
   });
 };
 let created: { id: string; status: string };
+let mutedFinding: { id: string };
 try {
   created = await api("/findings", {
     method: "POST",
     body: JSON.stringify({ metadata, inlineFiles })
   }) as { id: string; status: string };
+  mutedFinding = await api("/findings", {
+    method: "POST",
+    body: JSON.stringify({ metadata: { ...metadata, title: "Muted worker finding", notifySlack: false }, inlineFiles })
+  }) as { id: string };
 } finally {
   globalThis.fetch = originalFetch;
 }
 assert.match(created.id, /^finding_/);
 assert.equal(created.status, "needs_review");
-assert.equal(objects.size, 1);
+assert.equal(objects.size, 2);
+assert.equal(slackRequests.length, 1);
 const slackRequest = slackRequests[0];
 assert.equal(slackRequest?.authorization, "Bearer xoxb-worker-test");
 assert.equal(slackRequest?.body.channel, "CWORKER");
 assert.match(String(slackRequest?.body.text), /Worker MCP adapter self-check/);
 
-const detail = await api(`/findings/${created.id}`) as { title: string; artifacts: Array<{ id: string; filename: string }> };
+const detail = await api(`/findings/${created.id}`) as { title: string; notifySlack: boolean | null; artifacts: Array<{ id: string; filename: string }> };
 assert.equal(detail.title, metadata.title);
+assert.equal(detail.notifySlack, null);
 assert.deepEqual(detail.artifacts.map((artifact) => artifact.filename), ["final-state.png"]);
+const mutedDetail = await api(`/findings/${mutedFinding.id}`) as { notifySlack: boolean | null };
+assert.equal(mutedDetail.notifySlack, false);
+const mutedObjectKey = database.prepare("SELECT object_key FROM artifacts WHERE finding_id = ?")
+  .get(mutedFinding.id)?.object_key;
+database.prepare("DELETE FROM findings WHERE id = ?").run(mutedFinding.id);
+database.prepare("DELETE FROM ingestion_events WHERE finding_id = ?").run(mutedFinding.id);
+await artifacts.delete(String(mutedObjectKey));
+assert.equal(objects.size, 1);
 const inProgress = await api(`/findings/${created.id}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "in_progress" })

@@ -15,6 +15,7 @@ type FindingMetadata = Pick<
   | "appBaseUrl"
   | "requiresAuth"
   | "authProfileId"
+  | "notifySlack"
 > & {
   url: string;
   reproValidationRequired: boolean;
@@ -32,6 +33,7 @@ const findingMetadataKeys = [
   "appBaseUrl",
   "requiresAuth",
   "authProfileId",
+  "notifySlack",
   "reproValidationRequired"
 ] as const;
 const allowedFindingMetadataKeys = new Set<string>(findingMetadataKeys);
@@ -157,7 +159,7 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw badRequest("metadata must be a JSON object.", [
-      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, reproValidationRequired."
+      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, notifySlack, reproValidationRequired."
     ]);
   }
 
@@ -202,6 +204,7 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
     appBaseUrl: optionalString(metadata, "appBaseUrl", details),
     requiresAuth,
     authProfileId,
+    notifySlack: optionalBoolean(metadata, "notifySlack", details),
     reproValidationRequired: optionalBoolean(metadata, "reproValidationRequired", details) ?? false
   };
 
