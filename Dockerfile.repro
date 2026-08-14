@@ -19,6 +19,13 @@ RUN pnpm install --frozen-lockfile --prod \
   && rm -rf /var/lib/apt/lists/*
 
 COPY playwright.repro.config.ts ./
+# The pull request gate's route impact analysis runs in this container, so the modules it reads
+# the repository with ship with it. They are the same files the server uses, not a copy, so the
+# gate cannot drift between where it is tested and where it runs.
+COPY apps/server/src/route-impact.ts apps/server/src/route-impact.ts
+COPY apps/server/src/import-graph.ts apps/server/src/import-graph.ts
+COPY apps/server/src/route-manifest.ts apps/server/src/route-manifest.ts
+COPY apps/server/src/js-source-scan.ts apps/server/src/js-source-scan.ts
 COPY apps/repro-runner/src/index.ts apps/repro-runner/src/index.ts
 COPY apps/repro-runner/src/video-cursor.mjs apps/repro-runner/src/video-cursor.mjs
 COPY apps/repro-runner/src/recording-self-check.ts apps/repro-runner/src/recording-self-check.ts

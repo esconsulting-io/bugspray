@@ -16,6 +16,8 @@ import {
   isMissingCaptureExecutableError,
   missingReproResultError,
   parseBundle,
+  repoRelativePath,
+  MAX_ANALYZE_CHANGED_FILES,
   prepareReproScript,
   readReproResult,
   recordVideoEnd,
@@ -118,7 +120,7 @@ assert.throws(
   ]),
   new RegExp(`${MAX_TOTAL_ARTIFACT_BYTES / 1024 / 1024} MiB`)
 );
-assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, or discovery/);
+assert.throws(() => parseBundle({ mode: "future" }), /mode must be repro, validate_auth, discovery, or analyze_routes/);
 assert.throws(() => parseBundle({
   findingId: "finding-1",
   appBaseUrl: "",
@@ -609,5 +611,57 @@ try {
   await once(authServer, "close");
   rmSync(authStateDir, { recursive: true, force: true });
 }
+
+// --- route impact analysis bundles -------------------------------------------------------
+// The changed-file list comes from a pull request diff, so on a public repository it is
+// attacker-controlled text that this runner is about to join onto a filesystem path.
+
+const analyze = parseBundle({
+  mode: "analyze_routes",
+  prRunId: "pr_run_123",
+  changedFiles: ["src/views/Alpha.vue", "./src/views/Beta.vue"],
+  timeoutSeconds: 120
+});
+assert.equal(analyze.mode, "analyze_routes");
+assert.deepEqual(
+  analyze.mode === "analyze_routes" ? analyze.changedFiles : [],
+  ["src/views/Alpha.vue", "src/views/Beta.vue"],
+  "a leading ./ is normalised away rather than reaching the filesystem"
+);
+assert.equal(analyze.mode === "analyze_routes" ? analyze.routesFile : "", "src/router/routes.ts");
+assert.equal(analyze.mode === "analyze_routes" ? analyze.aliasesFile : "", "aliases.config.js");
+assert.deepEqual(analyze.mode === "analyze_routes" ? analyze.roots : [], ["src"]);
+
+for (const escape of ["../../etc/passwd", "/etc/passwd", "src/../../etc/passwd", "C:/Windows"]) {
+  assert.throws(
+    () => parseBundle({ mode: "analyze_routes", prRunId: "pr_run_123", changedFiles: [escape] }),
+    /repository-relative path|parent-directory segment/,
+    `${escape} must not be accepted as a changed file`
+  );
+}
+assert.throws(
+  () => parseBundle({ mode: "analyze_routes", prRunId: "pr_run_123", changedFiles: ["src/a.ts"], routesFile: "../secrets.ts" }),
+  /parent-directory segment/,
+  "the route table path is guarded too, not only the diff"
+);
+assert.throws(
+  () => parseBundle({ mode: "analyze_routes", prRunId: "pr_run_123", changedFiles: [] , roots: [] }),
+  /roots must be a non-empty array/
+);
+assert.throws(
+  () => parseBundle({
+    mode: "analyze_routes",
+    prRunId: "pr_run_123",
+    changedFiles: Array.from({ length: MAX_ANALYZE_CHANGED_FILES + 1 }, (_, index) => `src/f${index}.ts`)
+  }),
+  /changedFiles exceeds/,
+  "an implausibly large diff is refused rather than scanned"
+);
+assert.throws(
+  () => parseBundle({ mode: "analyze_routes", changedFiles: ["src/a.ts"] }),
+  /prRunId/,
+  "an analysis bundle without a run to report against is refused"
+);
+assert.equal(repoRelativePath("src//nested/./file.ts", "path"), "src/nested/file.ts");
 
 console.log("repro runner self-check passed");
