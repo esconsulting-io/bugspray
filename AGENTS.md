@@ -64,7 +64,8 @@
 - Port `3737` is the default, not a reservation. Check listeners first and use the next available port rather than stopping or replacing another process.
 - Start alternate instances with `PORT=<free-port> pnpm dev`.
 - Never stop a listener unless you started it in the current task or the user explicitly asks.
-- Before handing off any pull request as ready to merge, start its exact task-worktree head on a free local QA port and leave it running for user review.
-- Verify the preview page and `/api/findings`, then report the full URL, listener PID, process cwd, branch, and head commit. An instance from another checkout does not count as preview proof.
+- Before handing off any implementation pull request as ready to merge, start its exact task-worktree head on a free local QA port and leave it running for user review. Documentation-only pull requests do not require a runtime preview.
+- Seed the preview's isolated database with enough task-relevant representative data to exercise the changed UI or behavior. An empty database is acceptable only for an empty-state change. Use public APIs or focused fixtures; never copy user data.
+- Verify the preview page and `/api/findings`, then report the most relevant review URL, what was seeded, listener PID, process cwd, branch, and head commit. An instance from another checkout does not count as preview proof.
 - Keep each preview on that worktree's own SQLite database and artifact directory. If a preview cannot run, report the blocker instead of calling the pull request merge-ready.
 - Leave a requested QA server running after validation.
