@@ -225,7 +225,6 @@ try {
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
     mcpActivityAvailable: false,
-    trustedReproExecution: false,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: true,
     automaticReauthAvailable: false,
@@ -929,7 +928,6 @@ test("wait for cancellation", async () => {
   assert.ok(cancelledRun.finishedAt);
   assert.deepEqual(await json(`${baseUrl}/api/repro-runs/repro_cancel_self_check`, { method: "DELETE" }), { cancelled: true });
 
-  await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { trustedReproExecution: true }));
   const startedRepro = await json<{ reproRunId: string }>(`${baseUrl}/api/findings/${created.id}/repro`, { method: "POST" }, 202);
   const markerPath = path.join(dataDir, "artifacts", "runs", startedRepro.reproRunId, "playwright-output", "started.txt");
   let processStarted = false;

@@ -234,7 +234,7 @@ pnpm qa-submit \
 
 ## Repro Script Contract
 
-Repro scripts execute only while **Trusted repro execution** is enabled in Settings. Locally they run as child processes; in Cloudflare they run in one disposable Container per Queue job. Uploaded scripts remain trusted team code rather than a hostile multi-tenant sandbox. Settings also controls the run timeout and the default app base URL used when a finding does not provide one.
+Repro scripts run automatically when attached. Locally they run as child processes when `BUGSPRAY_ENABLE_REPRO_EXECUTION` is enabled; in Cloudflare they run in one disposable Container per Queue job. Uploaded scripts remain trusted team code rather than a hostile multi-tenant sandbox. Settings controls the run timeout and the default app base URL used when a finding does not provide one.
 
 Uploaded Playwright repro scripts receive:
 

@@ -111,7 +111,7 @@ database.prepare(
 database.prepare(
   `UPDATE settings SET github_installation_id = 123, github_account = 'acme',
      github_repository_id = 456, github_repository = 'acme/widgets',
-     trusted_repro_execution = 1, app_base_url = 'https://app.example.com' WHERE id = 1`
+     app_base_url = 'https://app.example.com' WHERE id = 1`
 ).run();
 
 type CheckRunUpdate = { checkRunId: number; status: string; conclusion?: string; output?: { title: string; summary: string; text?: string } };
@@ -733,21 +733,7 @@ const blindCheck = lastCheckRun(blindDone.checkRunId);
 assert.equal(blindCheck.output?.title, "Incomplete evidence");
 assert.match(String(blindCheck.output?.text), /unresolved-component/, "the warning is shown, not just counted");
 
-// 5. A replay that cannot start concludes the check instead of leaving it in progress forever.
-database.prepare("UPDATE settings SET trusted_repro_execution = 0 WHERE id = 1").run();
-const blockedRunId = await trigger(1005, "e".repeat(40));
-const blocked = await startReplays(blockedRunId, {
-  previewUrl: "https://pr-1005.next.syncly-dev.net",
-  impact: impact({ coverage: "covered", paths: ["/accounts/:uuid"] })
-});
-assert.equal(replayFor(blocked, "f_account_fixed").selection, "blocked");
-assert.equal(replayFor(blocked, "f_account_fixed").outcome, "blocked");
-assert.match(String(replayFor(blocked, "f_account_fixed").reason), /trusted repro execution/i);
-assert.equal(blocked.status, "completed");
-assert.equal(blocked.conclusion, "neutral");
-database.prepare("UPDATE settings SET trusted_repro_execution = 1 WHERE id = 1").run();
-
-// 6. Without a preview deployment nothing is replayed and nothing passes.
+// 5. Without a preview deployment nothing is replayed and nothing passes.
 const noPreviewRunId = await trigger(1006, "f".repeat(40));
 const noPreview = await startReplays(noPreviewRunId, {
   previewUrl: null,

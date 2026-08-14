@@ -1244,7 +1244,6 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
   return {
     appBaseUrl: String(row.app_base_url || ""),
     mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
-    trustedReproExecution: Number(row.trusted_repro_execution) === 1,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
     automaticReauthAvailable: true,
@@ -2751,9 +2750,6 @@ function registerApplicationRoutes(
     const current = await getSettings();
     const broker = await readIntegrationBrokerConfig(env);
     const appBaseUrl = typeof req.body.appBaseUrl === "string" ? req.body.appBaseUrl.trim() : current.appBaseUrl;
-    const trustedReproExecution = typeof req.body.trustedReproExecution === "boolean"
-      ? req.body.trustedReproExecution
-      : current.trustedReproExecution;
     const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
@@ -2856,7 +2852,7 @@ function registerApplicationRoutes(
     await run(
       env.DB,
       `UPDATE settings
-       SET app_base_url = ?, trusted_repro_execution = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, repro_timeout_seconds = ?,
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?,
@@ -2865,7 +2861,6 @@ function registerApplicationRoutes(
        WHERE id = 1`,
       [
         appBaseUrl,
-        trustedReproExecution ? 1 : 0,
         Math.floor(timeout),
         linearTeamId,
         linearTeamName,
@@ -3470,9 +3465,6 @@ async function createFinding(
   }
   if (metadata.reproValidationRequired && scriptUpload) {
     await enforceStoredReproScriptPreflight(env, scriptUpload, metadata.reproSteps.length);
-  }
-  if (metadata.reproValidationRequired && !(await getWorkerSettings(env)).trustedReproExecution) {
-    throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
   }
   const findingId = makeId("finding");
   const timestamp = nowIso();
@@ -4180,9 +4172,6 @@ async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestU
 async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
-  if (!(await getWorkerSettings(env)).trustedReproExecution) {
-    throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
-  }
   const script = finding.activeReproScriptArtifactId && await first(
     env.DB,
     "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'",
@@ -4306,9 +4295,6 @@ export async function startWorkerFixVerification(
       targetUrl: null
     };
   }
-  if (!(await getWorkerSettings(env)).trustedReproExecution) {
-    throw new HttpError(409, "Enable trusted repro execution in Settings before running an uploaded script.");
-  }
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
   const uploadedObjectKeys: string[] = [];
   let persisted = false;
@@ -4430,9 +4416,6 @@ async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string
     WHERE finding_id = ? AND validation_purpose = 'replacement' AND finished_at IS NULL LIMIT 1`, [finding.id])) {
     throw new HttpError(409, "Another repro script replacement is already pending.");
   }
-  if (!(await getWorkerSettings(env)).trustedReproExecution) {
-    throw new HttpError(409, "Enable trusted repro execution in Settings before replacing an uploaded script.");
-  }
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
   if (!reproScript || typeof reproScript !== "object" || Array.isArray(reproScript)) {
     throw badRequest("reproScript must be an object.");
@@ -4543,9 +4526,6 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
   if (!finding) throw new HttpError(404, "Finding not found.");
   if (!["action_required", "platform_error"].includes(finding.reproValidationStatus)) {
     throw new HttpError(409, "Only an action_required or platform_error validation draft can be retried.");
-  }
-  if (!(await getWorkerSettings(env)).trustedReproExecution) {
-    throw new HttpError(409, "Attached repro validation is unavailable until trusted repro execution is enabled.");
   }
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
   if (finding.reproValidationStatus === "platform_error") {

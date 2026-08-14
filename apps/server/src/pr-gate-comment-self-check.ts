@@ -92,7 +92,7 @@ database.prepare(
 database.prepare(
   `UPDATE settings SET github_installation_id = 123, github_account = 'acme',
      github_repository_id = 456, github_repository = 'acme/widgets',
-     trusted_repro_execution = 1, app_base_url = 'https://app.example.com' WHERE id = 1`
+     app_base_url = 'https://app.example.com' WHERE id = 1`
 ).run();
 
 // ---------------------------------------------------------------------------

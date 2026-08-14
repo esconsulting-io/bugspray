@@ -46,7 +46,6 @@ import {
   Play,
   RotateCcw,
   Search,
-  Settings as SettingsIcon,
   Square,
   Trash2,
   Volume2,
@@ -2521,8 +2520,23 @@ function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
   return group?.artifacts.at(-1);
 }
 
+function editableSettings(settings: Settings) {
+  return {
+    appBaseUrl: settings.appBaseUrl,
+    reproTimeoutSeconds: settings.reproTimeoutSeconds,
+    linearTeamId: settings.linearTeamId,
+    autoCreateLinearIssues: settings.autoCreateLinearIssues,
+    autoCreateGitHubIssues: settings.autoCreateGitHubIssues,
+    prPreviewUrlTemplate: settings.prPreviewUrlTemplate,
+    ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
+    ...(settings.slackConnected ? { slackChannelId: settings.slackChannelId } : {})
+  };
+}
+
 function SettingsPage({ session }: { session: Session }) {
   const [settings, setSettings] = useState<Settings | null>(null);
+  const savedSettings = useRef("");
+  const [settingsSaveStatus, setSettingsSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
   const [authName, setAuthName] = useState("");
   const [authLoginUrl, setAuthLoginUrl] = useState("");
@@ -2548,11 +2562,11 @@ function SettingsPage({ session }: { session: Session }) {
   const authNameInputRef = useRef<HTMLInputElement>(null);
   const [success, setSuccess] = useState(
     new URLSearchParams(window.location.search).get("linear") === "connected"
-      ? "Linear connected. Select a team and save settings."
+      ? "Linear connected. Select a team; changes save automatically."
       : new URLSearchParams(window.location.search).get("github") === "connected"
-        ? "GitHub connected. Select a repository and save settings."
+        ? "GitHub connected. Select a repository; changes save automatically."
         : new URLSearchParams(window.location.search).get("slack") === "connected"
-          ? "Slack connected. Select a channel and save settings."
+          ? "Slack connected. Select a channel; changes save automatically."
           : ""
   );
 
@@ -2570,7 +2584,7 @@ function SettingsPage({ session }: { session: Session }) {
       api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
     ])
       .then(([settingsResponse, ingestionResponse, profileResponse]) => {
-        setSettings(settingsResponse);
+        setPersistedSettings(settingsResponse);
         setIngestionStats(ingestionResponse);
         setAuthProfiles(profileResponse.authProfiles);
         if (settingsResponse.mcpActivityAvailable) {
@@ -2581,6 +2595,38 @@ function SettingsPage({ session }: { session: Session }) {
       })
       .catch((err) => setError(err.message));
   }, []);
+
+  useEffect(() => {
+    if (!settings) return;
+    const body = editableSettings(settings);
+    const serialized = JSON.stringify(body);
+    if (!savedSettings.current || serialized === savedSettings.current) return;
+    const controller = new AbortController();
+    setSettingsSaveStatus("saving");
+    const timer = window.setTimeout(() => {
+      void api<Settings>("/api/settings", {
+        method: "PATCH",
+        body: JSON.stringify(body),
+        signal: controller.signal
+      }).then((response) => {
+        setPersistedSettings(response);
+        setError("");
+        setPrPreviewUrlTemplateError("");
+        setSettingsSaveStatus("saved");
+      }).catch((err) => {
+        if ((err as Error).name === "AbortError") return;
+        const message = err instanceof Error ? err.message : String(err);
+        const templateRejected = message.startsWith("prPreviewUrlTemplate");
+        setPrPreviewUrlTemplateError(templateRejected ? message : "");
+        setSettingsSaveStatus("idle");
+        setError(templateRejected ? "" : message);
+      });
+    }, 500);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [settings]);
 
   useEffect(() => {
     if (!settings?.linearConnected) {
@@ -2648,45 +2694,15 @@ function SettingsPage({ session }: { session: Session }) {
     };
   }, [authProfiles]);
 
-  async function updateSettings(body: object) {
-    setSuccess("");
-    try {
-      setSettings(await api<Settings>("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify(body)
-      }));
-      setError("");
-      setPrPreviewUrlTemplateError("");
-      setSuccess("Settings saved.");
-    } catch (err) {
-      // The server owns the template's rules, so its rejection is shown against the field that
-      // caused it rather than only in the banner above the whole form.
-      const message = err instanceof Error ? err.message : String(err);
-      const templateRejected = message.startsWith("prPreviewUrlTemplate");
-      setPrPreviewUrlTemplateError(templateRejected ? message : "");
-      setError(templateRejected ? "" : message);
-    }
-  }
-
-  async function save() {
-    if (!settings) return;
-    await updateSettings({
-      appBaseUrl: settings.appBaseUrl,
-      trustedReproExecution: settings.trustedReproExecution,
-      reproTimeoutSeconds: settings.reproTimeoutSeconds,
-      linearTeamId: settings.linearTeamId,
-      autoCreateLinearIssues: settings.autoCreateLinearIssues,
-      autoCreateGitHubIssues: settings.autoCreateGitHubIssues,
-      prPreviewUrlTemplate: settings.prPreviewUrlTemplate,
-      ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
-      ...(settings.slackConnected ? { slackChannelId: settings.slackChannelId } : {})
-    });
+  function setPersistedSettings(next: Settings) {
+    savedSettings.current = JSON.stringify(editableSettings(next));
+    setSettings(next);
   }
 
   async function disconnectGitHub() {
     if (!window.confirm("Disconnect GitHub? Creating GitHub issues from findings will stop until you reconnect.")) return;
     try {
-      setSettings(await api<Settings>("/api/integrations/github", { method: "DELETE" }));
+      setPersistedSettings(await api<Settings>("/api/integrations/github", { method: "DELETE" }));
       setGithubRepositories([]);
       setError("");
       setSuccess("GitHub disconnected from Bugspray.");
@@ -2698,7 +2714,7 @@ function SettingsPage({ session }: { session: Session }) {
   async function disconnectLinear() {
     if (!window.confirm("Disconnect Linear? Creating Linear issues from findings will stop until you reconnect.")) return;
     try {
-      setSettings(await api<Settings>("/api/integrations/linear", { method: "DELETE" }));
+      setPersistedSettings(await api<Settings>("/api/integrations/linear", { method: "DELETE" }));
       setLinearTeams([]);
       setError("");
       setSuccess("Linear disconnected from Bugspray.");
@@ -2710,7 +2726,7 @@ function SettingsPage({ session }: { session: Session }) {
   async function disconnectSlack() {
     if (!window.confirm("Disconnect Slack? New finding notifications will stop until you reconnect.")) return;
     try {
-      setSettings(await api<Settings>("/api/integrations/slack", { method: "DELETE" }));
+      setPersistedSettings(await api<Settings>("/api/integrations/slack", { method: "DELETE" }));
       setSlackChannels([]);
       setError("");
       setSuccess("Slack disconnected from Bugspray.");
@@ -2900,60 +2916,264 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
-  if (!settings) return <Skeleton className="h-72" />;
+  if (!settings) return <div className="mx-auto max-w-5xl"><Skeleton className="h-72" /></div>;
   return (
-    <div className="content-reveal space-y-4">
-      <McpSetupCard />
-      {session.authMode === "cloudflare-access" && <TenantAccessCard user={session.user || null} />}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2"><SettingsIcon aria-hidden="true" className="h-4 w-4" /> Settings</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-          <div className="space-y-3">
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Processing</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Control server-side repro runs.</p>
+    <div className="content-reveal mx-auto max-w-5xl space-y-6">
+      {settingsSaveStatus !== "idle" && (
+        <div className="flex justify-end">
+          <span role="status" className="inline-flex h-9 items-center gap-2 rounded-full border border-slate-200 bg-white px-3 text-sm text-slate-600 shadow-sm">
+            {settingsSaveStatus === "saving" ? "Saving…" : <><Check aria-hidden="true" className="h-4 w-4 text-emerald-600" /> Saved</>}
+          </span>
+        </div>
+      )}
+
+      <div className="space-y-5">
+          <McpSetupCard />
+          {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+          {success && (
+            <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+              <Check aria-hidden="true" className="h-4 w-4 shrink-0" /> {success}
             </div>
-            <label className={cn(
-              "flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
-              settings.reproExecutionAvailable ? "cursor-pointer" : "cursor-not-allowed opacity-70"
-            )}>
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-slate-800">Trusted repro execution</span>
-                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                  {settings.reproExecutionAvailable
-                    ? "Allow attached Playwright scripts to run on this server."
-                    : "Disabled by the deployment environment. Uploaded scripts cannot run."}
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                role="switch"
-                className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-                checked={settings.trustedReproExecution}
-                disabled={!settings.reproExecutionAvailable}
-                onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
-              />
-            </label>
-            <label className="block space-y-2 pt-1">
-              <span className="block text-sm font-medium text-slate-700">Repro timeout (seconds)</span>
-              <Input
-                className="w-32"
-                type="number"
-                min="1"
-                max="600"
-                value={settings.reproTimeoutSeconds}
-                onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
-              />
-            </label>
+          )}
+
+          <section className="space-y-6 rounded-lg border border-slate-200 bg-white p-5">
+            <div>
+              <h2 className="text-base font-semibold text-slate-950">Integrations</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-600">Send published findings to the tools your team already uses.</p>
+            </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
+                <Badge className={settings.linearConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.linearConnected ? "Connected" : "Not connected"}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Install the Bugspray Linear app, then choose the team that should receive finding issues.
+              </p>
+            </div>
+            {settings.linearConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.linearWorkspaceName}</span>.</p>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Team</span>
+                  <select
+                    data-testid="linear-team"
+                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    value={settings.linearTeamId}
+                    onChange={(event) => {
+                      const team = linearTeams.find(({ id }) => id === event.target.value);
+                      setSettings({
+                        ...settings,
+                        linearTeamId: team?.id ?? "",
+                        linearTeamName: team?.name ?? "",
+                        autoCreateLinearIssues: Boolean(team) && settings.autoCreateLinearIssues
+                      });
+                    }}
+                  >
+                    <option value="">Select a team</option>
+                    {linearTeams.map((team) => (
+                      <option key={team.id} value={team.id}>{team.key ? `${team.key} — ` : ""}{team.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className={cn(
+                  "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
+                  settings.linearAppAvailable && settings.linearTeamId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+                )}>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-slate-800">Automatically create Linear issues</span>
+                    <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+                      Create an issue for every finding after it is published.
+                    </span>
+                  </span>
+                  <input
+                    data-testid="auto-create-linear-issues"
+                    type="checkbox"
+                    role="switch"
+                    className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                    checked={settings.autoCreateLinearIssues}
+                    disabled={!settings.linearAppAvailable || !settings.linearTeamId}
+                    onChange={(event) => setSettings({ ...settings, autoCreateLinearIssues: event.target.checked })}
+                  />
+                </label>
+                <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect Linear
+                </Button>
+              </>
+            ) : settings.linearAppAvailable ? (
+              <Button type="button" onClick={() => window.location.assign("/api/integrations/linear/install")}>Connect Linear</Button>
+            ) : (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                The deployment administrator must configure the Linear OAuth app before it can be connected.
+              </p>
+            )}
           </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Authentication profiles</h3>
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
+                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.slackConnected ? "Connected" : "Not connected"}
+                </Badge>
+              </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">
+                Notify one Slack channel whenever a new finding is submitted.
+              </p>
+            </div>
+            {settings.slackConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Notification channel</span>
+                  <select
+                    data-testid="slack-channel"
+                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    value={settings.slackChannelId ?? ""}
+                    onChange={(event) => {
+                      const channel = slackChannels.find(({ id }) => id === event.target.value);
+                      setSettings({
+                        ...settings,
+                        slackChannelId: channel?.id ?? null,
+                        slackChannelName: channel?.name ?? ""
+                      });
+                    }}
+                  >
+                    <option value="">Select a channel</option>
+                    {slackChannels.map((channel) => (
+                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
+                    ))}
+                  </select>
+                </label>
+                {slackChannels.length === 0 && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    Invite the Bugspray Slack app to a channel, then refresh this page.
+                  </p>
+                )}
+                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect Slack
+                </Button>
+              </>
+            ) : !settings.slackAppAvailable ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                The deployment administrator must configure the Slack app secrets before it can be connected.
+              </p>
+            ) : (
+              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
+                Connect Slack
+              </Button>
+            )}
+          </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
+                <Badge className={settings.githubConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.githubConnected ? "Connected" : "Not connected"}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Install the Bugspray GitHub App with Issues access on only the repositories Bugspray should use.
+              </p>
+            </div>
+            {settings.githubConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
+                {settings.githubAppAvailable ? (
+                  <>
+                    <label className="block max-w-sm space-y-2">
+                      <span className="block text-sm font-medium text-slate-700">Repository</span>
+                      <select
+                        className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                        value={settings.githubRepositoryId ?? ""}
+                        onChange={(event) => {
+                          const repository = githubRepositories.find(({ id }) => id === Number(event.target.value));
+                          setSettings({
+                            ...settings,
+                            githubRepositoryId: repository?.id ?? null,
+                            githubRepository: repository?.fullName ?? "",
+                            autoCreateGitHubIssues: Boolean(repository) && settings.autoCreateGitHubIssues
+                          });
+                        }}
+                      >
+                        <option value="">Select a repository</option>
+                        {githubRepositories.map((repository) => (
+                          <option key={repository.id} value={repository.id}>{repository.fullName}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className={cn(
+                      "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
+                      settings.githubRepositoryId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
+                    )}>
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium text-slate-800">Automatically create GitHub issues</span>
+                        <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+                          Create an issue for every finding after it is published.
+                        </span>
+                      </span>
+                      <input
+                        data-testid="auto-create-github-issues"
+                        type="checkbox"
+                        role="switch"
+                        className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                        checked={settings.autoCreateGitHubIssues}
+                        disabled={!settings.githubRepositoryId}
+                        onChange={(event) => setSettings({ ...settings, autoCreateGitHubIssues: event.target.checked })}
+                      />
+                    </label>
+                    <div className="max-w-xl space-y-2">
+                      <label className="block space-y-2">
+                        <span className="block text-sm font-medium text-slate-700">Pull request preview URL</span>
+                        <Input
+                          data-testid="pr-preview-url-template"
+                          className="w-full"
+                          aria-describedby="pr-preview-url-template-help"
+                          aria-invalid={prPreviewUrlTemplateError ? true : undefined}
+                          value={settings.prPreviewUrlTemplate}
+                          placeholder="https://pr-{number}.example.com"
+                          onChange={(event) => setSettings({ ...settings, prPreviewUrlTemplate: event.target.value })}
+                        />
+                      </label>
+                      <p id="pr-preview-url-template-help" className="text-xs leading-5 text-slate-500">
+                        The pull request quality gate replays known findings against this deployment.{" "}
+                        <code>{"{number}"}</code> is replaced with the pull request number. Leave it blank and the gate
+                        reports no verdict rather than a pass.
+                      </p>
+                      {prPreviewUrlTemplateError && (
+                        <p role="alert" className="text-xs text-red-700">{prPreviewUrlTemplateError}</p>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    Restore the GitHub App deployment secrets before creating issues.
+                  </p>
+                )}
+                <Button type="button" variant="danger" onClick={() => void disconnectGitHub()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect GitHub
+                </Button>
+              </>
+            ) : !settings.githubAppAvailable ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                The deployment administrator must configure the GitHub App secrets before it can be connected.
+              </p>
+            ) : (
+              <Button type="button" onClick={() => window.location.assign("/api/integrations/github/install")}>
+                Connect GitHub
+              </Button>
+            )}
+          </div>
+          </section>
+
+          <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
+            <div>
+              <h2 className="text-base font-semibold text-slate-950">Authentication profiles</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-600">
                 {settings.localAuthBrowserAvailable
                   ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
                   : settings.automaticReauthAvailable
@@ -3234,262 +3454,57 @@ function SettingsPage({ session }: { session: Session }) {
                 })}
               </div>
             )}
-          </div>
+          </section>
 
-          <div className="space-y-4 border-t border-slate-200 pt-5">
+          <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
             <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
-                <Badge className={settings.linearConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.linearConnected ? "Connected" : "Not connected"}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Install the Bugspray Linear app, then choose the team that should receive finding issues.
-              </p>
+              <h2 className="text-base font-semibold text-slate-950">Reproduction</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</p>
             </div>
-            {settings.linearConnected ? (
-              <>
-                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.linearWorkspaceName}</span>.</p>
-                <label className="block max-w-sm space-y-2">
-                  <span className="block text-sm font-medium text-slate-700">Team</span>
-                  <select
-                    data-testid="linear-team"
-                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                    value={settings.linearTeamId}
-                    onChange={(event) => {
-                      const team = linearTeams.find(({ id }) => id === event.target.value);
-                      setSettings({
-                        ...settings,
-                        linearTeamId: team?.id ?? "",
-                        linearTeamName: team?.name ?? "",
-                        autoCreateLinearIssues: Boolean(team) && settings.autoCreateLinearIssues
-                      });
-                    }}
-                  >
-                    <option value="">Select a team</option>
-                    {linearTeams.map((team) => (
-                      <option key={team.id} value={team.id}>{team.key ? `${team.key} — ` : ""}{team.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className={cn(
-                  "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
-                  settings.linearAppAvailable && settings.linearTeamId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
-                )}>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium text-slate-800">Automatically create Linear issues</span>
-                    <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                      Create an issue for every finding after it is published.
-                    </span>
-                  </span>
-                  <input
-                    data-testid="auto-create-linear-issues"
-                    type="checkbox"
-                    role="switch"
-                    className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-                    checked={settings.autoCreateLinearIssues}
-                    disabled={!settings.linearAppAvailable || !settings.linearTeamId}
-                    onChange={(event) => setSettings({ ...settings, autoCreateLinearIssues: event.target.checked })}
+            <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
+              <label className="block space-y-2">
+                <span className="block text-sm font-medium text-slate-700">Timeout</span>
+                <div className="relative">
+                  <Input
+                    className="w-full pr-16"
+                    type="number"
+                    min="1"
+                    max="600"
+                    value={settings.reproTimeoutSeconds}
+                    onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
                   />
-                </label>
-                <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
-                  <Trash2 className="h-4 w-4" /> Disconnect Linear
-                </Button>
-              </>
-            ) : settings.linearAppAvailable ? (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/linear/install")}>Connect Linear</Button>
-            ) : (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                The deployment administrator must configure the Linear OAuth app before it can be connected.
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
-                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.slackConnected ? "Connected" : "Not connected"}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Notify one Slack channel whenever a new finding is submitted.
-              </p>
+                  <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-slate-500">seconds</span>
+                </div>
+              </label>
+              <label className="block space-y-2">
+                <span className="block text-sm font-medium text-slate-700">Fallback app URL</span>
+                <Input
+                  className="w-full"
+                  type="url"
+                  placeholder="https://app.example.com"
+                  value={settings.appBaseUrl}
+                  onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })}
+                />
+                <span className="block text-xs leading-5 text-slate-500">Used only when a finding does not include its own URL.</span>
+              </label>
             </div>
-            {settings.slackConnected ? (
-              <>
-                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
-                <label className="block max-w-sm space-y-2">
-                  <span className="block text-sm font-medium text-slate-700">Notification channel</span>
-                  <select
-                    data-testid="slack-channel"
-                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                    value={settings.slackChannelId ?? ""}
-                    onChange={(event) => {
-                      const channel = slackChannels.find(({ id }) => id === event.target.value);
-                      setSettings({
-                        ...settings,
-                        slackChannelId: channel?.id ?? null,
-                        slackChannelName: channel?.name ?? ""
-                      });
-                    }}
-                  >
-                    <option value="">Select a channel</option>
-                    {slackChannels.map((channel) => (
-                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
-                    ))}
-                  </select>
-                </label>
-                {slackChannels.length === 0 && (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                    Invite the Bugspray Slack app to a channel, then refresh this page.
-                  </p>
-                )}
-                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
-                  <Trash2 className="h-4 w-4" /> Disconnect Slack
-                </Button>
-              </>
-            ) : !settings.slackAppAvailable ? (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                The deployment administrator must configure the Slack app secrets before it can be connected.
-              </p>
-            ) : (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
-                Connect Slack
-              </Button>
-            )}
-          </div>
+          </section>
 
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
-                <Badge className={settings.githubConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.githubConnected ? "Connected" : "Not connected"}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Install the Bugspray GitHub App with Issues access on only the repositories Bugspray should use.
-              </p>
-            </div>
-            {settings.githubConnected ? (
-              <>
-                <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
-                {settings.githubAppAvailable ? (
-                  <>
-                    <label className="block max-w-sm space-y-2">
-                      <span className="block text-sm font-medium text-slate-700">Repository</span>
-                      <select
-                        className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                        value={settings.githubRepositoryId ?? ""}
-                        onChange={(event) => {
-                          const repository = githubRepositories.find(({ id }) => id === Number(event.target.value));
-                          setSettings({
-                            ...settings,
-                            githubRepositoryId: repository?.id ?? null,
-                            githubRepository: repository?.fullName ?? "",
-                            autoCreateGitHubIssues: Boolean(repository) && settings.autoCreateGitHubIssues
-                          });
-                        }}
-                      >
-                        <option value="">Select a repository</option>
-                        {githubRepositories.map((repository) => (
-                          <option key={repository.id} value={repository.id}>{repository.fullName}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className={cn(
-                      "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
-                      settings.githubRepositoryId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
-                    )}>
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium text-slate-800">Automatically create GitHub issues</span>
-                        <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                          Create an issue for every finding after it is published.
-                        </span>
-                      </span>
-                      <input
-                        data-testid="auto-create-github-issues"
-                        type="checkbox"
-                        role="switch"
-                        className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-                        checked={settings.autoCreateGitHubIssues}
-                        disabled={!settings.githubRepositoryId}
-                        onChange={(event) => setSettings({ ...settings, autoCreateGitHubIssues: event.target.checked })}
-                      />
-                    </label>
-                    <div className="max-w-xl space-y-2">
-                      <label className="block space-y-2">
-                        <span className="block text-sm font-medium text-slate-700">Pull request preview URL</span>
-                        <Input
-                          data-testid="pr-preview-url-template"
-                          className="w-full"
-                          aria-describedby="pr-preview-url-template-help"
-                          aria-invalid={prPreviewUrlTemplateError ? true : undefined}
-                          value={settings.prPreviewUrlTemplate}
-                          placeholder="https://pr-{number}.example.com"
-                          onChange={(event) => setSettings({ ...settings, prPreviewUrlTemplate: event.target.value })}
-                        />
-                      </label>
-                      <p id="pr-preview-url-template-help" className="text-xs leading-5 text-slate-500">
-                        The pull request quality gate replays known findings against this deployment.{" "}
-                        <code>{"{number}"}</code> is replaced with the pull request number. Leave it blank and the gate
-                        reports no verdict rather than a pass.
-                      </p>
-                      {prPreviewUrlTemplateError && (
-                        <p role="alert" className="text-xs text-red-700">{prPreviewUrlTemplateError}</p>
-                      )}
-                    </div>
-                  </>
-                ) : (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                    Restore the GitHub App deployment secrets before creating issues.
-                  </p>
-                )}
-                <Button type="button" variant="danger" onClick={() => void disconnectGitHub()}>
-                  <Trash2 className="h-4 w-4" /> Disconnect GitHub
-                </Button>
-              </>
-            ) : !settings.githubAppAvailable ? (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                The deployment administrator must configure the GitHub App secrets before it can be connected.
-              </p>
-            ) : (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/github/install")}>
-                Connect GitHub
-              </Button>
-            )}
+          {session.authMode === "cloudflare-access" && (
+            <section>
+              <TenantAccessCard user={session.user || null} />
+            </section>
+          )}
+          <div className="space-y-5">
+            {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+            <AgentFeedbackCard
+              feedback={agentFeedback}
+              error={feedbackError}
+              onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
+            />
+            {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
           </div>
-
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">General</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                The app base URL is only a repro fallback when a finding does not provide its own. Leave it blank to use the finding URL's origin.
-              </p>
-            </div>
-            <label className="block max-w-sm space-y-2">
-              <span className="block text-sm font-medium text-slate-700">App base URL</span>
-              <Input className="w-full" value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-5">
-            <Button onClick={() => void save()}>Save settings</Button>
-            {success && <span role="status" className="self-center text-sm text-emerald-700">{success}</span>}
-          </div>
-        </CardContent>
-      </Card>
-
-      {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
-      <AgentFeedbackCard
-        feedback={agentFeedback}
-        error={feedbackError}
-        onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
-      />
-      {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
+      </div>
     </div>
   );
 }
@@ -3688,6 +3703,9 @@ function PrRunReplayBadge({ outcome }: { outcome: PrRunReplayOutcome }) {
 }
 
 function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
+  const visibleEvents = stats.recentEvents.slice((page - 1) * pageSize, page * pageSize);
   return (
     <Card>
       <CardHeader>
@@ -3716,7 +3734,7 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
                 </tr>
               </thead>
               <tbody>
-                {stats.recentEvents.map((event) => (
+                {visibleEvents.map((event) => (
                   <tr key={event.id}>
                     <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
                     <Td><IngestionOutcomeBadge outcome={event.outcome} /></Td>
@@ -3732,6 +3750,7 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
             </Table>
           </div>
         )}
+        <PaginationFooter label="ingestion attempts" page={page} pageSize={pageSize} total={stats.recentEvents.length} onPageChange={setPage} />
       </CardContent>
     </Card>
   );
@@ -3746,6 +3765,9 @@ function AgentFeedbackCard({
   error: string;
   onSaved: (feedback: AgentFeedback) => void;
 }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 5;
+  const visibleFeedback = feedback?.slice((page - 1) * pageSize, page * pageSize);
   return (
     <Card>
       <CardHeader>
@@ -3761,11 +3783,39 @@ function AgentFeedbackCard({
           <EmptyState>No agent feedback has been submitted yet.</EmptyState>
         ) : (
           <div className="space-y-3">
-            {feedback.map((item) => <AgentFeedbackEditor key={item.id} feedback={item} onSaved={onSaved} />)}
+            {visibleFeedback?.map((item) => <AgentFeedbackEditor key={item.id} feedback={item} onSaved={onSaved} />)}
           </div>
         )}
+        {feedback && <PaginationFooter label="feedback" page={page} pageSize={pageSize} total={feedback.length} onPageChange={setPage} />}
       </CardContent>
     </Card>
+  );
+}
+
+function PaginationFooter({
+  label,
+  page,
+  pageSize,
+  total,
+  onPageChange
+}: {
+  label: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  onPageChange: (page: number) => void;
+}) {
+  if (total <= pageSize) return null;
+  const totalPages = Math.ceil(total / pageSize);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-sm text-slate-600">
+      <span>{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}</span>
+      <div className="flex items-center gap-3">
+        <Button aria-label={`Previous ${label} page`} type="button" variant="secondary" disabled={page === 1} onClick={() => onPageChange(page - 1)}>Previous</Button>
+        <span aria-live="polite">Page {page} of {totalPages}</span>
+        <Button aria-label={`Next ${label} page`} type="button" variant="secondary" disabled={page === totalPages} onClick={() => onPageChange(page + 1)}>Next</Button>
+      </div>
+    </div>
   );
 }
 
@@ -4171,7 +4221,6 @@ function statusColor(status: FindingStatus) {
 function reproExecutionUnavailableReason(settings: Settings | null) {
   if (!settings) return "Checking repro availability";
   if (!settings.reproExecutionAvailable) return "Repro execution is disabled for this deployment";
-  if (!settings.trustedReproExecution) return "Trusted repro execution is disabled in Settings";
   return null;
 }
 
