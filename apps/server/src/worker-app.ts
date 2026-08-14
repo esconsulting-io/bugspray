@@ -86,13 +86,15 @@ import {
   GITHUB_WEBHOOK_PATH,
   readGitHubWebhookHeaders
 } from "./github-webhook.js";
-import { getPrRun, readPrGateConnection, receiveGitHubWebhook } from "./pr-gate.js";
+import { completePrGateRun, getPrRun, readPrGateConnection, receiveGitHubWebhook } from "./pr-gate.js";
 import {
   getPrRunDetail,
   parsePrGateImpact,
   parsePrGatePreviewUrl,
   parsePrGatePreviewUrlTemplate,
+  prGatePreviewUrlTemplate,
   prGateRunForReproRun,
+  renderPrGatePreviewUrl,
   settlePrGateRun,
   startPrGateReplays,
   sweepPrGateRuns
@@ -136,6 +138,12 @@ const FINDINGS_PAGE_SIZE = 50;
 const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
 const UPLOAD_PART_BYTES = 20 * 1024 * 1024;
 const RUNNER_TOKEN_TTL_MS = RUNNER_TOKEN_TTL_SECONDS * 1000;
+/**
+ * How long the container gets to fetch, unpack and scan a repository. Generous because a large
+ * checkout on a cold container is slow, and bounded because a gate that never reports is worse
+ * than one that reports that it gave up.
+ */
+const PR_GATE_ANALYSIS_TIMEOUT_SECONDS = 900;
 const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;
@@ -923,7 +931,8 @@ function registerPublicGitHubWebhookRoute(app: express.Express, env: BugsprayBin
           body: Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : null,
           bodyError: typeof res.locals.githubWebhookBodyError === "string" ? res.locals.githubWebhookBodyError : null
         },
-        (connection, prRun) => publishWorkerPrGateComment(env, connection, prRun)
+        (connection, prRun) => publishWorkerPrGateComment(env, connection, prRun),
+        (connection, prRun) => startWorkerPrGateAnalysis(env, connection, prRun)
       );
       res.setHeader("Cache-Control", "no-store");
       res.status(result.status).json(result.body);
@@ -2976,20 +2985,110 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
     const previewUrl = body.previewUrl === undefined || body.previewUrl === null || body.previewUrl === ""
       ? null
       : parsePrGatePreviewUrl(body.previewUrl);
-    const started = await startPrGateReplays(
-      env,
-      prRun,
-      { previewUrl, impact: parsePrGateImpact(body.impact) },
-      (findingId, input) => startWorkerFixVerification(env, findingId, input, { hypothetical: true })
-    );
-    // Nothing selected, or nothing startable, settles the check here rather than leaving it
-    // in progress until a replay that will never run reports back.
-    const settled = await settlePrGateRun(env, connection, started);
-    // The comment is written once the selection is known, so a reviewer sees the impacted routes
-    // and what is being replayed while it runs, then rewritten in place when the gate concludes.
-    await publishWorkerPrGateComment(env, connection, settled);
+    const settled = await advanceWorkerPrGateRun(env, connection, prRun, {
+      previewUrl,
+      impact: parsePrGateImpact(body.impact)
+    });
     res.status(202).json(await getPrRunDetail(env, settled.id));
   }));
+}
+
+/**
+ * Records an impact analysis on a run and takes it as far as it can go.
+ *
+ * Shared by the two ways an analysis arrives: the gate's own container, and a caller that
+ * supplies one. Both have to behave identically from here, because a customer who supplies
+ * their own impact is entitled to the same conclusion rules as one who does not.
+ */
+async function advanceWorkerPrGateRun(
+  env: BugsprayBindings,
+  connection: NonNullable<Awaited<ReturnType<typeof readPrGateConnection>>>,
+  prRun: PrRun,
+  input: { previewUrl: string | null; impact: ReturnType<typeof parsePrGateImpact> }
+) {
+  const started = await startPrGateReplays(
+    env,
+    prRun,
+    input,
+    (findingId, replayInput) => startWorkerFixVerification(env, findingId, replayInput, { hypothetical: true })
+  );
+  // Nothing selected, or nothing startable, settles the check here rather than leaving it
+  // in progress until a replay that will never run reports back.
+  const settled = await settlePrGateRun(env, connection, started);
+  // The comment is written once the selection is known, so a reviewer sees the impacted routes
+  // and what is being replayed while it runs, then rewritten in place when the gate concludes.
+  await publishWorkerPrGateComment(env, connection, settled);
+  return settled;
+}
+
+/**
+ * The preview deployment for a run, derived from the tenant's template.
+ *
+ * Null when no template is configured, which the conclusion matrix turns into neutral. A
+ * template that is configured but cannot render is not the same thing and is not treated as
+ * one: it is reported so the operator learns their template is wrong, rather than seeing the
+ * message that tells them to go and set the template they already set.
+ */
+async function workerPrGatePreviewUrl(env: BugsprayBindings, prRun: PrRun) {
+  const template = await prGatePreviewUrlTemplate(env);
+  if (!template) return { previewUrl: null, error: null };
+  try {
+    return { previewUrl: renderPrGatePreviewUrl(template, prRun.pullRequestNumber), error: null };
+  } catch (error) {
+    return { previewUrl: null, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * Queues the route impact analysis for a freshly opened gate run.
+ *
+ * Never throws. A gate that cannot start its analysis has to say so on the pull request; letting
+ * this reject would fail the webhook instead, leaving the check in progress with nothing on its
+ * way to conclude it.
+ */
+async function startWorkerPrGateAnalysis(
+  env: BugsprayBindings,
+  connection: NonNullable<Awaited<ReturnType<typeof readPrGateConnection>>>,
+  prRun: PrRun
+) {
+  try {
+    const job = await createRunnerJob(env, { kind: "analyze_routes", prRunId: prRun.id });
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error(`Could not start route impact analysis for ${prRun.id}:`, detail);
+    await failWorkerPrGateAnalysis(env, connection, prRun, detail);
+  }
+}
+
+/**
+ * Concludes a run whose analysis could not be produced.
+ *
+ * Neutral, never failure and never success: the diff was not analysed, so nothing is known about
+ * it in either direction. The reason is carried into the summary because "the gate did not run"
+ * and "the gate found nothing" look identical on a pull request otherwise.
+ */
+async function failWorkerPrGateAnalysis(
+  env: BugsprayBindings,
+  connection: NonNullable<Awaited<ReturnType<typeof readPrGateConnection>>>,
+  prRun: PrRun,
+  detail: string
+) {
+  try {
+    const completed = await completePrGateRun(env, connection, prRun, {
+      conclusion: "neutral",
+      output: {
+        title: "Analysis failed",
+        summary:
+          "Bugspray could not analyse this pull request, so no route impact was established and " +
+          `nothing was replayed. ${detail}`
+      },
+      error: detail
+    });
+    await publishWorkerPrGateComment(env, connection, completed);
+  } catch (error) {
+    console.error(`Could not conclude failed analysis for ${prRun.id}:`, error);
+  }
 }
 
 /**
@@ -4739,7 +4838,10 @@ async function tryCreateWorkerAutomaticIssues(env: BugsprayBindings, finding: Fi
 
 async function createRunnerJob(
   env: BugsprayBindings,
-  input: { kind: "repro"; reproRunId: string } | { kind: "validate_auth"; authProfileId: string },
+  input:
+    | { kind: "repro"; reproRunId: string }
+    | { kind: "validate_auth"; authProfileId: string }
+    | { kind: "analyze_routes"; prRunId: string },
   persist = true
 ) {
   const jobId = makeId("runner");
@@ -4750,13 +4852,14 @@ async function createRunnerJob(
     await run(
       env.DB,
       `INSERT INTO runner_jobs
-        (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
-       VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`,
+        (id, kind, repro_run_id, auth_profile_id, pr_run_id, status, token_hash, token_expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
       [
         jobId,
         input.kind,
         input.kind === "repro" ? input.reproRunId : null,
         input.kind === "validate_auth" ? input.authProfileId : null,
+        input.kind === "analyze_routes" ? input.prRunId : null,
         tokenHash,
         expiresAt,
         nowIso()
@@ -4775,7 +4878,7 @@ function runnerQueueMessage(
 
 type RunnerJobRow = Record<string, unknown> & {
   id: string;
-  kind: "repro" | "validate_auth" | "discovery";
+  kind: "repro" | "validate_auth" | "discovery" | "analyze_routes";
   status: "queued" | "starting" | "running" | "finished";
 };
 
@@ -4794,8 +4897,118 @@ function registerInternalRunnerRoutes(
     }, next);
   };
 
+  /**
+   * The gate run an analysis job belongs to, together with the way to reach GitHub for it.
+   * Both are required: a job whose run or connection has gone is a job with nothing to report
+   * to, and continuing would analyse a repository on behalf of a run that no longer exists.
+   */
+  const analysisJobContext = async (job: RunnerJobRow) => {
+    const prRun = await getPrRun(env, String(job.pr_run_id));
+    if (!prRun) throw new HttpError(404, "The pull request gate run no longer exists.");
+    const connection = await readPrGateConnection(env);
+    if (!connection) throw new HttpError(409, "No GitHub repository is connected to bugspray.");
+    return { prRun, connection };
+  };
+
+  /**
+   * Streams the repository tarball to the analysis container.
+   *
+   * The bytes travel GitHub -> broker -> here -> container, and are never buffered at any hop.
+   * The container is given a path to ask for rather than a GitHub credential, so the App's
+   * installation token stays on the side of the broker that owns it.
+   */
+  app.get("/api/internal/repro-runs/:id/tarball", runnerAuth, asyncRoute(async (req, res) => {
+    const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+    if (job.kind !== "analyze_routes") throw new HttpError(409, "This runner job does not analyse a repository.");
+    const { prRun, connection } = await analysisJobContext(job);
+    const upstream = await connection.github.fetchTarball(
+      { id: prRun.repositoryId, fullName: prRun.repository },
+      prRun.headSha
+    );
+    if (!upstream.body) throw new HttpError(502, "GitHub returned no repository archive.");
+    res.status(200);
+    res.setHeader("Content-Type", "application/gzip");
+    res.setHeader("Cache-Control", "no-store");
+    for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) {
+      if (!res.write(chunk)) await new Promise((resolve) => res.once("drain", resolve));
+    }
+    res.end();
+  }));
+
+  /**
+   * Receives the container's verdict and takes the run to a conclusion.
+   *
+   * A failure reported here is a failure of the gate, not of the pull request, so it concludes
+   * neutral. Success is never reachable from this endpoint on its own: it hands the analysis to
+   * the same conclusion matrix the supplied-impact path uses.
+   */
+  app.post(
+    "/api/internal/repro-runs/:id/analysis",
+    runnerAuth,
+    // Larger than the repro completion's 64kb: an impact analysis carries a reason chain for
+    // every impacted route. Still bounded, because the body arrives over the network.
+    express.json({ limit: "8mb" }),
+    asyncRoute(async (req, res) => {
+    const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+    if (job.kind !== "analyze_routes") throw new HttpError(409, "This runner job does not analyse a repository.");
+    const { prRun, connection } = await analysisJobContext(job);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const finishJob = () => run(
+      env.DB,
+      "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+      [nowIso(), body.ok === true ? null : String(body.error || "The route impact analysis failed."), job.id]
+    );
+    if (body.ok !== true) {
+      const detail = typeof body.error === "string" && body.error.trim()
+        ? body.error.trim().slice(0, 2000)
+        : "The route impact analysis failed without reporting a reason.";
+      await finishJob();
+      await failWorkerPrGateAnalysis(env, connection, prRun, detail);
+      return res.status(202).json({ prRunId: prRun.id, accepted: false });
+    }
+    // Validated with the same parser the external caller's payload goes through. The container is
+    // bugspray's own code, but it is still a separate process reporting over the network.
+    const impact = parsePrGateImpact(body.impact);
+    const { previewUrl, error } = await workerPrGatePreviewUrl(env, prRun);
+    await finishJob();
+    if (error) {
+      await failWorkerPrGateAnalysis(
+        env,
+        connection,
+        prRun,
+        `The configured preview URL template could not be used for this pull request. ${error}`
+      );
+      return res.status(202).json({ prRunId: prRun.id, accepted: false });
+    }
+    const settled = await advanceWorkerPrGateRun(env, connection, prRun, { previewUrl, impact });
+    res.status(202).json({ prRunId: settled.id, accepted: true });
+  })
+  );
+
   app.get("/api/internal/repro-runs/:id/bundle", runnerAuth, asyncRoute(async (req, res) => {
     const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+    if (job.kind === "analyze_routes") {
+      await run(env.DB, "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status != 'finished'", [job.id]);
+      const { prRun, connection } = await analysisJobContext(job);
+      const changed = await connection.github.listChangedFiles(
+        { id: prRun.repositoryId, fullName: prRun.repository },
+        prRun.pullRequestNumber
+      );
+      // A truncated diff would make the gate reason about a subset of the change and report a
+      // route set for a pull request it only partly read, so it is refused rather than analysed.
+      if (changed.truncated) {
+        throw new HttpError(
+          409,
+          "The pull request changes more files than GitHub will list, so its route impact cannot be established."
+        );
+      }
+      return res.json({
+        mode: "analyze_routes",
+        prRunId: prRun.id,
+        changedFiles: changed.files,
+        timeoutSeconds: PR_GATE_ANALYSIS_TIMEOUT_SECONDS
+      });
+    }
     if (job.kind === "discovery") {
       const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
       if (!profileRow) throw new HttpError(404, "Authentication profile no longer exists.");

@@ -117,13 +117,16 @@ const brokerEnv = {
 /** True while the broker is handling a request, so a direct GitHub call from the tenant stands out. */
 let insideBroker = false;
 const brokerRequests: string[] = [];
+const queuedRunnerJobs: RunnerQueueMessage[] = [];
 // The broker Worker's handler, compiled against the Workers runtime types rather than this project's.
 const broker = brokerWorker.fetch as unknown as (request: Request, env: unknown, ctx: unknown) => Promise<Response>;
 
 const tenantBindings = {
   ARTIFACTS: {},
   DB: bindings(tenantDatabase),
-  REPRO_QUEUE: { async send(_message: RunnerQueueMessage) {} },
+  // Recorded rather than discarded: the queue message is how the analysis container learns its
+  // job id and its callback token, so it is what the container half of this check replays.
+  REPRO_QUEUE: { async send(message: RunnerQueueMessage) { queuedRunnerJobs.push(message); } },
   INTEGRATION_BROKER: {
     async fetch(request: Request) {
       brokerRequests.push(new URL(request.url).pathname);
@@ -188,7 +191,9 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname === "/repos/acme/widgets/pulls/1234" && method === "GET") {
     return Response.json({ html_url: "https://github.com/acme/widgets/pull/1234", head: { sha: "b".repeat(40) } });
   }
-  if (url.pathname === "/repos/acme/widgets/pulls/1234/files" && method === "GET") {
+  // Any pull request, not only the one the CI-driven section uses: the gate now opens runs for
+  // pull requests this stub was never told about.
+  if (/^\/repos\/acme\/widgets\/pulls\/\d+\/files$/.test(url.pathname) && method === "GET") {
     return Response.json(Number(url.searchParams.get("page")) === 1
       ? [{ filename: "src/features/revenue/totals.ts" }]
       : []);
@@ -504,6 +509,269 @@ assert.equal(
   ).get(tenantId)?.target,
   `acme/widgets@${"b".repeat(40)}`
 );
+
+// ---------------------------------------------------------------------------
+// The whole gate, with nobody calling it.
+// ---------------------------------------------------------------------------
+//
+// Everything above still involved an external caller: CI posted the impact analysis and the
+// preview URL. That is the dependency this feature exists to remove, and a customer who installs
+// the App has no CI to do it. So the rest of this file drives the path a customer actually gets
+// -- a webhook arrives, and bugspray does the remaining work itself -- and the service token is
+// never used again.
+
+tenantDatabase.prepare(
+  "UPDATE settings SET pr_preview_url_template = 'https://pr-{number}.next.syncly-dev.net' WHERE id = 1"
+).run();
+
+const runnerCallsBefore = githubCalls.length;
+queuedRunnerJobs.length = 0;
+
+const autonomous = await deliver("pull_request", {
+  action: "labeled",
+  number: 4321,
+  label: { name: "bugspray" },
+  pull_request: { number: 4321, html_url: "https://github.com/acme/widgets/pull/4321", head: { sha: "c".repeat(40) } },
+  repository: { id: repository.id, full_name: repository.full_name },
+  installation
+});
+assert.equal(autonomous.status, 202, JSON.stringify(autonomous.body));
+const autonomousRunId = String(autonomous.body.prRunId);
+
+// Triggering the gate is what starts the work now. Before this, a run reached "in progress" and
+// then waited for a caller that a customer does not have.
+assert.equal(queuedRunnerJobs.length, 1, "the trigger queued exactly one analysis job");
+const analysisJob = queuedRunnerJobs[0]!;
+assert.equal(analysisJob.tenantId, tenantId);
+const analysisJobRow = tenantDatabase.prepare(
+  "SELECT kind, pr_run_id, status FROM runner_jobs WHERE id = ?"
+).get(analysisJob.jobId) as { kind: string; pr_run_id: string; status: string } | undefined;
+assert.equal(analysisJobRow?.kind, "analyze_routes");
+assert.equal(analysisJobRow?.pr_run_id, autonomousRunId, "the job knows which gate run it reports to");
+
+// The container half. It authenticates with the run-scoped token from the queue message, which
+// is the only credential it ever holds -- no GitHub token reaches it.
+const runnerHeaders = {
+  Authorization: `Bearer ${analysisJob.token}`,
+  "X-Bugspray-Tenant": tenantId
+};
+const runnerEndpoint = (suffix: string) =>
+  `${origin}/api/internal/repro-runs/${encodeURIComponent(analysisJob.jobId)}/${suffix}`;
+
+const bundleResponse = await originalFetch(runnerEndpoint("bundle"), { headers: runnerHeaders });
+assert.equal(bundleResponse.status, 200);
+const analysisBundle = await bundleResponse.json() as Record<string, unknown>;
+assert.equal(analysisBundle.mode, "analyze_routes");
+assert.equal(analysisBundle.prRunId, autonomousRunId);
+assert.deepEqual(
+  analysisBundle.changedFiles,
+  ["src/features/revenue/totals.ts"],
+  "the diff came from GitHub through the broker, not from a caller"
+);
+assert.ok(
+  brokerRequests.includes("/internal/github/pull-request/files"),
+  "the changed files were fetched through the broker"
+);
+
+const tarballResponse = await originalFetch(runnerEndpoint("tarball"), { headers: runnerHeaders });
+assert.equal(tarballResponse.status, 200);
+assert.equal(tarballResponse.headers.get("content-type"), "application/gzip");
+assert.deepEqual(
+  new Uint8Array(await tarballResponse.arrayBuffer()),
+  archiveBytes,
+  "the repository archive reaches the container byte for byte"
+);
+assert.ok(githubCalls.includes(`GET /repos/acme/widgets/tarball/${"c".repeat(40)}`), "the archive was taken at the head commit");
+
+// The container reports the analysis it computed from that checkout.
+const analysisResponse = await originalFetch(runnerEndpoint("analysis"), {
+  method: "POST",
+  headers: { ...runnerHeaders, "Content-Type": "application/json" },
+  body: JSON.stringify({ ok: true, impact })
+});
+assert.equal(analysisResponse.status, 202, await analysisResponse.clone().text());
+assert.equal((await analysisResponse.json() as Record<string, unknown>).accepted, true);
+
+const autonomousDetail = await originalFetch(`${origin}/api/pr-runs/${autonomousRunId}`, {
+  headers: { Authorization: `Bearer ${ciToken}` }
+}).then((response) => response.json()) as PrRunDetail;
+assert.equal(autonomousDetail.status, "completed", "the gate concluded without an external caller");
+// This one really is a pass, and for the reason the merged conclusion matrix allows: the
+// analysis ran, the impacted routes are known, a preview was resolved, and no known finding
+// lives on those routes. "Nothing to regress" is a verdict; it is not the same as not looking.
+assert.equal(autonomousDetail.conclusion, "success");
+assert.match(String(autonomousDetail.summary), /nothing to regress/i);
+// The preview URL was derived from the template rather than supplied.
+assert.equal(autonomousDetail.previewUrl, "https://pr-4321.next.syncly-dev.net");
+assert.ok(githubCalls.length > runnerCallsBefore, "the verdict reached GitHub");
+assert.equal(
+  tenantDatabase.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(analysisJob.jobId)?.status,
+  "finished",
+  "the analysis job is closed out rather than left for the reaper"
+);
+
+// A change the analysis could not attribute to any route must not reach that pass.
+//
+// This is the outcome the hub rule produces for a change to a store namespace or an icon
+// registry: the file is imported, but which routes use the member that changed cannot be read
+// from imports, so no route claim is made for it. The gate has to treat that as something it
+// failed to exercise. It is reported through the same uncovered-change channel as a backend
+// file, and if the gate did not recognise the classification it would fall straight through to
+// success -- a diff nobody looked at, reported green.
+queuedRunnerJobs.length = 0;
+const hubDelivery = await deliver("pull_request", {
+  action: "labeled",
+  number: 7777,
+  label: { name: "bugspray" },
+  pull_request: { number: 7777, html_url: "https://github.com/acme/widgets/pull/7777", head: { sha: "f".repeat(40) } },
+  repository: { id: repository.id, full_name: repository.full_name },
+  installation
+});
+assert.equal(hubDelivery.status, 202, JSON.stringify(hubDelivery.body));
+const hubJob = queuedRunnerJobs[0]!;
+await originalFetch(`${origin}/api/internal/repro-runs/${encodeURIComponent(hubJob.jobId)}/analysis`, {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${hubJob.token}`,
+    "X-Bugspray-Tenant": tenantId,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({
+    ok: true,
+    // The dangerous shape is a mixed diff, not a wholly unattributable one: most files reach a
+    // route, so coverage is partial and the run sails past the not_covered branch. The one file
+    // the hub absorbed is the only thing standing between this and a green check.
+    impact: {
+      ...impact,
+      coverage: "partial",
+      changedFiles: ["src/features/revenue/totals.ts", "src/state/modules/auth.js"],
+      uncoveredChanges: [{
+        file: "src/state/modules/auth.js",
+        classification: "hub-mediated",
+        reason: "Every route this file reaches runs through `src/state/modules/index.js`."
+      }]
+    }
+  })
+});
+const hubDetail = await originalFetch(`${origin}/api/pr-runs/${String(hubDelivery.body.prRunId)}`, {
+  headers: { Authorization: `Bearer ${ciToken}` }
+}).then((response) => response.json()) as PrRunDetail;
+assert.equal(hubDetail.status, "completed");
+assert.notEqual(
+  hubDetail.conclusion,
+  "success",
+  "a change no route could be attributed to must never be reported as a pass"
+);
+assert.equal(hubDetail.conclusion, "neutral");
+
+// ---------------------------------------------------------------------------
+// The ways the analysis fails
+// ---------------------------------------------------------------------------
+//
+// A tarball that does not arrive, an archive that does not unpack and an analysis that outruns
+// its budget all reach the same callback as a reported failure. Each must land the run on a
+// terminal, non-success conclusion: a gate that could not look at the diff has verified nothing,
+// and reporting that as a pass is the failure this system exists to avoid.
+
+async function failedAnalysisRun(pullRequestNumber: number, headSha: string, error: string) {
+  queuedRunnerJobs.length = 0;
+  const delivery = await deliver("pull_request", {
+    action: "labeled",
+    number: pullRequestNumber,
+    label: { name: "bugspray" },
+    pull_request: {
+      number: pullRequestNumber,
+      html_url: `https://github.com/acme/widgets/pull/${pullRequestNumber}`,
+      head: { sha: headSha }
+    },
+    repository: { id: repository.id, full_name: repository.full_name },
+    installation
+  });
+  assert.equal(delivery.status, 202, JSON.stringify(delivery.body));
+  const job = queuedRunnerJobs[0]!;
+  const response = await originalFetch(
+    `${origin}/api/internal/repro-runs/${encodeURIComponent(job.jobId)}/analysis`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${job.token}`,
+        "X-Bugspray-Tenant": tenantId,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ ok: false, error })
+    }
+  );
+  assert.equal(response.status, 202, await response.clone().text());
+  assert.equal((await response.json() as Record<string, unknown>).accepted, false);
+  return await originalFetch(`${origin}/api/pr-runs/${String(delivery.body.prRunId)}`, {
+    headers: { Authorization: `Bearer ${ciToken}` }
+  }).then((result) => result.json()) as PrRunDetail;
+}
+
+for (const [label, message] of [
+  ["tarball fetch", "Repository tarball fetch failed: GitHub rejected the request with HTTP 502."],
+  ["unpack", "Repository tarball could not be unpacked: gzip: unexpected end of file"],
+  ["timeout", "Route impact analysis exceeded its 900s budget."]
+] as const) {
+  const failed = await failedAnalysisRun(5000 + label.length, "d".repeat(40), message);
+  assert.equal(failed.status, "completed", `a ${label} failure still reaches a terminal state`);
+  assert.equal(failed.conclusion, "neutral", `a ${label} failure concludes neutral, never success or failure`);
+  assert.ok(
+    failed.summary?.includes(message),
+    `a ${label} failure says what actually went wrong rather than reporting an empty result`
+  );
+  assert.equal(failed.impact, null, "a failed analysis records no impact");
+}
+
+// An unconfigured preview template is the same class of answer: nothing was verified, so the
+// gate says so rather than passing. This is the state every customer starts in.
+tenantDatabase.prepare("UPDATE settings SET pr_preview_url_template = NULL WHERE id = 1").run();
+queuedRunnerJobs.length = 0;
+const noTemplate = await deliver("pull_request", {
+  action: "labeled",
+  number: 6789,
+  label: { name: "bugspray" },
+  pull_request: { number: 6789, html_url: "https://github.com/acme/widgets/pull/6789", head: { sha: "e".repeat(40) } },
+  repository: { id: repository.id, full_name: repository.full_name },
+  installation
+});
+assert.equal(noTemplate.status, 202, JSON.stringify(noTemplate.body));
+const unconfiguredJob = queuedRunnerJobs[0]!;
+await originalFetch(`${origin}/api/internal/repro-runs/${encodeURIComponent(unconfiguredJob.jobId)}/analysis`, {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${unconfiguredJob.token}`,
+    "X-Bugspray-Tenant": tenantId,
+    "Content-Type": "application/json"
+  },
+  body: JSON.stringify({ ok: true, impact })
+});
+const unconfiguredDetail = await originalFetch(`${origin}/api/pr-runs/${String(noTemplate.body.prRunId)}`, {
+  headers: { Authorization: `Bearer ${ciToken}` }
+}).then((response) => response.json()) as PrRunDetail;
+assert.equal(unconfiguredDetail.status, "completed");
+assert.equal(unconfiguredDetail.conclusion, "neutral", "an unconfigured preview never passes the gate");
+assert.equal(unconfiguredDetail.previewUrl, null);
+assert.match(
+  String(unconfiguredDetail.summary),
+  /preview URL template/i,
+  "the summary tells the operator what to configure"
+);
+
+// A runner token is scoped to its own job. One analysis job cannot report for another run.
+const borrowed = await originalFetch(
+  `${origin}/api/internal/repro-runs/${encodeURIComponent(analysisJob.jobId)}/analysis`,
+  {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${unconfiguredJob.token}`,
+      "X-Bugspray-Tenant": tenantId,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ ok: true, impact })
+  }
+);
+assert.ok(borrowed.status >= 400, "a runner token from another job cannot report this one's analysis");
 
 server.close();
 globalThis.fetch = originalFetch;

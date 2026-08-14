@@ -54,6 +54,7 @@ import { badRequest, HttpError } from "./validation.js";
 export const PR_GATE_UNEXERCISABLE_CLASSIFICATIONS = [
   "backend",
   "build-config",
+  "hub-mediated",
   "infrastructure",
   "missing-from-checkout",
   "unreachable-source"
