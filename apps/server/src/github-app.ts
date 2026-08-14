@@ -6,6 +6,12 @@ import type {
 } from "../../shared/types.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
+// GitHub rejects any REST request without a User-Agent, with a 403 and an HTML
+// body rather than the usual JSON error. Node and curl set one automatically, so
+// this only bites in the Workers runtime, where fetch sends none -- which is why
+// the same call succeeds from a laptop and fails from the broker.
+// https://docs.github.com/en/rest/overview/resources-in-the-rest-api#user-agent-required
+const GITHUB_USER_AGENT = "bugspray";
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{7,64}$/;
 // GitHub truncates longer check run output; trimming here keeps the request body predictable.
 const CHECK_RUN_TITLE_MAX_LENGTH = 255;
@@ -477,6 +483,7 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
     ...init,
     headers: {
       Accept: "application/vnd.github+json",
+      "User-Agent": GITHUB_USER_AGENT,
       "X-GitHub-Api-Version": GITHUB_API_VERSION,
       ...init.headers
     },
