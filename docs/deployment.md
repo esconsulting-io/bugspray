@@ -146,6 +146,10 @@ To connect Slack, the owner selects **Connect Slack**, approves the distributed 
 
 The broker assigns each Slack workspace and GitHub installation to exactly one Bugspray tenant. A concurrent or later attempt to attach the same provider installation to another tenant is rejected before any credential is delivered.
 
+To run the pull request quality gate, the owner installs the GitHub App on the repository, selects that repository in Settings, and sets **Pull request preview URL** to the template their previews are published at, for example `https://pr-{number}.next.syncly-dev.net`. `{number}` is replaced with the pull request number. That is the whole customer-side setup: bugspray reads the changed files and the repository tree itself through the installation, so no CI integration, service token, or checkout of bugspray is required. Until the template is set the gate still runs and still reports, but concludes neutral, because it has no preview deployment to replay a regression against and a gate that verified nothing must not report a pass.
+
+`POST /api/pr-runs/:id/replays` remains available for a customer who would rather supply their own impact analysis or preview URL than use the one the gate derives. Nothing in the gate depends on it being called.
+
 ## Releases
 
 The release command builds one commit, renders every requested tenant config, and dry-runs every Worker before any remote mutation. A batch is limited to ten tenants and stops on the first failure.

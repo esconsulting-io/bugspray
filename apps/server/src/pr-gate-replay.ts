@@ -780,8 +780,9 @@ export async function sweepPrGateRuns(
     const prRun = await getPrRun(env, String(row.id));
     if (!prRun) continue;
     // Only once the impact analysis has been recorded is there a selection to conclude on.
-    // Before that the run is waiting for CI, not stuck, and settling it would conclude every
-    // freshly triggered run as reaching no route.
+    // Before that the run is waiting for its analysis container, not stuck, and settling it
+    // would conclude every freshly triggered run as reaching no route. The timeout below is
+    // what catches a container that never reports at all.
     const settled = prRun.impact && prRun.status === "running"
       ? await settlePrGateRun(env, connection, prRun, options.onSettled)
       : prRun;

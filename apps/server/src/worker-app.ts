@@ -2965,9 +2965,10 @@ function registerApplicationRoutes(
 }
 
 /**
- * The gate's own routes. Impact analysis needs a checkout of the analyzed repository, which the
- * deployment does not have, so the analysis is computed where the checkout lives and handed in
- * here together with the preview deployment the replays run against.
+ * The gate's own routes. Impact analysis needs a checkout of the analyzed repository, which a
+ * Worker cannot hold, so it is computed in a container and reported through the internal runner
+ * callback. This endpoint stays for a caller that would rather supply its own analysis, or its
+ * own preview URL, than take the one the gate derives; nothing in the gate depends on it.
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
