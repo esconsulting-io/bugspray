@@ -383,6 +383,7 @@ function AppNavigation() {
 }
 
 const navClass = "relative z-10 flex justify-center rounded-md px-3 py-2 text-slate-600 hover:text-slate-950 aria-[current=page]:text-slate-950";
+const settingsSectionLinkClass = "shrink-0 rounded-md px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 lg:block";
 
 function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -2900,21 +2901,46 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
-  if (!settings) return <Skeleton className="h-72" />;
+  if (!settings) return <div className="mx-auto max-w-7xl"><Skeleton className="h-72" /></div>;
   return (
-    <div className="content-reveal space-y-4">
-      <McpSetupCard />
-      {session.authMode === "cloudflare-access" && <TenantAccessCard user={session.user || null} />}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2"><SettingsIcon aria-hidden="true" className="h-4 w-4" /> Settings</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-          <div className="space-y-3">
+    <div className="content-reveal mx-auto max-w-7xl space-y-6">
+      <header className="flex items-start gap-3">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm">
+          <SettingsIcon aria-hidden="true" className="h-5 w-5" />
+        </span>
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-950">Settings</h1>
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+            Configure how Bugspray runs repros, signs in to protected apps, and sends findings to your tools.
+          </p>
+        </div>
+      </header>
+
+      <div className="grid items-start gap-6 lg:grid-cols-[13rem_minmax(0,1fr)]">
+        <nav
+          aria-label="Settings sections"
+          className="flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 lg:sticky lg:top-6 lg:block lg:space-y-1 lg:p-2"
+        >
+          <a className={settingsSectionLinkClass} href="#reproduction">Reproduction</a>
+          <a className={settingsSectionLinkClass} href="#authentication">Authentication</a>
+          <a className={settingsSectionLinkClass} href="#integrations">Integrations</a>
+          <a className={settingsSectionLinkClass} href="#agent-setup">Agent setup</a>
+          {session.authMode === "cloudflare-access" && <a className={settingsSectionLinkClass} href="#access">Access</a>}
+          <a className={settingsSectionLinkClass} href="#activity">Activity</a>
+        </nav>
+
+        <div className="min-w-0 space-y-5">
+          {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+          {success && (
+            <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+              <Check aria-hidden="true" className="h-4 w-4 shrink-0" /> {success}
+            </div>
+          )}
+
+          <section id="reproduction" className="scroll-mt-6 space-y-4 rounded-lg border border-slate-200 bg-white p-5">
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Processing</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">Control server-side repro runs.</p>
+              <h2 className="text-base font-semibold text-slate-950">Reproduction</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</p>
             </div>
             <label className={cn(
               "flex items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
@@ -2937,23 +2963,39 @@ function SettingsPage({ session }: { session: Session }) {
                 onChange={(event) => setSettings({ ...settings, trustedReproExecution: event.target.checked })}
               />
             </label>
-            <label className="block space-y-2 pt-1">
-              <span className="block text-sm font-medium text-slate-700">Repro timeout (seconds)</span>
-              <Input
-                className="w-32"
-                type="number"
-                min="1"
-                max="600"
-                value={settings.reproTimeoutSeconds}
-                onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
-              />
-            </label>
-          </div>
+            <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
+              <label className="block space-y-2">
+                <span className="block text-sm font-medium text-slate-700">Timeout</span>
+                <div className="relative">
+                  <Input
+                    className="w-full pr-16"
+                    type="number"
+                    min="1"
+                    max="600"
+                    value={settings.reproTimeoutSeconds}
+                    onChange={(event) => setSettings({ ...settings, reproTimeoutSeconds: Number(event.target.value) })}
+                  />
+                  <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-slate-500">seconds</span>
+                </div>
+              </label>
+              <label className="block space-y-2">
+                <span className="block text-sm font-medium text-slate-700">Fallback app URL</span>
+                <Input
+                  className="w-full"
+                  type="url"
+                  placeholder="https://app.example.com"
+                  value={settings.appBaseUrl}
+                  onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })}
+                />
+                <span className="block text-xs leading-5 text-slate-500">Used only when a finding does not include its own URL.</span>
+              </label>
+            </div>
+          </section>
 
-          <div className="space-y-4 border-t border-slate-200 pt-5">
+          <section id="authentication" className="scroll-mt-6 space-y-4 rounded-lg border border-slate-200 bg-white p-5">
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Authentication profiles</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
+              <h2 className="text-base font-semibold text-slate-950">Authentication profiles</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-600">
                 {settings.localAuthBrowserAvailable
                   ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
                   : settings.automaticReauthAvailable
@@ -3234,7 +3276,13 @@ function SettingsPage({ session }: { session: Session }) {
                 })}
               </div>
             )}
-          </div>
+          </section>
+
+          <section id="integrations" className="scroll-mt-6 space-y-6 rounded-lg border border-slate-200 bg-white p-5">
+            <div>
+              <h2 className="text-base font-semibold text-slate-950">Integrations</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-600">Send published findings to the tools your team already uses.</p>
+            </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
             <div>
@@ -3462,34 +3510,35 @@ function SettingsPage({ session }: { session: Session }) {
               </Button>
             )}
           </div>
+          </section>
 
-          <div className="space-y-4 border-t border-slate-200 pt-5">
+          <div className="flex flex-col gap-3 rounded-lg bg-slate-950 p-4 text-white shadow-sm sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">General</h3>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                The app base URL is only a repro fallback when a finding does not provide its own. Leave it blank to use the finding URL's origin.
-              </p>
+              <p className="text-sm font-medium">Save workspace settings</p>
+              <p className="mt-0.5 text-xs leading-5 text-slate-300">Applies reproduction and integration defaults.</p>
             </div>
-            <label className="block max-w-sm space-y-2">
-              <span className="block text-sm font-medium text-slate-700">App base URL</span>
-              <Input className="w-full" value={settings.appBaseUrl} onChange={(event) => setSettings({ ...settings, appBaseUrl: event.target.value })} />
-            </label>
+            <Button type="button" variant="secondary" onClick={() => void save()}>Save changes</Button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-5">
-            <Button onClick={() => void save()}>Save settings</Button>
-            {success && <span role="status" className="self-center text-sm text-emerald-700">{success}</span>}
+          <section id="agent-setup" className="scroll-mt-6">
+            <McpSetupCard />
+          </section>
+          {session.authMode === "cloudflare-access" && (
+            <section id="access" className="scroll-mt-6">
+              <TenantAccessCard user={session.user || null} />
+            </section>
+          )}
+          <div id="activity" className="scroll-mt-6 space-y-5">
+            {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+            <AgentFeedbackCard
+              feedback={agentFeedback}
+              error={feedbackError}
+              onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
+            />
+            {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
           </div>
-        </CardContent>
-      </Card>
-
-      {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
-      <AgentFeedbackCard
-        feedback={agentFeedback}
-        error={feedbackError}
-        onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
-      />
-      {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
+        </div>
+      </div>
     </div>
   );
 }
