@@ -386,7 +386,7 @@ assert.ok(brokerRequests.includes("/internal/github/check-runs/update"), "the ve
 const published = [...comments.values()];
 assert.equal(published.length, 1, "the gate published exactly one comment");
 assert.match(published[0]!.body, new RegExp(PR_GATE_COMMENT_MARKER));
-assert.match(published[0]!.body, /## Bugspray PR quality gate/);
+assert.match(published[0]!.body, /\*\*Bugspray\*\* /);
 assert.match(published[0]!.body, new RegExp(`\\[Run details\\]\\(${publicOrigin}/pr-runs/${firstRunId}\\)`));
 assert.ok(brokerRequests.includes("/internal/github/comments/create"), "the comment was published through the broker");
 

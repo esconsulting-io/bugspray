@@ -5,7 +5,7 @@ import { createHmac, generateKeyPairSync } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PrRunDetail, PrRunImpact, PrRunReplay } from "../../shared/types.js";
-import { hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
+import { decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
 import {
   decidePrGateConclusion,
   matchImpactedRoutePath,
@@ -179,12 +179,23 @@ function addFinding(input: {
   status: string;
   withScript: boolean;
   validation?: string;
+  authProfileId?: string;
 }) {
   database.prepare(
     `INSERT INTO findings (id, title, description, url, severity, status, repro_steps, tags,
-       requires_auth, created_at, updated_at, repro_validation_status)
-     VALUES (?, ?, 'Self-check finding.', ?, 5.0, ?, '["Open the page"]', '[]', 0, ?, ?, ?)`
-  ).run(input.id, input.title, input.url, input.status, now, now, input.validation || "passed");
+       requires_auth, auth_profile_id, created_at, updated_at, repro_validation_status)
+     VALUES (?, ?, 'Self-check finding.', ?, 5.0, ?, '["Open the page"]', '[]', ?, ?, ?, ?, ?)`
+  ).run(
+    input.id,
+    input.title,
+    input.url,
+    input.status,
+    input.authProfileId ? 1 : 0,
+    input.authProfileId || null,
+    now,
+    now,
+    input.validation || "passed"
+  );
   if (!input.withScript) return;
   const artifactId = `artifact_${input.id}`;
   const objectKey = `findings/${input.id}/repro.spec.ts`;
@@ -213,7 +224,27 @@ addFinding({ id: "f_billing_b_action", title: "Billing invoice blank", url: "htt
 // Same path, a different deployment. Its bug says nothing about this preview.
 addFinding({ id: "f_forecast_other_host", title: "Forecast broken elsewhere", url: "https://staging.other-app.test/revenue/forecast", status: "fixed", withScript: true });
 
-const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/billing", "/:pathMatch(.*)*"];
+// A finding behind the application's login, replayed with the profile's stored session. This is
+// the ordinary case on a real deployment and the one the preview rebase exists for.
+const authProfileStateKey = "auth/profile_app/state.json.enc";
+await artifacts.put(authProfileStateKey, await encryptJson(bindings.BUGSPRAY_DATA_KEY, { cookies: [], origins: [] }));
+database.prepare(
+  `INSERT INTO auth_profiles
+     (id, name, login_url, verify_url, status, storage_state_object_key, preview_origin_patterns,
+      created_at, updated_at)
+   VALUES ('profile_app', 'Application', 'https://auth.example.com/login',
+           'https://app.example.com/home', 'ready', ?, ?, ?, ?)`
+).run(authProfileStateKey, JSON.stringify(["https://pr-*.next.syncly-dev.net"]), now, now);
+addFinding({
+  id: "f_workflow_fixed",
+  title: "Workflow header blank",
+  url: "https://app.example.com/workflows/8f2c",
+  status: "fixed",
+  withScript: true,
+  authProfileId: "profile_app"
+});
+
+const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/billing", "/workflows/:uuid", "/:pathMatch(.*)*"];
 
 function impact(input: {
   coverage: PrRunImpact["coverage"];
@@ -868,6 +899,160 @@ assert.equal(replayFor(swept, "f_settings_open").outcome, "blocked");
 assert.match(String(replayFor(swept, "f_settings_open").reason), /timed out/i);
 assert.equal(lastCheckRun(swept.checkRunId).status, "completed");
 assert.equal(lastCheckRun(swept.checkRunId).conclusion, "timed_out");
+
+// ---------------------------------------------------------------------------
+// 8. A replay authenticates against the preview it is about to drive.
+//
+// The bundle is fetched the way the container fetches it, because that is the only place the
+// mistake was visible: every other view of the run -- the replay row, the check run, the comment
+// -- looked exactly the same whether the browser verified against the preview or against the
+// shared tenant host it would never visit again. Fourteen replays on SynclyUS/snc-spa#3137 came
+// back `Inconclusive` for that reason and nothing in the gate said why.
+// ---------------------------------------------------------------------------
+
+async function reproBundle(reproRunId: string) {
+  const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(reproRunId) as { id: string };
+  const message = queued.find((entry) => entry.jobId === job.id);
+  assert.ok(message, `the replay for ${reproRunId} was queued`);
+  const response = await fetch(`${origin}/api/internal/repro-runs/${job.id}/bundle`, {
+    headers: { Authorization: `Bearer ${message.token}`, "X-Bugspray-Tenant": tenantId }
+  });
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  return JSON.parse(text) as { verifyUrl: string; loginUrl: string; appBaseUrl: string };
+}
+
+const previewAuthRunId = await trigger(1017, "5".repeat(40));
+const previewAuth = await startReplays(previewAuthRunId, {
+  previewUrl: "https://pr-1017.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/workflows/:uuid"] })
+});
+const previewAuthReplay = replayFor(previewAuth, "f_workflow_fixed");
+assert.equal(previewAuthReplay.selection, "replayed");
+const previewAuthBundle = await reproBundle(previewAuthReplay.reproRunId!);
+assert.equal(previewAuthBundle.appBaseUrl, "https://pr-1017.next.syncly-dev.net");
+assert.equal(
+  previewAuthBundle.verifyUrl,
+  "https://pr-1017.next.syncly-dev.net/workflows/8f2c",
+  "the browser proves its session on the preview host, carrying the finding's own path onto it"
+);
+assert.equal(
+  new URL(previewAuthBundle.verifyUrl).origin,
+  new URL(previewAuthBundle.appBaseUrl).origin,
+  "a replay never verifies against one host and then runs against another"
+);
+assert.equal(previewAuthBundle.loginUrl, "https://auth.example.com/login", "the identity provider is unchanged");
+
+// Verifying on the preview is also where a replay reauthenticates, so what it writes back holds
+// that preview's cookies. The shared profile is the session every other finding replays with, and
+// it keeps only what belongs to its own origin -- otherwise enabling preview replays would seed
+// unreviewed pull-request code's cookies into every later run.
+const previewAuthJob = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?")
+  .get(previewAuthReplay.reproRunId!) as { id: string };
+const previewAuthToken = queued.find((entry) => entry.jobId === previewAuthJob.id)!.token;
+const writeBack = await fetch(`${origin}/api/internal/repro-runs/${previewAuthJob.id}/auth-state`, {
+  method: "PUT",
+  headers: {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${previewAuthToken}`,
+    "X-Bugspray-Tenant": tenantId
+  },
+  body: JSON.stringify({
+    cookies: [
+      { name: "app", value: "tenant", domain: "app.example.com", path: "/" },
+      { name: "preview", value: "unreviewed", domain: "pr-1017.next.syncly-dev.net", path: "/" },
+      { name: "tossed", value: "unreviewed", domain: ".next.syncly-dev.net", path: "/" }
+    ],
+    origins: [
+      { origin: "https://app.example.com", localStorage: [{ name: "seen", value: "1" }] },
+      { origin: "https://pr-1017.next.syncly-dev.net", localStorage: [{ name: "seen", value: "2" }] }
+    ]
+  })
+});
+assert.equal(writeBack.status, 200, await writeBack.text());
+const persistedKey = String(database.prepare("SELECT storage_state_object_key FROM auth_profiles WHERE id = 'profile_app'")
+  .get()?.storage_state_object_key);
+const persisted = await decryptJson<{
+  cookies: Array<{ name: string }>;
+  origins: Array<{ origin: string }>;
+}>(bindings.BUGSPRAY_DATA_KEY, new TextDecoder().decode(objects.get(persistedKey)!));
+assert.deepEqual(persisted.cookies.map((cookie) => cookie.name), ["app"]);
+assert.deepEqual(persisted.origins.map((entry) => entry.origin), ["https://app.example.com"]);
+
+await finishReplay(previewAuthReplay.reproRunId!, "not_reproduced");
+assert.equal((await readPrRun(previewAuthRunId)).conclusion, "success");
+
+// A preview the profile does not permit is refused outright. The replay browser carries the
+// deployment's real session, so the run says which origin it would not visit and concludes on it
+// -- never a silent inconclusive, and never a pass.
+const refusedRunId = await trigger(1018, "6".repeat(40));
+const refused = await startReplays(refusedRunId, {
+  previewUrl: "https://preview-1018.example.com",
+  impact: impact({ coverage: "covered", paths: ["/workflows/:uuid"] })
+});
+const refusedReplay = replayFor(refused, "f_workflow_fixed");
+assert.equal(refusedReplay.selection, "blocked");
+assert.equal(
+  refusedReplay.reproRunId,
+  null,
+  "nothing is created, so no browser is ever handed the session for the refused origin"
+);
+assert.match(
+  String(refusedReplay.reason),
+  /https:\/\/preview-1018\.example\.com does not match this authentication profile's preview origins/
+);
+const refusedDone = await readPrRun(refusedRunId);
+assert.equal(refusedDone.status, "completed", "a refused preview still reaches a terminal conclusion");
+assert.equal(refusedDone.conclusion, "neutral");
+assert.notEqual(refusedDone.conclusion, "success");
+assert.equal(replayFor(refusedDone, "f_workflow_fixed").outcome, "blocked");
+assert.match(
+  String(lastCheckRun(refusedDone.checkRunId).output?.summary),
+  /produced no replay verdict/
+);
+
+// A profile that permits no preview origin at all permits none for replays either.
+database.prepare("UPDATE auth_profiles SET preview_origin_patterns = '[]' WHERE id = 'profile_app'").run();
+const unconfiguredRunId = await trigger(1019, "7".repeat(40));
+const unconfigured = await startReplays(unconfiguredRunId, {
+  previewUrl: "https://pr-1019.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/workflows/:uuid"] })
+});
+assert.equal(replayFor(unconfigured, "f_workflow_fixed").selection, "blocked");
+assert.match(
+  String(replayFor(unconfigured, "f_workflow_fixed").reason),
+  /does not permit a preview origin override/
+);
+assert.equal((await readPrRun(unconfiguredRunId)).conclusion, "neutral");
+database.prepare(
+  "UPDATE auth_profiles SET preview_origin_patterns = ? WHERE id = 'profile_app'"
+).run(JSON.stringify(["https://pr-*.next.syncly-dev.net"]));
+
+// A repro run with no verification target is untouched: it verifies where it always did.
+const adminLogin = await fetch(`${origin}/api/session`, {
+  method: "POST",
+  headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, "Content-Type": "application/json" },
+  body: JSON.stringify({ password: bindings.BUGSPRAY_ADMIN_PASSWORD })
+});
+assert.equal(adminLogin.status, 200, await adminLogin.text());
+const plainRepro = await fetch(`${origin}/api/findings/f_workflow_fixed/repro`, {
+  method: "POST",
+  headers: {
+    Origin: bindings.QA_SUITE_PUBLIC_URL,
+    Cookie: String(adminLogin.headers.getSetCookie()[0]).split(";")[0]
+  }
+});
+const plainReproBody = await plainRepro.text();
+assert.equal(plainRepro.status, 202, plainReproBody);
+const plainReproRunId = String((JSON.parse(plainReproBody) as { reproRunId: string }).reproRunId);
+assert.equal(
+  database.prepare("SELECT verification_target_url FROM repro_runs WHERE id = ?")
+    .get(plainReproRunId)?.verification_target_url,
+  null
+);
+const plainBundle = await reproBundle(plainReproRunId);
+assert.equal(plainBundle.verifyUrl, "https://app.example.com/workflows/8f2c");
+assert.equal(plainBundle.appBaseUrl, "https://app.example.com");
 
 const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
 assert.equal(missing.status, 404);

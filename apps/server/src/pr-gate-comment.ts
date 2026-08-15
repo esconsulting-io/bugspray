@@ -13,9 +13,17 @@
 // through its own browser-only attachment flow, and bugspray artifact URLs are short-lived
 // signed links behind Cloudflare Access that neither a reviewer's stale tab nor GitHub's image
 // proxy could fetch. The run and finding pages are where the video, trace, and logs live.
+//
+// Detail is linked too, for the same reason. This comment used to inline a per-route table
+// carrying three file paths per row, a row for every replayed finding, the changed files no route
+// reaches, and everything the analysis could not resolve. On a real pull request that is hundreds
+// of lines of table in the middle of a review thread, and a reviewer scrolls past all of it. The
+// run page renders every one of those lists in full and is one click away, so the comment carries
+// only what changes a reviewer's next action: the verdict and why, which routes are at risk, one
+// line of replay counts, and any regression by name. Nothing here is the only record of anything.
 
-import type { Finding, PrRun, PrRunDetail, PrRunImpact } from "../../shared/types.js";
-import { prRunReplayOutcomeLabel } from "../../shared/pr-gate.js";
+import type { Finding, PrRun, PrRunDetail, PrRunImpact, PrRunReplay, PrRunReplayOutcome } from "../../shared/types.js";
+import { PR_RUN_REPLAY_OUTCOME_LABELS } from "../../shared/pr-gate.js";
 import { all, run, type BugsprayBindings } from "./cloudflare-storage.js";
 import type { GitHubRepositoryRef } from "./github-app.js";
 import { getPrRun, type PrGateConnection } from "./pr-gate.js";
@@ -25,8 +33,18 @@ import { nowIso } from "./utils.js";
 /** Identifies bugspray's comment in a thread it does not otherwise own. */
 export const PR_GATE_COMMENT_MARKER = "<!-- bugspray-pr-gate -->";
 
-const MAX_ROUTES_SHOWN = 10;
-const MAX_REASONS_PER_ROUTE = 3;
+/** Enough to see where the sweep's budget went, not enough to become a table again. */
+const MAX_ROUTES_SHOWN = 3;
+
+/**
+ * A regression is the one result that must be legible without following a link, so each is named.
+ * The cap is generous because a pull request that regresses this many findings has one problem,
+ * not twelve, and the reviewer needs the list to see that.
+ */
+const MAX_REGRESSIONS_NAMED = 5;
+
+/** New findings are advisory, but the run page does not list them, so the comment still does. */
+const MAX_DISCOVERED_SHOWN = 5;
 
 export type PrGateDiscoveredFinding = Pick<Finding, "id" | "title" | "url" | "severity" | "status">;
 
@@ -37,26 +55,55 @@ export type PrGateCommentInput = {
 };
 
 export function buildPrGateComment({ prRun, discovered, publicUrl }: PrGateCommentInput): string {
-  const runUrl = `${publicUrl.replace(/\/$/, "")}/pr-runs/${prRun.id}`;
-  const lines = [
+  const base = publicUrl.replace(/\/$/, "");
+  const runUrl = `${base}/pr-runs/${prRun.id}`;
+  // One sentence, then links. A reviewer wants to know whether this found a problem; everything
+  // that supports the answer -- routes, chains, per-finding results, evidence -- is on the run
+  // page. Counts and percentages in a pull request thread read as a dashboard, not a review.
+  return [
     PR_GATE_COMMENT_MARKER,
-    "## Bugspray PR quality gate",
+    verdictSentence(prRun, discovered, base),
     "",
-    headline(prRun),
-    "",
-    links(prRun, runUrl).join(" · "),
-    "",
-    ...impactedRoutesSection(prRun.impact),
-    "",
-    ...replaySection(prRun, publicUrl),
-    "",
-    ...explorationSection(discovered, publicUrl),
-    "",
-    "---",
-    "",
-    `Video, traces, console and network logs stay on the [bugspray run](${runUrl}). GitHub only plays video uploaded through its own attachment flow, which has no API, so this comment links to the evidence rather than embedding it.`
-  ];
-  return lines.join("\n");
+    links(prRun, runUrl).join(" · ")
+  ].join("\n");
+}
+
+/** The whole comment, in one sentence. */
+function verdictSentence(prRun: PrRunDetail, discovered: PrGateDiscoveredFinding[], base: string) {
+  const routes = prRun.impact?.impactedRoutes.length || 0;
+  const touches = `${routes} route${routes === 1 ? "" : "s"} this PR touches`;
+  if (!prRun.conclusion) return `**Bugspray** is checking the ${touches}\u2026`;
+
+  const regressions = prRun.replays.filter((replay) => replay.outcome === "regressed");
+  if (regressions.length) {
+    // The one result that blocks a merge, so it is named here and never merely counted.
+    const first = regressions[0]!;
+    const named = `[${inline(first.findingTitle)}](${base}/findings/${first.findingId}) is back on \`${inline(first.routePath)}\``;
+    const more = regressions.length > 1 ? `, and ${regressions.length - 1} more` : "";
+    return `**Bugspray** found a regression: ${named}${more}.${advisorySuffix(discovered, base)}`;
+  }
+
+  const suffix = advisorySuffix(discovered, base);
+  if (prRun.conclusion === "success") {
+    const replayed = prRun.replays.length;
+    return replayed
+      ? `**Bugspray** replayed ${replayed} known finding${replayed === 1 ? "" : "s"} across the ${touches} \u2014 no regressions.${suffix}`
+      : `**Bugspray** found no known findings on the ${touches}, so there was nothing to replay.${suffix}`;
+  }
+  // Anything that is not a pass and not a regression could not be verified. Say why in the same
+  // breath, because "no verdict" on its own tells a reviewer nothing about what to do next.
+  const reason = prRun.summary?.trim().replace(/\s+/g, " ") || "it could not verify this pull request";
+  return `**Bugspray** could not verify this pull request: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}${/[.!?]$/.test(reason) ? "" : "."}${suffix}`;
+}
+
+/** The advisory tier never blocks, so it is a clause rather than a section. */
+function advisorySuffix(discovered: PrGateDiscoveredFinding[], base: string) {
+  if (!discovered.length) return "";
+  const first = discovered[0]!;
+  const named = `[${inline(first.title)}](${base}/findings/${first.id})`;
+  return discovered.length === 1
+    ? ` The sweep also filed ${named}.`
+    : ` The sweep also filed ${discovered.length} new findings, including ${named}.`;
 }
 
 function headline(prRun: PrRun) {
@@ -82,89 +129,89 @@ function links(prRun: PrRun, runUrl: string) {
   return entries;
 }
 
-function impactedRoutesSection(impact: PrRunImpact | null) {
-  const lines = ["### Impacted routes"];
-  if (!impact) {
-    lines.push("", "Impact analysis has not reported for this run yet.");
-    return lines;
-  }
+/**
+ * The routes the sweep considered at risk, by the share of its budget each was given.
+ *
+ * Paths only. The import chain that put a route on this list is the analysis explaining itself,
+ * and it belongs where somebody who doubts the route can study it -- three file paths per route
+ * across ten routes is thirty paths of prose nobody reads inside a review thread.
+ */
+function impactedRoutesLine(impact: PrRunImpact | null) {
+  if (!impact) return "Impact analysis has not reported for this run yet.";
   if (!impact.impactedRoutes.length) {
-    lines.push("", `No application route reaches this diff (coverage: \`${impact.coverage}\`), so the gate could not exercise it.`);
-  } else {
-    lines.push(
-      "",
-      `Coverage \`${impact.coverage}\` across ${impact.impactedRoutes.length} route${impact.impactedRoutes.length === 1 ? "" : "s"}.`,
-      "",
-      "| Route | Sweep share | Why it is at risk |",
-      "| --- | --- | --- |"
-    );
-    for (const route of impact.impactedRoutes.slice(0, MAX_ROUTES_SHOWN)) {
-      lines.push(`| \`${cell(route.path)}\` | ${Math.round(route.budgetShare * 100)}% | ${cell(justification(route.reasons))} |`);
-    }
-    if (impact.impactedRoutes.length > MAX_ROUTES_SHOWN) {
-      lines.push("", `…and ${impact.impactedRoutes.length - MAX_ROUTES_SHOWN} more.`);
-    }
+    return `No application route reaches this diff (coverage \`${impact.coverage}\`), so the gate could not exercise it.`;
   }
-  if (impact.uncoveredChanges.length) {
-    lines.push("", "Changed files no route can reach:");
-    for (const change of impact.uncoveredChanges) lines.push(`- \`${cell(change.file)}\` — ${change.reason}`);
-  }
-  // A route the analysis could not resolve is absent from the table above rather than marked in
-  // it, so the reviewer only learns the table is incomplete if the warnings are printed.
-  if (impact.warnings.length) {
-    lines.push("", "Impact analysis could not resolve, so this list may be incomplete:");
-    for (const warning of impact.warnings) lines.push(`- ${cell(warning)}`);
-  }
-  return lines;
+  const total = impact.impactedRoutes.length;
+  const ranked = [...impact.impactedRoutes]
+    .sort((left, right) => right.budgetShare - left.budgetShare || left.path.localeCompare(right.path));
+  const shown = ranked.slice(0, MAX_ROUTES_SHOWN)
+    .map((route) => `\`${inline(route.path)}\` ${Math.round(route.budgetShare * 100)}%`)
+    .join(", ");
+  const rest = total > MAX_ROUTES_SHOWN ? `, and ${total - MAX_ROUTES_SHOWN} more` : "";
+  return `Coverage \`${impact.coverage}\` across ${total} impacted route${total === 1 ? "" : "s"}: ${shown}${rest}.`;
 }
 
-function justification(reasons: PrRunImpact["impactedRoutes"][number]["reasons"]) {
-  if (!reasons.length) return "No import chain was recorded.";
-  return reasons.slice(0, MAX_REASONS_PER_ROUTE).map((reason) =>
-    reason.distance === 0
-      ? `\`${reason.changedFile}\` is the route component`
-      : `\`${reason.changedFile}\` → ${reason.chain.slice(1).map((file) => `\`${file}\``).join(" → ")}`
-  ).join("<br>");
+/**
+ * One line of counts for the whole selection.
+ *
+ * A row per finding said nothing a count does not, until one of them regressed -- and that one is
+ * named separately, above this line, where it cannot be missed.
+ */
+function replayLine(replays: PrRunReplay[]) {
+  if (!replays.length) return "No known finding lives on the impacted routes, so nothing was replayed.";
+  const counts = new Map<PrRunReplayOutcome, number>();
+  for (const replay of replays) counts.set(replay.outcome, (counts.get(replay.outcome) || 0) + 1);
+  // Drawn from the shared vocabulary so the comment, the check run and the run page keep naming
+  // each verdict the same way; lowercased because here they read mid-sentence.
+  const breakdown = (Object.keys(PR_RUN_REPLAY_OUTCOME_LABELS) as PrRunReplayOutcome[])
+    .filter((outcome) => counts.has(outcome))
+    .map((outcome) => `${counts.get(outcome)} ${PR_RUN_REPLAY_OUTCOME_LABELS[outcome].toLowerCase()}`)
+    .join(", ");
+  return `${replays.length} finding${replays.length === 1 ? "" : "s"} replayed: ${breakdown}.`;
 }
 
-function replaySection(prRun: PrRunDetail, publicUrl: string) {
-  const lines = ["### Regression replay (blocking)"];
-  if (!prRun.replays.length) {
-    lines.push("", "No known finding lives on the impacted routes, so nothing was replayed.");
-    return lines;
-  }
-  lines.push(
-    "",
-    `Replayed against ${prRun.previewUrl ? `\`${prRun.previewUrl}\`` : "no preview deployment"}.`,
-    "",
-    "| Finding | Route | Status when selected | Replay |",
-    "| --- | --- | --- | --- |"
+/**
+ * A regression is what this tier exists to find and the only result that blocks a merge, so it is
+ * named in the comment itself rather than counted and linked.
+ */
+function regressionLines(replays: PrRunReplay[], base: string) {
+  const regressions = replays.filter((replay) => replay.outcome === "regressed");
+  if (!regressions.length) return [];
+  const lines = regressions.slice(0, MAX_REGRESSIONS_NAMED).map((replay) =>
+    `**Regressed:** [${inline(replay.findingTitle)}](${base}/findings/${replay.findingId}) on \`${inline(replay.routePath)}\``
   );
-  for (const replay of prRun.replays) {
-    // "Uncovered" already says there was no script; only a blocked replay needs its reason.
-    const detail = replay.reason && replay.outcome !== "uncovered" ? ` — ${cell(replay.reason)}` : "";
-    lines.push(
-      `| [${cell(replay.findingTitle)}](${publicUrl.replace(/\/$/, "")}/findings/${replay.findingId}) ` +
-      `| \`${cell(replay.routePath)}\` | ${replay.selectedStatus} | ${prRunReplayOutcomeLabel(replay.outcome)}${detail} |`
-    );
+  if (regressions.length > MAX_REGRESSIONS_NAMED) {
+    lines.push(`**Regressed:** and ${regressions.length - MAX_REGRESSIONS_NAMED} more.`);
   }
-  return lines;
+  return [...lines, ""];
 }
 
-function explorationSection(discovered: PrGateDiscoveredFinding[], publicUrl: string) {
-  const lines = ["### Exploratory sweep (advisory)"];
-  if (!discovered.length) {
-    lines.push("", "No new findings were reported for this run. Exploratory results never block a merge.");
-    return lines;
-  }
-  lines.push("", `${discovered.length} new finding${discovered.length === 1 ? "" : "s"}, advisory only:`);
-  for (const finding of discovered) {
-    lines.push(
-      `- [${cell(finding.title)}](${publicUrl.replace(/\/$/, "")}/findings/${finding.id}) ` +
-      `— severity ${finding.severity}${finding.url ? ` on \`${cell(finding.url)}\`` : ""}`
-    );
-  }
-  return lines;
+/**
+ * Kept because it qualifies the verdict: something the analysis could not resolve means a finding
+ * the gate should have replayed may be missing from the counts above it. What it could not resolve
+ * is on the run page.
+ */
+function unresolvedLine(impact: PrRunImpact | null) {
+  const warnings = impact?.warnings.length || 0;
+  if (!warnings) return [];
+  return [
+    `${warnings} thing${warnings === 1 ? "" : "s"} the impact analysis could not resolve mean${warnings === 1 ? "s" : ""} ` +
+    "a finding the gate should have replayed may be missing from these counts."
+  ];
+}
+
+/** Advisory, and never on the run page, so the comment is where a new finding is reported. */
+function discoveredLines(discovered: PrGateDiscoveredFinding[], base: string) {
+  if (!discovered.length) return [];
+  const shown = discovered.slice(0, MAX_DISCOVERED_SHOWN)
+    .map((finding) => `[${inline(finding.title)}](${base}/findings/${finding.id}) (severity ${finding.severity})`)
+    .join(", ");
+  const rest = discovered.length > MAX_DISCOVERED_SHOWN
+    ? `, and ${discovered.length - MAX_DISCOVERED_SHOWN} more`
+    : "";
+  return [
+    `${discovered.length} new finding${discovered.length === 1 ? "" : "s"} from the advisory sweep, which never blocks a merge: ${shown}${rest}.`
+  ];
 }
 
 /** Findings the advisory tier reported against this run. */
@@ -264,6 +311,10 @@ async function findPrGateCommentId(
   return comments.find((comment) => comment.body.includes(PR_GATE_COMMENT_MARKER))?.id ?? null;
 }
 
-function cell(value: string) {
-  return value.replaceAll("|", "\\|").replaceAll("\n", " ");
+/**
+ * Flattens a value onto the single line it is rendered on. A finding title carrying a newline
+ * would otherwise break the sentence it sits in and, with a `#` after it, open a heading.
+ */
+function inline(value: string) {
+  return value.replaceAll(/\s+/g, " ").trim();
 }

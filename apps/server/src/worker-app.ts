@@ -1290,7 +1290,8 @@ function prPreviewUrlTemplateSetting(value: unknown, current: string): string | 
 async function validateWorkerAuthSelection(
   env: BugsprayBindings,
   requiresAuth: boolean,
-  authProfileId: string | null
+  authProfileId: string | null,
+  targetUrl: string | null = null
 ) {
   if (!requiresAuth && authProfileId) throw badRequest("authProfileId requires requiresAuth to be true.");
   if (requiresAuth && !authProfileId) throw badRequest("authProfileId is required when requiresAuth is true.");
@@ -1298,6 +1299,11 @@ async function validateWorkerAuthSelection(
   const profile = await getWorkerAuthProfile(env, authProfileId);
   if (!profile) throw badRequest("authProfileId does not match an authentication profile.");
   if (profile.status !== "ready") throw badRequest("authProfileId must reference a ready authentication profile.");
+  // Refused here rather than only when the runner asks for its bundle. By then a repro run exists,
+  // and a run that cannot start records `failed_to_run` -- which the gate reads as one more
+  // unresolved replay among many. Throwing before anything is created gives the gate an error to
+  // record as this replay's reason, so the pull request says which origin was refused.
+  reproPreviewOrigin(profile, targetUrl);
 }
 
 async function getWorkerIngestionStats(env: BugsprayBindings): Promise<IngestionStats> {
@@ -1640,6 +1646,64 @@ export function previewVerifyUrl(verifyUrl: string, applicationOrigin: string) {
   target.pathname = source.pathname;
   target.search = source.search;
   return target.href;
+}
+
+/** The half of an auth profile that decides where its stored session may be pointed. */
+export type ReproAuthProfileOrigin = { verifyUrl: string; previewOriginPatterns: string[] };
+
+/**
+ * The preview origin a repro run verifies its session against, or null when the run stays on the
+ * origin the profile was captured on.
+ *
+ * A fix verification -- and every pull request gate replay is one -- runs its script against
+ * `verification_target_url`, which for a gate replay is a per-pull-request preview deployment. The
+ * verification that precedes it used to stay on the profile's own origin regardless, so the
+ * browser proved it held a session for the shared tenant host and then drove the script against a
+ * preview host it had never authenticated to. Nothing failed loudly: the script simply never
+ * reached its assertion and the run recorded `inconclusive`, which is indistinguishable from a
+ * flaky repro and is exactly what fourteen replays on SynclyUS/snc-spa#3137 reported.
+ *
+ * Rebasing the verification is therefore not cosmetic, and it is the point at which a stored
+ * session is deliberately pointed somewhere new. So the target origin is checked the same way
+ * `resolveDiscoveryApplicationOrigin` checks a discovery override, against the profile's own
+ * `preview_origin_patterns`, and it fails closed: a profile with no configured patterns permits no
+ * origin but its own, so no existing profile gains reach it did not already have. A run whose
+ * target this profile does not permit throws rather than replaying, which the gate records as a
+ * blocked replay carrying this reason -- terminal, never a pass, and never a silent inconclusive.
+ */
+export function reproPreviewOrigin(profile: ReproAuthProfileOrigin, targetUrl: string | null): string | null {
+  if (!targetUrl) return null;
+  const targetOrigin = originFromUrl(targetUrl);
+  if (!targetOrigin) {
+    throw new HttpError(409, "The verification target is not an absolute URL, so it cannot be checked against this authentication profile's preview origins.");
+  }
+  if (targetOrigin === originFromUrl(profile.verifyUrl)) return null;
+  if (!previewOriginAllowed(targetOrigin, profile.previewOriginPatterns)) {
+    throw new HttpError(409, profile.previewOriginPatterns.length
+      ? `The verification target origin ${targetOrigin} does not match this authentication profile's preview origins, so its session cannot be used against it.`
+      : `This authentication profile does not permit a preview origin override, so its session cannot be used against ${targetOrigin}. Configure its preview origins first.`);
+  }
+  return targetOrigin;
+}
+
+/**
+ * The URL a repro run's browser proves its session against before the script runs.
+ *
+ * The profile's verify URL, or the finding's own URL when that is on the same origin -- and then
+ * rebased onto the run's target build when there is one, through the same hardened
+ * {@link previewVerifyUrl} discovery uses, so a verify path that reads as protocol-relative cannot
+ * carry the session off the origin {@link reproPreviewOrigin} just allowed.
+ */
+export function reproVerifyUrl(
+  profile: ReproAuthProfileOrigin,
+  findingUrl: string | null,
+  targetUrl: string | null
+): string {
+  const base = findingUrl && originFromUrl(findingUrl) === originFromUrl(profile.verifyUrl)
+    ? findingUrl
+    : profile.verifyUrl;
+  const previewOrigin = reproPreviewOrigin(profile, targetUrl);
+  return previewOrigin ? previewVerifyUrl(base, previewOrigin) : base;
 }
 
 async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, unknown>) {
@@ -4299,7 +4363,7 @@ export async function startWorkerFixVerification(
       targetUrl: null
     };
   }
-  await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
+  await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId, input.targetUrl);
   const uploadedObjectKeys: string[] = [];
   let persisted = false;
   try {
@@ -5067,10 +5131,13 @@ function registerInternalRunnerRoutes(
       if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
       storageState = await decryptJson(env.BUGSPRAY_DATA_KEY, await stateObject.text());
       loginUrl = String(profileRow.login_url);
-      const profileVerifyUrl = String(profileRow.verify_url);
-      verifyUrl = finding.url && originFromUrl(finding.url) === originFromUrl(profileVerifyUrl)
-        ? finding.url
-        : profileVerifyUrl;
+      // Rebased onto the run's target build, so the browser proves its session against the host
+      // the script is about to run on rather than against the one the profile was captured on.
+      verifyUrl = reproVerifyUrl(
+        { verifyUrl: String(profileRow.verify_url), previewOriginPatterns: readPreviewOriginPatterns(profileRow) },
+        finding.url,
+        runRow.verification_target_url ? String(runRow.verification_target_url) : null
+      );
       automaticReauth = await readAutomaticReauth(env, profileRow);
     }
     const settings = await getSettings();
@@ -5109,13 +5176,32 @@ function registerInternalRunnerRoutes(
     asyncRoute(async (req, res) => {
       const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
       if (job.kind !== "repro") throw badRequest("Only repro jobs can refresh authentication state.");
-      const runRow = await first(env.DB, "SELECT finding_id FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
+      const runRow = await first(
+        env.DB,
+        "SELECT finding_id, verification_target_url FROM repro_runs WHERE id = ?",
+        [String(job.repro_run_id)]
+      );
       if (!runRow) throw new HttpError(404, "Repro run no longer exists.");
       const finding = await getFinding(String(runRow.finding_id));
       if (!finding?.requiresAuth || !finding.authProfileId) {
         throw badRequest("The repro run does not use an authentication profile.");
       }
-      await persistWorkerAuthState(env, finding.authProfileId, req.body);
+      const profile = await getWorkerAuthProfile(env, finding.authProfileId);
+      if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
+      // A run rebased onto a preview reauthenticates there, so what comes back holds that
+      // preview's cookies. The shared profile is the durable session every other finding replays
+      // with, and it keeps only the state belonging to its own origin -- the same filter
+      // `persistWorkerDiscoveryState` applies for exactly the same reason.
+      const previewOrigin = reproPreviewOrigin(profile, runRow.verification_target_url
+        ? String(runRow.verification_target_url)
+        : null);
+      await persistWorkerAuthState(
+        env,
+        finding.authProfileId,
+        previewOrigin
+          ? withoutPreviewState(req.body, new URL(profile.verifyUrl).origin, previewOrigin)
+          : req.body
+      );
       res.json({ updated: true });
     })
   );
