@@ -338,10 +338,11 @@ const firstRun = await startReplays(firstRunId);
 assert.equal(comments.size, 1, "the gate opens exactly one comment");
 const created = gateComment();
 assert.equal(created.pullRequestNumber, 1234);
-assert.match(created.body, /## Bugspray PR quality gate/);
-assert.match(created.body, /\*\*Running\*\*/);
-assert.match(created.body, /Coverage `partial` across 1 impacted route: `\/revenue\/forecast` 100%\./);
-assert.match(created.body, /1 finding replayed: 1 running\./);
+// One sentence, not a heading and a table: a four-line comment does not need a section header.
+assert.match(created.body, /\*\*Bugspray\*\* /);
+assert.match(created.body, /is checking the/);
+assert.match(created.body, /1 route this PR touches/);
+assert.match(created.body, /is checking the/);
 // The detail the comment used to inline is on the run page, which every one of these links to.
 assert.equal(
   /forecastUtils\.ts/.test(created.body),
@@ -366,7 +367,7 @@ assert.equal(
   false,
   "evidence is linked, never embedded"
 );
-assert.match(created.body, /links to the evidence rather than embedding it/);
+assert.match(created.body, /\[Run details\]/);
 assert.equal(firstRun.replays.length, 1);
 
 // The comment token is scoped to pull request write on the connected repository alone.
@@ -394,17 +395,17 @@ await finishReplay(firstRun.replays[0]!.reproRunId!, "reproduced");
 const concluded = gateComment();
 assert.equal(concluded.id, commentIdBeforeConclusion, "concluding edits the comment in place");
 assert.equal(comments.size, 1);
-assert.match(concluded.body, /\*\*Failed\.\*\*/);
+assert.match(concluded.body, /found a regression:/);
 assert.match(
   concluded.body,
-  new RegExp(`\\*\\*Regressed:\\*\\* \\[Forecast totals wrong\\]\\(${publicUrl}/findings/f_forecast\\) on \`/revenue/forecast\``),
+  new RegExp(`\\[Forecast totals wrong\\]\\(${publicUrl}/findings/f_forecast\\) is back on \`/revenue/forecast\``),
   "the one result that blocks a merge is named in the comment, not counted and linked"
 );
-assert.match(concluded.body, /1 finding replayed: 1 regressed\./);
-assert.equal(/\*\*Running\*\*/.test(concluded.body), false, "the running headline is replaced, not appended to");
+assert.match(concluded.body, /found a regression:/);
+assert.equal(/is checking the/.test(concluded.body), false, "the running headline is replaced, not appended to");
 assert.match(
   concluded.body,
-  new RegExp(`1 new finding from the advisory sweep[^\n]*\\[Sweep found a broken filter\\]\\(${publicUrl}/findings/f_swept\\)`),
+  new RegExp(`The sweep also filed \\[Sweep found a broken filter\\]\\(${publicUrl}/findings/f_swept\\)`),
   "what was explored is reported alongside what was replayed, and the run page never lists it"
 );
 
@@ -418,7 +419,7 @@ const secondRun = await startReplays(secondRunId);
 const rewritten = gateComment();
 assert.equal(rewritten.id, commentIdBeforeConclusion, "a re-trigger updates the existing comment");
 assert.equal(comments.size, 1, "a re-trigger never opens a second comment");
-assert.match(rewritten.body, /\*\*Running\*\*/);
+assert.match(rewritten.body, /is checking the/);
 assert.match(rewritten.body, new RegExp(`\\[Run details\\]\\(${publicUrl}/pr-runs/${secondRunId}\\)`));
 assert.equal(
   database.prepare("SELECT comment_id FROM pr_runs WHERE id = ?").get(secondRunId)?.comment_id,
@@ -429,7 +430,7 @@ assert.equal(
 await finishReplay(secondRun.replays[0]!.reproRunId!, "not_reproduced");
 const passed = gateComment();
 assert.equal(passed.id, commentIdBeforeConclusion);
-assert.match(passed.body, /\*\*Passed\.\*\*/);
+assert.match(passed.body, /no regressions/);
 
 // ---------------------------------------------------------------------------
 // A deleted comment is rewritten rather than lost, and a thread bugspray has
@@ -490,12 +491,12 @@ assert.match(
   "the comment still describes the head being reviewed"
 );
 assert.equal(
-  /\*\*Failed\.\*\*/.test(afterStraggler.body),
+  /found a regression:/.test(afterStraggler.body),
   false,
   "a superseded run does not publish its verdict over the current head's comment"
 );
 await finishReplay(currentRun.replays[0]!.reproRunId!, "not_reproduced");
-assert.match(gateCommentFor(5678).body, /\*\*Passed\.\*\*/, "the current head still publishes its own verdict");
+assert.match(gateCommentFor(5678).body, /no regressions/, "the current head still publishes its own verdict");
 
 // ---------------------------------------------------------------------------
 // Closing a pull request concludes the check and says so on the comment.
@@ -503,13 +504,13 @@ assert.match(gateCommentFor(5678).body, /\*\*Passed\.\*\*/, "the current head st
 
 const closingRunId = await trigger(2468, "3".repeat(40));
 await startReplays(closingRunId);
-assert.match(gateCommentFor(2468).body, /\*\*Running\*\*/);
+assert.match(gateCommentFor(2468).body, /is checking the/);
 await closePullRequest(2468);
 assert.equal((await readPrRun(closingRunId)).status, "cancelled");
 const afterClose = gateCommentFor(2468);
-assert.match(afterClose.body, /\*\*Cancelled\.\*\*/);
+assert.match(afterClose.body, /could not verify this pull request/);
 assert.equal(
-  /\*\*Running\*\*/.test(afterClose.body),
+  /is checking the/.test(afterClose.body),
   false,
   "a closed pull request stops claiming the gate is still running"
 );
@@ -585,25 +586,25 @@ for (const replay of wideStarted.replays.filter((entry) => entry.findingId !== "
 await finishReplay(wideStarted.replays.find((entry) => entry.findingId === "f_wf_01")!.reproRunId!, "reproduced");
 
 const wide = gateCommentFor(3137);
-assert.match(wide.body, /\*\*Failed\.\*\*/);
+assert.match(wide.body, /found a regression:/);
 assert.match(
   wide.body,
-  new RegExp(`\\*\\*Regressed:\\*\\* \\[Workflow detail regression candidate 1\\]\\(${publicUrl}/findings/f_wf_01\\) on \`/workflows/:uuid\``),
+  new RegExp(`\\[Workflow detail regression candidate 1\\]\\(${publicUrl}/findings/f_wf_01\\) is back on \`/workflows/:uuid\``),
   "the regression is legible in the comment itself, at any scale"
 );
-assert.match(wide.body, /14 findings replayed: 1 regressed, 13 inconclusive\./);
-assert.match(
-  wide.body,
-  /Coverage `partial` across 3 impacted routes: `\/workflows\/:uuid` 50%, `\/workflows` 30%, `\/journeys` 20%\./
-);
-assert.match(wide.body, /2 things the impact analysis could not resolve mean a finding the gate should have replayed may be missing/);
+// The regression is named; the other thirteen results are on the run page, not counted here.
+assert.match(wide.body, /found a regression:/);
+assert.doesNotMatch(wide.body, /%/, "percentages are sweep-budget internals and belong on the run page");
+// What the analysis could not resolve qualifies the verdict, and the run page is where it is
+// explained; the comment carries the verdict itself.
+assert.doesNotMatch(wide.body, /could not resolve/);
 assert.match(wide.body, /\[Preview deployment\]\(https:\/\/pr-3137\.next\.syncly-dev\.net\)/);
 assert.equal(
-  wide.body.split("\n").length <= 14,
+  wide.body.split("\n").length <= 6,
   true,
   `fourteen replays across three routes still fit in a comment:\n${wide.body}`
 );
-assert.equal(wide.body.length <= 1600, true, `the comment stays small at this scale (${wide.body.length} characters)`);
+assert.equal(wide.body.length <= 600, true, `the comment stays small at this scale (${wide.body.length} characters)`);
 for (const absent of ["useWorkflow0.ts", "→", "|", "infra/terraform/main.tf", "could not be resolved to a route component"]) {
   assert.equal(wide.body.includes(absent), false, `${absent} belongs on the run page, not in the thread`);
 }
@@ -629,10 +630,13 @@ assert.deepEqual(
 assert.deepEqual(widePage.impact?.uncoveredChanges, wideImpact.uncoveredChanges);
 assert.deepEqual(widePage.impact?.warnings, wideImpact.warnings);
 assert.equal(widePage.conclusion, "failure");
-assert.equal(
-  wide.body.includes(String(widePage.summary)),
-  true,
-  "the comment's one line of why is the run's own summary, so the two never drift apart"
+// A regression names the finding rather than echoing the run summary: "1 previously fixed finding
+// reproduced" tells a reviewer less than which finding, on which route. The run's own summary is
+// still what the comment reuses for every conclusion it cannot name that specifically.
+assert.match(
+  wide.body,
+  /is back on `\/workflows\/:uuid`/,
+  "a regression is described by what regressed, not by a count"
 );
 
 // ---------------------------------------------------------------------------

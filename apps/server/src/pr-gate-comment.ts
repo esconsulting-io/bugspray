@@ -57,27 +57,53 @@ export type PrGateCommentInput = {
 export function buildPrGateComment({ prRun, discovered, publicUrl }: PrGateCommentInput): string {
   const base = publicUrl.replace(/\/$/, "");
   const runUrl = `${base}/pr-runs/${prRun.id}`;
-  const lines = [
+  // One sentence, then links. A reviewer wants to know whether this found a problem; everything
+  // that supports the answer -- routes, chains, per-finding results, evidence -- is on the run
+  // page. Counts and percentages in a pull request thread read as a dashboard, not a review.
+  return [
     PR_GATE_COMMENT_MARKER,
-    "## Bugspray PR quality gate",
+    verdictSentence(prRun, discovered, base),
     "",
-    headline(prRun),
-    "",
-    links(prRun, runUrl).join(" · "),
-    "",
-    ...regressionLines(prRun.replays, base),
-    // A list, so the four facts stay four lines under every markdown renderer rather than
-    // collapsing into one paragraph wherever a single newline is not a break.
-    ...[
-      impactedRoutesLine(prRun.impact),
-      replayLine(prRun.replays),
-      ...unresolvedLine(prRun.impact),
-      ...discoveredLines(discovered, base)
-    ].map((fact) => `- ${fact}`),
-    "",
-    `Import chains, every replay's result, and the evidence behind them — video, traces, console and network logs — are on the [run details](${runUrl}) page. GitHub only plays video uploaded through its own attachment flow, which has no API, so this comment links to the evidence rather than embedding it.`
-  ];
-  return lines.join("\n");
+    links(prRun, runUrl).join(" · ")
+  ].join("\n");
+}
+
+/** The whole comment, in one sentence. */
+function verdictSentence(prRun: PrRunDetail, discovered: PrGateDiscoveredFinding[], base: string) {
+  const routes = prRun.impact?.impactedRoutes.length || 0;
+  const touches = `${routes} route${routes === 1 ? "" : "s"} this PR touches`;
+  if (!prRun.conclusion) return `**Bugspray** is checking the ${touches}\u2026`;
+
+  const regressions = prRun.replays.filter((replay) => replay.outcome === "regressed");
+  if (regressions.length) {
+    // The one result that blocks a merge, so it is named here and never merely counted.
+    const first = regressions[0]!;
+    const named = `[${inline(first.findingTitle)}](${base}/findings/${first.findingId}) is back on \`${inline(first.routePath)}\``;
+    const more = regressions.length > 1 ? `, and ${regressions.length - 1} more` : "";
+    return `**Bugspray** found a regression: ${named}${more}.${advisorySuffix(discovered, base)}`;
+  }
+
+  const suffix = advisorySuffix(discovered, base);
+  if (prRun.conclusion === "success") {
+    const replayed = prRun.replays.length;
+    return replayed
+      ? `**Bugspray** replayed ${replayed} known finding${replayed === 1 ? "" : "s"} across the ${touches} \u2014 no regressions.${suffix}`
+      : `**Bugspray** found no known findings on the ${touches}, so there was nothing to replay.${suffix}`;
+  }
+  // Anything that is not a pass and not a regression could not be verified. Say why in the same
+  // breath, because "no verdict" on its own tells a reviewer nothing about what to do next.
+  const reason = prRun.summary?.trim().replace(/\s+/g, " ") || "it could not verify this pull request";
+  return `**Bugspray** could not verify this pull request: ${reason.charAt(0).toLowerCase()}${reason.slice(1)}${/[.!?]$/.test(reason) ? "" : "."}${suffix}`;
+}
+
+/** The advisory tier never blocks, so it is a clause rather than a section. */
+function advisorySuffix(discovered: PrGateDiscoveredFinding[], base: string) {
+  if (!discovered.length) return "";
+  const first = discovered[0]!;
+  const named = `[${inline(first.title)}](${base}/findings/${first.id})`;
+  return discovered.length === 1
+    ? ` The sweep also filed ${named}.`
+    : ` The sweep also filed ${discovered.length} new findings, including ${named}.`;
 }
 
 function headline(prRun: PrRun) {
