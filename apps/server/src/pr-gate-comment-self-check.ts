@@ -261,7 +261,7 @@ async function startReplays(prRunId: string) {
   return JSON.parse(body) as PrRunDetail;
 }
 
-async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_reproduced") {
+async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_reproduced" | "inconclusive") {
   const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(reproRunId) as { id: string };
   const message = queued.find((entry) => entry.jobId === job.id);
   assert.ok(message);
@@ -340,18 +340,25 @@ const created = gateComment();
 assert.equal(created.pullRequestNumber, 1234);
 assert.match(created.body, /## Bugspray PR quality gate/);
 assert.match(created.body, /\*\*Running\*\*/);
-assert.match(created.body, /### Impacted routes/);
-assert.match(created.body, /`\/revenue\/forecast`/);
-assert.match(
-  created.body,
-  /src\/features\/revenue\/forecastUtils\.ts` → `src\/router\/views\/revenue\/forecast\.vue`/,
-  "each impacted route carries the import chain that justifies it"
+assert.match(created.body, /Coverage `partial` across 1 impacted route: `\/revenue\/forecast` 100%\./);
+assert.match(created.body, /1 finding replayed: 1 running\./);
+// The detail the comment used to inline is on the run page, which every one of these links to.
+assert.equal(
+  /forecastUtils\.ts/.test(created.body),
+  false,
+  "an impacted route is named by its path; the import chain that justifies it stays on the run page"
 );
-assert.match(created.body, /README\.md` — Documentation does not ship to a route\./);
-assert.match(created.body, /### Regression replay \(blocking\)/);
-assert.match(created.body, new RegExp(`\\[Forecast totals wrong\\]\\(${publicUrl}/findings/f_forecast\\)`));
-assert.match(created.body, /### Exploratory sweep \(advisory\)/);
-assert.match(created.body, /No new findings were reported/);
+assert.equal(
+  /README\.md/.test(created.body),
+  false,
+  "the changed files no route can reach stay on the run page"
+);
+assert.equal(created.body.includes("|"), false, "the comment carries no tables at all");
+assert.equal(
+  created.body.split("\n").length <= 12,
+  true,
+  `the comment is short enough to read in the thread:\n${created.body}`
+);
 assert.match(created.body, new RegExp(`\\[Run details\\]\\(${publicUrl}/pr-runs/${firstRunId}\\)`));
 assert.match(created.body, /\[Preview deployment\]\(https:\/\/pr-1234\.next\.syncly-dev\.net\)/);
 assert.equal(
@@ -388,12 +395,17 @@ const concluded = gateComment();
 assert.equal(concluded.id, commentIdBeforeConclusion, "concluding edits the comment in place");
 assert.equal(comments.size, 1);
 assert.match(concluded.body, /\*\*Failed\.\*\*/);
-assert.match(concluded.body, /Regressed/);
+assert.match(
+  concluded.body,
+  new RegExp(`\\*\\*Regressed:\\*\\* \\[Forecast totals wrong\\]\\(${publicUrl}/findings/f_forecast\\) on \`/revenue/forecast\``),
+  "the one result that blocks a merge is named in the comment, not counted and linked"
+);
+assert.match(concluded.body, /1 finding replayed: 1 regressed\./);
 assert.equal(/\*\*Running\*\*/.test(concluded.body), false, "the running headline is replaced, not appended to");
 assert.match(
   concluded.body,
-  new RegExp(`1 new finding, advisory only:[\\s\\S]*\\[Sweep found a broken filter\\]\\(${publicUrl}/findings/f_swept\\)`),
-  "what was explored is reported alongside what was replayed"
+  new RegExp(`1 new finding from the advisory sweep[^\n]*\\[Sweep found a broken filter\\]\\(${publicUrl}/findings/f_swept\\)`),
+  "what was explored is reported alongside what was replayed, and the run page never lists it"
 );
 
 // ---------------------------------------------------------------------------
@@ -500,6 +512,127 @@ assert.equal(
   /\*\*Running\*\*/.test(afterClose.body),
   false,
   "a closed pull request stops claiming the gate is still running"
+);
+
+// ---------------------------------------------------------------------------
+// A run at the scale the gate actually reaches.
+//
+// SynclyUS/snc-spa#3137 selected fourteen findings across three routes. Rendered the old way that
+// is a per-route table carrying three file paths a row, fourteen replay rows, a list of changed
+// files no route reaches and a list of everything the analysis could not resolve -- and a reviewer
+// reads none of it. The comment has to stay short at this size, and the run page has to keep every
+// item that left it.
+// ---------------------------------------------------------------------------
+
+const workflowRoutes = ["/workflows/:uuid", "/workflows", "/journeys"];
+for (let index = 1; index <= 14; index += 1) {
+  addFinding({
+    id: `f_wf_${String(index).padStart(2, "0")}`,
+    title: `Workflow detail regression candidate ${index}`,
+    url: `https://app.example.com/workflows/${index}`,
+    status: index === 1 ? "fixed" : "open",
+    withScript: true
+  });
+}
+
+const wideImpact: PrRunImpact = {
+  coverage: "partial",
+  routePaths: [...workflowRoutes, "/", "/records"],
+  impactedRoutes: workflowRoutes.map((path, index) => ({
+    path,
+    name: path,
+    changedFiles: ["src/features/workflows/hub.ts"],
+    reasons: [0, 1, 2].map((step) => ({
+      changedFile: "src/features/workflows/hub.ts",
+      componentFile: `src/router/views/workflows/view${step}.vue`,
+      via: "import-chain",
+      distance: 2,
+      chain: [
+        "src/features/workflows/hub.ts",
+        `src/features/workflows/composables/useWorkflow${step}.ts`,
+        `src/router/views/workflows/view${step}.vue`
+      ]
+    })),
+    weight: 6 - index,
+    budgetShare: [0.5, 0.3, 0.2][index]!
+  })),
+  uncoveredChanges: [
+    { file: "infra/terraform/main.tf", classification: "infrastructure", reason: "Infrastructure does not ship to a route." },
+    { file: "docs/workflows.md", classification: "docs", reason: "Documentation does not ship to a route." }
+  ],
+  changedFiles: ["src/features/workflows/hub.ts", "infra/terraform/main.tf", "docs/workflows.md"],
+  warnings: [
+    "src/router/views/workflows/lazy.vue could not be resolved to a route component.",
+    "src/features/workflows/dynamic.ts is imported through an expression the analysis cannot follow."
+  ]
+};
+
+const wideRunId = await trigger(3137, "9".repeat(40));
+const wideResponse = await fetch(`${origin}/api/pr-runs/${wideRunId}/replays`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Authorization: `Bearer ${ciToken}` },
+  body: JSON.stringify({ previewUrl: "https://pr-3137.next.syncly-dev.net", impact: wideImpact })
+});
+const wideBody = await wideResponse.text();
+assert.equal(wideResponse.status, 202, wideBody);
+const wideStarted = JSON.parse(wideBody) as PrRunDetail;
+assert.equal(wideStarted.replays.length, 14);
+// The regression reports last, so the comment is written once every replay has a verdict. A run
+// that settles on a regression does not wait for the rest, which is deliberate and unchanged.
+for (const replay of wideStarted.replays.filter((entry) => entry.findingId !== "f_wf_01")) {
+  await finishReplay(replay.reproRunId!, "inconclusive");
+}
+await finishReplay(wideStarted.replays.find((entry) => entry.findingId === "f_wf_01")!.reproRunId!, "reproduced");
+
+const wide = gateCommentFor(3137);
+assert.match(wide.body, /\*\*Failed\.\*\*/);
+assert.match(
+  wide.body,
+  new RegExp(`\\*\\*Regressed:\\*\\* \\[Workflow detail regression candidate 1\\]\\(${publicUrl}/findings/f_wf_01\\) on \`/workflows/:uuid\``),
+  "the regression is legible in the comment itself, at any scale"
+);
+assert.match(wide.body, /14 findings replayed: 1 regressed, 13 inconclusive\./);
+assert.match(
+  wide.body,
+  /Coverage `partial` across 3 impacted routes: `\/workflows\/:uuid` 50%, `\/workflows` 30%, `\/journeys` 20%\./
+);
+assert.match(wide.body, /2 things the impact analysis could not resolve mean a finding the gate should have replayed may be missing/);
+assert.match(wide.body, /\[Preview deployment\]\(https:\/\/pr-3137\.next\.syncly-dev\.net\)/);
+assert.equal(
+  wide.body.split("\n").length <= 14,
+  true,
+  `fourteen replays across three routes still fit in a comment:\n${wide.body}`
+);
+assert.equal(wide.body.length <= 1600, true, `the comment stays small at this scale (${wide.body.length} characters)`);
+for (const absent of ["useWorkflow0.ts", "→", "|", "infra/terraform/main.tf", "could not be resolved to a route component"]) {
+  assert.equal(wide.body.includes(absent), false, `${absent} belongs on the run page, not in the thread`);
+}
+assert.equal(
+  wideStarted.replays.filter((replay) => wide.body.includes(replay.findingTitle)).length,
+  1,
+  "only the regression is named; the other thirteen are a count"
+);
+
+// Everything the comment stopped printing is still on the run page in full.
+const widePage = await readPrRun(wideRunId);
+assert.equal(widePage.replays.length, 14, "the run page still lists every replay");
+assert.deepEqual(
+  widePage.replays.map((replay) => replay.outcome).filter((outcome) => outcome === "inconclusive").length,
+  13
+);
+assert.deepEqual(widePage.impact?.impactedRoutes.map((route) => route.path), workflowRoutes);
+assert.deepEqual(
+  widePage.impact?.impactedRoutes[0]?.reasons.map((reason) => reason.chain),
+  wideImpact.impactedRoutes[0]!.reasons.map((reason) => reason.chain),
+  "the import chains the comment no longer prints are unchanged on the run page"
+);
+assert.deepEqual(widePage.impact?.uncoveredChanges, wideImpact.uncoveredChanges);
+assert.deepEqual(widePage.impact?.warnings, wideImpact.warnings);
+assert.equal(widePage.conclusion, "failure");
+assert.equal(
+  wide.body.includes(String(widePage.summary)),
+  true,
+  "the comment's one line of why is the run's own summary, so the two never drift apart"
 );
 
 // ---------------------------------------------------------------------------
