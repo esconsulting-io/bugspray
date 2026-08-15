@@ -415,6 +415,7 @@ function asFinding(row: Record<string, unknown>): Finding {
     appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
     requiresAuth: Number(row.requires_auth) === 1,
     authProfileId: row.auth_profile_id ? String(row.auth_profile_id) : null,
+    notifySlack: row.notify_slack === null || row.notify_slack === undefined ? null : Number(row.notify_slack) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     archivedAt: row.archived_at ? String(row.archived_at) : null,
@@ -654,6 +655,7 @@ function ingestionGuide() {
       appBaseUrl: "string | null, optional",
       requiresAuth: "boolean, optional",
       authProfileId: "string | null, required when requiresAuth is true; must identify a ready profile",
+      notifySlack: "boolean, optional; overrides the default Slack notification behavior for this finding",
       reproValidationRequired: "boolean, internal; attached MCP repros set true"
     },
     fileFields: Object.fromEntries(Object.entries(uploadRules).map(([field, rule]) => [field, {
@@ -3476,9 +3478,9 @@ async function createFinding(
       env.DB,
       `INSERT INTO findings
         (id, title, description, url, severity, status, repro_steps, tags, agent_name, source_run_id,
-         app_base_url, requires_auth, auth_profile_id, repro_validation_status, created_at, updated_at,
+         app_base_url, requires_auth, auth_profile_id, notify_slack, repro_validation_status, created_at, updated_at,
          last_repro_run_id)
-       VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         findingId,
         metadata.title,
@@ -3492,6 +3494,7 @@ async function createFinding(
         metadata.appBaseUrl,
         metadata.requiresAuth ? 1 : 0,
         metadata.authProfileId,
+        metadata.notifySlack === null ? null : metadata.notifySlack ? 1 : 0,
         metadata.reproValidationRequired ? "pending" : "not_required",
         timestamp,
         timestamp,
@@ -3608,8 +3611,9 @@ async function createFinding(
 async function tryNotifyWorkerSlackFinding(
   env: BugsprayBindings,
   findingId: string,
-  finding: Pick<Finding, "title" | "severity" | "agentName" | "url">
+  finding: Pick<Finding, "title" | "severity" | "agentName" | "url" | "notifySlack">
 ) {
+  if (finding.notifySlack === false) return;
   try {
     const settings = await first(
       env.DB,

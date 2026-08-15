@@ -158,6 +158,18 @@ assert.equal(valid.url, "http://localhost:3737/settings");
 assert.equal(valid.severity, 7.5);
 assert.deepEqual(valid.reproSteps, ["Open settings", "Click Save"]);
 assert.deepEqual(valid.tags, ["UI", "settings"]);
+assert.equal(valid.notifySlack, null);
+assert.equal(parseFindingMetadata(JSON.stringify({ ...baseMetadata, notifySlack: true })).notifySlack, true);
+assert.equal(parseFindingMetadata(JSON.stringify({ ...baseMetadata, notifySlack: false })).notifySlack, false);
+assert.throws(
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, notifySlack: "false" })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.notifySlack must be a boolean when provided."
+    ]);
+    return true;
+  }
+);
 assert.equal(valid.requiresAuth, false);
 assert.equal(valid.authProfileId, null);
 
@@ -272,7 +284,7 @@ try {
 } catch (error) {
   assert.equal((error as { status?: number }).status, 400);
   assert.deepEqual((error as { details?: string[] }).details, [
-      "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, reproValidationRequired.",
+      "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, notifySlack, reproValidationRequired.",
     "metadata.title must not be empty.",
     "metadata.description is required and must be a non-empty string.",
     "metadata.url is required and must be a non-empty string.",

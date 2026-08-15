@@ -26,6 +26,14 @@ function required(name: string) {
   return value;
 }
 
+function optionalBoolean(name: string) {
+  const value = args.get(name);
+  if (value === undefined) return undefined;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  throw new Error(`--${name} must be true or false`);
+}
+
 async function fileOrText(value: string) {
   try {
     const stat = await fs.stat(value);
@@ -45,7 +53,8 @@ const metadata = {
   tags: args.get("tags") ? JSON.parse(await fileOrText(args.get("tags")!)) as string[] : [],
   agentName: args.get("agent") || "qa-submit",
   sourceRunId: args.get("sourceRunId") || null,
-  appBaseUrl: args.get("appBaseUrl") || null
+  appBaseUrl: args.get("appBaseUrl") || null,
+  notifySlack: optionalBoolean("notifySlack")
 };
 
 const fileArguments: Array<[UploadField, string | undefined]> = [

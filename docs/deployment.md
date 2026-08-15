@@ -142,7 +142,7 @@ The owner opens Settings to add people as `owner`, `admin`, `reviewer`, or `read
 
 The owner should create named, scoped service tokens for agents and rotate away from `QA_SUITE_TOKEN`. Managed tokens are shown once, stored only as SHA-256 hashes, expire after 90 days by default, and can be revoked without affecting other tenants.
 
-To connect Slack, the owner selects **Connect Slack**, approves the distributed app for the tenant's workspace, invites the bot to the intended channel, and selects that channel in Settings. Every accepted finding then posts to that tenant's chosen channel. The customer never handles a Slack client secret.
+To connect Slack, the owner selects **Connect Slack**, approves the distributed app for the tenant's workspace, invites the bot to the intended channel, and selects that channel in Settings. Every accepted finding then posts to that tenant's chosen channel unless its metadata sets `notifySlack` to `false`. The customer never handles a Slack client secret.
 
 The broker assigns each Slack workspace and GitHub installation to exactly one Bugspray tenant. A concurrent or later attempt to attach the same provider installation to another tenant is rejected before any credential is delivered.
 

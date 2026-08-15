@@ -268,6 +268,7 @@ function ingestionGuide() {
       appBaseUrl: "string | null, optional",
       requiresAuth: "boolean, optional; true for protected findings",
       authProfileId: "string | null, required when requiresAuth is true; must identify a ready configured profile",
+      notifySlack: "boolean, optional; overrides the default Slack notification behavior for this finding",
       reproValidationRequired: "boolean, internal; attached MCP repros set true"
     },
     fileFields: Object.fromEntries(
@@ -344,6 +345,7 @@ db.exec(`
     app_base_url TEXT,
     requires_auth INTEGER NOT NULL DEFAULT 0,
     auth_profile_id TEXT,
+    notify_slack INTEGER CHECK (notify_slack IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_repro_run_id TEXT,
@@ -479,6 +481,7 @@ ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("findings", "archived_at", "TEXT");
 ensureColumn("findings", "requires_auth", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("findings", "auth_profile_id", "TEXT REFERENCES auth_profiles(id)");
+ensureColumn("findings", "notify_slack", "INTEGER CHECK (notify_slack IN (0, 1))");
 ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_required'");
 ensureColumn("findings", "active_repro_script_artifact_id", "TEXT");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
@@ -591,6 +594,7 @@ function asFinding(row: Record<string, unknown>): Finding {
     appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
     requiresAuth: Number(row.requires_auth) === 1,
     authProfileId: row.auth_profile_id ? String(row.auth_profile_id) : null,
+    notifySlack: row.notify_slack === null || row.notify_slack === undefined ? null : Number(row.notify_slack) === 1,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     archivedAt: row.archived_at ? String(row.archived_at) : null,
@@ -803,9 +807,10 @@ function responseAttribution(res: express.Response) {
 
 async function tryNotifySlackFinding(
   findingId: string,
-  finding: Pick<Finding, "title" | "severity" | "agentName" | "url">,
+  finding: Pick<Finding, "title" | "severity" | "agentName" | "url" | "notifySlack">,
   bugsprayUrl: string
 ) {
+  if (finding.notifySlack === false) return;
   try {
     const row = db.prepare(
       "SELECT slack_access_token, slack_channel_id FROM settings WHERE id = 1"
@@ -2213,8 +2218,8 @@ app.post(
       db.prepare(
         `INSERT INTO findings
           (id, title, description, url, severity, status, repro_steps, tags, agent_name, source_run_id,
-           app_base_url, requires_auth, auth_profile_id, repro_validation_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           app_base_url, requires_auth, auth_profile_id, notify_slack, repro_validation_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         findingId,
         metadata.title,
@@ -2228,6 +2233,7 @@ app.post(
         metadata.appBaseUrl,
         metadata.requiresAuth ? 1 : 0,
         metadata.authProfileId,
+        metadata.notifySlack === null ? null : metadata.notifySlack ? 1 : 0,
         metadata.reproValidationRequired ? "pending" : "not_required",
         timestamp,
         timestamp

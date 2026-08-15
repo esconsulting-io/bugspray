@@ -656,12 +656,13 @@ try {
   assert.equal(clearedKey.github_token, null);
   assert.equal(clearedKey.github_installation_id, null);
 
-  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null; requiresAuth: boolean; authProfileId: string | null }> }>(`${baseUrl}/api/findings`);
+  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null; requiresAuth: boolean; authProfileId: string | null; notifySlack: boolean | null }> }>(`${baseUrl}/api/findings`);
   assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.hasReproScript, false);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.falsePositiveFeedback, null);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.requiresAuth, false);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.authProfileId, null);
+  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.notifySlack, null);
 
   const paginationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const insertPageFinding = paginationDb.prepare(`INSERT INTO findings
@@ -707,7 +708,8 @@ try {
     tags: ["settings", "needs\"review", "windows\\path"],
     agentName: "api-self-check",
     requiresAuth: true,
-    authProfileId: authProfile.id
+    authProfileId: authProfile.id,
+    notifySlack: true
   }));
   form.append("reproScript", new Blob([`import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -773,6 +775,29 @@ test("wait for cancellation", async () => {
   assert.equal(slackNotification?.authorization, "Bearer xoxb-test-token");
   assert.equal(slackNotification?.body.channel, "CBUGS");
   assert.ok(String(slackNotification?.body.text).includes(`${baseUrl}/findings/${created.id}`));
+  assert.equal((await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`)).notifySlack, true);
+
+  const slackPostCount = slackRequests.filter(({ pathname }) => pathname === "/chat.postMessage").length;
+  const mutedForm = new FormData();
+  mutedForm.append("metadata", JSON.stringify({
+    title: "Muted Slack finding",
+    description: validDescription,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Submit the finding"],
+    notifySlack: false
+  }));
+  const mutedFinding = await json<{ id: string }>(
+    `${baseUrl}/api/findings`,
+    { method: "POST", body: mutedForm },
+    201
+  );
+  assert.equal((await json<FindingDetail>(`${baseUrl}/api/findings/${mutedFinding.id}`)).notifySlack, false);
+  assert.equal(slackRequests.filter(({ pathname }) => pathname === "/chat.postMessage").length, slackPostCount);
+  const mutedCleanupDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  mutedCleanupDb.prepare("DELETE FROM findings WHERE id = ?").run(mutedFinding.id);
+  mutedCleanupDb.prepare("DELETE FROM ingestion_events WHERE finding_id = ?").run(mutedFinding.id);
+  mutedCleanupDb.close();
 
   const sortDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   sortDb.prepare(`INSERT INTO findings

@@ -160,7 +160,7 @@ Bugspray engineering registers the distributed GitHub App once. Each tenant owne
 
 ## Slack
 
-Connect Slack on the bugspray **Settings** page, then choose one channel. Every successfully submitted finding posts its title, severity, agent, source URL, and bugspray detail link to that channel. Slack delivery failures are logged without rejecting the finding.
+Connect Slack on the bugspray **Settings** page, then choose one channel. Every successfully submitted finding posts its title, severity, agent, source URL, and bugspray detail link to that channel unless its metadata sets `notifySlack` to `false`. Slack delivery failures are logged without rejecting the finding.
 
 Bugspray engineering registers the distributed Slack app once. Each tenant owner connects that tenant's workspace and channel through Settings. See [the deployment guide](docs/deployment.md#one-time-integration-broker-setup).
 
@@ -187,6 +187,7 @@ The `metadata` multipart field must be a JSON object with only these fields:
   appBaseUrl?: string | null;
   requiresAuth?: boolean;  // true for protected findings
   authProfileId?: string | null; // ready configured profile; required when requiresAuth is true
+  notifySlack?: boolean;   // override the default Slack notification behavior for this finding
 }
 ```
 
@@ -230,7 +231,7 @@ pnpm qa-submit \
   --repro ./repro.spec.ts
 ```
 
-`steps.json` and `--tags` values must be JSON string arrays. Either value can also point to a JSON file.
+`steps.json` and `--tags` values must be JSON string arrays. Either value can also point to a JSON file. Pass `--notifySlack true` or `--notifySlack false` to override Slack delivery for one finding.
 
 ## Repro Script Contract
 

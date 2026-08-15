@@ -57,6 +57,10 @@ const prPreviewUrlTemplateMigration = await readFile(
   path.join(rootDir, "migrations/0026_pr_preview_url_template.sql"),
   "utf8"
 );
+const findingSlackOverrideMigration = await readFile(
+  path.join(rootDir, "migrations/0028_finding_slack_override.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -116,6 +120,7 @@ database.prepare(`INSERT INTO discovery_sessions
 database.exec(previewOriginMigration);
 database.exec(automaticIssueCreationMigration);
 database.exec(prPreviewUrlTemplateMigration);
+database.exec(findingSlackOverrideMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -128,6 +133,8 @@ assert.equal(
   null
 );
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
+assert.equal(database.prepare("SELECT notify_slack FROM findings WHERE id = 'finding_addressed'").get()?.notify_slack, null);
+assert.throws(() => database.prepare("UPDATE findings SET notify_slack = 2 WHERE id = 'finding_addressed'").run());
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
 ).get()?.active_repro_script_artifact_id, "artifact_legacy_repro");
@@ -212,6 +219,7 @@ const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").
 const agentFeedbackColumns = database.prepare("PRAGMA table_info(agent_feedback)").all().map((row) => String(row.name));
 assert.ok(findingColumns.includes("repro_validation_status"));
 assert.ok(findingColumns.includes("active_repro_script_artifact_id"));
+assert.ok(findingColumns.includes("notify_slack"));
 assert.ok(reproColumns.includes("repro_script_artifact_id"));
 assert.ok(reproColumns.includes("validation_attempt"));
 assert.ok(reproColumns.includes("platform_retry"));
