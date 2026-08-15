@@ -4,6 +4,8 @@ import {
   parsePreviewOriginPatterns,
   previewOriginAllowed,
   previewVerifyUrl,
+  reproPreviewOrigin,
+  reproVerifyUrl,
   withoutPreviewState
 } from "./worker-app.js";
 
@@ -246,6 +248,85 @@ for (const verifyUrl of [
   "https://acme.next.syncly-dev.net/..//evil.com"
 ]) {
   assert.equal(new URL(previewVerifyUrl(verifyUrl, PREVIEW_ORIGIN)).origin, PREVIEW_ORIGIN, verifyUrl);
+}
+
+// ---------------------------------------------------------------------------
+// A repro run's verification follows the build it is about to drive.
+//
+// A replay loads the profile's saved session, verifies it, and then runs the script against the
+// run's `verification_target_url`. When those are different hosts and only the last one moves, the
+// browser arrives at the preview with nothing that host recognises: the script never reaches its
+// assertion and the run records `inconclusive`. That is what fourteen replays reported on
+// SynclyUS/snc-spa#3137, and it is why the verification is rebased rather than left behind.
+// ---------------------------------------------------------------------------
+
+const replayProfile = { verifyUrl: `${VERIFY}/home?tab=all`, previewOriginPatterns: [PREVIEW] };
+const findingUrl = `${VERIFY}/workflows/8f2c`;
+
+// No target: exactly what the profile and finding said before, on the profile's own origin.
+assert.equal(reproPreviewOrigin(replayProfile, null), null);
+assert.equal(reproVerifyUrl(replayProfile, findingUrl, null), findingUrl);
+assert.equal(reproVerifyUrl(replayProfile, null, null), `${VERIFY}/home?tab=all`);
+assert.equal(
+  reproVerifyUrl(replayProfile, "https://elsewhere.example.com/workflows/8f2c", null),
+  `${VERIFY}/home?tab=all`,
+  "a finding on another host never displaces the profile's verify URL"
+);
+
+// A target on the profile's own origin is not an override, so nothing about the run changes.
+assert.equal(reproPreviewOrigin(replayProfile, `${VERIFY}/app`), null);
+assert.equal(reproVerifyUrl(replayProfile, findingUrl, `${VERIFY}/app`), findingUrl);
+
+// A permitted preview: the verification lands on the preview host the script will run against.
+assert.equal(reproPreviewOrigin(replayProfile, `${PREVIEW_ORIGIN}/app`), PREVIEW_ORIGIN);
+assert.equal(reproVerifyUrl(replayProfile, findingUrl, PREVIEW_ORIGIN), `${PREVIEW_ORIGIN}/workflows/8f2c`);
+assert.equal(reproVerifyUrl(replayProfile, null, PREVIEW_ORIGIN), `${PREVIEW_ORIGIN}/home?tab=all`);
+
+// Fails closed. A profile that permits no preview origin permits none for replays either, so no
+// profile gains reach by being replayed rather than explored.
+assert.throws(
+  () => reproVerifyUrl({ verifyUrl: `${VERIFY}/home`, previewOriginPatterns: [] }, findingUrl, PREVIEW_ORIGIN),
+  /does not permit a preview origin override/
+);
+
+// Every host the discovery override cannot reach, a replay cannot reach either -- including the
+// identity provider holding the durable cookie and every real tenant application.
+for (const target of [
+  // Every forbidden host except this profile's own, which is not an override at all.
+  ...FORBIDDEN_HOSTS.filter((host) => host !== VERIFY),
+  "https://pr-abc.next.syncly-dev.net",
+  "https://pr-1234x.next.syncly-dev.net",
+  "https://evil.pr-1234.next.syncly-dev.net",
+  "http://pr-1234.next.syncly-dev.net",
+  "https://pr-1234.next.syncly-dev.net:8443",
+  "not a url"
+]) {
+  assert.throws(() => reproVerifyUrl(replayProfile, findingUrl, target), /cannot be checked against|cannot be used against/, target);
+}
+
+// A target carrying credentials is reduced to its origin before it is matched, so the credentials
+// are gone from the verify URL rather than replayed at the preview host.
+assert.equal(
+  reproVerifyUrl(replayProfile, findingUrl, "https://user:pass@pr-1234.next.syncly-dev.net/app"),
+  `${PREVIEW_ORIGIN}/workflows/8f2c`
+);
+
+// The rebase runs through the hardened setter, so neither a protocol-relative profile path nor a
+// finding URL shaped like one can carry the session off the origin that was just allowed.
+for (const source of [
+  { verify: `${VERIFY}//evil.com/pwn`, finding: null },
+  { verify: `${VERIFY}/home`, finding: `${VERIFY}//evil.com/pwn` },
+  { verify: `${VERIFY}/home`, finding: `${VERIFY}/..//evil.com` }
+]) {
+  assert.equal(
+    new URL(reproVerifyUrl(
+      { verifyUrl: source.verify, previewOriginPatterns: [PREVIEW] },
+      source.finding,
+      PREVIEW_ORIGIN
+    )).origin,
+    PREVIEW_ORIGIN,
+    JSON.stringify(source)
+  );
 }
 
 console.log("Preview origin self-check passed");
