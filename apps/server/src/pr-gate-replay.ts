@@ -343,12 +343,50 @@ function findingHost(url: string): string | null {
   return URL.canParse(url) ? new URL(url).hostname.toLowerCase() : null;
 }
 
-/** Every finding the blocking tier will act on, in a stable order. */
+/**
+ * How many findings one gate run may replay.
+ *
+ * Selection used to be unbounded, which is only survivable while no diff marks many routes. An
+ * edit to `src/router/routes.ts` marks every route impacted and would select every replayable
+ * finding in the tenant; one real run selected 14 findings on a single route and took 28 minutes.
+ *
+ * Eight is two full passes of the runner pool: `RUNNER_ACTIVE_LIMIT` is 4, a replay is roughly two
+ * minutes, so an unauthenticated selection of this size costs about four minutes of wall time and
+ * leaves the pool for ordinary repro runs and authentication validation soon after. It is written
+ * as a literal rather than derived from the pool size because it decides when a run concludes
+ * neutral: resizing the pool should change how fast the gate runs, never what verdicts it reports.
+ */
+export const PR_GATE_MAX_REPLAYS = 8;
+
+/**
+ * Which findings the cap should spend the budget on.
+ *
+ * Only a finding that was `fixed` when the gate selected it can come back `regressed`, and a
+ * regression is the sole outcome that blocks a merge. An `open` or `in_progress` finding can only
+ * come back `reproduced`, which the conclusion rules never block on, so skipping one costs the
+ * verdict nothing. The budget therefore goes to `fixed` first, and the ordering within each tier
+ * stays by finding id so the same commit always selects the same findings.
+ */
+function replayPriority(status: FindingStatus): number {
+  return status === "fixed" ? 0 : 1;
+}
+
+export type PrGateReplaySelection = {
+  /** The findings the gate will replay, in the order it will start them. */
+  candidates: PrGateReplayCandidate[];
+  /**
+   * The findings the cap left out. Recorded rather than dropped: the run has to be able to report
+   * how many it did not look at, and a skipped `fixed` finding is why a run concludes neutral.
+   */
+  skipped: PrGateReplayCandidate[];
+};
+
+/** Every finding the blocking tier will act on, in a stable order, bounded by the replay cap. */
 export async function selectPrGateReplayCandidates(
   env: BugsprayBindings,
   impact: PrRunImpact
-): Promise<PrGateReplayCandidate[]> {
-  if (!impact.impactedRoutes.length) return [];
+): Promise<PrGateReplaySelection> {
+  if (!impact.impactedRoutes.length) return { candidates: [], skipped: [] };
   const applicationHost = await prGateApplicationHost(env);
   // Repro validation state is read, not filtered on. A finding whose script is mid-validation
   // cannot be replayed, but dropping it here would leave it out of the selection entirely, and
@@ -387,8 +425,23 @@ export async function selectPrGateReplayCandidates(
       validationStatus: String(row.repro_validation_status)
     });
   }
-  return candidates;
+  // Sorted, then cut. Sorting the whole selection before applying the cap is the point: the cap has
+  // to fall on the findings that could not have blocked the merge, not on whichever ones the
+  // database happened to return last.
+  const ordered = [...candidates].sort((left, right) =>
+    replayPriority(left.status) - replayPriority(right.status)
+    || left.findingId.localeCompare(right.findingId)
+  );
+  return {
+    candidates: ordered.slice(0, PR_GATE_MAX_REPLAYS),
+    skipped: ordered.slice(PR_GATE_MAX_REPLAYS)
+  };
 }
+
+/** Why a finding past the cap was not replayed, recorded on its row. */
+const PR_GATE_SKIPPED_REASON =
+  `The gate replays at most ${PR_GATE_MAX_REPLAYS} findings per run and this one fell beyond that ` +
+  "cap. Findings that were fixed are replayed first, because only those can regress.";
 
 /**
  * Records the impact analysis on the run, then selects and starts the replays.
@@ -422,7 +475,7 @@ export async function startPrGateReplays(
   // replay begins leaves a window between one finding and the next: a callback landing in it
   // settles the run on the findings selected so far, and because a settled run is never
   // revisited, a finding selected afterwards can no longer correct that conclusion.
-  const candidates = await selectPrGateReplayCandidates(env, input.impact);
+  const { candidates, skipped } = await selectPrGateReplayCandidates(env, input.impact);
   for (const candidate of candidates) {
     await run(
       env.DB,
@@ -437,6 +490,18 @@ export async function startPrGateReplays(
        VALUES (?, ?, 'replayed', ?)
        ON CONFLICT (pr_run_id, finding_id) DO NOTHING`,
       [prRun.id, candidate.findingId, timestamp]
+    );
+  }
+  // Written down in the same breath as the ones that will run, and terminal from the moment they
+  // are written: a skipped row is never `pending`, so it cannot hold the run open waiting for a
+  // replay nobody started. No pr_run_findings link, because the gate did not replay these.
+  for (const candidate of skipped) {
+    await run(
+      env.DB,
+      `INSERT INTO pr_run_replays
+        (pr_run_id, finding_id, route_path, selected_status, selection, reason, created_at)
+       VALUES (?, ?, ?, ?, 'skipped', ?, ?)`,
+      [prRun.id, candidate.findingId, candidate.routePath, candidate.status, PR_GATE_SKIPPED_REASON, timestamp]
     );
   }
 
@@ -559,6 +624,8 @@ export function replayOutcome(
   if (selection === "pending") return "pending";
   if (selection === "uncovered") return "uncovered";
   if (selection === "blocked") return "blocked";
+  // Terminal immediately: the gate decided not to ask, so there is no result on the way.
+  if (selection === "skipped") return "skipped";
   if (reproOutcome === null) return "pending";
   if (reproOutcome === "reproduced") return selectedStatus === "fixed" ? "regressed" : "reproduced";
   if (reproOutcome === "not_reproduced") return "not_reproduced";
@@ -634,6 +701,30 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
       }
     };
   }
+  // The cap cut into the findings that could have blocked this merge, so the gate did not do the
+  // job it was asked to do and must not report a pass. Terminal, and ahead of the unresolved
+  // counts because this is a decision the gate made rather than a verdict it failed to get.
+  //
+  // A skipped finding that was `open` or `in_progress` is deliberately not counted here: it could
+  // only have come back `reproduced`, which never blocks, so leaving it out changes no verdict.
+  // Only `fixed` is load-bearing, and a run that skipped one can never conclude success.
+  const skippedFixed = replays.filter(
+    (replay) => replay.outcome === "skipped" && replay.selectedStatus === "fixed"
+  ).length;
+  if (skippedFixed > 0) {
+    return {
+      conclusion: "neutral",
+      settled: true,
+      output: {
+        title: "Replay cap reached",
+        summary: `${skippedFixed} previously fixed finding${skippedFixed === 1 ? "" : "s"} on the impacted ` +
+          `route${input.impactedRouteCount === 1 ? "" : "s"} ${skippedFixed === 1 ? "was" : "were"} not ` +
+          `replayed because this run reached its ${PR_GATE_MAX_REPLAYS}-replay cap, so the gate cannot ` +
+          `report a pass on ${skippedFixed === 1 ? "it" : "them"}.`,
+        text: detail
+      }
+    };
+  }
   const unresolved = counts.uncovered + counts.blocked + counts.inconclusive;
   if (unresolved > 0) {
     return {
@@ -657,13 +748,17 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
       }
     };
   }
+  // Every replay that ran came back clean, and the cap -- if it fell at all -- fell only on
+  // findings that could not have regressed. That is a pass the gate is entitled to report, and the
+  // summary still names what it left alone rather than letting the count speak for the whole route.
+  const replayedCount = replays.length - counts.skipped;
   return {
     conclusion: "success",
     settled: true,
     output: {
       title: "No regressions",
-      summary: replays.length
-        ? passSummary(replays.length, counts.reproduced)
+      summary: replayedCount
+        ? passSummary(replayedCount, counts.reproduced, counts.skipped)
         : `No known finding lives on the ${input.impactedRouteCount} impacted route${input.impactedRouteCount === 1 ? "" : "s"}, so there was nothing to regress.`,
       text: detail
     }
@@ -676,10 +771,18 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
  * until somebody fixes the bug. It is still something the gate saw, so the pass says so rather
  * than reporting a number of replays and letting a reader assume they all came back clean.
  */
-function passSummary(replayCount: number, reproducedCount: number) {
+function passSummary(replayCount: number, reproducedCount: number, skippedCount: number) {
   const replayed = `${replayCount} known finding${replayCount === 1 ? "" : "s"} on the impacted routes ${replayCount === 1 ? "was" : "were"} replayed`;
-  if (!reproducedCount) return `${replayed} and none of them reproduced.`;
-  return `${replayed}: none regressed, and ${reproducedCount} still reproduced and ${reproducedCount === 1 ? "was" : "were"} already open before this pull request.`;
+  const body = reproducedCount
+    ? `${replayed}: none regressed, and ${reproducedCount} still reproduced and ${reproducedCount === 1 ? "was" : "were"} already open before this pull request.`
+    : `${replayed} and none of them reproduced.`;
+  // Named even on a pass. The cap only ever skipped findings that were already open, which could
+  // not have regressed and so cannot change this verdict -- but a reader comparing the count here
+  // against the route would otherwise be left to guess what happened to the rest.
+  if (!skippedCount) return body;
+  return `${body} ${skippedCount} already-open finding${skippedCount === 1 ? "" : "s"} on those ` +
+    `route${skippedCount === 1 ? "" : "s"} ${skippedCount === 1 ? "was" : "were"} past the ` +
+    `${PR_GATE_MAX_REPLAYS}-replay cap and could not have regressed.`;
 }
 
 /**
@@ -869,6 +972,7 @@ function countOutcomes(replays: PrRunReplay[]) {
     inconclusive: 0,
     uncovered: 0,
     blocked: 0,
+    skipped: 0,
     pending: 0
   };
   for (const replay of replays) counts[replay.outcome] += 1;
@@ -886,6 +990,16 @@ export function replayReport(input: PrGateConclusionInput): string {
     for (const replay of input.replays) {
       lines.push(`| ${escapeCell(replay.findingTitle)} | \`${escapeCell(replay.routePath)}\` | ${replay.selectedStatus} | ${prRunReplayOutcomeLabel(replay.outcome)} |`);
     }
+  }
+  const skipped = input.replays.filter((replay) => replay.outcome === "skipped");
+  if (skipped.length) {
+    lines.push(
+      "",
+      `${skipped.length} finding${skipped.length === 1 ? "" : "s"} above ${skipped.length === 1 ? "is" : "are"} ` +
+      `past this run's ${PR_GATE_MAX_REPLAYS}-replay cap and ${skipped.length === 1 ? "was" : "were"} not ` +
+      "replayed. Findings that were fixed when the gate selected them are replayed first, because only " +
+      "those can regress."
+    );
   }
   if (input.unexercisableChanges.length) {
     lines.push("", "Changed files no route can reach:", ...input.unexercisableChanges.map((file) => `- \`${escapeCell(file)}\``));

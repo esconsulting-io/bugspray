@@ -85,9 +85,14 @@ function verdictSentence(prRun: PrRunDetail, discovered: PrGateDiscoveredFinding
 
   const suffix = advisorySuffix(discovered, base);
   if (prRun.conclusion === "success") {
-    const replayed = prRun.replays.length;
+    // Findings past the replay cap are not replays. A run may pass having skipped some -- only ones
+    // that were already open, which could not have regressed -- and counting them here would tell a
+    // reviewer the gate exercised findings it deliberately left alone.
+    const skipped = prRun.replays.filter((replay) => replay.outcome === "skipped").length;
+    const replayed = prRun.replays.length - skipped;
+    const capped = skipped ? ` ${skipped} already-open finding${skipped === 1 ? "" : "s"} past the replay cap ${skipped === 1 ? "was" : "were"} not replayed.` : "";
     return replayed
-      ? `**Bugspray** replayed ${replayed} known finding${replayed === 1 ? "" : "s"} across the ${touches} \u2014 no regressions.${suffix}`
+      ? `**Bugspray** replayed ${replayed} known finding${replayed === 1 ? "" : "s"} across the ${touches} \u2014 no regressions.${capped}${suffix}`
       : `**Bugspray** found no known findings on the ${touches}, so there was nothing to replay.${suffix}`;
   }
   // Anything that is not a pass and not a regression could not be verified. Say why in the same
