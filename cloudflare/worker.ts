@@ -23,11 +23,11 @@ import {
 } from "../apps/server/src/worker-app.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
+  claimRunnerSlot,
   deferRunnerForCapacity,
   first,
   hashToken,
   RUNNER_CAPACITY_RETRY_DELAY_SECONDS,
-  runnerCapacityAvailable,
   run,
   statement,
   type BugsprayBindings,
@@ -206,8 +206,14 @@ export default {
         continue;
       }
 
-      // max_concurrency: 1 serializes this admission check across queue batches.
-      if (!(await runnerCapacityAvailable(requestBindings.DB, jobId))) {
+      // Admission and the claim are one statement, so concurrent batches cannot each decide there
+      // is room for the same last slot. That is what lets max_concurrency match the pool size.
+      const admission = await claimRunnerSlot(requestBindings.DB, jobId, discovery);
+      if (admission === "unavailable") {
+        message.ack();
+        continue;
+      }
+      if (admission === "no_capacity") {
         try {
           await deferRunnerForCapacity(requestBindings, message.body, discovery);
           message.ack();
@@ -220,13 +226,6 @@ export default {
 
       const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
       try {
-        const starting = await run(requestBindings.DB, discovery
-          ? "UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')"
-          : "UPDATE runner_jobs SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')", [jobId]);
-        if (!Number(starting.meta.changes || 0)) {
-          message.ack();
-          continue;
-        }
         const startOptions = runnerStartOptions(
           requestBindings,
           tenant.id,

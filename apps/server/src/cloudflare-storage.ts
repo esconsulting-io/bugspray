@@ -76,38 +76,116 @@ export function runnerTokenExpiration(now = Date.now()) {
   return new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString();
 }
 
-export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
-  const row = await first<{ count: number; profile_count: number }>(
+/**
+ * The auth profile a job's browser will drive, or null when it needs none.
+ *
+ * Resolved on its own and then bound as a value, so the admission predicate below can be one
+ * expression rather than a query shape. It is a property of the job and not of the pool: a
+ * `validate_auth` job names its profile directly, while migration 0027 forbids a `repro` job from
+ * naming one at all, so a replay only ever inherits its finding's.
+ */
+async function runnerAuthProfileId(db: D1Database, jobId: string): Promise<string | null> {
+  const row = await first<{ id: string | null }>(
     db,
-    `WITH target_profile AS (
-      SELECT COALESCE(
-        (SELECT auth_profile_id FROM runner_jobs WHERE id = ?),
-        (SELECT findings.auth_profile_id
-           FROM runner_jobs
-           JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
-           JOIN findings ON findings.id = repro_runs.finding_id
-          WHERE runner_jobs.id = ?),
-        (SELECT auth_profile_id FROM discovery_sessions WHERE id = ?)
-      ) AS id
-    )
-    SELECT
-      (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running') AND id != ?) +
-      (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?) AS count,
-      (SELECT COUNT(*)
-         FROM runner_jobs
-         LEFT JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
-         LEFT JOIN findings ON findings.id = repro_runs.finding_id
-        WHERE runner_jobs.status IN ('starting', 'running')
-          AND runner_jobs.id != ?
-          AND COALESCE(runner_jobs.auth_profile_id, findings.auth_profile_id) = (SELECT id FROM target_profile)) +
-      (SELECT COUNT(*)
-         FROM discovery_sessions
-        WHERE status IN ('starting', 'running')
-          AND id != ?
-          AND auth_profile_id = (SELECT id FROM target_profile)) AS profile_count`,
-    [jobId, jobId, jobId, jobId, jobId, jobId, jobId]
+    `SELECT COALESCE(
+       (SELECT auth_profile_id FROM runner_jobs WHERE id = ?),
+       (SELECT findings.auth_profile_id
+          FROM runner_jobs
+          JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+          JOIN findings ON findings.id = repro_runs.finding_id
+         WHERE runner_jobs.id = ?),
+       (SELECT auth_profile_id FROM discovery_sessions WHERE id = ?)
+     ) AS id`,
+    [jobId, jobId, jobId]
   );
-  return Number(row?.count || 0) < RUNNER_ACTIVE_LIMIT && Number(row?.profile_count || 0) === 0;
+  return (row?.id as string | null) ?? null;
+}
+
+/**
+ * True when the pool can admit one more job on behalf of the bound job id.
+ *
+ * Two independent conditions, and the second is not a refinement of the first.
+ * `RUNNER_ACTIVE_LIMIT` bounds how many containers run at once, which is what `max_instances`
+ * has to serve. The per-profile term bounds how many browsers drive one stored session: two jobs
+ * carrying the same auth profile share its cookies, and whichever logs in second invalidates the
+ * first, so they must never overlap however much room the pool has.
+ *
+ * A single SQL expression rather than a helper that returns a boolean, because the caller needs to
+ * evaluate it inside the same statement that claims the slot. Placeholders, in order:
+ * jobId, jobId, profileId, jobId, profileId, jobId, profileId.
+ */
+const RUNNER_CAPACITY_PREDICATE = `
+      (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running') AND id != ?) +
+      (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?)
+        < ${RUNNER_ACTIVE_LIMIT}
+      AND (? IS NULL OR
+        (SELECT COUNT(*)
+           FROM runner_jobs
+           LEFT JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+           LEFT JOIN findings ON findings.id = repro_runs.finding_id
+          WHERE runner_jobs.status IN ('starting', 'running')
+            AND runner_jobs.id != ?
+            AND COALESCE(runner_jobs.auth_profile_id, findings.auth_profile_id) = ?) +
+        (SELECT COUNT(*)
+           FROM discovery_sessions
+          WHERE status IN ('starting', 'running')
+            AND id != ?
+            AND auth_profile_id = ?) = 0)`;
+
+/**
+ * Whether a job could start right now. Read-only, so it reports the pool's state rather than
+ * reserving anything -- `claimRunnerSlot` is what a queue consumer admits a job with.
+ */
+export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
+  const profileId = await runnerAuthProfileId(db, jobId);
+  const row = await first<{ admissible: number }>(
+    db,
+    `SELECT CASE WHEN ${RUNNER_CAPACITY_PREDICATE} THEN 1 ELSE 0 END AS admissible`,
+    [jobId, jobId, profileId, jobId, profileId, jobId, profileId]
+  );
+  return Number(row?.admissible || 0) === 1;
+}
+
+/**
+ * Why a job was or was not admitted. `unavailable` covers every reason that is not the pool being
+ * full -- another delivery already started it, or it was cancelled while queued -- and those must
+ * be dropped rather than retried.
+ */
+export type RunnerAdmission = "claimed" | "no_capacity" | "unavailable";
+
+/**
+ * Takes a slot for a job and marks it starting, in one statement.
+ *
+ * The test and the claim have to be the same write. Reading capacity and then claiming it is a
+ * race that `max_concurrency: 1` was hiding: two consumer invocations both see three active jobs,
+ * both conclude there is room for a fourth, and both start one -- which overruns the container
+ * `max_instances` the pool is sized for and, worse, puts two browsers on one stored auth session.
+ * A conditional UPDATE cannot interleave that way, so the queue's concurrency is free to match
+ * `RUNNER_ACTIVE_LIMIT` instead of serialising every batch to make this check safe.
+ *
+ * The status transitions are exactly the ones the caller used to perform itself, so a re-delivery
+ * that recovers a job stranded in `starting` still does.
+ */
+export async function claimRunnerSlot(
+  db: D1Database,
+  jobId: string,
+  discovery: boolean
+): Promise<RunnerAdmission> {
+  const table = discovery ? "discovery_sessions" : "runner_jobs";
+  const profileId = await runnerAuthProfileId(db, jobId);
+  const claimed = await run(
+    db,
+    `UPDATE ${table} SET status = 'starting', error = NULL
+      WHERE id = ? AND status IN ('queued', 'starting') AND ${RUNNER_CAPACITY_PREDICATE}`,
+    [jobId, jobId, jobId, profileId, jobId, profileId, jobId, profileId]
+  );
+  if (Number(claimed.meta.changes || 0)) return "claimed";
+  // Nothing changed, for one of two reasons that must not be treated alike: a full pool has to
+  // wait and be redelivered, while a job that is no longer waiting has to be dropped. Only this
+  // losing path pays for the extra read.
+  const row = await first<{ status: string }>(db, `SELECT status FROM ${table} WHERE id = ?`, [jobId]);
+  const status = String(row?.status || "");
+  return status === "queued" || status === "starting" ? "no_capacity" : "unavailable";
 }
 
 export async function runnerQueueState(db: D1Database, reproRunId: string) {

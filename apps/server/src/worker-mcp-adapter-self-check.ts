@@ -3,8 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import { RUNNER_ACTIVE_LIMIT } from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import {
+  claimRunnerSlot,
   deferRunnerForCapacity,
   decryptJson,
   encryptJson,
@@ -2107,6 +2109,75 @@ try {
   previewWorkerServer.close();
   await once(previewWorkerServer, "close");
 }
+
+// --- admission is a claim, not a poll ------------------------------------------------------
+//
+// The consumer used to ask `runnerCapacityAvailable` and then take the slot in a second
+// statement, which is only safe while `max_concurrency: 1` serialises every batch. Now that the
+// queue runs a batch per pool slot, the last free slot has to go to exactly one of the jobs
+// asking for it, so the test and the claim are one conditional UPDATE. Everything above has
+// finished with the pool, so these quiesce it and drive `claimRunnerSlot` directly.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE status != 'finished'").run();
+database.prepare("UPDATE discovery_sessions SET status = 'finished' WHERE status != 'finished'").run();
+database.prepare(`INSERT INTO findings
+  (id, title, description, url, severity, status, repro_steps, tags, requires_auth, auth_profile_id, created_at, updated_at)
+  VALUES ('finding_claim_open', 'Unauthenticated claim', 'Needs no stored session.',
+    'https://app.example.com/records', 5, 'open', '[]', '[]', 0, NULL, ?, ?)`
+).run(new Date().toISOString(), new Date().toISOString());
+
+function addClaimJob(id: string, findingId: string) {
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, created_artifacts, runner_status)
+    VALUES (?, ?, '2026-01-02T00:00:00.000Z', '[]', 'queued')`
+  ).run(`repro_${id}`, findingId);
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, 'queued', 'token-hash', '2026-01-02T01:00:00.000Z', '2026-01-02T00:00:00.000Z')`
+  ).run(id, `repro_${id}`);
+}
+
+function claimJobStatus(id: string) {
+  return String((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(id) as { status: string }).status);
+}
+
+for (let index = 0; index <= RUNNER_ACTIVE_LIMIT; index += 1) addClaimJob(`job_claim_${index}`, "finding_claim_open");
+
+// The pool admits exactly RUNNER_ACTIVE_LIMIT jobs. The next one waits rather than overrunning
+// the container instances the deployment is sized for.
+for (let index = 0; index < RUNNER_ACTIVE_LIMIT; index += 1) {
+  assert.equal(await claimRunnerSlot(bindings.DB, `job_claim_${index}`, false), "claimed");
+  assert.equal(claimJobStatus(`job_claim_${index}`), "starting");
+}
+assert.equal(await claimRunnerSlot(bindings.DB, `job_claim_${RUNNER_ACTIVE_LIMIT}`, false), "no_capacity");
+assert.equal(
+  claimJobStatus(`job_claim_${RUNNER_ACTIVE_LIMIT}`),
+  "queued",
+  "a refused claim leaves the job queued so redelivery can retry it"
+);
+
+// One slot frees, and two jobs ask for it. Exactly one may have it -- the interleaving that
+// serialising the whole consumer used to be what prevented.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id = 'job_claim_0'").run();
+addClaimJob("job_claim_rival", "finding_claim_open");
+assert.equal(await claimRunnerSlot(bindings.DB, `job_claim_${RUNNER_ACTIVE_LIMIT}`, false), "claimed");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_rival", false), "no_capacity");
+
+// A job that is no longer waiting is dropped rather than deferred: redelivering it would start
+// work another consumer already owns, and an unknown job id has nothing to wait for.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id = 'job_claim_rival'").run();
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_rival", false), "unavailable");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_missing", false), "unavailable");
+
+// Profile exclusivity survives the move into the claim, and is not the numeric limit in disguise:
+// two replays of findings behind one auth profile drive the same stored session, so the second
+// waits with the pool nearly empty, while an unauthenticated replay is not held up by either.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE status != 'finished'").run();
+addClaimJob("job_claim_profile_a", "finding_auth_repro");
+addClaimJob("job_claim_profile_b", "finding_auth_repro");
+addClaimJob("job_claim_noauth", "finding_claim_open");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_profile_a", false), "claimed");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_profile_b", false), "no_capacity");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_noauth", false), "claimed");
 
 database.close();
 console.log("Worker MCP adapter self-check passed");
