@@ -5,7 +5,7 @@ import { createHmac, generateKeyPairSync } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PrRunDetail, PrRunImpact, PrRunReplay } from "../../shared/types.js";
-import { decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
+import { claimRunnerSlot, decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
 import {
   decidePrGateConclusion,
   matchImpactedRoutePath,
@@ -1208,6 +1208,74 @@ assert.deepEqual(
   "the budget is spent on fixed first, then in finding-id order, so the same commit always " +
   "selects the same findings"
 );
+
+// ---------------------------------------------------------------------------
+// Superseding a run takes its queued work with it. Concluding the old run used to leave its
+// replays queued, so three label cycles produced three overlapping runs and 42 queued jobs, all
+// competing for the pool with the only run anybody was reading.
+// ---------------------------------------------------------------------------
+
+// 10. A second trigger on a new head cancels the first run's queued replays, leaves the replay
+// already in flight to report, and leaves neither run half-concluded.
+const supersededRunId = await trigger(1030, "4d".repeat(20));
+const superseded = await startReplays(supersededRunId, {
+  previewUrl: "https://pr-1030.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/exports"] })
+});
+const supersededReplays = replayedReplays(superseded);
+assert.equal(supersededReplays.length, 2);
+const startedReplay = supersededReplays[0]!;
+const queuedReplay = supersededReplays[1]!;
+// This one's container has already been handed the job, so it is seconds from reporting.
+database.prepare("UPDATE runner_jobs SET status = 'running' WHERE repro_run_id = ?").run(startedReplay.reproRunId!);
+const queuedJobId = String(
+  (database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(queuedReplay.reproRunId!) as { id: string }).id
+);
+
+const newHeadRunId = await trigger(1030, "5e".repeat(20));
+assert.notEqual(newHeadRunId, supersededRunId, "a new head opens its own run");
+
+const supersededAfter = await readPrRun(supersededRunId);
+assert.equal(supersededAfter.status, "cancelled");
+assert.equal(
+  supersededAfter.conclusion,
+  "cancelled",
+  "the superseded run is concluded, never left half-way between running and cancelled"
+);
+const supersededCheck = lastCheckRun(supersededAfter.checkRunId);
+assert.equal(supersededCheck.status, "completed");
+assert.equal(supersededCheck.conclusion, "cancelled");
+assert.equal(supersededCheck.output?.title, "Superseded");
+
+function reproRow(reproRunId: string) {
+  return database.prepare("SELECT outcome, finished_at FROM repro_runs WHERE id = ?")
+    .get(reproRunId) as { outcome: string | null; finished_at: string | null };
+}
+
+// The replay that had not started is cancelled through the same path a person clicking Stop uses.
+assert.equal(reproRow(queuedReplay.reproRunId!).outcome, "cancelled");
+assert.ok(reproRow(queuedReplay.reproRunId!).finished_at, "the cancelled replay is finished");
+assert.equal(
+  String((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(queuedJobId) as { status: string }).status),
+  "finished"
+);
+// Which is what the queue consumer reads when the message finally arrives: the job is no longer
+// waiting, so admission drops it instead of starting a container for a run nobody is reading.
+assert.equal(
+  await claimRunnerSlot(bindings.DB, queuedJobId, false),
+  "unavailable",
+  "a cancelled replay's queue message starts nothing"
+);
+
+// The replay already in flight is left alone to finish and report cleanly.
+assert.equal(reproRow(startedReplay.reproRunId!).outcome, null, "a started replay is not stopped mid-flight");
+assert.equal(reproRow(startedReplay.reproRunId!).finished_at, null);
+
+// And the run that superseded it is open and untouched.
+const newHead = await readPrRun(newHeadRunId);
+assert.equal(newHead.status, "running");
+assert.equal(newHead.conclusion, null);
+assert.equal(newHead.headSha, "5e".repeat(20));
 
 const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
 assert.equal(missing.status, 404);
