@@ -229,6 +229,14 @@ const listedProfiles = await api("/auth-profiles") as {
 assert.equal(listedProfiles.authProfiles[0]?.automaticReauthConfigured, true);
 assert.deepEqual(listedProfiles.authProfiles[0]?.automaticReauthOrigins, ["https://auth.example.com"]);
 assert.doesNotMatch(JSON.stringify(listedProfiles), /test@example|test-password|automatic_reauth_credentials/);
+const activeCooldown = new Date(Date.now() + 60_000).toISOString();
+database.prepare("UPDATE auth_profiles SET reauth_blocked_until = ? WHERE id = 'profile_discovery'").run(activeCooldown);
+assert.equal((await api("/auth-profiles") as { authProfiles: Array<Record<string, unknown>> })
+  .authProfiles[0]?.automaticReauthBlockedUntil, activeCooldown);
+database.prepare("UPDATE auth_profiles SET reauth_blocked_until = ? WHERE id = 'profile_discovery'")
+  .run(new Date(Date.now() - 60_000).toISOString());
+assert.equal((await api("/auth-profiles") as { authProfiles: Array<Record<string, unknown>> })
+  .authProfiles[0]?.automaticReauthBlockedUntil, null);
 const discovery = await api("/discovery-sessions", {
   method: "POST",
   body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_discovery" })

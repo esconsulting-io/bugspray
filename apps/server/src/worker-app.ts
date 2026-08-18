@@ -451,7 +451,9 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     status: String(row.status) as AuthProfileStatus,
     automaticReauthConfigured: Boolean(row.automatic_reauth_credentials),
     automaticReauthOrigins: parseJson(row.automatic_reauth_origins, []),
-    automaticReauthBlockedUntil: row.reauth_blocked_until ? String(row.reauth_blocked_until) : null,
+    automaticReauthBlockedUntil: row.reauth_blocked_until && String(row.reauth_blocked_until) > nowIso()
+      ? String(row.reauth_blocked_until)
+      : null,
     previewOriginPatterns: readPreviewOriginPatterns(row),
     activeFindingCount: Number(row.active_finding_count || 0),
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
