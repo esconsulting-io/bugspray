@@ -1,4 +1,9 @@
-import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
+import {
+  AGENT_FEEDBACK_RECENT_LIMIT,
+  MCP_ACTIVITY_RECENT_LIMIT,
+  MCP_SETTABLE_FINDING_STATUSES,
+  RUNNER_TOKEN_TTL_SECONDS
+} from "../../shared/types.js";
 import type {
   AgentFeedback,
   Artifact,
@@ -2160,14 +2165,28 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
     const findingUpdateMatch = url.pathname.match(/^\/api\/findings\/([^/]+)$/);
     if (method === "PATCH" && findingUpdateMatch) {
       const body = parseMcpJsonBody(init?.body);
-      if (Object.keys(body).length !== 1 || !["open", "in_progress", "fixed"].includes(String(body.status))) {
-        throw badRequest("MCP agents may only set status to open, in_progress, or fixed.");
+      const status = String(body.status);
+      const falsePositiveFeedback = typeof body.falsePositiveFeedback === "string"
+        ? body.falsePositiveFeedback.trim()
+        : "";
+      if (!MCP_SETTABLE_FINDING_STATUSES.some((candidate) => candidate === status) ||
+          Object.keys(body).length !== (status === "dismissed" ? 2 : 1) ||
+          (status === "dismissed" && !falsePositiveFeedback)) {
+        throw badRequest("MCP agents may set status to open, in_progress, fixed, duplicate, or dismissed with non-empty falsePositiveFeedback.");
       }
       const findingId = decodeRouteSegment(findingUpdateMatch[1]);
+      const updates = ["status = ?"];
+      const values: SqlValue[] = [status];
+      if (status === "dismissed") {
+        updates.push("false_positive_feedback = ?");
+        values.push(falsePositiveFeedback);
+      }
+      updates.push("updated_at = ?");
+      values.push(nowIso(), findingId);
       const result = await run(
         env.DB,
-        "UPDATE findings SET status = ?, updated_at = ? WHERE id = ?",
-        [String(body.status), nowIso(), findingId]
+        `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`,
+        values
       );
       if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
       return getWorkerFinding(env, findingId);

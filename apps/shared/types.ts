@@ -3,6 +3,7 @@ export const RUNNER_TOKEN_TTL_SECONDS = 15 * 60;
 export const RUNNER_ACTIVE_LIMIT = 4;
 export const MCP_ACTIVITY_RECENT_LIMIT = 100;
 export const AGENT_FEEDBACK_RECENT_LIMIT = 100;
+export const MCP_SETTABLE_FINDING_STATUSES = ["open", "in_progress", "fixed", "dismissed", "duplicate"] as const;
 
 export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "duplicate" | "needs_review";
 

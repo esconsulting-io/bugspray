@@ -10,7 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
-import type { AuthProfile } from "../../shared/types.js";
+import { MCP_SETTABLE_FINDING_STATUSES, type AuthProfile } from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
@@ -622,7 +622,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
-        status: z.enum(["open", "in_progress", "fixed", "dismissed", "duplicate"]),
+        status: z.enum(MCP_SETTABLE_FINDING_STATUSES),
         falsePositiveFeedback: z.string().trim().min(1).optional().describe("Required when status is dismissed; explain why the finding is not a bug.")
       }).strict().superRefine((input, context) => {
         if (input.status === "dismissed" && !input.falsePositiveFeedback) {
