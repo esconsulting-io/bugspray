@@ -378,6 +378,8 @@ try {
   assert.match(JSON.stringify(updateTool?.inputSchema), /falsePositiveFeedback/);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
+  assert.match(submitTool?.description || "", /Reproduction proves occurrence, not defect/i);
+  assert.match(submitTool?.description || "", /Source code.*does not by itself prove product intent/i);
   assert.match(submitTool?.description || "", /accessible name.*visible product label/i);
   assert.match(submitTool?.description || "", /rendered and readable in the recorded viewport/i);
   assert.match(submitTool?.description || "", /passing locator assertion does not establish the reporting bar/i);
@@ -448,6 +450,9 @@ try {
   const guideText = JSON.stringify(guide.contents);
   for (const expected of [
     /Finding bar/,
+    /observed behavior contradicts intended behavior/,
+    /Reproduction proves occurrence, not defect/,
+    /If intent remains unclear or evidence conflicts, investigate further or do not submit/,
     /every required precondition must be reachable/,
     /raw internal GraphQL or API calls/,
     /plausible user goal/,
