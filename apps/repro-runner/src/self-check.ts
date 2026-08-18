@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -426,7 +426,7 @@ await assert.rejects(
 assert.equal(beforeForceStopCalls, 1);
 assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 
-const authServer = createServer((request, response) => {
+const authServerHandler = (request: IncomingMessage, response: ServerResponse) => {
   if (request.url === "/unavailable-api") {
     request.socket.destroy();
     return;
@@ -519,11 +519,17 @@ const authServer = createServer((request, response) => {
     return;
   }
   response.writeHead(404).end();
-});
+};
+const authServer = createServer(authServerHandler);
+const previewAuthServer = createServer(authServerHandler);
 authServer.listen(0, "127.0.0.1");
 await once(authServer, "listening");
+previewAuthServer.listen(0, "127.0.0.1");
+await once(previewAuthServer, "listening");
 const authAddress = authServer.address();
+const previewAuthAddress = previewAuthServer.address();
 assert.ok(authAddress && typeof authAddress === "object");
+assert.ok(previewAuthAddress && typeof previewAuthAddress === "object");
 const authStateDir = mkdtempSync(path.join(tmpdir(), "bugspray-auth-check-"));
 const authStatePath = path.join(authStateDir, "storage-state.json");
 writeFileSync(authStatePath, JSON.stringify({ cookies: [], origins: [] }));
@@ -546,6 +552,19 @@ try {
     (result.storageState?.cookies as Array<{ name: string }> | undefined)?.some(({ name }) => name === "session"),
     true
   );
+  const previewResult = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/login`,
+    verifyUrl: `http://127.0.0.1:${previewAuthAddress.port}/settings`,
+    timeoutSeconds: 10,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "test-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(previewResult.valid, true, previewResult.error || undefined);
+  assert.equal(previewResult.reauthenticated, true, "a preview login must not pass authentication preflight");
   const delayedResult = await validateAuthInChild({
     statePath: authStatePath,
     loginUrl: `${baseUrl}/delayed-login`,
@@ -611,8 +630,10 @@ try {
   assert.equal(hangingResult.valid, false);
   assert.match(hangingResult.error || "", /^Automatic reauthentication failed:/);
 } finally {
-  authServer.close();
-  await once(authServer, "close");
+  await Promise.all([authServer, previewAuthServer].map((server) => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  })));
   rmSync(authStateDir, { recursive: true, force: true });
 }
 
