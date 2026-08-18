@@ -374,6 +374,7 @@ try {
   assert.match(reportingGuideTool?.description || "", /call this before new discovery/i);
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /dismissed/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /duplicate/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /falsePositiveFeedback/);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
@@ -664,6 +665,12 @@ try {
   });
   assert.match(JSON.stringify(updatedFinding.content), /fixed/);
   assert.deepEqual(JSON.parse(updatedFindingBodies[1]), { status: "fixed" });
+  const duplicateFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "duplicate" }
+  });
+  assert.match(JSON.stringify(duplicateFinding.content), /duplicate/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[2]), { status: "duplicate" });
   const canonicalRepro = await client.callTool({
     name: "run_finding_repro",
     arguments: { findingId: "finding_1" }
