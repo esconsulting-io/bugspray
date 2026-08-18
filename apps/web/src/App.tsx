@@ -2918,7 +2918,7 @@ function SettingsPage({ session }: { session: Session }) {
 
   if (!settings) return <div className="mx-auto max-w-5xl"><Skeleton className="h-72" /></div>;
   return (
-    <div className="content-reveal mx-auto max-w-5xl space-y-6">
+    <div className="content-reveal mx-auto max-w-5xl">
       {settingsSaveStatus !== "idle" && (
         <div className="fixed right-4 top-16 z-50 sm:right-6">
           <span role="status" className="inline-flex h-9 items-center gap-2 rounded-full border border-slate-200 bg-white px-3 text-sm text-slate-600 shadow-sm">
