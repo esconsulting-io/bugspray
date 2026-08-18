@@ -187,7 +187,7 @@ const apiServer = createServer((request, response) => {
       id: "replacement_action",
       title: "Published bug with a rejected candidate",
       reproValidationStatus: "passed",
-      reproReplacementStatus: "action_required"
+      reproReplacementStatus: "rejected"
     }));
     return;
   }
@@ -421,8 +421,8 @@ try {
   assert.match(JSON.stringify(retryTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const replacementTool = tools.tools.find((tool) => tool.name === "replace_repro_script");
-  assert.match(replacementTool?.description || "", /current script stays active/i);
-  assert.match(replacementTool?.description || "", /two matching conclusive outcomes/i);
+  assert.match(replacementTool?.description || "", /current script and latest canonical result stay unchanged/i);
+  assert.match(replacementTool?.description || "", /exactly two matching conclusive outcomes/i);
   assert.match(JSON.stringify(replacementTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
@@ -861,8 +861,8 @@ try {
     arguments: { findingId: "finding_published", reproScriptPath }
   });
   assert.match(JSON.stringify(replacement.content), /repro_replacement/);
-  assert.match(JSON.stringify(replacement.content), /current canonical script remains active/i);
-  assert.match(JSON.stringify(replacement.content), /two matching conclusive outcomes with non-empty video/i);
+  assert.match(JSON.stringify(replacement.content), /current canonical script and latest result remain active/i);
+  assert.match(JSON.stringify(replacement.content), /exactly two matching conclusive outcomes with non-empty video/i);
   assert.deepEqual(JSON.parse(replacementBodies[0]), {
     reproScript: {
       filename: "repro.spec.ts",
@@ -871,8 +871,8 @@ try {
   });
 
   const replacementAction = await client.callTool({ name: "get_finding", arguments: { id: "replacement_action" } });
-  assert.match(JSON.stringify(replacementAction.content), /candidate repro replacement was not activated/i);
-  assert.match(JSON.stringify(replacementAction.content), /replace_repro_script again/i);
+  assert.match(JSON.stringify(replacementAction.content), /failed live pre-attach validation and was not activated/i);
+  assert.match(JSON.stringify(replacementAction.content), /latest result remain active/i);
   assert.match(JSON.stringify(replacementAction.content), /Archive the finding.*preserves its evidence/i);
 
   const apiRejection = await client.callTool({

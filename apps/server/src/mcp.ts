@@ -204,7 +204,7 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 
 - Call run_finding_repro to rerun the finding's canonical attached script. Call wait_for_findings for the new repro run.
 - Call withdraw_validation_draft when an action_required or platform_error draft is no longer a valid bug. This archives the draft and retains its evidence; it cannot withdraw published findings or running validation.
-- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate twice sequentially while keeping the current script active. Call wait_for_findings until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Updating the script never changes the finding status. Inconclusive, failed, cancelled, or inconsistent results leave the current script active. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
+- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray live-validates the candidate exactly twice while keeping the current script active and its latest result unchanged. Call wait_for_findings until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Inconclusive, failed, cancelled, or inconsistent results reject the candidate before attachment and retain its diagnostics. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
 - ${remediationLifecycleGuidance}
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
 - Fix verification does not replace the canonical finding repro. A conclusive result updates the finding status: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress. A conclusive result is retained only when the runner produced a non-empty video.
@@ -1165,7 +1165,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Replace a published finding's repro script",
       description:
-        'Stage and validate a revised canonical Playwright script for a published finding without changing its claim or status. Run validate_repro_script first. The current script stays active while the candidate runs and remains active after inconclusive, failed, cancelled, or inconsistent results. Call wait_for_findings until reproReplacementStatus is terminal; activation requires two matching conclusive outcomes and non-empty runner video.',
+        'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -1190,7 +1190,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       return toolResult(withReproPreflight({
         ...queued,
         requiredAction:
-          `The candidate is staged and the current canonical script remains active. Call wait_for_findings for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates after two matching conclusive outcomes with non-empty video; updating it never changes the finding status.`
+          `The candidate is in live pre-attach validation; the current canonical script and latest result remain active. Call wait_for_findings for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates only after exactly two matching conclusive outcomes with non-empty video; updating it never changes the finding status.`
       }, preflight));
     }
   );
@@ -1496,8 +1496,8 @@ function decorateValidationState(data: unknown) {
   if (finding.reproValidationStatus !== "passed" && finding.reproValidationStatus !== "not_required") return data;
   const replacementAction = finding.reproReplacementStatus === "pending"
     ? 'A candidate repro replacement is still validating. The current canonical script remains active; call wait_for_findings until reproReplacementStatus is terminal.'
-    : finding.reproReplacementStatus === "action_required"
-      ? "The candidate repro replacement was not activated. The current canonical script remains active; inspect latestReproReplacementRun, repair the candidate without changing the finding's claim, and call replace_repro_script again. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead; archiving preserves its evidence."
+    : finding.reproReplacementStatus === "rejected" || finding.reproReplacementStatus === "action_required"
+      ? "The candidate failed live pre-attach validation and was not activated. The current canonical script and latest result remain active; inspect latestReproReplacementRun for diagnostics, then submit a repaired candidate only if it still proves the exact finding. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead; archiving preserves its evidence."
       : finding.reproReplacementStatus === "platform_error"
         ? "The candidate repro replacement could not run. The current canonical script remains active; retry the same candidate after the platform recovers."
         : null;
