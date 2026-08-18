@@ -1013,18 +1013,30 @@ type AuthChildResult = {
   reauthenticated?: boolean;
 };
 
-function sameLoginPage(current: URL, login: URL) {
+function sameLoginPage(current: URL, login: URL, applicationOrigin = login.origin) {
   const normalize = (pathname: string) => pathname.replace(/\/+$/, "") || "/";
   const currentPath = normalize(current.pathname);
   const loginPath = normalize(login.pathname);
-  return current.origin === login.origin &&
+  return (current.origin === login.origin || current.origin === applicationOrigin) &&
     (currentPath === loginPath || (loginPath !== "/" && currentPath.startsWith(`${loginPath}/`)));
 }
 
 function authenticatedPage(page: Page, loginUrl: string, verifyUrl: string) {
   try {
     const current = new URL(page.url());
-    return current.origin === new URL(verifyUrl).origin && !sameLoginPage(current, new URL(loginUrl));
+    const verifyOrigin = new URL(verifyUrl).origin;
+    return current.origin === verifyOrigin && !sameLoginPage(current, new URL(loginUrl), verifyOrigin);
+  } catch {
+    return false;
+  }
+}
+
+function signInCompletedPage(page: Page, loginUrl: string, verifyUrl: string) {
+  if (authenticatedPage(page, loginUrl, verifyUrl)) return true;
+  try {
+    const current = new URL(page.url());
+    const login = new URL(loginUrl);
+    return current.origin === login.origin && !sameLoginPage(current, login);
   } catch {
     return false;
   }
@@ -1078,7 +1090,7 @@ async function automaticReauthenticatePage(
   await settleAuthPage(page);
 
   for (let attempt = 0; attempt < AUTOMATIC_REAUTH_MAX_ATTEMPTS &&
-    !authenticatedPage(page, input.loginUrl, input.verifyUrl); attempt += 1) {
+    !signInCompletedPage(page, input.loginUrl, input.verifyUrl); attempt += 1) {
     const currentOrigin = new URL(page.url()).origin;
     if (!signInOrigins.has(currentOrigin)) {
       throw new Error(`Sign-in navigated to unapproved origin ${currentOrigin}.`);
@@ -1124,7 +1136,7 @@ async function automaticReauthenticatePage(
       submitError = error;
     }
     await settleAuthPage(page);
-    if (submitError && !authenticatedPage(page, input.loginUrl, input.verifyUrl)) throw submitError;
+    if (submitError && !signInCompletedPage(page, input.loginUrl, input.verifyUrl)) throw submitError;
   }
 
   const response = await page.goto(input.verifyUrl, { waitUntil: "domcontentloaded", timeout: navigationTimeoutMs });
@@ -1169,7 +1181,7 @@ export async function validateAuthInChild(input: AuthChildInput): Promise<AuthCh
     if (!authenticatedPage(page, input.loginUrl, input.verifyUrl)) {
       if (!input.automaticReauth) {
         const current = new URL(page.url());
-        return sameLoginPage(current, new URL(input.loginUrl))
+        return sameLoginPage(current, new URL(input.loginUrl), new URL(input.verifyUrl).origin)
           ? { valid: false, error: "Authentication validation redirected to the login page." }
           : { valid: false, error: "Authentication validation redirected outside the application origin." };
       }
