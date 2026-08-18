@@ -25,7 +25,7 @@ const testServer = startTestServer(rootDir, {
   PORT: String(port),
   QA_SUITE_API_ONLY: "1",
   QA_SUITE_DATA_DIR: dataDir,
-  QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
+  QA_SUITE_PUBLIC_URL: "https://syncly.bugspray.io",
   QA_SUITE_TOKEN: apiToken
 });
 const server = testServer.child;
@@ -83,7 +83,7 @@ try {
     headers: {
       "Content-Type": "application/json",
       Cookie: cookie,
-      Origin: "https://www.bugspray.io"
+      Origin: "https://syncly.bugspray.io"
     }
   });
   assert.equal(updatedSettings.appBaseUrl, "https://app.example.com");
@@ -163,7 +163,7 @@ try {
     assert.ok(!fixVerificationTool?.inputSchema.required?.includes("reproScript"));
     assert.match(fixVerificationTool?.description || "", /without requiring a deployment/i);
     const reportingGuide = await mcpClient.callTool({ name: "get_reporting_guide", arguments: {} });
-    assert.match(JSON.stringify(reportingGuide.content), /https:\/\/www\.bugspray\.io/);
+    assert.match(JSON.stringify(reportingGuide.content), /https:\/\/syncly\.bugspray\.io/);
     const feedback = await mcpClient.callTool({
       name: "submit_feedback",
       arguments: {
@@ -354,7 +354,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     enabled: true,
     adminPassword: "test admin password",
     apiToken,
-    publicOrigin: "https://www.bugspray.io",
+    publicOrigin: "https://syncly.bugspray.io",
     secureCookie: true,
     serviceTokenVerifier: async (token, method, pathname) =>
       token === "managed-submit-token-that-is-at-least-32-characters" && method === "POST" && pathname === "/api/uploads"

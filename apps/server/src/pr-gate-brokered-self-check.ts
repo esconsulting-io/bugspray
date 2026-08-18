@@ -3,7 +3,7 @@
 // Every other gate self-check hands the deployment a GitHub App config, which is exactly why the
 // brokered path could ship without existing: a hosted tenant holds no App id, no slug and no
 // private key, because the App's private key lives only on the integration broker. This one runs
-// the whole gate on a tenant configured the way www.bugspray.io is -- a webhook secret and a
+// the whole gate on a tenant configured the way syncly.bugspray.io is -- a webhook secret and a
 // broker, and nothing else -- against the real broker worker over a stubbed GitHub API.
 
 import assert from "node:assert/strict";

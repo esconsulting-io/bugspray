@@ -15,7 +15,7 @@ try {
   const file = await prepareUpload("video", filePath);
   assert.equal(file.mimeType, "video/webm");
   assert.equal(file.sizeBytes, 8);
-  assert.equal(isRemoteBugsprayUrl(new URL("https://www.bugspray.io")), true);
+  assert.equal(isRemoteBugsprayUrl(new URL("https://syncly.bugspray.io")), true);
   assert.equal(isRemoteBugsprayUrl(new URL("http://127.0.0.1:3737")), false);
   assert.equal(isRemoteBugsprayUrl(new URL("http://[::1]:3737")), false);
   assert.equal(uploadMimeType("consoleLog", "console.json"), "application/json");

@@ -125,7 +125,7 @@ const bindings = {
   BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   BUGSPRAY_TENANT_ID: "self-check",
   BUGSPRAY_TENANT_NAME: "Worker self-check",
-  QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
+  QA_SUITE_PUBLIC_URL: "https://syncly.bugspray.io",
   QA_SUITE_TOKEN: "local-cloudflare-token-at-least-32-characters"
 } as unknown as BugsprayBindings;
 assert.deepEqual(await resolveTenantMember(bindings, {
@@ -506,7 +506,7 @@ const duplicate = await api(`/findings/${created.id}`, {
   body: JSON.stringify({ status: "duplicate" })
 }) as { status: string };
 assert.equal(duplicate.status, "duplicate");
-const artifactUrl = `https://www.bugspray.io/api/artifacts/${detail.artifacts[0].id}`;
+const artifactUrl = `https://syncly.bugspray.io/api/artifacts/${detail.artifacts[0].id}`;
 const authorization = { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` };
 const unauthorizedResponse = await createWorkerArtifactResponse(new Request(artifactUrl), bindings);
 assert.equal(unauthorizedResponse.status, 401);
