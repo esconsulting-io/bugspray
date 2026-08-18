@@ -11,7 +11,7 @@ export type ReproValidationStatus = "not_required" | "pending" | "passed" | "act
 
 export type ReproValidationPurpose = "submission" | "replacement";
 
-export type ReproScriptReplacementStatus = "not_requested" | "pending" | "passed" | "action_required" | "platform_error";
+export type ReproScriptReplacementStatus = "not_requested" | "pending" | "passed" | "rejected" | "action_required" | "platform_error";
 
 export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled" | "not_run";
 

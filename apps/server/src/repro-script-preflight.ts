@@ -306,6 +306,14 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       "A long exact accessible-name regex can couple the repro to generated card or row copy; scope stable roles and assert independent fields instead."
     );
   }
+  for (const match of scannable.matchAll(/(?:\bname\s*:\s*|\.getByText\s*\(\s*)["']([^"'\n]{48,})["']/g)) {
+    add(
+      "warning",
+      "generated-visible-copy",
+      match.index,
+      "Long exact visible copy can drift when generated cards, recommendations, or saved results change; locate stable identity and assert independent fields instead."
+    );
+  }
   for (const match of scannable.matchAll(/\bwaitUntil\s*:\s*["']domcontentloaded["']/g)) {
     add(
       "warning",

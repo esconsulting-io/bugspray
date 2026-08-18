@@ -3995,7 +3995,7 @@ function workerReplacementStatus(
   if (run.outcome === "failed_to_run") return "platform_error";
   if ((run.outcome === "reproduced" || run.outcome === "not_reproduced") &&
       run.reproScriptArtifactId === finding.activeReproScriptArtifactId) return "passed";
-  return "action_required";
+  return "rejected";
 }
 
 export async function cancelWorkerRepro(
@@ -4546,9 +4546,7 @@ async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string
         VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [
         job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp
       ]),
-      statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
-        reproRunId, timestamp, finding.id
-      ])
+      statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])
     ]);
     persisted = true;
     try {
@@ -5454,13 +5452,14 @@ export async function completeWorkerReproValidation(
     if (!(await confirmWorkerReproValidation(env, runRow, outcome))) return;
     await run(
       env.DB,
-      `UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ?
+      `UPDATE findings SET active_repro_script_artifact_id = ?, last_repro_run_id = ?, updated_at = ?
        WHERE id = ? AND archived_at IS NULL AND repro_validation_status IN ('not_required', 'passed')
          AND status NOT IN ('dismissed', 'duplicate')
          AND EXISTS (SELECT 1 FROM artifacts
            WHERE id = ? AND finding_id = ? AND kind = 'repro_script')`,
       [
         String(runRow.repro_script_artifact_id),
+        String(runRow.id),
         nowIso(),
         findingId,
         String(runRow.repro_script_artifact_id),
@@ -5530,14 +5529,14 @@ async function confirmWorkerReproValidation(
   runRow: Record<string, unknown>,
   outcome: ReproOutcome
 ) {
-  const prior = await first(env.DB, `SELECT id FROM repro_runs
+  const prior = await first(env.DB, `SELECT outcome FROM repro_runs
     WHERE id != ?
       AND finding_id = ?
       AND repro_script_artifact_id = ?
       AND validation_attempt = ?
       AND validation_purpose = ?
       AND validation_expected_outcome = ?
-      AND outcome = ?
+      AND outcome IN ('reproduced', 'not_reproduced')
       AND EXISTS (SELECT 1 FROM artifacts
         WHERE repro_run_id = repro_runs.id AND kind = 'video' AND size_bytes > 0)
     LIMIT 1`, [
@@ -5546,10 +5545,9 @@ async function confirmWorkerReproValidation(
     String(runRow.repro_script_artifact_id),
     Number(runRow.validation_attempt),
     String(runRow.validation_purpose),
-    String(runRow.validation_expected_outcome),
-    outcome
+    String(runRow.validation_expected_outcome)
   ]);
-  if (prior) return true;
+  if (prior) return prior.outcome === outcome;
   await queueWorkerValidationRun(env, runRow);
   return false;
 }
@@ -5585,9 +5583,13 @@ async function queueWorkerValidationRun(
     statement(env.DB, `INSERT INTO runner_jobs
       (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
       VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp]),
-    statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
-      reproRunId, timestamp, String(previousRun.finding_id)
-    ])
+    previousRun.validation_purpose === "replacement"
+      ? statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [
+          timestamp, String(previousRun.finding_id)
+        ])
+      : statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
+          reproRunId, timestamp, String(previousRun.finding_id)
+        ])
   ]);
   try {
     await env.REPRO_QUEUE.send(

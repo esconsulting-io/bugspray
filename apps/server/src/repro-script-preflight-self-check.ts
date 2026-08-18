@@ -94,6 +94,12 @@ assert.deepEqual(brittle.warnings.map(({ ruleId }) => ruleId), [
 assert.ok(brittle.errors.some(({ ruleId }) => ruleId === "unverified-shared-workflow-fixture"));
 assert.ok(brittle.errors.some(({ ruleId }) => ruleId === "unhandled-shared-workflow-drift"));
 
+const generatedVisibleCopy = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const bug = page.getByText("Investigate why this generated recommendation changed after the next analysis run");'
+));
+assert.ok(generatedVisibleCopy.warnings.some(({ ruleId }) => ruleId === "generated-visible-copy"));
+
 const superficiallyIsolated = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
   `const runId = process.env.QA_REPRO_RUN_ID;

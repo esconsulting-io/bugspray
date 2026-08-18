@@ -1014,8 +1014,10 @@ test("wait for cancellation", async () => {
     202
   );
   assert.equal(failedReplacement.expectedOutcome, "reproduced");
-  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "action_required");
+  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "rejected");
   assert.equal(failedReplacementDetail.activeReproScriptArtifactId, canonicalScriptArtifactId);
+  assert.equal(failedReplacementDetail.lastReproRunId, findingBeforeFix.lastReproRunId);
+  assert.equal(failedReplacementDetail.latestReproRun?.id, findingBeforeFix.lastReproRunId);
   assert.equal(failedReplacementDetail.reproValidationStatus, findingBeforeFix.reproValidationStatus);
   const failedReplacementRuns = failedReplacementDetail.reproRuns.filter((run) =>
     run.validationPurpose === "replacement" &&
@@ -1144,6 +1146,11 @@ test("verify proposed fix", async ({ page }) => {
     reproducedReplacementDetail.activeReproScriptArtifactId,
     reproducedReplacement.candidateReproScriptArtifactId
   );
+  assert.equal(reproducedReplacementDetail.reproRuns.filter((run) =>
+    run.validationPurpose === "replacement" &&
+    run.reproScriptArtifactId === reproducedReplacement.candidateReproScriptArtifactId
+  ).length, 2);
+  assert.equal(reproducedReplacementDetail.lastReproRunId, reproducedReplacementDetail.latestReproReplacementRun?.id);
   assert.equal(reproducedReplacementDetail.status, findingBeforeFix.status);
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "in_progress" }));
   const reproducedRun = await json<{ reproRunId: string }>(
@@ -1178,6 +1185,10 @@ test("verify proposed fix", async ({ page }) => {
     oppositeOutcomeReplacementDetail.activeReproScriptArtifactId,
     oppositeOutcomeReplacement.candidateReproScriptArtifactId
   );
+  assert.equal(oppositeOutcomeReplacementDetail.reproRuns.filter((run) =>
+    run.validationPurpose === "replacement" &&
+    run.reproScriptArtifactId === oppositeOutcomeReplacement.candidateReproScriptArtifactId
+  ).length, 2);
   assert.equal(oppositeOutcomeReplacementDetail.status, "in_progress");
 
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "fixed" }));

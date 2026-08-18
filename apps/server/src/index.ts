@@ -534,6 +534,25 @@ db.prepare(`UPDATE repro_runs
   SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
   WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();
 db.prepare(`UPDATE findings
+  SET last_repro_run_id = (
+    SELECT candidate.id
+    FROM repro_runs candidate
+    WHERE candidate.finding_id = findings.id
+      AND (
+        candidate.validation_purpose IS NULL
+        OR candidate.validation_purpose != 'replacement'
+        OR (
+          candidate.repro_script_artifact_id = findings.active_repro_script_artifact_id
+          AND candidate.outcome IN ('reproduced', 'not_reproduced')
+        )
+      )
+    ORDER BY candidate.rowid DESC
+    LIMIT 1
+  )
+  WHERE last_repro_run_id IN (
+    SELECT id FROM repro_runs WHERE validation_purpose = 'replacement'
+  )`).run();
+db.prepare(`UPDATE findings
   SET active_repro_script_artifact_id = (
     SELECT a.id FROM artifacts a
     WHERE a.finding_id = findings.id AND a.kind = 'repro_script'
@@ -2538,7 +2557,7 @@ function replacementStatus(
   if (run.outcome === "failed_to_run") return "platform_error";
   if ((run.outcome === "reproduced" || run.outcome === "not_reproduced") &&
       run.reproScriptArtifactId === finding.activeReproScriptArtifactId) return "passed";
-  return "action_required";
+  return "rejected";
 }
 
 app.patch("/api/findings/:id", (req, res, next) => {
@@ -3063,10 +3082,12 @@ function queueLocalValidationRun(
     validationExpectedOutcome,
     platformRetry
   );
-  db.prepare(validationPurpose === "submission"
-    ? `UPDATE findings SET repro_validation_status = 'pending', last_repro_run_id = ?, updated_at = ? WHERE id = ?`
-    : `UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?`
-  ).run(reproRunId, timestamp, findingId);
+  if (validationPurpose === "submission") {
+    db.prepare(`UPDATE findings SET repro_validation_status = 'pending', last_repro_run_id = ?, updated_at = ? WHERE id = ?`)
+      .run(reproRunId, timestamp, findingId);
+  } else {
+    db.prepare("UPDATE findings SET updated_at = ? WHERE id = ?").run(timestamp, findingId);
+  }
   setImmediate(() => void runRepro(reproRunId));
   return reproRunId;
 }
@@ -3716,9 +3737,36 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
       return;
     }
     if (validationPurpose === "replacement") {
-      db.prepare(`UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ?
+      const prior = db.prepare(`SELECT outcome FROM repro_runs
+        WHERE id != ? AND finding_id = ? AND repro_script_artifact_id = ?
+          AND validation_attempt = ? AND validation_purpose = 'replacement'
+          AND validation_expected_outcome = ?
+          AND outcome IN ('reproduced', 'not_reproduced')
+          AND EXISTS (SELECT 1 FROM artifacts
+            WHERE repro_run_id = repro_runs.id AND kind = 'video' AND size_bytes > 0)
+        LIMIT 1`).get(
+          reproRunId,
+          findingId,
+          String(run.repro_script_artifact_id),
+          Number(run.validation_attempt),
+          expectedOutcome
+        ) as { outcome: ReproOutcome } | undefined;
+      if (!prior) {
+        queueLocalValidationRun(
+          findingId,
+          String(run.repro_script_artifact_id),
+          Number(run.validation_attempt),
+          "replacement",
+          expectedOutcome,
+          0
+        );
+        return;
+      }
+      if (prior.outcome !== outcome) return;
+      db.prepare(`UPDATE findings
+        SET active_repro_script_artifact_id = ?, last_repro_run_id = ?, updated_at = ?
         WHERE id = ? AND status NOT IN ('dismissed', 'duplicate')`)
-        .run(String(run.repro_script_artifact_id), nowIso(), findingId);
+        .run(String(run.repro_script_artifact_id), reproRunId, nowIso(), findingId);
       return;
     }
     const published = db.prepare(`UPDATE findings

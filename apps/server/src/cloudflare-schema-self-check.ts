@@ -61,6 +61,10 @@ const findingSlackOverrideMigration = await readFile(
   path.join(rootDir, "migrations/0028_finding_slack_override.sql"),
   "utf8"
 );
+const reproReplacementPreflightMigration = await readFile(
+  path.join(rootDir, "migrations/0029_repro_replacement_preflight.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -121,6 +125,14 @@ database.exec(previewOriginMigration);
 database.exec(automaticIssueCreationMigration);
 database.exec(prPreviewUrlTemplateMigration);
 database.exec(findingSlackOverrideMigration);
+database.prepare("UPDATE findings SET last_repro_run_id = 'run_legacy_validation' WHERE id = 'finding_addressed'").run();
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, finished_at, outcome, created_artifacts, repro_script_artifact_id,
+   validation_attempt, validation_purpose, validation_expected_outcome)
+  VALUES ('run_rejected_replacement', 'finding_addressed', '2026-01-02', '2026-01-02',
+          'inconclusive', '[]', 'artifact_legacy_repro', 1, 'replacement', 'reproduced')`).run();
+database.prepare("UPDATE findings SET last_repro_run_id = 'run_rejected_replacement' WHERE id = 'finding_addressed'").run();
+database.exec(reproReplacementPreflightMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -134,6 +146,17 @@ assert.equal(
 );
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare("SELECT notify_slack FROM findings WHERE id = 'finding_addressed'").get()?.notify_slack, null);
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = 'finding_addressed'").get()?.last_repro_run_id,
+  "run_legacy_validation");
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, finished_at, outcome, created_artifacts, repro_script_artifact_id,
+   validation_attempt, validation_purpose, validation_expected_outcome)
+  VALUES ('run_activated_replacement', 'finding_addressed', '2026-01-03', '2026-01-03',
+          'not_reproduced', '[]', 'artifact_legacy_repro', 2, 'replacement', 'not_reproduced')`).run();
+database.prepare("UPDATE findings SET last_repro_run_id = 'run_activated_replacement' WHERE id = 'finding_addressed'").run();
+database.exec(reproReplacementPreflightMigration);
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = 'finding_addressed'").get()?.last_repro_run_id,
+  "run_activated_replacement");
 assert.throws(() => database.prepare("UPDATE findings SET notify_slack = 2 WHERE id = 'finding_addressed'").run());
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"

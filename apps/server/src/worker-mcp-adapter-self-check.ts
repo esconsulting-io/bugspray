@@ -946,6 +946,9 @@ assert.deepEqual({ ...database.prepare("SELECT outcome, summary, error FROM repr
 const originalActiveScriptId = String(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = ?"
 ).get(validationDraft.id)?.active_repro_script_artifact_id);
+const originalLastReproRunId = String(database.prepare(
+  "SELECT last_repro_run_id FROM findings WHERE id = ?"
+).get(validationDraft.id)?.last_repro_run_id);
 const replacement = await api(`/findings/${validationDraft.id}/repro-script`, {
   method: "POST",
   body: JSON.stringify({
@@ -966,6 +969,8 @@ assert.deepEqual({ ...database.prepare(`SELECT actor, action, target, status FRO
 });
 assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
   .get(validationDraft.id)?.active_repro_script_artifact_id, originalActiveScriptId);
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = ?")
+  .get(validationDraft.id)?.last_repro_run_id, originalLastReproRunId);
 assert.deepEqual({ ...database.prepare(`SELECT validation_attempt, validation_purpose, validation_expected_outcome,
   repro_script_artifact_id FROM repro_runs WHERE id = ?`).get(replacement.reproRunId) }, {
   validation_attempt: 1,
@@ -996,7 +1001,7 @@ const inconclusiveReplacementDetail = await api(`/findings/${validationDraft.id}
   reproReplacementStatus: string;
 };
 assert.equal(inconclusiveReplacementDetail.activeReproScriptArtifactId, originalActiveScriptId);
-assert.equal(inconclusiveReplacementDetail.reproReplacementStatus, "action_required");
+assert.equal(inconclusiveReplacementDetail.reproReplacementStatus, "rejected");
 
 const promotedReplacement = await api(`/findings/${validationDraft.id}/repro-script`, {
   method: "POST",
@@ -1012,12 +1017,14 @@ database.prepare(`INSERT INTO artifacts
   VALUES ('artifact_replacement_video', ?, 'video', 'video.webm', 'video/webm', 1,
           'runs/replacement/video.webm', ?)`
 ).run(promotedReplacement.reproRunId, new Date().toISOString());
-database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'not_reproduced'
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'reproduced'
   WHERE id = ?`).run(new Date().toISOString(), promotedReplacement.reproRunId);
 const promotedRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
   .get(promotedReplacement.reproRunId) as Record<string, unknown>;
-await completeWorkerReproValidation(bindings, promotedRun, "not_reproduced");
-await completeValidationConfirmation(promotedRun, "not_reproduced");
+await completeWorkerReproValidation(bindings, promotedRun, "reproduced");
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = ?")
+  .get(validationDraft.id)?.last_repro_run_id, originalLastReproRunId);
+const promotedConfirmation = await completeValidationConfirmation(promotedRun, "reproduced");
 const promotedDetail = await api(`/findings/${validationDraft.id}`) as {
   activeReproScriptArtifactId: string;
   reproReplacementStatus: string;
@@ -1026,6 +1033,41 @@ const promotedDetail = await api(`/findings/${validationDraft.id}`) as {
 assert.equal(promotedDetail.activeReproScriptArtifactId, promotedReplacement.candidateReproScriptArtifactId);
 assert.equal(promotedDetail.reproReplacementStatus, "passed");
 assert.equal(promotedDetail.status, "open");
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = ?")
+  .get(validationDraft.id)?.last_repro_run_id, promotedConfirmation.id);
+
+const inconsistentReplacement = await api(`/findings/${validationDraft.id}/repro-script`, {
+  method: "POST",
+  body: JSON.stringify({
+    reproScript: {
+      filename: "replacement-inconsistent.spec.ts",
+      dataBase64: Buffer.from(validValidationScript).toString("base64")
+    }
+  })
+}) as { reproRunId: string; candidateReproScriptArtifactId: string };
+database.prepare(`INSERT INTO artifacts
+  (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_inconsistent_replacement_video', ?, 'video', 'video.webm', 'video/webm', 1,
+          'runs/replacement-inconsistent/video.webm', ?)`
+).run(inconsistentReplacement.reproRunId, new Date().toISOString());
+database.prepare(`UPDATE repro_runs SET finished_at = ?, runner_status = 'finished', outcome = 'not_reproduced'
+  WHERE id = ?`).run(new Date().toISOString(), inconsistentReplacement.reproRunId);
+const inconsistentRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?")
+  .get(inconsistentReplacement.reproRunId) as Record<string, unknown>;
+await completeWorkerReproValidation(
+  bindings,
+  inconsistentRun,
+  "not_reproduced"
+);
+await completeValidationConfirmation(inconsistentRun, "reproduced");
+const inconsistentDetail = await api(`/findings/${validationDraft.id}?view=status`) as {
+  activeReproScriptArtifactId: string;
+  reproReplacementStatus: string;
+};
+assert.equal(inconsistentDetail.activeReproScriptArtifactId, promotedReplacement.candidateReproScriptArtifactId);
+assert.equal(inconsistentDetail.reproReplacementStatus, "rejected");
+assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM repro_runs
+  WHERE repro_script_artifact_id = ?`).get(inconsistentReplacement.candidateReproScriptArtifactId)?.count, 2);
 
 database.prepare("UPDATE findings SET status = 'fixed' WHERE id = ?").run(validationDraft.id);
 const fixedReplacement = await api(`/findings/${validationDraft.id}/repro-script`, {
@@ -1474,6 +1516,7 @@ try {
     "second-attempt.spec.ts",
     "replacement-inconclusive.spec.ts",
     "replacement-promoted.spec.ts",
+    "replacement-inconsistent.spec.ts",
     "replacement-fixed.spec.ts",
     "replacement-platform-retry.spec.ts"
   ]);
