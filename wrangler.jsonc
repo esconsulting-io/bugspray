@@ -9,7 +9,7 @@
   "preview_urls": false,
   "routes": [
     {
-      "pattern": "www.bugspray.io",
+      "pattern": "syncly.bugspray.io",
       "custom_domain": true
     }
   ],
@@ -82,6 +82,6 @@
     "BUGSPRAY_HUMAN_AUTH_MODE": "password",
     "BUGSPRAY_TENANT_ID": "syncly",
     "BUGSPRAY_TENANT_NAME": "Syncly",
-    "QA_SUITE_PUBLIC_URL": "https://www.bugspray.io"
+    "QA_SUITE_PUBLIC_URL": "https://syncly.bugspray.io"
   }
 }

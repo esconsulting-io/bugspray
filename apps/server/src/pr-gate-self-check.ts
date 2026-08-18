@@ -67,7 +67,7 @@ const bindings = {
   GITHUB_API_URL: githubApiUrl,
   BUGSPRAY_TENANT_ID: "self-check",
   BUGSPRAY_TENANT_NAME: "PR gate self-check",
-  QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
+  QA_SUITE_PUBLIC_URL: "https://syncly.bugspray.io",
   QA_SUITE_TOKEN: "local-cloudflare-token-at-least-32-characters"
 } as unknown as BugsprayBindings;
 
@@ -277,7 +277,7 @@ assert.deepEqual(created?.body, {
   name: "PR quality gate",
   head_sha: headSha,
   status: "queued",
-  details_url: "https://www.bugspray.io",
+  details_url: "https://syncly.bugspray.io",
   external_id: prRunId,
   output: {
     title: "Queued",

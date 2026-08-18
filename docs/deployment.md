@@ -6,6 +6,11 @@ The shared integration broker owns the Bugspray Linear and Slack client secrets 
 
 The accepted architecture and threat model are in [tenant-isolation-plan.md](tenant-isolation-plan.md).
 
+Syncly's tenant origin is `https://syncly.bugspray.io`. Until the marketing site launches, a
+Cloudflare zone-level temporary redirect sends browser requests for `bugspray.io` and
+`www.bugspray.io` to the same path and query on that tenant origin. MCP and API clients must use
+the tenant origin directly; the redirect is not an authentication compatibility layer.
+
 ## Responsibility split
 
 Bugspray engineering performs the one-time platform setup and provisions each tenant. A tenant owner then uses the normal Settings UI to:

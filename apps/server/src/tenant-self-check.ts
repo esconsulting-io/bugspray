@@ -24,9 +24,9 @@ assert.equal(requestHasTenantHeader(new Headers({ "X-Bugspray-Tenant": "abc-corp
 assert.equal(requestHasTenantHeader(new Headers({ "X-Bugspray-Tenant": "acme" }), tenant.id), false);
 assert.equal(requestHasTenantHeader(new Headers(), tenant.id), false);
 assert.equal(requestHasTenantHeader(new Headers(), tenant.id, true), true);
-assert.equal(isMcpActivityDeployment("https://www.bugspray.io"), true);
+assert.equal(isMcpActivityDeployment("https://syncly.bugspray.io"), true);
 assert.equal(isMcpActivityDeployment("https://abc-corp.bugspray.io"), false);
-assert.equal(isMcpActivityDeployment("http://www.bugspray.io"), false);
+assert.equal(isMcpActivityDeployment("http://syncly.bugspray.io"), false);
 assert.equal(isMcpActivityDeployment(null), false);
 
 assert.throws(() => readTenantDeployment({

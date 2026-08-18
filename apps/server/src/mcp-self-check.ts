@@ -1034,7 +1034,7 @@ const remoteTokenlessServer = createBugsprayMcpServer({
   }),
   artifactMode: "inline",
   localAuthentication: false,
-  publicBaseUrl: "https://www.bugspray.io"
+  publicBaseUrl: "https://syncly.bugspray.io"
 });
 const remoteTokenlessClient = new Client({ name: "bugspray-remote-tokenless-check", version: "1.0.0" });
 await remoteTokenlessServer.connect(remoteServerTransport);

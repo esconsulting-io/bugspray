@@ -39,12 +39,12 @@ assert.deepEqual(config.vars, {
   BUGSPRAY_RELEASE_SHA: releaseSha,
   BUGSPRAY_TENANT_ID: "syncly",
   BUGSPRAY_TENANT_NAME: "Syncly",
-  QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
+  QA_SUITE_PUBLIC_URL: "https://syncly.bugspray.io",
   BUGSPRAY_BROKER_PUBLIC_JWK: "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}",
   BUGSPRAY_BROKER_PUBLIC_URL: "https://integrations.bugspray.io"
 });
 assert.equal((config.d1_databases as Array<Record<string, unknown>>)[0]?.database_id, "6d32b6e7-5c5e-4af7-8d5b-059f87561a37");
-assert.equal((config.routes as Array<Record<string, unknown>>)[0]?.pattern, "www.bugspray.io");
+assert.equal((config.routes as Array<Record<string, unknown>>)[0]?.pattern, "syncly.bugspray.io");
 rmSync(generated, { force: true });
 
 const externalId = "tenant-cli-self-check";

@@ -2,7 +2,7 @@
 //
 // There are two ways a deployment reaches GitHub, and the gate must work on both. A self-hosted
 // deployment holds the GitHub App's private key and calls the REST API directly. A brokered
-// tenant -- which is every hosted deployment, including www.bugspray.io -- holds none of the App's
+// tenant -- which is every hosted deployment, including syncly.bugspray.io -- holds none of the App's
 // credentials by design, because the key lives only on the integration broker, so its calls travel
 // as signed proxy requests instead.
 //

@@ -97,7 +97,7 @@ const bindings = {
   GITHUB_API_URL: githubApiUrl,
   BUGSPRAY_TENANT_ID: tenantId,
   BUGSPRAY_TENANT_NAME: "PR gate replay self-check",
-  QA_SUITE_PUBLIC_URL: "https://www.bugspray.io",
+  QA_SUITE_PUBLIC_URL: "https://syncly.bugspray.io",
   QA_SUITE_TOKEN: apiToken
 } as unknown as BugsprayBindings;
 

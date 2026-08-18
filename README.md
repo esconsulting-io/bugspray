@@ -41,7 +41,7 @@ codex mcp add bugspray \
   --bearer-token-env-var QA_SUITE_TOKEN
 ```
 
-Use the exact hostname shown by that tenant's Settings page (`https://www.bugspray.io/mcp` for the existing Syncly tenant).
+Use the exact hostname shown by that tenant's Settings page (`https://syncly.bugspray.io/mcp` for the Syncly tenant).
 
 Cloudflare Access and portal passwords do not authorize MCP clients. Agent tokens are tenant-bound, scoped, expiring, revocable, and stored only as hashes. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
 
@@ -149,7 +149,7 @@ Bugspray engineering registers the distributed Linear OAuth app once with callba
 Used for links back from Linear to bugspray, and required in production:
 
 ```bash
-QA_SUITE_PUBLIC_URL=https://www.bugspray.io
+QA_SUITE_PUBLIC_URL=https://syncly.bugspray.io
 ```
 
 ## GitHub

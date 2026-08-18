@@ -21,7 +21,7 @@ export type TenantDeployment = {
 };
 
 const tenantIdPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
-const PRIMARY_BUGSPRAY_ORIGIN = "https://www.bugspray.io";
+const PRIMARY_BUGSPRAY_ORIGIN = "https://syncly.bugspray.io";
 
 export function isMcpActivityDeployment(publicOrigin: string | null | undefined) {
   return publicOrigin === PRIMARY_BUGSPRAY_ORIGIN;
