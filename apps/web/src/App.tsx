@@ -2920,7 +2920,7 @@ function SettingsPage({ session }: { session: Session }) {
   return (
     <div className="content-reveal mx-auto max-w-5xl space-y-6">
       {settingsSaveStatus !== "idle" && (
-        <div className="flex justify-end">
+        <div className="fixed right-4 top-16 z-50 sm:right-6">
           <span role="status" className="inline-flex h-9 items-center gap-2 rounded-full border border-slate-200 bg-white px-3 text-sm text-slate-600 shadow-sm">
             {settingsSaveStatus === "saving" ? "Saving…" : <><Check aria-hidden="true" className="h-4 w-4 text-emerald-600" /> Saved</>}
           </span>
@@ -2941,6 +2941,62 @@ function SettingsPage({ session }: { session: Session }) {
               <h2 className="text-base font-semibold text-slate-950">Integrations</h2>
               <p className="mt-1 text-sm leading-6 text-slate-600">Send published findings to the tools your team already uses.</p>
             </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
+                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.slackConnected ? "Connected" : "Not connected"}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Notify one Slack channel whenever a new finding is submitted.
+              </p>
+            </div>
+            {settings.slackConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Notification channel</span>
+                  <select
+                    data-testid="slack-channel"
+                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    value={settings.slackChannelId ?? ""}
+                    onChange={(event) => {
+                      const channel = slackChannels.find(({ id }) => id === event.target.value);
+                      setSettings({
+                        ...settings,
+                        slackChannelId: channel?.id ?? null,
+                        slackChannelName: channel?.name ?? ""
+                      });
+                    }}
+                  >
+                    <option value="">Select a channel</option>
+                    {slackChannels.map((channel) => (
+                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
+                    ))}
+                  </select>
+                </label>
+                {slackChannels.length === 0 && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    Invite the Bugspray Slack app to a channel, then refresh this page.
+                  </p>
+                )}
+                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect Slack
+                </Button>
+              </>
+            ) : !settings.slackAppAvailable ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                The deployment administrator must configure the Slack app secrets before it can be connected.
+              </p>
+            ) : (
+              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
+                Connect Slack
+              </Button>
+            )}
+          </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
             <div>
@@ -3009,62 +3065,6 @@ function SettingsPage({ session }: { session: Session }) {
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                 The deployment administrator must configure the Linear OAuth app before it can be connected.
               </p>
-            )}
-          </div>
-
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
-                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.slackConnected ? "Connected" : "Not connected"}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Notify one Slack channel whenever a new finding is submitted.
-              </p>
-            </div>
-            {settings.slackConnected ? (
-              <>
-                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
-                <label className="block max-w-sm space-y-2">
-                  <span className="block text-sm font-medium text-slate-700">Notification channel</span>
-                  <select
-                    data-testid="slack-channel"
-                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                    value={settings.slackChannelId ?? ""}
-                    onChange={(event) => {
-                      const channel = slackChannels.find(({ id }) => id === event.target.value);
-                      setSettings({
-                        ...settings,
-                        slackChannelId: channel?.id ?? null,
-                        slackChannelName: channel?.name ?? ""
-                      });
-                    }}
-                  >
-                    <option value="">Select a channel</option>
-                    {slackChannels.map((channel) => (
-                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
-                    ))}
-                  </select>
-                </label>
-                {slackChannels.length === 0 && (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                    Invite the Bugspray Slack app to a channel, then refresh this page.
-                  </p>
-                )}
-                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
-                  <Trash2 className="h-4 w-4" /> Disconnect Slack
-                </Button>
-              </>
-            ) : !settings.slackAppAvailable ? (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                The deployment administrator must configure the Slack app secrets before it can be connected.
-              </p>
-            ) : (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
-                Connect Slack
-              </Button>
             )}
           </div>
 
