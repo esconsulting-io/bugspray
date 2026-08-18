@@ -480,6 +480,24 @@ const inProgress = await api(`/findings/${created.id}`, {
   body: JSON.stringify({ status: "in_progress" })
 }) as { status: string };
 assert.equal(inProgress.status, "in_progress");
+await assert.rejects(() => api(`/findings/${created.id}`, {
+  method: "PATCH",
+  body: JSON.stringify({ status: "dismissed" })
+}), /dismissed with non-empty falsePositiveFeedback/);
+const dismissed = await api(`/findings/${created.id}`, {
+  method: "PATCH",
+  body: JSON.stringify({
+    status: "dismissed",
+    falsePositiveFeedback: "  The reported state is expected here.  "
+  })
+}) as { status: string; falsePositiveFeedback: string };
+assert.equal(dismissed.status, "dismissed");
+assert.equal(dismissed.falsePositiveFeedback, "The reported state is expected here.");
+const duplicate = await api(`/findings/${created.id}`, {
+  method: "PATCH",
+  body: JSON.stringify({ status: "duplicate" })
+}) as { status: string };
+assert.equal(duplicate.status, "duplicate");
 const artifactUrl = `https://www.bugspray.io/api/artifacts/${detail.artifacts[0].id}`;
 const authorization = { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` };
 const unauthorizedResponse = await createWorkerArtifactResponse(new Request(artifactUrl), bindings);
