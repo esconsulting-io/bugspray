@@ -2094,6 +2094,7 @@ try {
     storageState: previewStorageState,
     loginUrl: "https://app.example.com/login",
     verifyUrl: "https://app.example.com/home?tab=all",
+    authStateOrigin: "https://app.example.com",
     allowedOrigin: "https://app.example.com"
   }));
   await api(`/discovery-sessions/${baselineSession.id}`, { method: "DELETE" });
@@ -2162,6 +2163,7 @@ try {
     storageState: previewStorageState,
     loginUrl: "https://app.example.com/login",
     verifyUrl: "https://pr-1234.next.syncly-dev.net/home?tab=all",
+    authStateOrigin: "https://app.example.com",
     allowedOrigin: "https://pr-1234.next.syncly-dev.net"
   });
   await api(`/discovery-sessions/${previewSession.id}`, { method: "DELETE" });

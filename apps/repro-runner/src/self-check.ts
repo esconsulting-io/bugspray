@@ -48,6 +48,7 @@ const repro = parseBundle({
   storageState: { cookies: [], origins: [] },
   loginUrl: "https://example.com/login",
   verifyUrl: "https://example.com/settings",
+  authStateOrigin: "https://example.com",
   automaticReauth: {
     username: "test@example.com",
     password: "test-password",
@@ -57,6 +58,7 @@ const repro = parseBundle({
 assert.equal(repro.mode, "repro");
 assert.equal(repro.reproStepCount, 3);
 assert.equal(repro.script.content.toString(), "// repro");
+assert.equal(repro.authStateOrigin, "https://example.com");
 assert.equal(repro.automaticReauth?.username, "test@example.com");
 assert.equal(
   decorateReproScript(Buffer.from("// repro")).toString(),
@@ -77,6 +79,7 @@ const discovery = parseBundle({
   storageState: { cookies: [], origins: [] },
   loginUrl: "https://example.com/login",
   verifyUrl: "https://example.com/settings",
+  authStateOrigin: "https://example.com",
   allowedOrigin: "https://example.com",
   automaticReauth: {
     username: "test@example.com",
@@ -86,6 +89,7 @@ const discovery = parseBundle({
 });
 assert.equal(discovery.mode, "discovery");
 assert.equal(discovery.allowedOrigin, "https://example.com");
+assert.equal(discovery.authStateOrigin, "https://example.com");
 assert.deepEqual(discovery.automaticReauth?.allowedOrigins, ["https://auth.example.com"]);
 assert.equal(discoveryNavigationAllowed("https://example.com/account", discovery.allowedOrigin), true);
 assert.equal(
@@ -426,7 +430,9 @@ await assert.rejects(
 assert.equal(beforeForceStopCalls, 1);
 assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 
+const credentialPostHosts: string[] = [];
 const authServerHandler = (request: IncomingMessage, response: ServerResponse) => {
+  const sessionCookie = "session=valid";
   if (request.url === "/unavailable-api") {
     request.socket.destroy();
     return;
@@ -438,7 +444,7 @@ const authServerHandler = (request: IncomingMessage, response: ServerResponse) =
   }
   if (request.url === "/delayed-settings") {
     response.setHeader("Content-Type", "text/html");
-    response.end(request.headers.cookie?.includes("session=valid")
+    response.end(request.headers.cookie?.includes(sessionCookie)
       ? "<h1>Settings</h1>"
       : '<script>setTimeout(() => location.href = "/delayed-login", 700)</script>');
     return;
@@ -469,14 +475,14 @@ const authServerHandler = (request: IncomingMessage, response: ServerResponse) =
   }
   if (request.url === "/navigation-race-settings") {
     response.setHeader("Content-Type", "text/html");
-    response.end(request.headers.cookie?.includes("session=valid")
+    response.end(request.headers.cookie?.includes(sessionCookie)
       ? "<h1>Settings</h1>"
       : '<script>location.href = "/navigation-race-login"</script>');
     return;
   }
   if (request.url === "/navigation-race-complete") {
     response.writeHead(302, {
-      "Set-Cookie": "session=valid; Path=/; HttpOnly",
+      "Set-Cookie": `${sessionCookie}; Path=/; HttpOnly`,
       Location: "/navigation-race-settings"
     }).end();
     return;
@@ -492,12 +498,20 @@ const authServerHandler = (request: IncomingMessage, response: ServerResponse) =
   }
   if (request.url === "/settings") {
     response.setHeader("Content-Type", "text/html");
-    response.end(request.headers.cookie?.includes("session=valid")
-      ? "<h1>Settings</h1>"
+    response.end(request.headers.cookie?.includes(sessionCookie)
+      ? `<script>
+          if (location.hostname === "localhost" && localStorage.getItem("session") !== "valid") {
+            location.href = "/login";
+          } else {
+            localStorage.setItem("session", "valid");
+            document.body.innerHTML = "<h1>Settings</h1>";
+          }
+        </script>`
       : '<script>setTimeout(() => location.href = "/login", 700)</script>');
     return;
   }
   if ((request.url === "/login" || request.url === "/delayed-login") && request.method === "POST") {
+    credentialPostHosts.push(request.headers.host || "");
     const chunks: Buffer[] = [];
     request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     request.on("end", () => {
@@ -507,7 +521,7 @@ const authServerHandler = (request: IncomingMessage, response: ServerResponse) =
         return;
       }
       response.writeHead(302, {
-        "Set-Cookie": "session=valid; Path=/; HttpOnly",
+        "Set-Cookie": `${sessionCookie}; Path=/; HttpOnly`,
         Location: request.url === "/delayed-login" ? "/delayed-settings" : "/settings"
       }).end();
     });
@@ -524,7 +538,7 @@ const authServer = createServer(authServerHandler);
 const previewAuthServer = createServer(authServerHandler);
 authServer.listen(0, "127.0.0.1");
 await once(authServer, "listening");
-previewAuthServer.listen(0, "127.0.0.1");
+previewAuthServer.listen(0, "localhost");
 await once(previewAuthServer, "listening");
 const authAddress = authServer.address();
 const previewAuthAddress = previewAuthServer.address();
@@ -555,7 +569,8 @@ try {
   const previewResult = await validateAuthInChild({
     statePath: authStatePath,
     loginUrl: `${baseUrl}/login`,
-    verifyUrl: `http://127.0.0.1:${previewAuthAddress.port}/settings`,
+    verifyUrl: `http://localhost:${previewAuthAddress.port}/settings`,
+    authStateOrigin: new URL(baseUrl).origin,
     timeoutSeconds: 10,
     automaticReauth: {
       username: "test@example.com",
@@ -565,6 +580,23 @@ try {
   });
   assert.equal(previewResult.valid, true, previewResult.error || undefined);
   assert.equal(previewResult.reauthenticated, true, "a preview login must not pass authentication preflight");
+  assert.equal(
+    credentialPostHosts.includes(`localhost:${previewAuthAddress.port}`),
+    false,
+    "automatic reauthentication must not submit reusable credentials to preview code"
+  );
+  assert.equal(
+    (previewResult.storageState?.cookies as Array<{ domain: string; name: string }> | undefined)
+      ?.some(({ domain, name }) => domain === "localhost" && name === "session"),
+    true
+  );
+  assert.deepEqual(
+    (previewResult.storageState?.origins as Array<{
+      origin: string;
+      localStorage: Array<{ name: string; value: string }>;
+    }> | undefined)?.find(({ origin }) => origin === `http://localhost:${previewAuthAddress.port}`)?.localStorage,
+    [{ name: "session", value: "valid" }]
+  );
   const delayedResult = await validateAuthInChild({
     statePath: authStatePath,
     loginUrl: `${baseUrl}/delayed-login`,
