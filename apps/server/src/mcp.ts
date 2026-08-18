@@ -619,17 +619,26 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, and open to return it to the backlog. False-positive and duplicate decisions remain human-controlled.",
+        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
-        status: z.enum(["open", "in_progress", "fixed"])
+        status: z.enum(["open", "in_progress", "fixed", "dismissed", "duplicate"]),
+        falsePositiveFeedback: z.string().trim().min(1).optional().describe("Required when status is dismissed; explain why the finding is not a bug.")
+      }).strict().superRefine((input, context) => {
+        if (input.status === "dismissed" && !input.falsePositiveFeedback) {
+          context.addIssue({
+            code: "custom",
+            path: ["falsePositiveFeedback"],
+            message: "falsePositiveFeedback is required when marking a finding as a false positive."
+          });
+        }
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
-    async ({ findingId, status }) => toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}`, {
+    async ({ findingId, status, falsePositiveFeedback }) => toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status })
+      body: JSON.stringify({ status, falsePositiveFeedback })
     })))
   );
 

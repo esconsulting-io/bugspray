@@ -373,6 +373,9 @@ try {
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
   assert.match(reportingGuideTool?.description || "", /call this before new discovery/i);
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /dismissed/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /duplicate/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /falsePositiveFeedback/);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
   assert.match(submitTool?.description || "", /accessible name.*visible product label/i);
@@ -643,12 +646,31 @@ try {
   });
   assert.equal(invalidStatusUpdate.isError, true);
   assert.equal(updatedFindingBodies.length, 0);
+  const dismissedFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: {
+      findingId: "finding_1",
+      status: "dismissed",
+      falsePositiveFeedback: "  The reported state is expected here.  "
+    }
+  });
+  assert.match(JSON.stringify(dismissedFinding.content), /dismissed/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[0]), {
+    status: "dismissed",
+    falsePositiveFeedback: "The reported state is expected here."
+  });
   const updatedFinding = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "fixed" }
   });
   assert.match(JSON.stringify(updatedFinding.content), /fixed/);
-  assert.deepEqual(JSON.parse(updatedFindingBodies[0]), { status: "fixed" });
+  assert.deepEqual(JSON.parse(updatedFindingBodies[1]), { status: "fixed" });
+  const duplicateFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "duplicate" }
+  });
+  assert.match(JSON.stringify(duplicateFinding.content), /duplicate/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[2]), { status: "duplicate" });
   const canonicalRepro = await client.callTool({
     name: "run_finding_repro",
     arguments: { findingId: "finding_1" }
