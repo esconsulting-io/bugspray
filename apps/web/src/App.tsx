@@ -299,7 +299,7 @@ function LoginPage({
         <CardContent>
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
             <label className="block space-y-2">
-              <span className="text-sm font-medium text-slate-700">Password</span>
+              <span className="block text-sm font-medium text-slate-700">Password</span>
               <Input
                 autoFocus
                 autoComplete="current-password"
