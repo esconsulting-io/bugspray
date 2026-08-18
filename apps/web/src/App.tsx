@@ -3918,6 +3918,9 @@ function IngestionReason({ event }: { event: IngestionEvent }) {
 }
 
 function McpActivityCard({ activity }: { activity: McpActivity[] }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
+  const visibleActivity = activity.slice((page - 1) * pageSize, page * pageSize);
   const failures = activity.filter((event) => event.status === "error").length;
   const actors = new Set(activity.map((event) =>
     event.serviceTokenId || event.serviceTokenName || event.agentName || event.clientName
@@ -3957,7 +3960,7 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
                 </tr>
               </thead>
               <tbody>
-                {activity.map((event) => (
+                {visibleActivity.map((event) => (
                   <tr key={event.id}>
                     <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
                     <Td className="font-mono text-xs">{event.toolName}</Td>
@@ -3976,6 +3979,7 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
             </Table>
           </div>
         )}
+        <PaginationFooter label="MCP activity" page={page} pageSize={pageSize} total={activity.length} onPageChange={setPage} />
       </CardContent>
     </Card>
   );
