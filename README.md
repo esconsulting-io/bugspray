@@ -283,4 +283,4 @@ failed_to_run
 
 ## Storage
 
-Local development stores SQLite and artifacts under `QA_SUITE_DATA_DIR` (the repository `data/` directory by default). A Cloudflare deployment instead stores all application records in D1 and all finding, repro, and encrypted authentication-state objects in a private R2 bucket. Local beta data is not imported, modified, or deleted by deployment.
+Local development stores SQLite and artifacts under `QA_SUITE_DATA_DIR` (the repository `data/` directory by default). A Cloudflare deployment instead stores all application records in D1 and all finding, repro, and encrypted authentication-state objects in a private R2 bucket. Hosted repro stdout and stderr artifacts expire after 30 days; the scheduled cleanup removes both the R2 object and its D1 artifact record. Explicit Worker logs use Cloudflare's bounded retention, while invocation logs are disabled to control volume. Local beta data is not imported, modified, or deleted by deployment.
