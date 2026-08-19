@@ -1184,6 +1184,7 @@ function FindingPage() {
   const evidence = evidenceGroups(detail);
   const selectedEvidence = evidence.find((group) => group.id === selectedEvidenceId) || evidence[evidence.length - 1];
   const selectedArtifact = primaryEvidenceArtifact(selectedEvidence);
+  const theaterModeActive = theaterMode && Boolean(selectedArtifact);
   const reproStepTimings = selectedEvidence?.run?.reproStepTimings || [];
   const downloadVideo = selectedArtifact?.kind === "video"
     ? selectedEvidence?.run
@@ -1352,17 +1353,19 @@ function FindingPage() {
   }
 
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
-      <FindingsSideNav
-        findings={findings}
-        currentFinding={detail}
-        error={findingsError}
-        loading={findingsLoading}
-        pagination={findingsPagination}
-        sortMode={sideSortMode}
-        onSortChange={setSideSortMode}
-        onShowMore={() => void loadFindings(findingsPagination.page + 1, true)}
-      />
+    <div className={cn("grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4", !theaterModeActive && "xl:grid-cols-[300px_minmax(0,1fr)]")}>
+      {!theaterModeActive && (
+        <FindingsSideNav
+          findings={findings}
+          currentFinding={detail}
+          error={findingsError}
+          loading={findingsLoading}
+          pagination={findingsPagination}
+          sortMode={sideSortMode}
+          onSortChange={setSideSortMode}
+          onShowMore={() => void loadFindings(findingsPagination.page + 1, true)}
+        />
+      )}
       <div className="finding-detail-panel content-reveal min-w-0 space-y-4">
         <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
           <div className="space-y-2">
@@ -1468,14 +1471,7 @@ function FindingPage() {
           </Card>
         )}
 
-        <div
-          className={cn(
-            "grid items-start gap-4",
-            theaterMode
-              ? "lg:grid-cols-1"
-              : "lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]"
-          )}
-        >
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <Card id="finding-video-panel">
             <CardTitle className="sr-only">Evidence</CardTitle>
             <CardContent className="space-y-4">
@@ -1493,7 +1489,7 @@ function FindingPage() {
                     key={selectedArtifact.id}
                     artifact={selectedArtifact}
                     downloadArtifact={downloadVideo!}
-                    theaterMode={theaterMode}
+                    theaterMode={theaterModeActive}
                     onToggleTheater={toggleTheaterMode}
                     videoRef={findingVideoRef}
                     stepTimings={reproStepTimings}
@@ -1507,7 +1503,7 @@ function FindingPage() {
             </CardContent>
           </Card>
 
-          <div className={cn("space-y-4", theaterMode ? "lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0" : "lg:row-span-2")}>
+          <div className="space-y-4 lg:row-span-2">
             <Card>
               <CardContent>
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
