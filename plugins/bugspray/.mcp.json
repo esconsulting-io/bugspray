@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "bugspray": {
+      "url": "https://syncly.bugspray.io/mcp",
+      "bearer_token_env_var": "QA_SUITE_TOKEN"
+    }
+  }
+}

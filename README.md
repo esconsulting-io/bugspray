@@ -45,6 +45,16 @@ Use the exact hostname shown by that tenant's Settings page (`https://syncly.bug
 
 Cloudflare Access and portal passwords do not authorize MCP clients. Agent tokens are tenant-bound, scoped, expiring, revocable, and stored only as hashes. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
 
+### Codex plugin pilot
+
+The repo-local Bugspray plugin packages the same MCP server for installation through Codex's plugin browser. This pre-approval pilot targets the Syncly tenant; direct MCP setup remains available for every tenant and non-plugin client.
+
+```bash
+codex plugin marketplace add .
+```
+
+Open `/plugins`, install **Bugspray** from the **Personal** marketplace, and start a new session. The Codex process must have `QA_SUITE_TOKEN` set.
+
 The repository also retains a local stdio MCP for development and visible-browser authentication. When it points at a hosted bugspray origin, it stages artifacts directly into R2 with multipart uploads instead of putting the files inside one MCP request. Start bugspray with `pnpm dev`, then configure a client to spawn:
 
 ```json
