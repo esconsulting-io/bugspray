@@ -407,6 +407,8 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /Add a suffix only when the product requires unique names/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /runtime, value-agnostic invariant/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /quoted generated values as examples, not stable selectors/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /positive visible healthy signal/);
@@ -488,6 +490,8 @@ try {
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
     /positive visible healthy signal/,
+    /runtime, value-agnostic invariant/,
+    /no claim-level invariant can still test the original symptom/,
     /toBeInViewport\(\{ ratio: 1 \}\)/,
     /review the retained video/,
     /fixture_changed:/,
@@ -726,6 +730,7 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(reportingGuide.content), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
+  assert.match(JSON.stringify(reportingGuide.content), /quoted generated values as examples, not stable selectors/);
   assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
   assert.equal((reportingGuide.structuredContent as { reproStepStyle?: string }).reproStepStyle, "interaction");
   assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
