@@ -501,6 +501,21 @@ const dismissed = await api(`/findings/${created.id}`, {
 }) as { status: string; falsePositiveFeedback: string };
 assert.equal(dismissed.status, "dismissed");
 assert.equal(dismissed.falsePositiveFeedback, "The reported state is expected here.");
+const reopened = await api(`/findings/${created.id}`, {
+  method: "PATCH",
+  body: JSON.stringify({ status: "open", falsePositiveFeedback: null })
+}) as { status: string; falsePositiveFeedback: string | null };
+assert.equal(reopened.status, "open");
+assert.equal(reopened.falsePositiveFeedback, null);
+assert.equal(database.prepare("SELECT false_positive_feedback FROM findings WHERE id = ?")
+  .get(created.id)?.false_positive_feedback, "The reported state is expected here.");
+assert.equal(typeof database.prepare("SELECT false_positive_feedback_deleted_at FROM findings WHERE id = ?")
+  .get(created.id)?.false_positive_feedback_deleted_at, "string");
+const redismissed = await api(`/findings/${created.id}`, {
+  method: "PATCH",
+  body: JSON.stringify({ status: "dismissed", falsePositiveFeedback: "The corrected explanation." })
+}) as { falsePositiveFeedback: string };
+assert.equal(redismissed.falsePositiveFeedback, "The corrected explanation.");
 const duplicate = await api(`/findings/${created.id}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "duplicate" })

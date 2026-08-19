@@ -338,6 +338,7 @@ db.exec(`
     repro_validation_status TEXT NOT NULL DEFAULT 'not_required',
     active_repro_script_artifact_id TEXT,
     false_positive_feedback TEXT,
+    false_positive_feedback_deleted_at TEXT,
     repro_steps TEXT NOT NULL,
     tags TEXT NOT NULL DEFAULT '[]',
     agent_name TEXT,
@@ -478,6 +479,7 @@ ensureColumn("findings", "github_issue_number", "INTEGER");
 ensureColumn("findings", "github_issue_url", "TEXT");
 ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("findings", "false_positive_feedback", "TEXT");
+ensureColumn("findings", "false_positive_feedback_deleted_at", "TEXT");
 ensureColumn("findings", "archived_at", "TEXT");
 ensureColumn("findings", "requires_auth", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("findings", "auth_profile_id", "TEXT REFERENCES auth_profiles(id)");
@@ -605,7 +607,9 @@ function asFinding(row: Record<string, unknown>): Finding {
     activeReproScriptArtifactId: row.active_repro_script_artifact_id
       ? String(row.active_repro_script_artifact_id)
       : null,
-    falsePositiveFeedback: row.false_positive_feedback ? String(row.false_positive_feedback) : null,
+    falsePositiveFeedback: row.false_positive_feedback && !row.false_positive_feedback_deleted_at
+      ? String(row.false_positive_feedback)
+      : null,
     reproSteps: parseJson<string[]>(row.repro_steps, []),
     tags: parseJson<string[]>(row.tags, []),
     agentName: row.agent_name ? String(row.agent_name) : null,
@@ -2601,12 +2605,20 @@ app.patch("/api/findings/:id", (req, res, next) => {
       params.push(req.body.status);
     }
     if (req.body.falsePositiveFeedback !== undefined) {
-      if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
+      if (req.body.falsePositiveFeedback === null) {
+        if ((req.body.status ?? finding.status) === "dismissed") {
+          throw badRequest("Move the finding out of dismissed status before withdrawing falsePositiveFeedback.");
+        }
+        falsePositiveFeedback = null;
+        updates.push("false_positive_feedback_deleted_at = ?");
+        params.push(nowIso());
+      } else if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
         throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
+      } else {
+        falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
+        updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
+        params.push(falsePositiveFeedback);
       }
-      falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
-      updates.push("false_positive_feedback = ?");
-      params.push(falsePositiveFeedback);
     }
     if (req.body.status === "dismissed" && !falsePositiveFeedback && req.body.bulkDismiss !== true) {
       throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");

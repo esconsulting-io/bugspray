@@ -412,7 +412,9 @@ function asFinding(row: Record<string, unknown>): Finding {
     activeReproScriptArtifactId: row.active_repro_script_artifact_id
       ? String(row.active_repro_script_artifact_id)
       : null,
-    falsePositiveFeedback: row.false_positive_feedback ? String(row.false_positive_feedback) : null,
+    falsePositiveFeedback: row.false_positive_feedback && !row.false_positive_feedback_deleted_at
+      ? String(row.false_positive_feedback)
+      : null,
     reproSteps: parseJson<string[]>(row.repro_steps, []),
     tags: parseJson<string[]>(row.tags, []),
     agentName: row.agent_name ? String(row.agent_name) : null,
@@ -2168,20 +2170,26 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
     if (method === "PATCH" && findingUpdateMatch) {
       const body = parseMcpJsonBody(init?.body);
       const status = String(body.status);
+      const hasFalsePositiveFeedback = Object.hasOwn(body, "falsePositiveFeedback");
       const falsePositiveFeedback = typeof body.falsePositiveFeedback === "string"
         ? body.falsePositiveFeedback.trim()
-        : "";
+        : body.falsePositiveFeedback;
       if (!MCP_SETTABLE_FINDING_STATUSES.some((candidate) => candidate === status) ||
-          Object.keys(body).length !== (status === "dismissed" ? 2 : 1) ||
-          (status === "dismissed" && !falsePositiveFeedback)) {
-        throw badRequest("MCP agents may set status to open, in_progress, fixed, duplicate, or dismissed with non-empty falsePositiveFeedback.");
+          Object.keys(body).length !== (hasFalsePositiveFeedback ? 2 : 1) ||
+          (hasFalsePositiveFeedback && falsePositiveFeedback !== null &&
+            (typeof falsePositiveFeedback !== "string" || !falsePositiveFeedback)) ||
+          (status === "dismissed" && typeof falsePositiveFeedback !== "string")) {
+        throw badRequest("MCP agents may set status to open, in_progress, fixed, duplicate, or dismissed with non-empty falsePositiveFeedback; pass null with a non-dismissed status to withdraw feedback.");
       }
       const findingId = decodeRouteSegment(findingUpdateMatch[1]);
       const updates = ["status = ?"];
       const values: SqlValue[] = [status];
-      if (status === "dismissed") {
-        updates.push("false_positive_feedback = ?");
+      if (typeof falsePositiveFeedback === "string") {
+        updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
         values.push(falsePositiveFeedback);
+      } else if (hasFalsePositiveFeedback) {
+        updates.push("false_positive_feedback_deleted_at = ?");
+        values.push(nowIso());
       }
       updates.push("updated_at = ?");
       values.push(nowIso(), findingId);
@@ -4099,12 +4107,20 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       values.push(req.body.status);
     }
     if (req.body.falsePositiveFeedback !== undefined) {
-      if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
+      if (req.body.falsePositiveFeedback === null) {
+        if ((req.body.status ?? finding.status) === "dismissed") {
+          throw badRequest("Move the finding out of dismissed status before withdrawing falsePositiveFeedback.");
+        }
+        falsePositiveFeedback = null;
+        updates.push("false_positive_feedback_deleted_at = ?");
+        values.push(nowIso());
+      } else if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
         throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
+      } else {
+        falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
+        updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
+        values.push(falsePositiveFeedback);
       }
-      falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
-      updates.push("false_positive_feedback = ?");
-      values.push(falsePositiveFeedback);
     }
     if (req.body.status === "dismissed" && !falsePositiveFeedback && req.body.bulkDismiss !== true) {
       throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");

@@ -65,6 +65,10 @@ const reproReplacementPreflightMigration = await readFile(
   path.join(rootDir, "migrations/0029_repro_replacement_preflight.sql"),
   "utf8"
 );
+const falsePositiveFeedbackSoftDeleteMigration = await readFile(
+  path.join(rootDir, "migrations/0030_false_positive_feedback_soft_delete.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -133,6 +137,8 @@ database.prepare(`INSERT INTO repro_runs
           'inconclusive', '[]', 'artifact_legacy_repro', 1, 'replacement', 'reproduced')`).run();
 database.prepare("UPDATE findings SET last_repro_run_id = 'run_rejected_replacement' WHERE id = 'finding_addressed'").run();
 database.exec(reproReplacementPreflightMigration);
+database.prepare("UPDATE findings SET false_positive_feedback = 'Legacy feedback.' WHERE id = 'finding_addressed'").run();
+database.exec(falsePositiveFeedbackSoftDeleteMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -146,6 +152,9 @@ assert.equal(
 );
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare("SELECT notify_slack FROM findings WHERE id = 'finding_addressed'").get()?.notify_slack, null);
+assert.deepEqual({ ...database.prepare(
+  "SELECT false_positive_feedback, false_positive_feedback_deleted_at FROM findings WHERE id = 'finding_addressed'"
+).get() }, { false_positive_feedback: "Legacy feedback.", false_positive_feedback_deleted_at: null });
 assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = 'finding_addressed'").get()?.last_repro_run_id,
   "run_legacy_validation");
 database.prepare(`INSERT INTO repro_runs

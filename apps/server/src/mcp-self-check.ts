@@ -376,6 +376,8 @@ try {
   assert.match(JSON.stringify(updateTool?.inputSchema), /dismissed/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /duplicate/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /falsePositiveFeedback/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /null/);
+  assert.match(updateTool?.description || "", /reverse a false-positive decision/i);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
   assert.match(submitTool?.description || "", /Reproduction proves occurrence, not defect/i);
@@ -668,18 +670,24 @@ try {
     status: "dismissed",
     falsePositiveFeedback: "The reported state is expected here."
   });
+  const reopenedFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "open", falsePositiveFeedback: null }
+  });
+  assert.match(JSON.stringify(reopenedFinding.content), /open/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[1]), { status: "open", falsePositiveFeedback: null });
   const updatedFinding = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "fixed" }
   });
   assert.match(JSON.stringify(updatedFinding.content), /fixed/);
-  assert.deepEqual(JSON.parse(updatedFindingBodies[1]), { status: "fixed" });
+  assert.deepEqual(JSON.parse(updatedFindingBodies[2]), { status: "fixed" });
   const duplicateFinding = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "duplicate" }
   });
   assert.match(JSON.stringify(duplicateFinding.content), /duplicate/);
-  assert.deepEqual(JSON.parse(updatedFindingBodies[2]), { status: "duplicate" });
+  assert.deepEqual(JSON.parse(updatedFindingBodies[3]), { status: "duplicate" });
   const canonicalRepro = await client.callTool({
     name: "run_finding_repro",
     arguments: { findingId: "finding_1" }

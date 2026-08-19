@@ -1343,6 +1343,32 @@ test("verify proposed fix", async ({ page }) => {
   });
   assert.equal(dismissed.status, "dismissed");
   assert.equal(dismissed.falsePositiveFeedback, "The reported state is expected here.");
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", {
+    falsePositiveFeedback: null
+  }), 400);
+  const reopened = await json<{ status: string; falsePositiveFeedback: string | null }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { status: "open", falsePositiveFeedback: null })
+  );
+  assert.equal(reopened.status, "open");
+  assert.equal(reopened.falsePositiveFeedback, null);
+  const redismissed = await json<{ status: string; falsePositiveFeedback: string }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { status: "dismissed", falsePositiveFeedback: "The corrected explanation." })
+  );
+  assert.equal(redismissed.falsePositiveFeedback, "The corrected explanation.");
+  const reopenedAgain = await json<{ falsePositiveFeedback: string | null }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { status: "open", falsePositiveFeedback: null })
+  );
+  assert.equal(reopenedAgain.falsePositiveFeedback, null);
+  const falsePositiveDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const storedFalsePositive = falsePositiveDb.prepare(
+    "SELECT false_positive_feedback, false_positive_feedback_deleted_at FROM findings WHERE id = ?"
+  ).get(created.id) as Record<string, unknown>;
+  falsePositiveDb.close();
+  assert.equal(storedFalsePositive.false_positive_feedback, "The corrected explanation.");
+  assert.equal(typeof storedFalsePositive.false_positive_feedback_deleted_at, "string");
 
   const invalid = await json<{ details: string[] }>(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",

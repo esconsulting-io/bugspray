@@ -623,11 +623,11 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report.",
+        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
         status: z.enum(MCP_SETTABLE_FINDING_STATUSES),
-        falsePositiveFeedback: z.string().trim().min(1).optional().describe("Required when status is dismissed; explain why the finding is not a bug.")
+        falsePositiveFeedback: z.string().trim().min(1).nullable().optional().describe("Required when status is dismissed; explain why the finding is not a bug. Pass null with a non-dismissed status to withdraw previous feedback.")
       }).strict().superRefine((input, context) => {
         if (input.status === "dismissed" && !input.falsePositiveFeedback) {
           context.addIssue({
