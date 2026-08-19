@@ -883,6 +883,10 @@ const readinessRetriedRun = database.prepare(
 ).get(readinessDraft.id) as Record<string, unknown>;
 assert.equal(readinessRetriedRun.validation_attempt, 1);
 assert.equal(queuedJobDelays.at(-1), 120);
+assert.equal(
+  Date.parse(String(readinessRetriedRun.retry_at)) - Date.parse(String(readinessRetriedRun.started_at)),
+  120_000
+);
 database.prepare(`INSERT INTO artifacts
   (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
   VALUES ('artifact_readiness_retry_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/readiness/video.webm', ?)`
@@ -1845,10 +1849,13 @@ for (const [runId, jobId, createdAt] of [
   ).run(jobId, runId, "token-hash", "2026-01-02T01:00:00.000Z", createdAt);
 }
 assert.deepEqual(await runnerQueueState(bindings.DB, "repro_queue_target"), {
+  runnerStatus: "queued",
   queuePosition: 2,
   activeWorkers: 4,
   workerCapacity: 4
 });
+database.prepare("UPDATE runner_jobs SET status = 'starting' WHERE id = 'job_queue_target'").run();
+assert.equal((await runnerQueueState(bindings.DB, "repro_queue_target")).runnerStatus, "starting");
 database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id IN ('job_queue_ahead', 'job_queue_target')").run();
 database.prepare("UPDATE repro_runs SET runner_status = 'finished' WHERE id IN ('repro_queue_ahead', 'repro_queue_target')").run();
 assert.equal(runnerTokenExpiration(Date.parse("2026-01-02T00:00:00.000Z")), "2026-01-02T00:15:00.000Z");

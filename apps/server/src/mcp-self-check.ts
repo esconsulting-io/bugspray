@@ -136,7 +136,8 @@ const apiServer = createServer((request, response) => {
         queuePosition: 3,
         activeWorkers: 4,
         workerCapacity: 4,
-        platformRetry: 1
+        platformRetry: 1,
+        retryAt: "2026-07-22T00:02:00.000Z"
       }
     }));
     return;
@@ -615,13 +616,14 @@ try {
     /Existing modal bug|artifacts|reproRuns|remediationGuidance|requiredAction|queuedAt|startedAt|finishedAt/
   );
   const statusContent = findingStatus.structuredContent as {
-    latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown };
+    latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown; retryAt?: unknown };
   };
   assert.equal(String(statusContent.latestReproRun?.error).length, 500);
   assert.deepEqual(statusContent.latestReproRun, {
     id: "repro_1",
     runnerStatus: "queued",
     error: `${"x".repeat(497)}...`,
+    retryAt: "2026-07-22T00:02:00.000Z",
     queuePosition: 3,
     platformRetry: 1
   });

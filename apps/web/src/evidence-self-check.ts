@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, evidenceGroupLabel, evidenceGroups, hasFixVerifications, InlineCodeText, isVisibleReproRun } from "./App.js";
+import { activeReproScript, evidenceGroupLabel, evidenceGroups, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails } from "./App.js";
 
 assert.equal(
   renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save` on `/settings`." })),
@@ -10,6 +10,7 @@ assert.equal(
 );
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save." })), '<span class="[overflow-wrap:anywhere]">Click `Save.</span>');
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m) failed" })), '<span class="[overflow-wrap:anywhere]">expect(locator) failed</span>');
+assert.equal(pendingReproLabel("starting"), "Starting");
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -48,6 +49,12 @@ const run = (id: string, startedAt: string, item: Artifact): ReproRun => ({
   artifacts: [item]
 });
 const firstScreenshot = artifact("first-screenshot", "screenshot", "2026-07-14T10:00:00.000Z");
+const queuedRetry = run("queued-retry", "2026-07-14T10:00:00.000Z", artifact("unused-retry", "video", "2026-07-14T10:00:00.000Z"));
+queuedRetry.runnerStatus = "queued";
+queuedRetry.retryAt = "2026-07-14T10:02:00.000Z";
+queuedRetry.platformRetry = 1;
+assert.match(queueStatusDetails(queuedRetry, Date.parse("2026-07-14T10:01:00.000Z")) || "", /scheduled for/);
+assert.equal(queueStatusDetails(queuedRetry, Date.parse("2026-07-14T10:03:00.000Z")), "Automatic retry is ready; waiting for a runner");
 const secondScreenshot = artifact("second-screenshot", "screenshot", "2026-07-14T10:01:00.000Z");
 const olderVideo = artifact("older-video", "video", "2026-07-14T13:00:00.000Z");
 const olderRun = run("older", "2026-07-14T11:00:00.000Z", olderVideo);

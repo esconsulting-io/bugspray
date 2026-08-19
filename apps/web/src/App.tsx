@@ -4551,7 +4551,7 @@ function OutcomeBadge({
   outcome,
   className
 }: {
-  outcome: ReproOutcome | "queued" | "running" | "not_run" | "no_test";
+  outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test";
   className?: string;
 }) {
   const color = {
@@ -4561,6 +4561,7 @@ function OutcomeBadge({
     failed_to_run: "border-orange-200 bg-orange-50 text-orange-800",
     cancelled: "border-slate-200 bg-slate-50 text-slate-700",
     queued: "border-blue-200 bg-blue-50 text-blue-800",
+    starting: "border-cyan-200 bg-cyan-50 text-cyan-800",
     running: "border-cyan-200 bg-cyan-50 text-cyan-800",
     not_run: "border-sky-200 bg-sky-50 text-sky-800",
     no_test: "border-violet-200 bg-violet-50 text-violet-800"
@@ -4603,7 +4604,7 @@ function statusLabel(status: FindingStatus) {
   }[status];
 }
 
-function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" | "no_test") {
+function outcomeLabel(outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test") {
   return {
     reproduced: "Still failing",
     not_reproduced: "Passed",
@@ -4611,6 +4612,7 @@ function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" |
     failed_to_run: "Failed to run",
     cancelled: "Cancelled",
     queued: "Queued",
+    starting: "Starting",
     running: "Running",
     not_run: "Not run",
     no_test: "No test attached"
@@ -4618,20 +4620,29 @@ function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" |
 }
 
 function reproState(outcome?: ReproOutcome | null, status?: ReproRunStatus | null) {
-  if (status === "queued" || status === "starting") return "queued" as const;
+  if (status === "queued") return "queued" as const;
+  if (status === "starting") return "starting" as const;
   if (status === "running") return "running" as const;
   return outcome;
 }
 
-function pendingReproLabel(status?: ReproRunStatus) {
-  return status === "queued" || status === "starting" ? "Queued" : "Running";
+export function pendingReproLabel(status?: ReproRunStatus) {
+  if (status === "queued") return "Queued";
+  if (status === "starting") return "Starting";
+  return "Running";
 }
 
-function queueStatusDetails(run: ReproRun) {
+export function queueStatusDetails(run: ReproRun, now = Date.now()) {
   if (run.runnerStatus !== "queued" && run.runnerStatus !== "starting") return null;
   const details = [];
-  if (run.platformRetry) details.push("Retry returned to queue");
-  if (run.queuePosition !== null) {
+  if (run.retryAt) {
+    details.push(Date.parse(run.retryAt) > now
+      ? `Automatic retry scheduled for ${formatDate(run.retryAt)}`
+      : "Automatic retry is ready; waiting for a runner");
+  } else if (run.platformRetry) {
+    details.push("Automatic retry");
+  }
+  if (run.runnerStatus === "queued" && !run.retryAt && run.queuePosition !== null) {
     const ahead = Math.max(0, run.queuePosition - 1);
     details.push(`Approx. position ${run.queuePosition} (${ahead} ${ahead === 1 ? "job" : "jobs"} ahead)`);
   }

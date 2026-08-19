@@ -380,6 +380,9 @@ db.exec(`
     exit_code INTEGER,
     error TEXT,
     created_artifacts TEXT NOT NULL DEFAULT '[]',
+    runner_status TEXT NOT NULL DEFAULT 'queued'
+      CHECK (runner_status IN ('queued', 'starting', 'running', 'finished')),
+    retry_at TEXT,
     repro_script_artifact_id TEXT,
     validation_attempt INTEGER,
     validation_purpose TEXT,
@@ -488,15 +491,24 @@ ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_
 ensureColumn("findings", "active_repro_script_artifact_id", "TEXT");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
+const hadRunnerStatus = (db.prepare("PRAGMA table_info(repro_runs)").all() as Array<{ name: string }>)
+  .some((row) => row.name === "runner_status");
+ensureColumn("repro_runs", "runner_status", "TEXT NOT NULL DEFAULT 'queued'");
+if (!hadRunnerStatus) {
+  db.prepare("UPDATE repro_runs SET runner_status = CASE WHEN finished_at IS NULL THEN 'running' ELSE 'finished' END").run();
+}
+ensureColumn("repro_runs", "retry_at", "TEXT");
 ensureColumn("repro_runs", "queued_at", "TEXT");
 ensureColumn("repro_runs", "runner_started_at", "TEXT");
 db.prepare("UPDATE repro_runs SET queued_at = started_at WHERE queued_at IS NULL").run();
-db.prepare("UPDATE repro_runs SET runner_started_at = started_at WHERE runner_started_at IS NULL").run();
-db.exec(`CREATE TRIGGER IF NOT EXISTS repro_runs_set_queued_at
+db.prepare(`UPDATE repro_runs SET runner_started_at = started_at
+  WHERE runner_started_at IS NULL AND runner_status IN ('running', 'finished')`).run();
+db.exec(`DROP TRIGGER IF EXISTS repro_runs_set_queued_at;
+  CREATE TRIGGER repro_runs_set_queued_at
   AFTER INSERT ON repro_runs
   WHEN NEW.queued_at IS NULL
   BEGIN
-    UPDATE repro_runs SET queued_at = NEW.started_at, runner_started_at = NEW.started_at WHERE id = NEW.id;
+    UPDATE repro_runs SET queued_at = NEW.started_at WHERE id = NEW.id;
   END`);
 ensureColumn("repro_runs", "validation_attempt", "INTEGER");
 ensureColumn("repro_runs", "validation_purpose", "TEXT");
@@ -673,14 +685,20 @@ function asArtifact(row: Record<string, unknown>): Artifact {
 }
 
 function asReproRun(row: Record<string, unknown>): ReproRun {
+  const runnerStatus = row.finished_at
+    ? "finished"
+    : ["queued", "starting", "running"].includes(String(row.runner_status))
+      ? String(row.runner_status) as ReproRunStatus
+      : "running";
   return {
     id: String(row.id),
     findingId: String(row.finding_id),
     queuedAt: String(row.queued_at || row.started_at),
-    startedAt: String(row.runner_started_at || row.started_at),
+    startedAt: row.runner_started_at ? String(row.runner_started_at) : null,
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? (String(row.outcome) as ReproOutcome) : null,
-    runnerStatus: row.finished_at ? "finished" : "running",
+    runnerStatus,
+    retryAt: row.retry_at ? String(row.retry_at) : null,
     queuePosition: null,
     activeWorkers: null,
     workerCapacity: null,
@@ -2458,7 +2476,10 @@ app.get("/api/findings", (req, res, next) => {
       .prepare(
         `SELECT f.*,
           latest.outcome AS latest_outcome,
-          CASE WHEN latest.id IS NULL THEN NULL WHEN latest.finished_at IS NULL THEN 'running' ELSE 'finished' END AS latest_runner_status,
+          CASE WHEN latest.id IS NULL THEN NULL
+            WHEN latest.finished_at IS NOT NULL THEN 'finished'
+            ELSE latest.runner_status
+          END AS latest_runner_status,
           latest.started_at AS latest_repro_at,
           (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
           (f.active_repro_script_artifact_id IS NOT NULL) AS has_repro_script
@@ -3337,6 +3358,8 @@ async function runRepro(reproRunId: string) {
       | Record<string, unknown>
       | undefined;
     if (!runRow) return;
+    db.prepare(`UPDATE repro_runs SET runner_status = 'running', runner_started_at = COALESCE(runner_started_at, ?)
+      WHERE id = ? AND runner_status IN ('queued', 'starting')`).run(nowIso(), reproRunId);
     const run = asReproRun(runRow);
     const finding = getFinding(run.findingId);
     const settings = getSettings();
@@ -3695,7 +3718,7 @@ function finishRepro(
 ) {
   const result = db.prepare(
     `UPDATE repro_runs
-     SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?
+     SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?, runner_status = 'finished'
      WHERE id = ? AND finished_at IS NULL`
   ).run(
     nowIso(),
