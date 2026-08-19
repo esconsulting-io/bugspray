@@ -919,7 +919,7 @@ async function reproBundle(reproRunId: string) {
   });
   const text = await response.text();
   assert.equal(response.status, 200, text);
-  return JSON.parse(text) as { verifyUrl: string; loginUrl: string; appBaseUrl: string };
+  return JSON.parse(text) as { verifyUrl: string; loginUrl: string; authStateOrigin: string; appBaseUrl: string };
 }
 
 const previewAuthRunId = await trigger(1017, "5".repeat(40));
@@ -942,8 +942,13 @@ assert.equal(
   "a replay never verifies against one host and then runs against another"
 );
 assert.equal(previewAuthBundle.loginUrl, "https://auth.example.com/login", "the identity provider is unchanged");
+assert.equal(
+  previewAuthBundle.authStateOrigin,
+  "https://app.example.com",
+  "the runner copies session state from the trusted application rather than the identity provider"
+);
 
-// Verifying on the preview is also where a replay reauthenticates, so what it writes back holds
+// Verifying on the preview copies the canonical session there, so what it writes back also holds
 // that preview's cookies. The shared profile is the session every other finding replays with, and
 // it keeps only what belongs to its own origin -- otherwise enabling preview replays would seed
 // unreviewed pull-request code's cookies into every later run.

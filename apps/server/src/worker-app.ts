@@ -5100,6 +5100,7 @@ function registerInternalRunnerRoutes(
         storageState,
         loginUrl: String(profileRow.login_url),
         verifyUrl,
+        authStateOrigin: new URL(profileVerifyUrl).origin,
         allowedOrigin: applicationOrigin || new URL(profileVerifyUrl).origin,
         automaticReauth
       });
@@ -5142,6 +5143,7 @@ function registerInternalRunnerRoutes(
     let storageState: Record<string, unknown> | undefined;
     let loginUrl: string | undefined;
     let verifyUrl: string | undefined;
+    let authStateOrigin: string | undefined;
     let automaticReauth: Awaited<ReturnType<typeof readAutomaticReauth>> = undefined;
     if (finding.requiresAuth && finding.authProfileId) {
       const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [finding.authProfileId]);
@@ -5150,6 +5152,7 @@ function registerInternalRunnerRoutes(
       if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
       storageState = await decryptJson(env.BUGSPRAY_DATA_KEY, await stateObject.text());
       loginUrl = String(profileRow.login_url);
+      authStateOrigin = new URL(String(profileRow.verify_url)).origin;
       // Rebased onto the run's target build, so the browser proves its session against the host
       // the script is about to run on rather than against the one the profile was captured on.
       verifyUrl = reproVerifyUrl(
@@ -5180,6 +5183,7 @@ function registerInternalRunnerRoutes(
       storageState,
       loginUrl,
       verifyUrl,
+      authStateOrigin,
       automaticReauth,
       appBaseUrl: runRow.verification_target_url
         ? String(runRow.verification_target_url)
@@ -5207,9 +5211,9 @@ function registerInternalRunnerRoutes(
       }
       const profile = await getWorkerAuthProfile(env, finding.authProfileId);
       if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
-      // A run rebased onto a preview reauthenticates there, so what comes back holds that
-      // preview's cookies. The shared profile is the durable session every other finding replays
-      // with, and it keeps only the state belonging to its own origin -- the same filter
+      // A run rebased onto a preview receives a copy of the canonical session, so what comes back
+      // also holds that preview's cookies. The shared profile is the durable session every other
+      // finding replays with, and it keeps only the state belonging to its own origin -- the same filter
       // `persistWorkerDiscoveryState` applies for exactly the same reason.
       const previewOrigin = reproPreviewOrigin(profile, runRow.verification_target_url
         ? String(runRow.verification_target_url)
