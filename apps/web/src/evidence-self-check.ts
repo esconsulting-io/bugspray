@@ -9,6 +9,7 @@ assert.equal(
   'Click <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">Save</code> on <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">/settings</code>.'
 );
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save." })), "Click `Save.");
+assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m) failed" })), "expect(locator) failed");
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
