@@ -99,6 +99,10 @@ const generatedVisibleCopy = validateReproScript(valid.replace(
   'const bug = page.getByText("Investigate why this generated recommendation changed after the next analysis run");'
 ));
 assert.ok(generatedVisibleCopy.warnings.some(({ ruleId }) => ruleId === "generated-visible-copy"));
+assert.match(
+  generatedVisibleCopy.warnings.find(({ ruleId }) => ruleId === "generated-visible-copy")?.message || "",
+  /runtime, value-agnostic invariant/
+);
 
 const superficiallyIsolated = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',

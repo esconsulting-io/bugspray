@@ -189,6 +189,10 @@ accessibility issues, transient loading states, browser-tool failures, and specu
    Write conclusive outcomes only after every `Repro N` block. Use one explicit, scoped bug-or-healthy
    locator race; aggregate container text, opaque predicates, and a required one-sided text state after
    the repro action fail preflight.
+   For generated or volatile content, express the finding and both repro outcomes as a runtime,
+   value-agnostic invariant. Treat quoted generated values as examples, not stable selectors, unless the
+   exact value is the defect. Before declaring a finding unrepairable, verify that no claim-level
+   invariant can still test the original symptom.
    When using a hard-coded workflow fixture, assert its behavioral preconditions before `Repro 1` and
    return an inconclusive `fixture_changed:` result when they no longer hold.
    Before writing a conclusive outcome, scroll the exact bug-or-healthy terminal locator into view and

@@ -311,7 +311,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       "warning",
       "generated-visible-copy",
       match.index,
-      "Long exact visible copy can drift when generated cards, recommendations, or saved results change; locate stable identity and assert independent fields instead."
+      "Long exact visible copy can drift when generated cards, recommendations, or saved results change. Treat quoted generated values as examples unless the exact value is the defect; express the outcome as a runtime, value-agnostic invariant."
     );
   }
   for (const match of scannable.matchAll(/\bwaitUntil\s*:\s*["']domcontentloaded["']/g)) {
