@@ -29,8 +29,8 @@ Customers do not receive Cloudflare, database, provider-app, or encryption-key a
 - Node.js 22.12+, pnpm, Docker, and Wrangler authentication for the intended Cloudflare account.
 - A Bugspray DNS zone in that account.
 - Workers Paid when hosted Playwright repros or authentication validation are enabled.
-- An identity provider connected to Cloudflare Access.
-- An account-scoped `CLOUDFLARE_API_TOKEN` with the Wrangler resource permissions plus **Access: Apps and Policies Write**, **Access: Service Tokens Write**, and **Access: Organizations, Identity Providers, and Groups Read**.
+- A Google OAuth web client for Bugspray's Cloudflare Access team domain.
+- An account-scoped `CLOUDFLARE_API_TOKEN` with the Wrangler resource permissions plus **Access: Apps and Policies Write**, **Access: Service Tokens Write**, and **Access: Organizations, Identity Providers, and Groups Write**.
 - Managed encrypted storage for platform, tenant, backup, and recovery keys.
 
 Confirm the account before creating anything:
@@ -38,6 +38,34 @@ Confirm the account before creating anything:
 ```bash
 pnpm exec wrangler whoami
 ```
+
+### Google sign-in
+
+Create one Google OAuth web client with an external audience. Use the Cloudflare Access team domain as
+the authorized JavaScript origin and `<team-domain>/cdn-cgi/access/callback` as the authorized redirect
+URI. For example, a team domain of `https://example.cloudflareaccess.com` uses:
+
+```text
+Authorized JavaScript origin: https://example.cloudflareaccess.com
+Authorized redirect URI: https://example.cloudflareaccess.com/cdn-cgi/access/callback
+```
+
+Load the client credentials and a Cloudflare token with **Access: Organizations, Identity Providers,
+and Groups Write** from managed secret storage, then configure the account-wide provider:
+
+```bash
+pnpm access:google
+```
+
+The command reads `CLOUDFLARE_API_TOKEN`, `BUGSPRAY_GOOGLE_CLIENT_ID`, and
+`BUGSPRAY_GOOGLE_CLIENT_SECRET`. It creates the Google provider when missing, preserves the single
+existing Google provider unchanged, and refuses to guess if the account has multiple Google providers.
+Rotate an existing provider's credentials explicitly in Cloudflare Zero Trust. Tenant Access
+applications use the account's configured identity providers, while their Access policy and Bugspray
+membership table still decide which authenticated emails may enter.
+
+Test the provider from Cloudflare Zero Trust, then sign in through the non-customer canary before
+changing a production tenant from password mode. Do not commit or paste the OAuth client secret.
 
 Provisioning commands create external resources and must run intentionally from an operations branch. Non-secret manifest changes are reviewed and merged normally. Production releases run only from a clean `main` at the fetched `origin/main` commit.
 

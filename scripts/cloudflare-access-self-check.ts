@@ -48,6 +48,16 @@ assert.equal((await api.updatePolicy("app-id", "policy-id", {
   decision: "allow",
   include: [{ email: { email: "owner@example.com" } }]
 })).id, "policy-id");
+assert.deepEqual(await api.listIdentityProviders(), [{
+  id: "google-id",
+  name: "Google",
+  type: "google"
+}]);
+assert.equal((await api.createIdentityProvider({
+  name: "Google",
+  type: "google",
+  config: { client_id: "client-id", client_secret: "client-secret" }
+})).id, "google-id");
 assert.deepEqual(await api.listServiceTokens("Bugspray tenant runner"), [{
   id: "service-token-id",
   name: "Bugspray tenant runner",
@@ -110,6 +120,12 @@ function responseFor(method: string, pathname: string): { status: number; body: 
   }
   if (pathname.includes("/policies")) {
     return success({ id: "policy-id", name: "Bugspray tenant people" });
+  }
+  if (pathname.endsWith("/access/identity_providers") && method === "GET") {
+    return success([{ id: "google-id", name: "Google", type: "google" }]);
+  }
+  if (pathname.includes("/access/identity_providers")) {
+    return success({ id: "google-id", name: "Google", type: "google" });
   }
   if (pathname.endsWith("/access/service_tokens") && method === "GET") {
     return success([serviceToken()]);
