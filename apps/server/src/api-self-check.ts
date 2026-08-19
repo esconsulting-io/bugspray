@@ -809,14 +809,14 @@ test("wait for cancellation", async () => {
   sortDb.prepare(`INSERT INTO findings
     (id, title, description, severity, status, repro_steps, created_at, updated_at)
     VALUES ('finding_updated_newer', 'Updated sort sample', '', 5, 'open', '[]', '2026-01-03', '2026-03-01')`).run();
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_newer', ?, '2026-03-01')`).run(created.id);
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_tied_older', ?, '2026-04-01')`).run(created.id);
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_tied_newer', ?, '2026-04-01')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01', 'running')`).run();
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_newer', ?, '2026-03-01', 'running')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_tied_older', ?, '2026-04-01', 'running')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_tied_newer', ?, '2026-04-01', 'running')`).run(created.id);
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_older' WHERE id = 'finding_sort_older'").run();
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_newer' WHERE id = ?").run(created.id);
   sortDb.close();

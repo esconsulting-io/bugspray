@@ -227,6 +227,13 @@ export default {
           message.ack();
           continue;
         }
+        if (!discovery && job.repro_run_id) {
+          await run(
+            requestBindings.DB,
+            "UPDATE repro_runs SET runner_status = 'starting' WHERE id = ? AND runner_status = 'queued'",
+            [String(job.repro_run_id)]
+          );
+        }
         const startOptions = runnerStartOptions(
           requestBindings,
           tenant.id,
@@ -285,6 +292,13 @@ export default {
           await run(requestBindings.DB, discovery
             ? "UPDATE discovery_sessions SET status = 'queued', error = ? WHERE id = ?"
             : "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
+          if (!discovery && job.repro_run_id) {
+            await run(
+              requestBindings.DB,
+              "UPDATE repro_runs SET runner_status = 'queued' WHERE id = ? AND runner_status = 'starting'",
+              [String(job.repro_run_id)]
+            );
+          }
           message.retry({ delaySeconds: Math.min(message.attempts * 5, 30) });
           continue;
         }

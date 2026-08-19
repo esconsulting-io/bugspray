@@ -491,6 +491,7 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? String(row.outcome) as ReproOutcome : null,
     runnerStatus,
+    retryAt: row.retry_at ? String(row.retry_at) : null,
     queuePosition: null,
     activeWorkers: null,
     workerCapacity: null,
@@ -5581,13 +5582,16 @@ async function queueWorkerValidationRun(
 ) {
   const reproRunId = makeId("repro");
   const timestamp = nowIso();
+  const retryAt = options.delaySeconds
+    ? new Date(Date.parse(timestamp) + options.delaySeconds * 1_000).toISOString()
+    : null;
   const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
   await env.DB.batch([
     statement(env.DB, `INSERT INTO repro_runs
       (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
        validation_attempt, platform_retry, validation_purpose, validation_expected_outcome,
-       verification_pull_request_url, verification_commit_sha, verification_target_url)
-      VALUES (?, ?, ?, '[]', 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`, [
+       verification_pull_request_url, verification_commit_sha, verification_target_url, retry_at)
+      VALUES (?, ?, ?, '[]', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
       reproRunId,
       String(previousRun.finding_id),
       timestamp,
@@ -5600,7 +5604,8 @@ async function queueWorkerValidationRun(
       previousRun.validation_expected_outcome ? String(previousRun.validation_expected_outcome) : null,
       previousRun.verification_pull_request_url ? String(previousRun.verification_pull_request_url) : null,
       previousRun.verification_commit_sha ? String(previousRun.verification_commit_sha) : null,
-      previousRun.verification_target_url ? String(previousRun.verification_target_url) : null
+      previousRun.verification_target_url ? String(previousRun.verification_target_url) : null,
+      retryAt
     ]),
     statement(env.DB, `INSERT INTO runner_jobs
       (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)

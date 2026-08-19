@@ -1537,6 +1537,7 @@ function compactReproRun(data: unknown) {
     ...(run.outcome ? { outcome: run.outcome } : {}),
     ...(run.summary ? { summary: compactText(run.summary) } : {}),
     ...(run.error ? { error: compactText(run.error) } : {}),
+    ...(run.retryAt ? { retryAt: run.retryAt } : {}),
     ...(typeof run.queuePosition === "number" ? { queuePosition: run.queuePosition } : {}),
     ...(Number(run.platformRetry) > 0 ? { platformRetry: run.platformRetry } : {})
   };

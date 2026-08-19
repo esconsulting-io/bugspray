@@ -69,6 +69,10 @@ const falsePositiveFeedbackSoftDeleteMigration = await readFile(
   path.join(rootDir, "migrations/0030_false_positive_feedback_soft_delete.sql"),
   "utf8"
 );
+const reproRetryScheduleMigration = await readFile(
+  path.join(rootDir, "migrations/0031_repro_retry_schedule.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -139,6 +143,7 @@ database.prepare("UPDATE findings SET last_repro_run_id = 'run_rejected_replacem
 database.exec(reproReplacementPreflightMigration);
 database.prepare("UPDATE findings SET false_positive_feedback = 'Legacy feedback.' WHERE id = 'finding_addressed'").run();
 database.exec(falsePositiveFeedbackSoftDeleteMigration);
+database.exec(reproRetryScheduleMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -262,6 +267,7 @@ assert.ok(reproColumns.includes("validation_purpose"));
 assert.ok(reproColumns.includes("validation_expected_outcome"));
 assert.ok(reproColumns.includes("queued_at"));
 assert.ok(reproColumns.includes("runner_started_at"));
+assert.ok(reproColumns.includes("retry_at"));
 for (const column of ["status", "resolution", "pull_request_url", "updated_at"]) {
   assert.ok(agentFeedbackColumns.includes(column), `${column} column is missing`);
 }
