@@ -1566,7 +1566,7 @@ function FindingPage() {
             </Card>
           </div>
 
-          <Card>
+          <Card className="min-w-0">
             <CardHeader>
               <CardTitle>Repro History</CardTitle>
               {visibleReproRuns[0] && (
@@ -1650,9 +1650,9 @@ function FindingDescription({ description }: { description: string }) {
 }
 
 export function InlineCodeText({ children }: { children: string }) {
-  return children.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
+  return <span className="[overflow-wrap:anywhere]">{children.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
     ? <code key={index} className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">{part.slice(1, -1)}</code>
-    : part);
+    : part)}</span>;
 }
 
 function FalsePositiveDialog({
