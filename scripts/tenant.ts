@@ -428,6 +428,13 @@ function renderConfig(manifest: TenantManifest) {
     compatibility_flags: ["nodejs_compat", "enable_nodejs_http_server_modules"],
     workers_dev: false,
     preview_urls: false,
+    observability: {
+      logs: {
+        enabled: true,
+        head_sampling_rate: 1,
+        invocation_logs: false
+      }
+    },
     routes: [{ pattern: new URL(manifest.publicUrl).hostname, custom_domain: true }],
     assets: {
       directory: "../../dist/web",

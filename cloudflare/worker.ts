@@ -16,6 +16,7 @@ import {
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest,
   persistWorkerDiscoveryState,
+  pruneExpiredReproLogs,
   recordDiscoveryContainerEvent,
   recordAutomaticReauthFailure,
   sweepWorkerPrGateRuns,
@@ -552,4 +553,6 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
   if (deletedMedia !== null) {
     console.log(`Historical repro media backfill removed ${deletedMedia} duplicate artifacts.`);
   }
+  const deletedLogs = await pruneExpiredReproLogs(requestBindings);
+  if (deletedLogs) console.log(`Expired ${deletedLogs} repro log artifacts.`);
 }

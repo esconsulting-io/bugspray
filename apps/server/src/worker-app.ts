@@ -151,6 +151,7 @@ const RUNNER_TOKEN_TTL_MS = RUNNER_TOKEN_TTL_SECONDS * 1000;
 const PR_GATE_ANALYSIS_TIMEOUT_SECONDS = 900;
 const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
+const REPRO_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;
 const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
 const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
@@ -566,6 +567,46 @@ export async function backfillHistoricalReproMedia(
 
   await run(env.DB, "UPDATE settings SET repro_media_backfilled_at = ? WHERE id = 1", [completedAt]);
   return deletedArtifacts;
+}
+
+export async function pruneExpiredReproLogs(
+  env: Pick<BugsprayBindings, "ARTIFACTS" | "DB">,
+  now = new Date()
+) {
+  const cutoff = new Date(now.getTime() - REPRO_LOG_RETENTION_MS).toISOString();
+  const artifacts = await all(env.DB, `SELECT artifacts.id, artifacts.repro_run_id, artifacts.object_key
+    FROM artifacts
+    JOIN repro_runs ON repro_runs.id = artifacts.repro_run_id
+    WHERE artifacts.kind IN ('stdout', 'stderr')
+      AND artifacts.created_at <= ?
+      AND repro_runs.finished_at IS NOT NULL
+    ORDER BY artifacts.created_at, artifacts.id
+    LIMIT 100`, [cutoff]);
+  let deleted = 0;
+
+  for (const artifact of artifacts) {
+    const artifactId = String(artifact.id);
+    const reproRunId = String(artifact.repro_run_id);
+    try {
+      if (artifact.object_key) await env.ARTIFACTS.delete(String(artifact.object_key));
+      await env.DB.batch([
+        statement(env.DB, "DELETE FROM artifacts WHERE id = ? AND kind IN ('stdout', 'stderr')", [artifactId]),
+        statement(env.DB, `UPDATE repro_runs SET created_artifacts = (
+          SELECT json_group_array(id) FROM (
+            SELECT id FROM artifacts WHERE repro_run_id = ? ORDER BY created_at, id
+          )
+        ) WHERE id = ?`, [
+          reproRunId,
+          reproRunId
+        ])
+      ]);
+      deleted += 1;
+    } catch (error) {
+      console.error(`Could not expire repro log ${artifactId}:`, error);
+    }
+  }
+
+  return deleted;
 }
 
 function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {

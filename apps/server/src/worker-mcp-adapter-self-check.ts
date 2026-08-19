@@ -25,6 +25,7 @@ import {
   createWorkerArtifactResponse,
   createWorkerApp,
   createWorkerMcpApiRequest,
+  pruneExpiredReproLogs,
   resolveTenantMember
 } from "./worker-app.js";
 
@@ -2041,6 +2042,31 @@ assert.equal(database.prepare("SELECT created_artifacts FROM repro_runs WHERE id
 assert.equal(database.prepare("SELECT repro_media_backfilled_at FROM settings WHERE id = 1")
   .get()?.repro_media_backfilled_at, "2026-01-02T00:00:00.000Z");
 assert.equal(await backfillHistoricalReproMedia(bindings, "2026-01-03T00:00:00.000Z"), null);
+
+addHistoricalRun(
+  "run_historical_logs",
+  "2026-01-01T00:00:06.000Z",
+  "Runner logs.",
+  ["stdout_historical", "stderr_historical", "trace_historical_logs", "stdout_recent"]
+);
+const historicalStdoutKey = addHistoricalArtifact("stdout_historical", "run_historical_logs", "stdout");
+const historicalStderrKey = addHistoricalArtifact("stderr_historical", "run_historical_logs", "stderr");
+const historicalTraceKey = addHistoricalArtifact("trace_historical_logs", "run_historical_logs", "trace");
+const recentStdoutKey = addHistoricalArtifact("stdout_recent", "run_historical_logs", "stdout");
+database.prepare("UPDATE artifacts SET created_at = ? WHERE id = ?")
+  .run("2026-01-15T00:00:00.000Z", "stdout_recent");
+addHistoricalRun("run_active_logs", "2026-01-01T00:00:07.000Z", "Active runner logs.", ["stdout_active"]);
+database.prepare("UPDATE repro_runs SET finished_at = NULL, runner_status = 'running' WHERE id = ?")
+  .run("run_active_logs");
+const activeStdoutKey = addHistoricalArtifact("stdout_active", "run_active_logs", "stdout");
+assert.equal(await pruneExpiredReproLogs(bindings, new Date("2026-02-01T00:00:00.000Z")), 2);
+assert.equal(objects.has(historicalStdoutKey), false);
+assert.equal(objects.has(historicalStderrKey), false);
+assert.equal(objects.has(historicalTraceKey), true);
+assert.equal(objects.has(recentStdoutKey), true);
+assert.equal(objects.has(activeStdoutKey), true);
+assert.equal(database.prepare("SELECT created_artifacts FROM repro_runs WHERE id = ?")
+  .get("run_historical_logs")?.created_artifacts, '["trace_historical_logs","stdout_recent"]');
 
 const previewStateKey = "auth/profile_preview/state.json.enc";
 const previewStorageState = {
