@@ -134,7 +134,7 @@ export function MenuSelect({
         popoverTarget={menuId}
         className={cn(
           "menu-select-trigger inline-flex h-9 items-center rounded-md border border-slate-200 bg-white text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200 disabled:cursor-not-allowed disabled:opacity-50",
-          triggerContent ? "w-9 justify-center" : "min-w-36 justify-between gap-3 px-3",
+          triggerContent ? "justify-center gap-1 px-2" : "min-w-36 justify-between gap-3 px-3",
           className
         )}
         disabled={disabled}
@@ -143,12 +143,8 @@ export function MenuSelect({
         aria-haspopup="menu"
         title={triggerContent ? ariaLabel : undefined}
       >
-        {triggerContent ?? (
-          <>
-            <span className="truncate">{selected?.label || value}</span>
-            <ChevronDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
-          </>
-        )}
+        {triggerContent ?? <span className="truncate">{selected?.label || value}</span>}
+        <ChevronDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
       </button>
       <div
         ref={menuRef}

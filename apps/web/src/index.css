@@ -306,11 +306,11 @@ pre {
   }
 }
 
-.menu-select-trigger > svg {
+.menu-select-trigger > svg:last-child {
   transition: transform 100ms ease-out;
 }
 
-.menu-select-root:has(.menu-select-popover:popover-open) .menu-select-trigger > svg {
+.menu-select-root:has(.menu-select-popover:popover-open) .menu-select-trigger > svg:last-child {
   transform: rotate(180deg);
 }
 
@@ -367,7 +367,7 @@ pre {
   .status-motion,
   .motion-dialog,
   .motion-dialog::backdrop,
-  .menu-select-trigger > svg,
+  .menu-select-trigger > svg:last-child,
   .menu-select-popover {
     transition: none;
   }
