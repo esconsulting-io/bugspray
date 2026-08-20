@@ -1369,30 +1369,14 @@ function FindingPage() {
         />
       )}
       <div className="finding-detail-panel content-reveal min-w-0 space-y-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1
-                id="finding-detail-title"
-                className={cn("text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
-              >
-                <InlineCodeText>{detail.title}</InlineCodeText>
-              </h1>
-            </div>
-            <FindingTags tags={detail.tags} />
-            <div className="flex flex-wrap gap-3 text-sm text-slate-500">
-              <span>{formatDate(detail.createdAt)}</span>
-              <span>{detail.agentName || "Unknown agent"}</span>
-              {detail.url && (
-                <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
-                  {detail.url}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
-              {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
-            </div>
-          </div>
-          <div className="flex flex-wrap justify-end gap-2">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-start justify-end gap-2">
+            <h1
+              id="finding-detail-title"
+              className={cn("min-w-0 flex-auto text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
+            >
+              <InlineCodeText>{detail.title}</InlineCodeText>
+            </h1>
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
             <MenuSelect
               value={authenticationValue}
@@ -1463,6 +1447,18 @@ function FindingPage() {
                 aria-label="Update finding status"
               />
             </div>
+          </div>
+          <FindingTags tags={detail.tags} />
+          <div className="flex flex-wrap gap-3 text-sm text-slate-500">
+            <span>{formatDate(detail.createdAt)}</span>
+            <span>{detail.agentName || "Unknown agent"}</span>
+            {detail.url && (
+              <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                {detail.url}
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+            {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
           </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
