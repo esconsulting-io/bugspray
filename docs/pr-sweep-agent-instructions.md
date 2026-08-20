@@ -175,6 +175,9 @@ accessibility issues, transient loading states, browser-tool failures, and specu
 3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when
    timing or sequence is essential.
 4. Create and attach the shortest deterministic Playwright repro possible.
+   Keep every user-visible value realistic: use a fixed natural prompt or name and assert it exactly;
+   never add QA sentinels, run IDs, marker prefixes, or `reply with exactly` scaffolding merely to
+   simplify locators.
    Treat the initial `page.goto` and readiness checks as setup before `Repro 1`, and omit that setup
    navigation from the submitted reproduction steps so the retained video starts on settled application
    UI. Include navigation in a `Repro N` block only when navigation or loading behavior is itself under
