@@ -307,7 +307,8 @@ pre {
 }
 
 .menu-select-trigger > svg:last-child {
-  transition: transform 100ms ease-out;
+  transform: scaleY(1);
+  transition: transform 180ms ease-in-out;
 }
 
 .menu-select-root:has(.menu-select-popover:popover-open) .menu-select-trigger > svg:last-child {
