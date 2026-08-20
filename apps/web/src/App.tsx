@@ -1884,8 +1884,11 @@ function FindingVideo({
       const shortcut = videoShortcut(event.key);
       if (shortcut === null) return;
       event.preventDefault();
-      if (shortcut === "toggle") togglePlayback();
-      else if (shortcut === "theater") onToggleTheater();
+      if (shortcut === "toggle") {
+        const resumedWithSpace = event.key === " " && videoRef.current?.paused && !videoRef.current.ended;
+        togglePlayback();
+        if (resumedWithSpace) showControls(1800);
+      } else if (shortcut === "theater") onToggleTheater();
       else if (shortcut === "fullscreen") void toggleFullscreen();
       else if (shortcut === "mute") toggleMute();
       else if (shortcut === "speed-down") changePlaybackRate(-0.25);
