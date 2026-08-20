@@ -6,6 +6,27 @@ export function cn(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
 }
 
+export function positionPopover(
+  trigger: HTMLElement | null,
+  menu: HTMLElement | null,
+  width: number,
+  height: number,
+  align: "left" | "right" = "right"
+) {
+  if (!trigger || !menu) return;
+  const triggerRect = trigger.getBoundingClientRect();
+  const gap = 4;
+  const viewportPadding = 8;
+  const preferredLeft = align === "right" ? triggerRect.right - width : triggerRect.left;
+  const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - width - viewportPadding);
+  const below = triggerRect.bottom + gap;
+  const opensBelow = below + height <= window.innerHeight - viewportPadding;
+  const top = opensBelow ? below : Math.max(viewportPadding, triggerRect.top - height - gap);
+
+  Object.assign(menu.style, { width: `${width}px`, left: `${left}px`, top: `${top}px` });
+  menu.dataset.placement = opensBelow ? "bottom" : "top";
+}
+
 export function MenuChevron({ className }: { className?: string }) {
   return (
     <svg
@@ -123,26 +144,8 @@ export function MenuSelect({
 
   function positionMenu() {
     const trigger = triggerRef.current;
-    const menu = menuRef.current;
-    if (!trigger || !menu) return;
-
-    const triggerRect = trigger.getBoundingClientRect();
-    const positionedMenuWidth = menuWidth || triggerRect.width;
-    const menuHeight = options.length * 40 + 10;
-    const gap = 4;
-    const viewportPadding = 8;
-    const preferredLeft = align === "right" ? triggerRect.right - positionedMenuWidth : triggerRect.left;
-    const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - positionedMenuWidth - viewportPadding);
-    const below = triggerRect.bottom + gap;
-    const opensBelow = below + menuHeight <= window.innerHeight - viewportPadding;
-    const top = opensBelow ? below : Math.max(viewportPadding, triggerRect.top - menuHeight - gap);
-
-    Object.assign(menu.style, {
-      width: `${positionedMenuWidth}px`,
-      left: `${left}px`,
-      top: `${top}px`
-    });
-    menu.dataset.placement = opensBelow ? "bottom" : "top";
+    if (!trigger) return;
+    positionPopover(trigger, menuRef.current, menuWidth || trigger.getBoundingClientRect().width, options.length * 40 + 10, align);
   }
 
   return (
