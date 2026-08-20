@@ -5,7 +5,13 @@ import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
 type McpClient = typeof mcpClients[number];
 
-export function McpSetupCard() {
+export function McpSetupCard({
+  reportMissingFeatures,
+  onReportMissingFeaturesChange
+}: {
+  reportMissingFeatures: boolean;
+  onReportMissingFeaturesChange: (enabled: boolean) => void;
+}) {
   const [client, setClient] = useState<McpClient>("Codex");
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const endpoint = `${window.location.origin}/mcp`;
@@ -29,9 +35,33 @@ export function McpSetupCard() {
   return (
     <Card data-testid="mcp-setup-card">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Cable className="h-4 w-4" /> Connect an agent</CardTitle>
+        <CardTitle>Agent configuration</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div className="space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">Finding policy</h3>
+            <p className="mt-1 text-sm leading-6 text-slate-600">Control which product gaps agents may submit.</p>
+          </div>
+          <label className="flex max-w-xl cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
+            <span className="min-w-0">
+              <span className="block text-sm font-medium text-slate-800">Report missing features</span>
+              <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+                Allow material unimplemented capabilities as <code>[Feature gap]</code> findings. When off, agents report only violations of shipped behavior or documented contracts.
+              </span>
+            </span>
+            <input
+              data-testid="report-missing-features"
+              type="checkbox"
+              role="switch"
+              className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+              checked={reportMissingFeatures}
+              onChange={(event) => onReportMissingFeaturesChange(event.target.checked)}
+            />
+          </label>
+        </div>
+
+        <h3 className="flex items-center gap-2 border-t border-slate-200 pt-5 text-sm font-semibold text-slate-900"><Cable className="h-4 w-4" /> Connect an agent</h3>
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
           <div className="min-w-0 space-y-1">
             <p className="text-sm text-slate-700">
