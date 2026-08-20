@@ -44,6 +44,7 @@ import {
   Maximize2,
   Minimize2,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   Search,
@@ -1233,6 +1234,16 @@ function FindingPage() {
     await loadFindings();
   }
 
+  async function deleteFalsePositiveFeedback() {
+    if (!window.confirm("Delete this false positive feedback and reopen the finding?")) return;
+    setActionError("");
+    try {
+      await patch({ status: "open", falsePositiveFeedback: null });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function runRepro() {
     if (!detail) return;
     setReproStarting(true);
@@ -1470,7 +1481,14 @@ function FindingPage() {
           <Card>
             <CardHeader className="flex items-center justify-between gap-3">
               <CardTitle>False positive feedback</CardTitle>
-              <Button variant="secondary" onClick={() => setFalsePositiveMode("edit")}>Edit</Button>
+              <div className="flex items-center gap-1">
+                <Button className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-edit-btn" aria-label="Edit false positive feedback" title="Edit feedback" onClick={() => setFalsePositiveMode("edit")}>
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                </Button>
+                <Button className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-delete-btn" aria-label="Delete false positive feedback" title="Delete feedback" onClick={() => void deleteFalsePositiveFeedback()}>
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
             </CardHeader>
             <CardContent><p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.falsePositiveFeedback}</p></CardContent>
           </Card>
