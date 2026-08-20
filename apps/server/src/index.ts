@@ -397,6 +397,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_base_url TEXT NOT NULL DEFAULT '',
+    report_missing_features INTEGER NOT NULL DEFAULT 0,
     trusted_repro_execution INTEGER NOT NULL DEFAULT 0,
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
     linear_api_key TEXT,
@@ -518,6 +519,7 @@ ensureColumn("repro_runs", "verification_pull_request_url", "TEXT");
 ensureColumn("repro_runs", "verification_commit_sha", "TEXT");
 ensureColumn("repro_runs", "verification_target_url", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
+ensureColumn("settings", "report_missing_features", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "linear_oauth_tokens", "TEXT");
 ensureColumn("settings", "linear_workspace_id", "TEXT NOT NULL DEFAULT ''");
@@ -1004,6 +1006,7 @@ function getSettings(): Settings {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    reportMissingFeatures: Number(row.report_missing_features) === 1,
     mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
@@ -1978,11 +1981,12 @@ app.patch("/api/settings", async (req, res, next) => {
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
-    for (const key of ["autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
+    for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
       if (req.body[key] !== undefined && typeof req.body[key] !== "boolean") {
         throw badRequest(`${key} must be a boolean.`);
       }
     }
+    const reportMissingFeatures = req.body.reportMissingFeatures ?? current.reportMissingFeatures;
     const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
     const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
     const prPreviewUrlTemplate = prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
@@ -2064,7 +2068,7 @@ app.patch("/api/settings", async (req, res, next) => {
     }
     db.prepare(
       `UPDATE settings
-       SET app_base_url = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, report_missing_features = ?, repro_timeout_seconds = ?,
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?,
@@ -2073,6 +2077,7 @@ app.patch("/api/settings", async (req, res, next) => {
        WHERE id = 1`
     ).run(
       appBaseUrl,
+      reportMissingFeatures ? 1 : 0,
       Math.floor(timeout),
       linearTeamId,
       linearTeamName,

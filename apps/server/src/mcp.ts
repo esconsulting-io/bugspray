@@ -10,7 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
-import { MCP_SETTABLE_FINDING_STATUSES, type AuthProfile } from "../../shared/types.js";
+import { MCP_SETTABLE_FINDING_STATUSES, type AuthProfile, type Settings } from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
@@ -52,9 +52,16 @@ type ObservableToolHandler = (
 ) => CallToolResult | Promise<CallToolResult>;
 const realisticInputGuidance =
   "Deterministic does not mean synthetic: every value visibly entered or created in the product must read like plausible user data. Do not add QA sentinels, run IDs, marker prefixes, or instructions such as 'reply with exactly ...' merely to simplify assertions; use a fixed natural value and assert it exactly instead.";
-const findingBar = `Finding bar:
+const missingFeaturePolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
+  ? "- Missing or unimplemented capabilities may be submitted only when they materially impair a real user workflow. Prefix the title with `[Feature gap]`, state that no shipped contract promises the capability, and describe the gap without calling it a regression or broken existing behavior."
+  : "- Missing or unimplemented capabilities are product ideas, not bugs. Do not submit a finding when the observation merely lacks persistence, warnings, restoration, filtering, export, or another capability that no authoritative product contract promises.";
+const productIntentPolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
+  ? "- For claims that shipped behavior is broken, establish that the observation contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, do not present the claim as broken existing behavior."
+  : "- Before submitting, establish that the observed behavior contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, investigate further or do not submit.";
+const findingBar = (reportMissingFeatures: boolean) => `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
-- Before submitting, establish that the observed behavior contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, investigate further or do not submit.
+${productIntentPolicy(reportMissingFeatures)}
+${missingFeaturePolicy(reportMissingFeatures)}
 - Start every publishable scenario from a plausible user goal, using inputs and actions a reasonable user could conceivably choose in real product use. Source-guided exploration may reveal features to test, but do not submit a scenario whose main purpose is to name or force an internal tool or implementation detail, manufacture malformed internal input, or perform an implausible sequence solely to provoke a failure. Reproduce the issue through natural user intent before submission; if that framing does not reach it, do not submit.
 - ${realisticInputGuidance}
 - Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visibly demonstrated in the repro. Do not submit when the condition can only be created or proved with raw internal GraphQL or API calls, database edits, DevTools, or hidden fixture state; those shortcuts may only set up an equivalent user-reachable state that the recording shows.
@@ -90,9 +97,9 @@ const reproStepStyle = "interaction";
 const reproStepGuidance =
   "Assigned reproduction-step style: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as click, drag, fill, select, press, reload, or navigation that is itself under test—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 
-const reportingGuide = () => `# Reporting findings with bugspray
+const reportingGuide = (reportMissingFeatures = false) => `# Reporting findings with bugspray
 
-${findingBar}
+${findingBar(reportMissingFeatures)}
 
 Use this sequence:
 
@@ -105,7 +112,7 @@ Use this sequence:
    ${reproStepMarkerContract}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
-9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
+9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting finding and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
@@ -411,6 +418,11 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }
     return finding.reproSteps as string[];
   };
+  const currentReportingPolicy = async () => {
+    const settings = await api("/settings") as Partial<Settings>;
+    const reportMissingFeatures = settings.reportMissingFeatures === true;
+    return { guide: reportingGuide(reportMissingFeatures), reportMissingFeatures };
+  };
 
   const server = new McpServer(
     { name: "bugspray", version: "0.1.0" },
@@ -463,14 +475,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       annotations: readOnlyAnnotations
     },
     async () => {
-      const guide = reportingGuide();
       try {
-        const [schema, findings] = await Promise.all([
+        const [policy, schema, findings] = await Promise.all([
+          currentReportingPolicy(),
           api("/findings/schema"),
           api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc")
         ]);
         return toolResult({
-          guide,
+          ...policy,
           reproStepStyle,
           schema,
           validationDrafts: unresolvedValidationDrafts(findings),
@@ -478,7 +490,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         });
       } catch (error) {
         return toolResult({
-          guide,
+          guide: reportingGuide(false),
+          reportMissingFeatures: false,
           reproStepStyle,
           bugsprayUrl: publicBugsprayUrl.href,
           connectionError: error instanceof Error ? error.message : String(error)
@@ -1109,7 +1122,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        `Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Before submission, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect, and unclear or conflicting intent does not qualify. Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
+        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1242,7 +1255,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description: "Complete skill-free workflow for verified findings and deterministic Playwright repros.",
       mimeType: "text/markdown"
     },
-    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: reportingGuide() }] })
+    async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: "text/markdown", text: (await currentReportingPolicy()).guide }]
+    })
   );
 
   server.registerResource(
@@ -1266,12 +1281,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         "Guide an agent through settled-state verification, duplicate checking, evidence capture, and submission.",
       argsSchema: { candidate: z.string().describe("The observed symptom and any evidence already collected.") }
     },
-    ({ candidate }) => ({
+    async ({ candidate }) => ({
       messages: [{
         role: "user" as const,
         content: {
           type: "text" as const,
-          text: `${reportingGuide()}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
+          text: `${(await currentReportingPolicy()).guide}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
         }
       }]
     })
