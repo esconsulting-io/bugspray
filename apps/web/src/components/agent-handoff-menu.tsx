@@ -60,6 +60,7 @@ export function AgentHandoffMenu({
         ref={triggerRef}
         type="button"
         variant="secondary"
+        className="menu-select-trigger !gap-1 !border-slate-200 !px-2 !text-slate-700 outline-none focus-visible:ring-2 focus-visible:ring-slate-200"
         popoverTarget={menuId}
         onClick={positionMenu}
         title={copied ? "Agent prompt copied" : "Fix with agent"}
@@ -75,7 +76,7 @@ export function AgentHandoffMenu({
         popover="auto"
         role="menu"
         aria-label="Fix with agent"
-        className="fixed m-0 w-60 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
+        className="menu-select-popover fixed m-0 w-60 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
       >
         {actions.map((action) => action.href ? (
           <a
