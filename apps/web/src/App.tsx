@@ -1887,7 +1887,7 @@ function FindingVideo({
       if (shortcut === "toggle") {
         const resumedWithSpace = event.key === " " && videoRef.current?.paused && !videoRef.current.ended;
         togglePlayback();
-        if (resumedWithSpace) showControls(1800);
+        if (resumedWithSpace) showControls(1500);
       } else if (shortcut === "theater") onToggleTheater();
       else if (shortcut === "fullscreen") void toggleFullscreen();
       else if (shortcut === "mute") toggleMute();
