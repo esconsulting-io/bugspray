@@ -306,13 +306,34 @@ pre {
   }
 }
 
-.menu-select-trigger > svg:last-child {
-  transform: scaleY(1);
+.menu-select-chevron > path {
+  transform-box: view-box;
+  transform-origin: center;
   transition: transform 140ms ease-in-out;
 }
 
-.menu-select-root:has(.menu-select-popover:popover-open) .menu-select-trigger > svg:last-child {
-  transform: scaleY(-1);
+.menu-select-chevron-left {
+  transform: translateY(12.5%) rotate(45deg);
+}
+
+.menu-select-chevron-right {
+  transform: translateY(12.5%) rotate(-45deg);
+}
+
+.menu-select-root:has(.menu-select-popover:popover-open) .menu-select-chevron-left {
+  transform: translateY(-12.5%) rotate(-45deg);
+}
+
+.menu-select-root:has(.menu-select-popover:popover-open) .menu-select-chevron-right {
+  transform: translateY(-12.5%) rotate(45deg);
+}
+
+.menu-select-trigger > svg:last-child:not(.menu-select-chevron) {
+  transition: transform 140ms ease-in-out;
+}
+
+.menu-select-root:has(.menu-select-popover:popover-open) .menu-select-trigger > svg:last-child:not(.menu-select-chevron) {
+  transform: rotate(180deg);
 }
 
 .menu-select-popover {
@@ -368,7 +389,8 @@ pre {
   .status-motion,
   .motion-dialog,
   .motion-dialog::backdrop,
-  .menu-select-trigger > svg:last-child,
+  .menu-select-chevron > path,
+  .menu-select-trigger > svg:last-child:not(.menu-select-chevron),
   .menu-select-popover {
     transition: none;
   }

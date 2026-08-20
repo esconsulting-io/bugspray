@@ -1,7 +1,7 @@
-import { Bot, Check, ChevronDown } from "lucide-react";
+import { Bot, Check } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { buildAgentHandoff } from "../agent-handoff";
-import { Button } from "./ui";
+import { Button, MenuChevron } from "./ui";
 
 export function AgentHandoffMenu({
   handoff,
@@ -68,7 +68,7 @@ export function AgentHandoffMenu({
         aria-haspopup="menu"
       >
         {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Bot className="h-4 w-4" aria-hidden="true" />}
-        <ChevronDown className="h-4 w-4 opacity-60" aria-hidden="true" />
+        <MenuChevron className="h-4 w-4 opacity-60" />
       </Button>
       <div
         ref={menuRef}

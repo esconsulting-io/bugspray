@@ -1,9 +1,28 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { useId, useRef } from "react";
 
 export function cn(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
+}
+
+export function MenuChevron({ className }: { className?: string }) {
+  return (
+    <svg
+      className={cn("menu-select-chevron", className)}
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path className="menu-select-chevron-left" d="M 12 12 H 3.5" />
+      <path className="menu-select-chevron-right" d="M 12 12 H 20.5" />
+    </svg>
+  );
 }
 
 export function Button({
@@ -144,7 +163,7 @@ export function MenuSelect({
         title={triggerContent ? ariaLabel : undefined}
       >
         {triggerContent ?? <span className="truncate">{selected?.label || value}</span>}
-        <ChevronDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
+        <MenuChevron className="h-4 w-4 shrink-0 opacity-60" />
       </button>
       <div
         ref={menuRef}
