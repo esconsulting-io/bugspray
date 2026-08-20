@@ -106,9 +106,14 @@ export function McpSetupCard({
                   Install in Cursor
                 </a>
               )}
-              <Button type="button" variant="secondary" onClick={() => void copySetup()}>
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-9 px-0"
+                aria-label={copyStatus === "copied" ? "Copied" : setup.copyLabel}
+                onClick={() => void copySetup()}
+              >
                 {copyStatus === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                {copyStatus === "copied" ? "Copied" : setup.copyLabel}
               </Button>
             </div>
           </div>
