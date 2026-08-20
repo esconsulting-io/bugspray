@@ -36,6 +36,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleUserRound,
   Download,
   Ellipsis,
   ExternalLink,
@@ -1215,6 +1216,7 @@ function FindingPage() {
       label: profile.name
     }))
   ];
+  const authenticationLabel = authenticationOptions.find(({ value }) => value === authenticationValue)?.label || authenticationValue;
   const agentHandoff = buildAgentHandoff({
     findingId: detail.id,
     bugsprayOrigin: window.location.origin,
@@ -1390,13 +1392,16 @@ function FindingPage() {
               {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
             <MenuSelect
               value={authenticationValue}
               options={authenticationOptions}
               onValueChange={(value) => void updateAuthentication(value)}
-              aria-label="Authentication for this finding"
+              align="right"
+              triggerContent={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
+              menuWidth={192}
+              aria-label={`Authentication: ${authenticationLabel}`}
             />
             <span title={linearUnavailable ? "Connect Linear in Settings to create an issue" : undefined}>
               <Button
