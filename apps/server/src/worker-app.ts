@@ -1296,6 +1296,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    reportMissingFeatures: Number(row.report_missing_features) === 1,
     mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
@@ -2891,11 +2892,12 @@ function registerApplicationRoutes(
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
-    for (const key of ["autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
+    for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
       if (req.body[key] !== undefined && typeof req.body[key] !== "boolean") {
         throw badRequest(`${key} must be a boolean.`);
       }
     }
+    const reportMissingFeatures = req.body.reportMissingFeatures ?? current.reportMissingFeatures;
     const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
     const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
     const prPreviewUrlTemplate = prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
@@ -2989,7 +2991,7 @@ function registerApplicationRoutes(
     await run(
       env.DB,
       `UPDATE settings
-       SET app_base_url = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, report_missing_features = ?, repro_timeout_seconds = ?,
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?,
@@ -2998,6 +3000,7 @@ function registerApplicationRoutes(
        WHERE id = 1`,
       [
         appBaseUrl,
+        reportMissingFeatures ? 1 : 0,
         Math.floor(timeout),
         linearTeamId,
         linearTeamName,

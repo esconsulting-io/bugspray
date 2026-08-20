@@ -224,6 +224,7 @@ try {
   const initialSettings = await json<Settings>(`${baseUrl}/api/settings`);
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
+    reportMissingFeatures: false,
     mcpActivityAvailable: false,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: true,
@@ -252,6 +253,10 @@ try {
   assert.equal(hiddenMcpActivity.status, 404);
   await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateLinearIssues: true }), 400);
   await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateGitHubIssues: true }), 400);
+  const featureGapSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
+    reportMissingFeatures: true
+  }));
+  assert.equal(featureGapSettings.reportMissingFeatures, true);
 
   const submittedFeedback = await json<{ id: string; received: true }>(`${baseUrl}/api/agent-feedback`, {
     method: "POST",
@@ -452,6 +457,7 @@ try {
     { linearTeamId: 123 },
     { autoCreateLinearIssues: "true" },
     { autoCreateGitHubIssues: "true" },
+    { reportMissingFeatures: "true" },
     { prPreviewUrlTemplate: "https://preview.example.com" },
     { prPreviewUrlTemplate: "https://pr-{pr}.example.com" },
     { prPreviewUrlTemplate: "http://pr-{number}.example.com" },
@@ -484,7 +490,7 @@ try {
     `SELECT linear_api_key, github_token, github_installation_id, github_repository_id,
             github_repository, slack_access_token, slack_team_id, slack_team_name, slack_channel_id,
             slack_channel_name, auto_create_linear_issues, auto_create_github_issues,
-            pr_preview_url_template
+            pr_preview_url_template, report_missing_features
      FROM settings WHERE id = 1`
   ).get() as Record<string, unknown>;
   settingsDb.exec(`
@@ -505,6 +511,7 @@ try {
   assert.equal(storedSettings.slack_channel_name, "bugs");
   assert.equal(storedSettings.auto_create_linear_issues, 0);
   assert.equal(storedSettings.auto_create_github_issues, 0);
+  assert.equal(storedSettings.report_missing_features, 1);
   // Cleared to NULL, not to an empty string: the gate reads this column to decide whether it has a
   // preview to derive, and a blank value it treated as configured would be a preview it cannot use.
   assert.equal(storedSettings.pr_preview_url_template, null);

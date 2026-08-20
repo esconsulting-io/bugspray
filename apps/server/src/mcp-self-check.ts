@@ -65,6 +65,7 @@ const searchedStatuses: Array<string | null> = [];
 const searchedSorts: Array<string | null> = [];
 const findingViews: Array<string | null> = [];
 let waitedFindingReads = 0;
+let reportMissingFeatures = false;
 let findingReproRuns: Array<Record<string, unknown>> = [
   { id: "repro_1", outcome: "inconclusive", summary: "The expected locator was missing.", artifacts: [] },
   {
@@ -103,6 +104,10 @@ const apiServer = createServer((request, response) => {
   }
   if (request.method === "GET" && url.pathname === "/api/findings/schema") {
     response.end(JSON.stringify({ endpoint: "POST /api/findings" }));
+    return;
+  }
+  if (request.method === "GET" && url.pathname === "/api/settings") {
+    response.end(JSON.stringify({ reportMissingFeatures }));
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/findings") {
@@ -741,6 +746,8 @@ try {
     }
   });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.equal((reportingGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, false);
+  assert.match(JSON.stringify(reportingGuide.content), /Missing or unimplemented capabilities are product ideas, not bugs/);
   assert.match(JSON.stringify(reportingGuide.content), /authoritative visual evidence/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(reportingGuide.content), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
@@ -752,6 +759,16 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
+  reportMissingFeatures = true;
+  const featureGapGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.equal((featureGapGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, true);
+  assert.match(JSON.stringify(featureGapGuide.content), /Prefix the title with `\[Feature gap\]`/);
+  assert.doesNotMatch(JSON.stringify(featureGapGuide.content), /product ideas, not bugs/);
+  assert.match(JSON.stringify((await client.readResource({ uri: "bugspray://reporting-guide" })).contents), /\[Feature gap\]/);
+  assert.match(JSON.stringify((await client.getPrompt({
+    name: "report_verified_bug",
+    arguments: { candidate: "A material capability is missing." }
+  })).messages), /\[Feature gap\]/);
   const ingestionStats = await client.callTool({ name: "get_ingestion_stats", arguments: {} });
   assert.match(JSON.stringify(ingestionStats.content), /successes/);
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });

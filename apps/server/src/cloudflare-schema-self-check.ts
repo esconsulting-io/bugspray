@@ -73,6 +73,10 @@ const reproRetryScheduleMigration = await readFile(
   path.join(rootDir, "migrations/0031_repro_retry_schedule.sql"),
   "utf8"
 );
+const missingFeatureReportingMigration = await readFile(
+  path.join(rootDir, "migrations/0032_missing_feature_reporting.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -144,6 +148,7 @@ database.exec(reproReplacementPreflightMigration);
 database.prepare("UPDATE findings SET false_positive_feedback = 'Legacy feedback.' WHERE id = 'finding_addressed'").run();
 database.exec(falsePositiveFeedbackSoftDeleteMigration);
 database.exec(reproRetryScheduleMigration);
+database.exec(missingFeatureReportingMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -226,7 +231,7 @@ const settings = database.prepare(
           slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name, linear_api_key,
           linear_oauth_tokens, linear_workspace_id, linear_workspace_name, linear_app_user_id, linear_team_name,
           repro_media_backfilled_at, auto_create_linear_issues, auto_create_github_issues,
-          pr_preview_url_template
+          pr_preview_url_template, report_missing_features
    FROM settings WHERE id = 1`
 ).get();
 assert.equal(settings?.github_token, null);
@@ -247,6 +252,7 @@ assert.equal(settings?.linear_team_name, "");
 assert.equal(settings?.repro_media_backfilled_at, null);
 assert.equal(settings?.auto_create_linear_issues, 0);
 assert.equal(settings?.auto_create_github_issues, 0);
+assert.equal(settings?.report_missing_features, 0);
 // Null rather than an empty string: a deployment that has configured no preview URL template has
 // no preview to replay against, and the gate must be able to tell that apart from a blank one.
 assert.equal(settings?.pr_preview_url_template, null);
