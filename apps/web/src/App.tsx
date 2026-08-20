@@ -1392,7 +1392,7 @@ function FindingPage() {
               {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
             </div>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
             <MenuSelect
               value={authenticationValue}
