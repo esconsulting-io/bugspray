@@ -390,6 +390,8 @@ try {
   assert.match(submitTool?.description || "", /hidden fixture, database, DevTools, or raw internal API state/i);
   assert.match(submitTool?.description || "", /plausible user goal/i);
   assert.match(submitTool?.description || "", /name or force an internal tool or implementation detail/i);
+  assert.match(submitTool?.description || "", /Deterministic does not mean synthetic/i);
+  assert.match(submitTool?.description || "", /use a fixed natural value/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(!submitTool?.inputSchema.required?.includes("visualEvidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
@@ -434,6 +436,7 @@ try {
   assert.match(preflightTool?.description || "", /absence-only healthy outcomes/i);
   assert.match(preflightTool?.description || "", /aggregate or opaque terminal evidence/i);
   assert.match(preflightTool?.description || "", /warnings for hard-coded counts/i);
+  assert.match(preflightTool?.description || "", /synthetic user-visible inputs/i);
   assert.ok(preflightTool?.inputSchema.required?.includes("reproSteps"));
   assert.match(JSON.stringify(preflightTool?.inputSchema), /literal await test\.step/);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
@@ -463,6 +466,8 @@ try {
     /plausible user goal/,
     /main purpose is to name or force an internal tool or implementation detail/,
     /Reproduce the issue through natural user intent before submission/,
+    /Deterministic does not mean synthetic/,
+    /use a fixed natural value and assert it exactly/,
     /Do not spend time collecting evidence for them/,
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /accessible name.*aria-label.*title.*automation locator text.*visible product label/i,
