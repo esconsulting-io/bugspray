@@ -1369,32 +1369,46 @@ function FindingPage() {
         />
       )}
       <div className="finding-detail-panel content-reveal min-w-0 space-y-4">
-        <div className="space-y-2">
-          <div className="flex items-start gap-2">
+        <header className="space-y-3" aria-labelledby="finding-detail-title">
+          <div className="space-y-2">
             <h1
               id="finding-detail-title"
-              className={cn("min-w-0 flex-auto text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
+              className={cn("text-2xl font-semibold leading-8 tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
             >
               <InlineCodeText>{detail.title}</InlineCodeText>
             </h1>
-            <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
+            <FindingTags tags={detail.tags} />
           </div>
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
-            <div className="min-w-0 flex-1 space-y-2">
-              <FindingTags tags={detail.tags} />
-              <div className="flex flex-wrap gap-3 text-sm text-slate-500">
-                <span>{formatDate(detail.createdAt)}</span>
-                <span>{detail.agentName || "Unknown agent"}</span>
-                {detail.url && (
-                  <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
-                    {detail.url}
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                )}
-                {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
-              </div>
+          <dl className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-600">
+            <div className="inline-flex items-baseline gap-2">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-400">Created</dt>
+              <dd>{formatDate(detail.createdAt)}</dd>
             </div>
-            <div className="flex max-w-full shrink-0 flex-wrap justify-end gap-2">
+            <div className="inline-flex items-baseline gap-2">
+              <dt className="text-xs font-semibold uppercase tracking-wide text-slate-400">Agent</dt>
+              <dd>{detail.agentName || "Unknown agent"}</dd>
+            </div>
+            {detail.url && (
+              <div className="flex min-w-0 max-w-full items-center gap-2">
+                <dt className="shrink-0 text-xs font-semibold uppercase tracking-wide text-slate-400">Source</dt>
+                <dd className="min-w-0">
+                  <a className="inline-flex min-w-0 max-w-full items-center gap-1.5 font-medium text-slate-700 hover:text-slate-950 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                    <span className="truncate">{detail.url}</span>
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  </a>
+                </dd>
+              </div>
+            )}
+            {linkedPullRequestRun && (
+              <div className="inline-flex items-center gap-2">
+                <dt className="sr-only">Pull request</dt>
+                <dd><PullRequestLink run={linkedPullRequestRun} header /></dd>
+              </div>
+            )}
+          </dl>
+          <div className="border-t border-slate-200 pt-3">
+            <div className="flex max-w-full flex-wrap items-center justify-end gap-2" role="group" aria-label="Finding actions">
+              <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
               <MenuSelect
                 value={authenticationValue}
                 options={authenticationOptions}
@@ -1466,7 +1480,7 @@ function FindingPage() {
               </div>
             </div>
           </div>
-        </div>
+        </header>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
         {detail.falsePositiveFeedback && (
           <Card>
