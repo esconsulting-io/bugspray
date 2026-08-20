@@ -311,7 +311,7 @@ pre {
 }
 
 .menu-select-root:has(.menu-select-popover:popover-open) .menu-select-trigger > svg:last-child {
-  transform: rotate(180deg);
+  transform: scaleY(-1);
 }
 
 .menu-select-popover {
