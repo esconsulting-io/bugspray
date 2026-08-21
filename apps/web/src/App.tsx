@@ -1606,7 +1606,7 @@ function FindingPage() {
                   <Table>
                     <thead>
                       <tr>
-                        <Th>Queued / started</Th>
+                        <Th>Started</Th>
                         <Th>Outcome</Th>
                         {showFixVerifications && <Th>Fix</Th>}
                         <Th>Summary</Th>
@@ -1619,7 +1619,7 @@ function FindingPage() {
                         const timestamp = run.startedAt || run.queuedAt;
                         return <tr key={run.id}>
                           <Td className="whitespace-nowrap">
-                            {run.startedAt ? "Started" : "Queued"} <RelativeTimestamp timestamp={timestamp} now={durationNow} />
+                            {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={durationNow} />
                           </Td>
                           <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
                           {showFixVerifications && <Td className="whitespace-nowrap">
