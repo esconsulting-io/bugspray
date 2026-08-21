@@ -219,8 +219,8 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <div className="flex items-center gap-2">
             <AppNavigation />
             {onSignOut && (
-              <Button variant="ghost" onClick={() => void signOut()}>
-                <LogOut className="h-4 w-4" /> Sign out
+              <Button variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
+                <LogOut className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
           </div>
@@ -1440,20 +1440,6 @@ function FindingPage() {
                 {githubBusy ? "Creating issue…" : detail.githubIssueUrl ? "Go to issue" : "Create issue"}
               </Button>
             </span>
-            <Button
-              className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
-              disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
-              title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
-              aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
-              onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
-            >
-              {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
-                : activeReproRun ? <>
-                  <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
-                  <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
-                </>
-                : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
-            </Button>
             <div className="flex gap-2">
               <SeveritySelect
                 severity={detail.severity}
@@ -1591,7 +1577,23 @@ function FindingPage() {
 
           <Card className="min-w-0">
             <CardHeader>
-              <CardTitle>Repro History</CardTitle>
+              <div className="flex items-center justify-between gap-3">
+                <CardTitle>Repro History</CardTitle>
+                <Button
+                  className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
+                  disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
+                  title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
+                  aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
+                  onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
+                >
+                  {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
+                    : activeReproRun ? <>
+                      <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
+                      <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
+                    </>
+                    : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
+                </Button>
+              </div>
               {visibleReproRuns[0] && (
                 <div className="pt-2">
                   {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} run={activeReproRun} /> : visibleReproRuns[0].outcome && <OutcomeBadge outcome={visibleReproRuns[0].outcome} />}
