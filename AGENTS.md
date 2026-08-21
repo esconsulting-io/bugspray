@@ -69,3 +69,8 @@
 - Verify the preview page and `/api/findings`, then report the most relevant review URL, what was seeded, listener PID, process cwd, branch, and head commit. An instance from another checkout does not count as preview proof.
 - Keep each preview on that worktree's own SQLite database and artifact directory. If a preview cannot run, report the blocker instead of calling the pull request merge-ready.
 - Leave a requested QA server running after validation.
+
+## Pull Request Browser Handoff
+
+- For every Bugspray implementation pull request handoff, provide the full pull request URL and Local QA URL in chat, then open those exact two URLs in one named external-browser tab group (for example, `🪲 Bug Spray PR 252`) before sending the final response. Mark or otherwise leave both tabs open for the user.
+- The tab group supplements the two chat links; it never replaces them. If external-browser control or tab grouping is unavailable, still provide both links and state that the group could not be opened.
