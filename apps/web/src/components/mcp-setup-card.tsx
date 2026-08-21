@@ -1,11 +1,17 @@
-import { Cable, Check, Copy } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
 const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
 type McpClient = typeof mcpClients[number];
 
-export function McpSetupCard() {
+export function McpSetupCard({
+  reportMissingFeatures,
+  onReportMissingFeaturesChange
+}: {
+  reportMissingFeatures: boolean;
+  onReportMissingFeaturesChange: (enabled: boolean) => void;
+}) {
   const [client, setClient] = useState<McpClient>("Codex");
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const endpoint = `${window.location.origin}/mcp`;
@@ -29,9 +35,10 @@ export function McpSetupCard() {
   return (
     <Card data-testid="mcp-setup-card">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Cable className="h-4 w-4" /> Connect an agent</CardTitle>
+        <CardTitle>Agent configuration</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Connect an agent</h3>
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
           <div className="min-w-0 space-y-1">
             <p className="text-sm text-slate-700">
@@ -76,9 +83,14 @@ export function McpSetupCard() {
                   Install in Cursor
                 </a>
               )}
-              <Button type="button" variant="secondary" onClick={() => void copySetup()}>
+              <Button
+                type="button"
+                variant="secondary"
+                className="w-9 px-0"
+                aria-label={copyStatus === "copied" ? "Copied" : setup.copyLabel}
+                onClick={() => void copySetup()}
+              >
                 {copyStatus === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                {copyStatus === "copied" ? "Copied" : setup.copyLabel}
               </Button>
             </div>
           </div>
@@ -90,6 +102,23 @@ export function McpSetupCard() {
         <p className="text-xs leading-5 text-slate-500">
           Hosted submissions encode artifacts inline: files may be up to 25 MB each and the complete encoded request may be up to 40 MB. Use the local stdio MCP for larger videos. Restart or reconnect the client to pick up server tool changes.
         </p>
+
+        <label className="flex cursor-pointer items-center justify-between gap-4 px-3 py-3">
+          <span className="min-w-0">
+            <span className="block text-sm font-medium text-slate-800">Report missing features</span>
+            <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+              Allow material unimplemented capabilities as <code>[Feature gap]</code> findings. When off, agents report only violations of shipped behavior or documented contracts.
+            </span>
+          </span>
+          <input
+            data-testid="report-missing-features"
+            type="checkbox"
+            role="switch"
+            className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+            checked={reportMissingFeatures}
+            onChange={(event) => onReportMissingFeaturesChange(event.target.checked)}
+          />
+        </label>
       </CardContent>
     </Card>
   );

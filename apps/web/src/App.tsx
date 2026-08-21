@@ -2952,36 +2952,16 @@ function SettingsPage({ session }: { session: Session }) {
 
       <div className="content-reveal mx-auto max-w-5xl">
       <div className="space-y-5">
-          <McpSetupCard />
+          <McpSetupCard
+            reportMissingFeatures={settings.reportMissingFeatures}
+            onReportMissingFeaturesChange={(reportMissingFeatures) => setSettings({ ...settings, reportMissingFeatures })}
+          />
           {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
           {success && (
             <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
               <Check aria-hidden="true" className="h-4 w-4 shrink-0" /> {success}
             </div>
           )}
-
-          <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
-            <div>
-              <h2 className="text-base font-semibold text-slate-950">Finding policy</h2>
-              <p className="mt-1 text-sm leading-6 text-slate-600">Control which product gaps agents may submit.</p>
-            </div>
-            <label className="flex max-w-xl cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
-              <span className="min-w-0">
-                <span className="block text-sm font-medium text-slate-800">Report missing features</span>
-                <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                  Allow material unimplemented capabilities as <code>[Feature gap]</code> findings. When off, agents report only violations of shipped behavior or documented contracts.
-                </span>
-              </span>
-              <input
-                data-testid="report-missing-features"
-                type="checkbox"
-                role="switch"
-                className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-                checked={settings.reportMissingFeatures}
-                onChange={(event) => setSettings({ ...settings, reportMissingFeatures: event.target.checked })}
-              />
-            </label>
-          </section>
 
           <section className="space-y-6 rounded-lg border border-slate-200 bg-white p-5">
             <div>
