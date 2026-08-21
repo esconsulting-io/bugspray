@@ -103,7 +103,7 @@ export function McpSetupCard({
           Hosted submissions encode artifacts inline: files may be up to 25 MB each and the complete encoded request may be up to 40 MB. Use the local stdio MCP for larger videos. Restart or reconnect the client to pick up server tool changes.
         </p>
 
-        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 px-3 py-3">
+        <label className="flex cursor-pointer items-center justify-between gap-4 px-3 py-3">
           <span className="min-w-0">
             <span className="block text-sm font-medium text-slate-800">Report missing features</span>
             <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
