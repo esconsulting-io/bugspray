@@ -14,12 +14,10 @@ assert.equal(pendingReproLabel("starting"), "Starting");
 assert.equal(formatRelativeDate("2026-08-21T11:59:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "1 minute ago");
 assert.equal(formatRelativeDate("2026-08-21T10:00:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "2 hours ago");
 assert.equal(formatRelativeDate("2026-08-18T12:00:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "3 days ago");
-const relativeTimestampMarkup = renderToStaticMarkup(createElement(RelativeTimestamp, { timestamp: "2026-08-21T11:59:00.000Z", now: Date.parse("2026-08-21T12:00:00.000Z") }));
-const relativeTimestampTooltipId = relativeTimestampMarkup.match(/<time\b[^>]*aria-describedby="([^"]+)"/)?.[1];
-assert.ok(relativeTimestampTooltipId);
-assert.match(relativeTimestampMarkup, /<time dateTime="2026-08-21T11:59:00.000Z" tabindex="0" aria-describedby="[^"]+"[^>]*>1 minute ago<\/time>/);
-assert.ok(relativeTimestampMarkup.includes(`id="${relativeTimestampTooltipId}" role="tooltip"`));
-assert.match(relativeTimestampMarkup, />Exact time<\/span><span[^>]*>[^<]+<\/span>/);
+assert.equal(
+  renderToStaticMarkup(createElement(RelativeTimestamp, { timestamp: "2026-08-21T11:59:00.000Z", now: Date.parse("2026-08-21T12:00:00.000Z") })),
+  '<time dateTime="2026-08-21T11:59:00.000Z" title="2026-08-21T11:59:00.000Z">1 minute ago</time>'
+);
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
