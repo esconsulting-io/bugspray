@@ -149,6 +149,7 @@ const lastReproFilterOptions = [
 const playbackRates = [0.5, 1, 1.5, 2, 2.5, 3] as const;
 const MILLISECONDS_PER_SECOND = 1000;
 const MCP_SCRIPT_HASH_PREVIEW_LENGTH = 10;
+const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "always" });
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
 
@@ -1162,7 +1163,6 @@ function FindingPage() {
   }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt, detail?.latestReproReplacementRun?.id, detail?.latestReproReplacementRun?.finishedAt]);
 
   useEffect(() => {
-    if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
     setDurationNow(Date.now());
     const timer = window.setInterval(() => setDurationNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
@@ -1615,9 +1615,12 @@ function FindingPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {visibleReproRuns.map((run) => (
-                        <tr key={run.id}>
-                          <Td>{run.startedAt ? "Started" : "Queued"} {formatDate(run.startedAt || run.queuedAt)}</Td>
+                      {visibleReproRuns.map((run) => {
+                        const timestamp = run.startedAt || run.queuedAt;
+                        return <tr key={run.id}>
+                          <Td className="whitespace-nowrap">
+                            {run.startedAt ? "Started" : "Queued"} <RelativeTimestamp timestamp={timestamp} now={durationNow} />
+                          </Td>
                           <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
                           {showFixVerifications && <Td className="whitespace-nowrap">
                             {run.verificationPullRequestUrl ? (
@@ -1627,8 +1630,8 @@ function FindingPage() {
                           <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
                           <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
-                        </tr>
-                      ))}
+                        </tr>;
+                      })}
                     </tbody>
                   </Table>
                 </div>
@@ -4693,6 +4696,22 @@ function ingestionOutcomeLabel(outcome: IngestionOutcome) {
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+export function formatRelativeDate(value: string, now = Date.now()) {
+  const seconds = (Date.parse(value) - now) / 1000;
+  const [unit, secondsPerUnit] = ([
+    ["year", 31_536_000],
+    ["month", 2_592_000],
+    ["day", 86_400],
+    ["hour", 3_600],
+    ["minute", 60]
+  ] as const).find(([, threshold]) => Math.abs(seconds) >= threshold) || ["second", 1];
+  return relativeTimeFormatter.format(Math.sign(seconds) * Math.round(Math.abs(seconds) / secondsPerUnit), unit);
+}
+
+export function RelativeTimestamp({ timestamp, now }: { timestamp: string; now?: number }) {
+  return <time dateTime={timestamp} title={timestamp}>{formatRelativeDate(timestamp, now)}</time>;
 }
 
 function formatDurationMs(durationMs: number) {
