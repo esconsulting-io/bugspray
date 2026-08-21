@@ -1196,7 +1196,6 @@ function FindingPage() {
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const linkedPullRequestRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
-  const reproRunning = reproStarting || Boolean(activeReproRun);
   const showFixVerifications = hasFixVerifications(visibleReproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
@@ -1594,11 +1593,6 @@ function FindingPage() {
                     : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
                 </Button>
               </div>
-              {visibleReproRuns[0] && (
-                <div className="pt-2">
-                  {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} run={activeReproRun} /> : visibleReproRuns[0].outcome && <OutcomeBadge outcome={visibleReproRuns[0].outcome} />}
-                </div>
-              )}
             </CardHeader>
             <CardContent>
               {visibleReproRuns.length === 0 ? (
