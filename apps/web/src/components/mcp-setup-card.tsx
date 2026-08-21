@@ -1,4 +1,4 @@
-import { Cable, Check, Copy } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
@@ -40,8 +40,8 @@ export function McpSetupCard({
       <CardContent className="space-y-4">
         <div className="space-y-4">
           <div>
-            <h3 className="text-sm font-semibold text-slate-900">Finding policy</h3>
-            <p className="mt-1 text-sm leading-6 text-slate-600">Control which product gaps agents may submit.</p>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Finding policy</h3>
+            <p className="mt-1 text-xs leading-5 text-slate-500">Control which product gaps agents may submit.</p>
           </div>
           <label className="flex max-w-xl cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
             <span className="min-w-0">
@@ -61,7 +61,7 @@ export function McpSetupCard({
           </label>
         </div>
 
-        <h3 className="flex items-center gap-2 border-t border-slate-200 pt-5 text-sm font-semibold text-slate-900"><Cable className="h-4 w-4" /> Connect an agent</h3>
+        <h3 className="border-t border-slate-200 pt-5 text-xs font-semibold uppercase tracking-wide text-slate-500">Connect an agent</h3>
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
           <div className="min-w-0 space-y-1">
             <p className="text-sm text-slate-700">
