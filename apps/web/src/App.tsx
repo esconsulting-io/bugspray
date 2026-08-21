@@ -150,6 +150,7 @@ const playbackRates = [0.5, 1, 1.5, 2, 2.5, 3] as const;
 const MILLISECONDS_PER_SECOND = 1000;
 const MCP_SCRIPT_HASH_PREVIEW_LENGTH = 10;
 const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "always" });
+const exactTimeFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "long" });
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
 
@@ -4711,7 +4712,27 @@ export function formatRelativeDate(value: string, now = Date.now()) {
 }
 
 export function RelativeTimestamp({ timestamp, now }: { timestamp: string; now?: number }) {
-  return <time dateTime={timestamp} title={timestamp}>{formatRelativeDate(timestamp, now)}</time>;
+  const tooltipId = `relative-timestamp-${useId().replaceAll(":", "")}`;
+  return (
+    <span className="group/relative-time relative inline-block">
+      <time
+        dateTime={timestamp}
+        tabIndex={0}
+        aria-describedby={tooltipId}
+        className="cursor-help rounded-sm underline decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-sky-300"
+      >
+        {formatRelativeDate(timestamp, now)}
+      </time>
+      <span
+        id={tooltipId}
+        role="tooltip"
+        className="pointer-events-none absolute left-1/2 top-full z-20 mt-2 w-max max-w-72 -translate-x-1/2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left opacity-0 shadow-xl transition-opacity group-hover/relative-time:opacity-100 group-focus-within/relative-time:opacity-100"
+      >
+        <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Exact time</span>
+        <span className="mt-0.5 block whitespace-nowrap text-xs font-medium text-slate-900">{exactTimeFormatter.format(new Date(timestamp))}</span>
+      </span>
+    </span>
+  );
 }
 
 function formatDurationMs(durationMs: number) {
