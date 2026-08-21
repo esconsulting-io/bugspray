@@ -43,7 +43,7 @@ export function McpSetupCard({
             <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Finding policy</h3>
             <p className="mt-1 text-xs leading-5 text-slate-500">Control which product gaps agents may submit.</p>
           </div>
-          <label className="flex max-w-xl cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
+          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
             <span className="min-w-0">
               <span className="block text-sm font-medium text-slate-800">Report missing features</span>
               <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
