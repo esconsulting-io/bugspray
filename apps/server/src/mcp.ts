@@ -285,7 +285,7 @@ const submitBaseSchema = z.object({
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
     .optional(),
   agentName: z.string().trim().min(1).describe(
-    "The exact model name and configured reasoning effort for this run, preserving the runtime's labels (for example, `GPT-5.6 Sol, xhigh reasoning`). Do not use a task, role, or invented persona; if either value is unavailable, say `unknown` rather than guessing."
+    "The exact model name and configured reasoning effort for this run, preserving the runtime's labels (for example, `GPT-5.6 Sol, xhigh`). Do not use a task, role, or invented persona; if either value is unavailable, say `unknown` rather than guessing."
   ).optional(),
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
