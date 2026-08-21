@@ -220,8 +220,8 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <div className="flex items-center gap-2">
             <AppNavigation />
             {onSignOut && (
-              <Button variant="ghost" onClick={() => void signOut()}>
-                <LogOut className="h-4 w-4" /> Sign out
+              <Button variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
+                <LogOut className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
           </div>
@@ -1419,19 +1419,6 @@ function FindingPage() {
               </div>
             </div>
             <div className="inline-flex shrink-0 flex-nowrap items-center gap-0.5" role="group" aria-label="Finding actions">
-              <Button
-                className="!h-9 !w-9 !rounded-full !border-transparent !bg-transparent !px-0 !text-red-600 hover:!bg-red-50 disabled:!text-slate-300"
-                disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
-                title={activeReproRun ? "Stop reproduction" : !reproScript ? "No Playwright test attached" : authUnavailableReason || "Run reproduction"}
-                aria-label={reproStopping ? "Stopping reproduction" : activeReproRun ? "Stop reproduction" : !reproScript ? "Run reproduction unavailable: No Playwright test attached" : authUnavailableReason ? `Run reproduction unavailable: ${authUnavailableReason}` : reproStarting ? "Reproduction starting" : "Run reproduction"}
-                onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
-              >
-                {reproStarting || reproStopping
-                  ? <span className="repro-running-dot" aria-hidden="true" />
-                  : activeReproRun
-                    ? <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                    : <Play className="h-4 w-4" aria-hidden="true" />}
-              </Button>
               <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
               <FindingDetailMoreMenu
                 finding={detail}
@@ -1565,7 +1552,22 @@ function FindingPage() {
 
           <Card className="min-w-0">
             <CardHeader>
-              <CardTitle>Repro History</CardTitle>
+              <div className="flex items-center justify-between gap-3">
+                <CardTitle>Repro History</CardTitle>
+                <Button
+                  className="!h-9 !w-9 !rounded-full !border-transparent !bg-transparent !px-0 !text-red-600 hover:!bg-red-50 disabled:!text-slate-300"
+                  disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
+                  title={activeReproRun ? "Stop reproduction" : !reproScript ? "No Playwright test attached" : authUnavailableReason || "Run reproduction"}
+                  aria-label={reproStopping ? "Stopping reproduction" : activeReproRun ? "Stop reproduction" : !reproScript ? "Run reproduction unavailable: No Playwright test attached" : authUnavailableReason ? `Run reproduction unavailable: ${authUnavailableReason}` : reproStarting ? "Reproduction starting" : "Run reproduction"}
+                  onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
+                >
+                  {reproStarting || reproStopping
+                    ? <span className="repro-running-dot" aria-hidden="true" />
+                    : activeReproRun
+                      ? <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                      : <Play className="h-4 w-4" aria-hidden="true" />}
+                </Button>
+              </div>
               {visibleReproRuns[0] && (
                 <div className="pt-2">
                   {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} run={activeReproRun} /> : visibleReproRuns[0].outcome && <OutcomeBadge outcome={visibleReproRuns[0].outcome} />}
