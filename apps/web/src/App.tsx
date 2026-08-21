@@ -1420,7 +1420,7 @@ function FindingPage() {
             <span title={linearIssueActionLabel}>
               <Button
                 variant="secondary"
-                className="!w-11 !px-0"
+                className="!w-12 !gap-1 !px-1.5"
                 disabled={linearBusy || linearUnavailable}
                 aria-label={linearIssueActionLabel}
                 onClick={() => void openLinearIssue()}
@@ -1434,7 +1434,7 @@ function FindingPage() {
             <span title={githubIssueActionLabel}>
               <Button
                 variant="secondary"
-                className="!w-11 !px-0"
+                className="!w-12 !gap-1 !px-1.5"
                 disabled={githubBusy || githubUnavailable}
                 aria-label={githubIssueActionLabel}
                 onClick={() => void openGitHubIssue()}
