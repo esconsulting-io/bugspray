@@ -1,7 +1,7 @@
 import { Bot, Check } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { buildAgentHandoff } from "../agent-handoff";
-import { Button, MenuChevron, positionPopover } from "./ui";
+import { Button, MenuChevron } from "./ui";
 
 export function AgentHandoffMenu({
   handoff,
@@ -38,7 +38,18 @@ export function AgentHandoffMenu({
   }
 
   function positionMenu() {
-    positionPopover(triggerRef.current, menuRef.current, 240, actions.length * 40 + 10);
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const width = 240;
+    const height = actions.length * 40 + 10;
+    const left = Math.min(Math.max(8, triggerRect.right - width), window.innerWidth - width - 8);
+    const below = triggerRect.bottom + 4;
+    const opensBelow = below + height <= window.innerHeight - 8;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${opensBelow ? below : Math.max(8, triggerRect.top - height - 4)}px`;
+    menu.dataset.placement = opensBelow ? "bottom" : "top";
   }
 
   const actionClassName = "mb-1 flex h-9 w-full items-center rounded-md px-2.5 text-left text-sm font-medium text-slate-700 outline-none last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-300";
@@ -49,7 +60,7 @@ export function AgentHandoffMenu({
         ref={triggerRef}
         type="button"
         variant="secondary"
-        className="menu-select-trigger !h-9 !w-10 !gap-0.5 !rounded-full !border-transparent !bg-transparent !px-0 !text-slate-600 outline-none hover:!bg-slate-100 hover:!text-slate-950 focus-visible:ring-2 focus-visible:ring-slate-200"
+        className="menu-select-trigger !gap-1 !border-slate-200 !px-2 !text-slate-700 outline-none focus-visible:ring-2 focus-visible:ring-slate-200"
         popoverTarget={menuId}
         onClick={positionMenu}
         title={copied ? "Agent prompt copied" : "Fix with agent"}
@@ -57,7 +68,7 @@ export function AgentHandoffMenu({
         aria-haspopup="menu"
       >
         {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Bot className="h-4 w-4" aria-hidden="true" />}
-        <MenuChevron className="h-3.5 w-3.5 opacity-60" />
+        <MenuChevron className="h-4 w-4 opacity-60" />
       </Button>
       <div
         ref={menuRef}
