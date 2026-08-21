@@ -410,6 +410,10 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
+  const agentNameSchema = submitTool?.inputSchema.properties?.agentName as { description?: string } | undefined;
+  const agentNameDescription = agentNameSchema?.description || "";
+  assert.match(agentNameDescription, /exact model name and configured reasoning effort/i);
+  assert.match(agentNameDescription, /Do not use a task, role, or invented persona/i);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
