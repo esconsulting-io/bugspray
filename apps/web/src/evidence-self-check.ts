@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, evidenceGroupLabel, evidenceGroups, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails } from "./App.js";
+import { activeReproScript, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp } from "./App.js";
 
 assert.equal(
   renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save` on `/settings`." })),
@@ -11,6 +11,13 @@ assert.equal(
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save." })), '<span class="[overflow-wrap:anywhere]">Click `Save.</span>');
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m) failed" })), '<span class="[overflow-wrap:anywhere]">expect(locator) failed</span>');
 assert.equal(pendingReproLabel("starting"), "Starting");
+assert.equal(formatRelativeDate("2026-08-21T11:59:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "1 minute ago");
+assert.equal(formatRelativeDate("2026-08-21T10:00:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "2 hours ago");
+assert.equal(formatRelativeDate("2026-08-18T12:00:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "3 days ago");
+assert.equal(
+  renderToStaticMarkup(createElement(RelativeTimestamp, { timestamp: "2026-08-21T11:59:00.000Z", now: Date.parse("2026-08-21T12:00:00.000Z") })),
+  '<time dateTime="2026-08-21T11:59:00.000Z" title="2026-08-21T11:59:00.000Z">1 minute ago</time>'
+);
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
