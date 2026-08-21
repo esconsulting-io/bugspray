@@ -1223,6 +1223,7 @@ function FindingPage() {
   const authenticationLabel = authenticationOptions.find(({ value }) => value === authenticationValue)?.label || authenticationValue;
   const agentHandoff = buildAgentHandoff({
     findingId: detail.id,
+    findingTitle: detail.title,
     bugsprayOrigin: window.location.origin,
     repository: integrationSettings?.githubRepository
   });
