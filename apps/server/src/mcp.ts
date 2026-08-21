@@ -600,9 +600,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   server.registerTool(
     "get_finding_video_download",
     {
-      title: "Download a finding proof video",
+      title: "Download a finding video",
       description:
-        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes; tokenless localhost instances return their direct local URL. Prefer this pre-fix proof when preparing a fix PR. Download it immediately, then upload the file to GitHub; never paste a hosted temporary URL into a PR.",
+        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes and should be downloaded immediately; tokenless localhost instances return their direct local URL.",
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: readOnlyAnnotations
     },
