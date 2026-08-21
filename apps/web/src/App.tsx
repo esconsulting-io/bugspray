@@ -1592,7 +1592,7 @@ function FindingPage() {
                       <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
                       <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
                     </>
-                    : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
+                    : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run"}</>}
                 </Button>
               </div>
             </CardHeader>
