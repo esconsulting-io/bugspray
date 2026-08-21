@@ -38,30 +38,7 @@ export function McpSetupCard({
         <CardTitle>Agent configuration</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="space-y-4">
-          <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Finding policy</h3>
-            <p className="mt-1 text-xs leading-5 text-slate-500">Control which product gaps agents may submit.</p>
-          </div>
-          <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3">
-            <span className="min-w-0">
-              <span className="block text-sm font-medium text-slate-800">Report missing features</span>
-              <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                Allow material unimplemented capabilities as <code>[Feature gap]</code> findings. When off, agents report only violations of shipped behavior or documented contracts.
-              </span>
-            </span>
-            <input
-              data-testid="report-missing-features"
-              type="checkbox"
-              role="switch"
-              className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-              checked={reportMissingFeatures}
-              onChange={(event) => onReportMissingFeaturesChange(event.target.checked)}
-            />
-          </label>
-        </div>
-
-        <h3 className="border-t border-slate-200 pt-5 text-xs font-semibold uppercase tracking-wide text-slate-500">Connect an agent</h3>
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Connect an agent</h3>
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
           <div className="min-w-0 space-y-1">
             <p className="text-sm text-slate-700">
@@ -125,6 +102,23 @@ export function McpSetupCard({
         <p className="text-xs leading-5 text-slate-500">
           Hosted submissions encode artifacts inline: files may be up to 25 MB each and the complete encoded request may be up to 40 MB. Use the local stdio MCP for larger videos. Restart or reconnect the client to pick up server tool changes.
         </p>
+
+        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 px-3 py-3">
+          <span className="min-w-0">
+            <span className="block text-sm font-medium text-slate-800">Report missing features</span>
+            <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
+              Allow material unimplemented capabilities as <code>[Feature gap]</code> findings. When off, agents report only violations of shipped behavior or documented contracts.
+            </span>
+          </span>
+          <input
+            data-testid="report-missing-features"
+            type="checkbox"
+            role="switch"
+            className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+            checked={reportMissingFeatures}
+            onChange={(event) => onReportMissingFeaturesChange(event.target.checked)}
+          />
+        </label>
       </CardContent>
     </Card>
   );
