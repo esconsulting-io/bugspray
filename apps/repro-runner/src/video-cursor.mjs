@@ -36,7 +36,8 @@ const VIDEO_CURSOR_CONFIG = {
   centerDivisor: 2,
   fullSize: "100%",
   browser: {
-    fullscreenSettleDurationMs: 5000
+    fullscreenSettleDurationMs: 5000,
+    pageScaleFactor: 1.1
   },
   overlay: { zIndex: 2147483647, focusBorderMix: "25%" },
   cursor: {
@@ -701,6 +702,9 @@ test.beforeEach(async ({ context, page }) => {
   };
   const maskNativeAnnotations = async () => {
     if (page.isClosed()) return;
+    await cdp.send("Emulation.setPageScaleFactor", {
+      pageScaleFactor: VIDEO_CURSOR_CONFIG.browser.pageScaleFactor
+    });
     let { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true });
     if (root.backendNodeId === maskedDocumentBackendNodeId) return;
     await page.screencast.showOverlay(NATIVE_ANNOTATION_OVERLAY_HTML);
