@@ -25,6 +25,7 @@ import {
   createWorkerArtifactResponse,
   createWorkerApp,
   createWorkerMcpApiRequest,
+  markDiscoverySessionRunning,
   pruneExpiredReproLogs,
   resolveTenantMember
 } from "./worker-app.js";
@@ -241,10 +242,11 @@ assert.equal((await api("/auth-profiles") as { authProfiles: Array<Record<string
 const discovery = await api("/discovery-sessions", {
   method: "POST",
   body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_discovery" })
-}) as { id: string; status: string; ready: boolean };
+}) as { id: string; status: string; ready: boolean; idleExpiresAt: string; hardExpiresAt: string };
 assert.match(discovery.id, /^discovery_/);
 assert.equal(discovery.status, "queued");
 assert.equal(discovery.ready, false);
+assert.equal(discovery.idleExpiresAt, discovery.hardExpiresAt, "queued time must not consume the idle lifetime");
 assert.equal(queuedJobs[0]?.jobId, discovery.id);
 assert.equal(queuedJobs[0]?.tenantId, "self-check");
 assert.ok(queuedJobs[0]?.token);
@@ -260,8 +262,19 @@ await assert.rejects(
     return true;
   }
 );
-database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
-  .run("2026-01-01T00:00:01.000Z", discovery.id);
+database.prepare("UPDATE discovery_sessions SET status = 'starting' WHERE id = ?").run(discovery.id);
+const expiredStart = await markDiscoverySessionRunning(bindings, discovery.id, Date.parse(discovery.hardExpiresAt));
+assert.equal(Number(expiredStart.meta.changes || 0), 0, "an expired queued session must not become usable");
+const discoveryStartedAt = Date.now();
+await markDiscoverySessionRunning(bindings, discovery.id, discoveryStartedAt);
+assert.deepEqual({ ...database.prepare(
+  "SELECT started_at, last_active_at, idle_expires_at, hard_expires_at FROM discovery_sessions WHERE id = ?"
+).get(discovery.id) }, {
+  started_at: new Date(discoveryStartedAt).toISOString(),
+  last_active_at: new Date(discoveryStartedAt).toISOString(),
+  idle_expires_at: new Date(discoveryStartedAt + 15 * 60_000).toISOString(),
+  hard_expires_at: discovery.hardExpiresAt
+});
 const browserSnapshot = await api(`/discovery-sessions/${discovery.id}/action`, {
   method: "POST",
   body: JSON.stringify({ action: "snapshot" })
@@ -313,9 +326,18 @@ assert.equal(
   database.prepare("SELECT status FROM discovery_sessions WHERE id = ?").get(recoveringDiscovery.id)?.status,
   "queued"
 );
+const queuedRecoveryLifetime = database.prepare(
+  "SELECT idle_expires_at, hard_expires_at FROM discovery_sessions WHERE id = ?"
+).get(recoveringDiscovery.id);
+assert.equal(
+  queuedRecoveryLifetime?.idle_expires_at,
+  queuedRecoveryLifetime?.hard_expires_at,
+  "recovery queue time must not consume the idle lifetime"
+);
 discoveryUnavailable = false;
-database.prepare("UPDATE discovery_sessions SET status = 'running', error = NULL WHERE id = ?")
+database.prepare("UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ?")
   .run(recoveringDiscovery.id);
+await markDiscoverySessionRunning(bindings, recoveringDiscovery.id);
 const recoveredStatus = await api(`/discovery-sessions/${recoveringDiscovery.id}`) as {
   status: string;
   ready: boolean;

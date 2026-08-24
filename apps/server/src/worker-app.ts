@@ -1487,6 +1487,22 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
   };
 }
 
+export async function markDiscoverySessionRunning(
+  env: Pick<BugsprayBindings, "DB">,
+  sessionId: string,
+  now = Date.now()
+) {
+  const timestamp = new Date(now).toISOString();
+  return run(
+    env.DB,
+    `UPDATE discovery_sessions
+     SET status = 'running', started_at = COALESCE(started_at, ?), last_active_at = ?,
+         idle_expires_at = MIN(?, hard_expires_at)
+     WHERE id = ? AND status = 'starting' AND hard_expires_at > ?`,
+    [timestamp, timestamp, new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString(), sessionId, timestamp]
+  );
+}
+
 async function getDiscoverySession(env: BugsprayBindings, sessionId: string) {
   const row = await first(env.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [sessionId]);
   if (!row) throw new HttpError(404, "Discovery session not found.");
@@ -1591,7 +1607,8 @@ async function recoverDiscoverySession(
   const started = await run(
     env.DB,
     `UPDATE discovery_sessions
-     SET status = 'queued', token_hash = ?, token_expires_at = ?, error = ?
+     SET status = 'queued', token_hash = ?, token_expires_at = ?, error = ?,
+         idle_expires_at = hard_expires_at
      WHERE id = ? AND status = 'running'`,
     [await hashToken(token), runnerTokenExpiration(), recoveryMessage, sessionId]
   );
@@ -1784,8 +1801,8 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   const now = Date.now();
   const createdAt = new Date(now).toISOString();
   const tokenExpiresAt = new Date(now + RUNNER_TOKEN_TTL_MS).toISOString();
-  const idleExpiresAt = new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString();
   const hardExpiresAt = new Date(now + DISCOVERY_HARD_TTL_MS).toISOString();
+  const idleExpiresAt = hardExpiresAt;
   const inserted = await run(
     env.DB,
     `INSERT INTO discovery_sessions
