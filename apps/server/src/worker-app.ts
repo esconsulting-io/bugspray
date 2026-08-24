@@ -1818,14 +1818,14 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   if (!Number(inserted.meta.changes || 0)) {
     const activeProfileSession = await first(
       env.DB,
-      `SELECT id FROM discovery_sessions
+      `SELECT 1 FROM discovery_sessions
        WHERE auth_profile_id = ? AND status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?`,
       [profileId, createdAt, createdAt]
     );
     if (activeProfileSession) {
       throw new HttpError(
         409,
-        `This authentication profile already has an active discovery session: ${String(activeProfileSession.id)}.`
+        "This authentication profile already has an active discovery session. Retry after it finishes or select another profile; do not use a session from another run."
       );
     }
     throw new HttpError(429, `At most ${MAX_DISCOVERY_SESSIONS} discovery sessions may run at once.`);
