@@ -45,7 +45,11 @@ import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
-import { findingSearchPattern } from "./utils.js";
+import {
+  FINDING_SEARCH_EXACT_MATCH_SQL,
+  FINDING_SEARCH_MATCH_SQL,
+  findingSearchPatterns
+} from "./utils.js";
 import { isMcpActivityDeployment } from "./tenant.js";
 import {
   REPRO_VIDEO_CONFIG,
@@ -2393,6 +2397,7 @@ app.get("/api/findings", (req, res, next) => {
     }
     const tagWhere = [...where];
     const params: SQLInputValue[] = [];
+    let exactSearchPattern: string | null = null;
 
     if (typeof req.query.status === "string" && req.query.status) {
       if (!statuses.has(req.query.status as FindingStatus)) throw badRequest("Unsupported status.");
@@ -2427,12 +2432,12 @@ app.get("/api/findings", (req, res, next) => {
     const excludedTags = validateTags(queryValues(req.query.excludeTag), tagFilterDetails, "excludeTag", 50);
     if (tagFilterDetails.length) throw badRequest("Invalid tag filter.", tagFilterDetails);
     if (includedTags.length) {
-      where.push(`EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${includedTags.map(() => "?").join(", ")}))`);
-      params.push(...includedTags);
+      where.push("EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+      params.push(JSON.stringify(includedTags));
     }
     if (excludedTags.length) {
-      where.push(`NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${excludedTags.map(() => "?").join(", ")}))`);
-      params.push(...excludedTags);
+      where.push("NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+      params.push(JSON.stringify(excludedTags));
     }
     if (req.query.lastRepro !== undefined) {
       if (typeof req.query.lastRepro !== "string") throw badRequest("Unsupported last repro result.");
@@ -2454,10 +2459,11 @@ app.get("/api/findings", (req, res, next) => {
     if (typeof req.query.q === "string" && req.query.q.trim()) {
       const query = req.query.q.trim().replace(/^#/, "");
       if (query) {
-        const pattern = findingSearchPattern(query);
-        if (!pattern) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
-        where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
-        params.push(pattern, pattern, pattern, pattern);
+        const patterns = findingSearchPatterns(query);
+        if (!patterns) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
+        where.push(FINDING_SEARCH_MATCH_SQL);
+        params.push(JSON.stringify(patterns.tokens.length ? patterns.tokens : [patterns.exact]));
+        exactSearchPattern = patterns.exact;
       }
     }
 
@@ -2476,6 +2482,7 @@ app.get("/api/findings", (req, res, next) => {
     const totalPages = Math.max(1, Math.ceil(total / FINDINGS_PAGE_SIZE));
     const page = paginated ? Math.min(requestedPage, totalPages) : 1;
     const rowParams = [...params];
+    if (exactSearchPattern) rowParams.push(exactSearchPattern, exactSearchPattern, exactSearchPattern, exactSearchPattern);
     if (paginated) rowParams.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
     const rows = db
       .prepare(
@@ -2489,7 +2496,7 @@ app.get("/api/findings", (req, res, next) => {
           (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
           (f.active_repro_script_artifact_id IS NOT NULL) AS has_repro_script
          ${from}
-         ORDER BY ${nullsLast ? `${sortMap[sortKey]} IS NULL, ` : ""}${sortMap[sortKey]} ${direction}, f.created_at DESC
+         ORDER BY ${exactSearchPattern ? `CASE WHEN ${FINDING_SEARCH_EXACT_MATCH_SQL} THEN 1 ELSE 0 END DESC, ` : ""}${nullsLast ? `${sortMap[sortKey]} IS NULL, ` : ""}${sortMap[sortKey]} ${direction}, f.created_at DESC
          ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`
       )
       .all(...rowParams) as Record<string, unknown>[];

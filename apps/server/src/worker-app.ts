@@ -65,7 +65,13 @@ import {
   statement,
   validateDataKey
 } from "./cloudflare-storage.js";
-import { findingSearchPattern, makeId, nowIso } from "./utils.js";
+import {
+  FINDING_SEARCH_EXACT_MATCH_SQL,
+  FINDING_SEARCH_MATCH_SQL,
+  findingSearchPatterns,
+  makeId,
+  nowIso
+} from "./utils.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -3871,6 +3877,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const tagWhere = [...where];
   const values: SqlValue[] = [];
+  let exactSearchPattern: string | null = null;
   const status = searchParams.get("status");
   if (status) {
     if (!statuses.has(status as FindingStatus)) throw badRequest("Unsupported status.");
@@ -3907,12 +3914,12 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   const excludedTags = validateTags(searchParams.getAll("excludeTag"), tagFilterDetails, "excludeTag", 50);
   if (tagFilterDetails.length) throw badRequest("Invalid tag filter.", tagFilterDetails);
   if (includedTags.length) {
-    where.push(`EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${includedTags.map(() => "?").join(", ")}))`);
-    values.push(...includedTags);
+    where.push("EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+    values.push(JSON.stringify(includedTags));
   }
   if (excludedTags.length) {
-    where.push(`NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${excludedTags.map(() => "?").join(", ")}))`);
-    values.push(...excludedTags);
+    where.push("NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+    values.push(JSON.stringify(excludedTags));
   }
   const lastRepro = searchParams.get("lastRepro");
   if (lastRepro !== null) {
@@ -3933,10 +3940,11 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const search = searchParams.get("q")?.trim().replace(/^#/, "");
   if (search) {
-    const pattern = findingSearchPattern(search);
-    if (!pattern) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
-    where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
-    values.push(pattern, pattern, pattern, pattern);
+    const patterns = findingSearchPatterns(search);
+    if (!patterns) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
+    where.push(FINDING_SEARCH_MATCH_SQL);
+    values.push(JSON.stringify(patterns.tokens.length ? patterns.tokens : [patterns.exact]));
+    exactSearchPattern = patterns.exact;
   }
   const pageParam = searchParams.get("page");
   const paginated = pageParam !== null;
@@ -3953,6 +3961,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   const totalPages = Math.max(1, Math.ceil(total / FINDINGS_PAGE_SIZE));
   const page = paginated ? Math.min(requestedPage, totalPages) : 1;
   const rowValues = [...values];
+  if (exactSearchPattern) rowValues.push(exactSearchPattern, exactSearchPattern, exactSearchPattern, exactSearchPattern);
   if (paginated) rowValues.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
   const rows = await all(
     env.DB,
@@ -3963,7 +3972,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
       (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
       (f.active_repro_script_artifact_id IS NOT NULL) AS has_repro_script
      ${from}
-     ORDER BY ${nullsLast ? `${sortMap[sort]} IS NULL, ` : ""}${sortMap[sort]} ${direction}, f.created_at DESC
+     ORDER BY ${exactSearchPattern ? `CASE WHEN ${FINDING_SEARCH_EXACT_MATCH_SQL} THEN 1 ELSE 0 END DESC, ` : ""}${nullsLast ? `${sortMap[sort]} IS NULL, ` : ""}${sortMap[sort]} ${direction}, f.created_at DESC
      ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`,
     rowValues
   );

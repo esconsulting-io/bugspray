@@ -671,6 +671,36 @@ try {
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.authProfileId, null);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.notifySlack, null);
 
+  const searchDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  searchDb.prepare(`INSERT INTO findings
+    (id, title, description, url, tags, severity, status, repro_steps, created_at, updated_at)
+    VALUES
+      ('finding_search_exact', 'Account Emails exposes unassociated threads', '', '', '["duplicate"]', 5, 'open', '[]', '2026-01-01', '2026-01-01'),
+      ('finding_search_reordered', 'Emails exposes', 'unassociated threads', 'https://example.test/Account', '["duplicate"]', 5, 'open', '[]', '2026-01-02', '2026-01-02'),
+      ('finding_search_nine', 'one two three four five six seven eight nine', '', '', '[]', 5, 'open', '[]', '2026-01-03', '2026-01-03')`).run();
+  searchDb.close();
+  const reorderedSearch = await json<{ findings: Array<{ id: string }> }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({ q: "unassociated Emails Account duplicate" })}`
+  );
+  assert.deepEqual(
+    new Set(reorderedSearch.findings.map(({ id }) => id)),
+    new Set(["finding_search_exact", "finding_search_reordered"])
+  );
+  const exactPhraseFirst = await json<{ findings: Array<{ id: string }> }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({ q: "Account Emails exposes" })}`
+  );
+  assert.deepEqual(
+    exactPhraseFirst.findings.map(({ id }) => id),
+    ["finding_search_exact", "finding_search_reordered"]
+  );
+  const nineWordExactSearch = await json<{ findings: Array<{ id: string }> }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({ q: "one two three four five six seven eight nine" })}`
+  );
+  assert.deepEqual(nineWordExactSearch.findings.map(({ id }) => id), ["finding_search_nine"]);
+  const searchCleanupDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  searchCleanupDb.prepare("DELETE FROM findings WHERE id LIKE 'finding_search_%'").run();
+  searchCleanupDb.close();
+
   const paginationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const insertPageFinding = paginationDb.prepare(`INSERT INTO findings
     (id, title, description, severity, status, repro_steps, created_at, updated_at)
