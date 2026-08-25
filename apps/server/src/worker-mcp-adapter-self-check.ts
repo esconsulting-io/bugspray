@@ -64,6 +64,7 @@ const db = {
   prepare(sql: string) {
     return {
       bind(...values: SqlValue[]) {
+        assert.ok(values.length <= 100, `D1 statement exceeded 100 bind parameters (${values.length})`);
         return boundStatement(sql, values);
       }
     };
@@ -591,6 +592,45 @@ try {
 }
 const search = await api("/findings?q=worker") as { findings: Array<{ id: string }> };
 assert.deepEqual(search.findings.map((finding) => finding.id), [created.id]);
+database.prepare(`INSERT INTO findings
+  (id, title, description, url, tags, severity, status, repro_steps, created_at, updated_at)
+  VALUES
+    ('finding_search_exact', 'Account Emails exposes unassociated threads', '', '', '["duplicate"]', 5, 'open', '[]', '2026-01-01', '2026-01-01'),
+    ('finding_search_reordered', 'Emails exposes', 'unassociated threads', 'https://example.test/Account', '["duplicate"]', 5, 'open', '[]', '2026-01-02', '2026-01-02'),
+    ('finding_search_nine', 'one two three four five six seven eight nine', '', '', '[]', 5, 'open', '[]', '2026-01-03', '2026-01-03')`).run();
+const reorderedSearch = await api(`/findings?${new URLSearchParams({ q: "unassociated Emails Account duplicate" })}`) as {
+  findings: Array<{ id: string }>;
+};
+assert.deepEqual(
+  new Set(reorderedSearch.findings.map(({ id }) => id)),
+  new Set(["finding_search_exact", "finding_search_reordered"])
+);
+const exactPhraseFirst = await api(`/findings?${new URLSearchParams({ q: "Account Emails exposes" })}`) as {
+  findings: Array<{ id: string }>;
+};
+assert.deepEqual(
+  exactPhraseFirst.findings.map(({ id }) => id),
+  ["finding_search_exact", "finding_search_reordered"]
+);
+const nineWordExactSearch = await api(`/findings?${new URLSearchParams({
+  q: "one two three four five six seven eight nine"
+})}`) as { findings: Array<{ id: string }> };
+assert.deepEqual(nineWordExactSearch.findings.map(({ id }) => id), ["finding_search_nine"]);
+const bindBoundarySearch = new URLSearchParams({
+  q: "a b c d e f g h",
+  status: "open",
+  minSeverity: "0",
+  maxSeverity: "10",
+  lastRepro: "reproduced",
+  page: "1"
+});
+for (let index = 0; index < 50; index += 1) {
+  bindBoundarySearch.append("includeTag", `include-${index}`);
+  bindBoundarySearch.append("excludeTag", `exclude-${index}`);
+}
+const bindBoundaryResult = await api(`/findings?${bindBoundarySearch}`) as { findings: Array<{ id: string }> };
+assert.deepEqual(bindBoundaryResult.findings, []);
+database.prepare("DELETE FROM findings WHERE id LIKE 'finding_search_%'").run();
 const createdStatus = await api(`/findings/${created.id}?view=status`) as Record<string, unknown>;
 assert.equal(createdStatus.id, created.id);
 assert.equal(createdStatus.reproValidationStatus, "not_required");
