@@ -565,6 +565,10 @@ assert.deepEqual(new Uint8Array(await signedResponse.arrayBuffer()), artifactByt
 const fullResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
 assert.equal(fullResponse.status, 200);
 assert.deepEqual(new Uint8Array(await fullResponse.arrayBuffer()), artifactBytes);
+database.prepare("UPDATE artifacts SET kind = 'video', filename = 'legacy.webm', mime_type = 'application/octet-stream' WHERE id = ?")
+  .run(detail.artifacts[0].id);
+const legacyVideoResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
+assert.equal(legacyVideoResponse.headers.get("Content-Type"), "video/webm");
 const rangeResponse = await createWorkerArtifactResponse(new Request(artifactUrl, {
   headers: { ...authorization, Range: "bytes=4090-8199" }
 }), bindings);
@@ -1379,6 +1383,19 @@ try {
     { method: "POST", headers: runnerHeaders, body: timingForm }
   );
   assert.equal(timingResponse.status, 201, await timingResponse.text());
+  const videoForm = new FormData();
+  videoForm.set("kind", "video");
+  videoForm.set("file", new Blob(["video"]), "repro-video.mp4");
+  const videoResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${fixRunnerMessage.jobId}/artifacts`,
+    { method: "POST", headers: runnerHeaders, body: videoForm }
+  );
+  assert.equal(videoResponse.status, 201, await videoResponse.text());
+  const uploadedVideo = database.prepare("SELECT id, mime_type, object_key FROM artifacts WHERE repro_run_id = ? AND kind = 'video'")
+    .get(fixVerification.reproRunId);
+  assert.equal(uploadedVideo?.mime_type, "video/mp4");
+  database.prepare("DELETE FROM artifacts WHERE id = ?").run(uploadedVideo?.id);
+  await artifacts.delete(String(uploadedVideo?.object_key));
   const startedFixRun = database.prepare(
     "SELECT queued_at, runner_started_at, started_at FROM repro_runs WHERE id = ?"
   ).get(fixVerification.reproRunId);
