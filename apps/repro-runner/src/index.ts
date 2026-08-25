@@ -681,6 +681,7 @@ function safeFilename(filename: string) {
 }
 
 export function artifactForFile(fullPath: string): OutputArtifact | null {
+  if (fullPath.includes(`${path.sep}.playwright-artifacts-`)) return null;
   if (/^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(path.basename(fullPath))) return null;
   if (path.basename(fullPath) === REPRO_STEP_TIMING_FILENAME) {
     return {

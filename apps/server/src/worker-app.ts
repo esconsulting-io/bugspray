@@ -2359,7 +2359,9 @@ async function handleWorkerArtifactRequest(request: Request, env: BugsprayBindin
     "Accept-Ranges": "bytes",
     "Cache-Control": "no-store",
     "Content-Length": String(range ? range.length : object.size),
-    "Content-Type": row.mime_type ? String(row.mime_type) : "application/octet-stream",
+    "Content-Type": row.mime_type && row.mime_type !== "application/octet-stream"
+      ? String(row.mime_type)
+      : inferredMimeType(String(row.kind) as ArtifactKind, String(row.filename)) || "application/octet-stream",
     ETag: object.httpEtag
   });
   if (range) headers.set("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
@@ -5329,9 +5331,12 @@ function registerInternalRunnerRoutes(
       }
       const artifactId = makeId("artifact");
       const filename = sanitizeFilename(req.file.originalname);
+      const mimeType = req.file.mimetype && req.file.mimetype !== "application/octet-stream"
+        ? req.file.mimetype
+        : inferredMimeType(kind, filename);
       const objectKey = `runs/${job.repro_run_id}/${artifactId}/${filename}`;
       await env.ARTIFACTS.put(objectKey, req.file.buffer, {
-        httpMetadata: { contentType: req.file.mimetype || "application/octet-stream" }
+        httpMetadata: { contentType: mimeType || "application/octet-stream" }
       });
       try {
         await run(
@@ -5339,7 +5344,7 @@ function registerInternalRunnerRoutes(
           `INSERT INTO artifacts
             (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-          [artifactId, String(job.repro_run_id), kind, filename, req.file.mimetype || null, req.file.size, objectKey, nowIso()]
+          [artifactId, String(job.repro_run_id), kind, filename, mimeType, req.file.size, objectKey, nowIso()]
         );
       } catch (error) {
         await env.ARTIFACTS.delete(objectKey);

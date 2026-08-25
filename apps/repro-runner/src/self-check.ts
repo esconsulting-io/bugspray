@@ -64,6 +64,7 @@ assert.equal(
   decorateReproScript(Buffer.from("// repro")).toString(),
   'import "./bugspray-provisional-result.mjs";\nimport "./bugspray-video-cursor.mjs";\n// repro'
 );
+assert.equal(artifactForFile(path.join(tmpdir(), ".playwright-artifacts-0", "transient.zip")), null);
 
 const auth = parseBundle({
   mode: "validate_auth",
