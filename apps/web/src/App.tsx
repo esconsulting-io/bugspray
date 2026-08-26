@@ -222,8 +222,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
       <RouteScrollManager />
       <header className="border-b border-slate-200 bg-white">
         <div className="flex h-14 items-center justify-between px-4">
-          <Link viewTransition to="/" className="flex items-center gap-2 text-base font-semibold text-slate-950">
-            <BugOff className="h-6 w-6 text-red-600" />
+          <Link viewTransition to="/" className="text-base font-extrabold text-slate-950">
             bugspray
           </Link>
           <div className="flex items-center gap-2">
