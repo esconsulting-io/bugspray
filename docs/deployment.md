@@ -29,8 +29,7 @@ Customers do not receive Cloudflare, database, provider-app, or encryption-key a
 - Node.js 22.12+, pnpm, Docker, and Wrangler authentication for the intended Cloudflare account.
 - A Bugspray DNS zone in that account.
 - Workers Paid when hosted Playwright repros or authentication validation are enabled.
-- An identity provider connected to Cloudflare Access.
-- An account-scoped `CLOUDFLARE_API_TOKEN` with the Wrangler resource permissions plus **Access: Apps and Policies Write**, **Access: Service Tokens Write**, and **Access: Organizations, Identity Providers, and Groups Read**.
+- An account-scoped `CLOUDFLARE_API_TOKEN` with the Wrangler resource permissions plus **Access: Apps and Policies Write**, **Access: Service Tokens Write**, and **Access: Organizations, Identity Providers, and Groups Write**.
 - Managed encrypted storage for platform, tenant, backup, and recovery keys.
 
 Confirm the account before creating anything:
@@ -38,6 +37,31 @@ Confirm the account before creating anything:
 ```bash
 pnpm exec wrangler whoami
 ```
+
+### Email-code sign-in
+
+Load a Cloudflare token with **Access: Organizations, Identity Providers, and Groups Write** from
+managed secret storage, then configure the account-wide one-time PIN provider:
+
+```bash
+pnpm access:email-code
+```
+
+The command reads `CLOUDFLARE_API_TOKEN`. It creates the Cloudflare email-code provider when missing,
+preserves the single existing provider unchanged, and refuses to guess if the account has multiple
+one-time PIN providers. It does not need a Google or Microsoft OAuth application or client secret.
+Google Workspace, Microsoft 365, Outlook.com, and other users all authenticate by receiving a
+short-lived code in their existing mailbox.
+
+Tenant isolation does not depend on the mailbox provider. Each tenant Access policy allows only its
+bootstrap owner, explicit `--allow-email` entries, and explicit `--allow-domain` entries. For example,
+an Acme tenant configured with `--allow-domain acme.com` does not send a usable code to
+`john@lumon.com` unless that exact address is separately allowlisted. After Cloudflare authenticates
+the address, Bugspray also requires a matching membership in that tenant's own database before
+granting application access.
+
+Test email-code delivery through the non-customer canary before changing a production tenant from
+password mode.
 
 Provisioning commands create external resources and must run intentionally from an operations branch. Non-secret manifest changes are reviewed and merged normally. Production releases run only from a clean `main` at the fetched `origin/main` commit.
 
