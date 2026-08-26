@@ -43,7 +43,6 @@ import {
   Download,
   Ellipsis,
   ExternalLink,
-  Github,
   LoaderCircle,
   LogOut,
   Maximize2,
@@ -61,7 +60,6 @@ import {
   Trash2,
   Volume2,
   VolumeX,
-  Workflow,
   X
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router-dom";
@@ -2603,12 +2601,12 @@ function SettingsSectionHeading({
 }
 
 function IntegrationHeader({
-  icon: Icon,
+  logo,
   title,
   description,
   connected
 }: {
-  icon: typeof Cable;
+  logo: "slack" | "linear" | "github";
   title: string;
   description: string;
   connected: boolean;
@@ -2617,7 +2615,12 @@ function IntegrationHeader({
     <div className="flex items-start justify-between gap-3">
       <div className="flex min-w-0 items-start gap-3">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-slate-700 ring-1 ring-slate-200">
-          <Icon aria-hidden="true" className="h-4 w-4" />
+          <img
+            aria-hidden="true"
+            alt=""
+            className="h-5 w-5 object-contain"
+            src={`/integrations/${logo}.svg`}
+          />
         </span>
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-slate-950">{title}</h3>
@@ -3108,7 +3111,7 @@ function SettingsPage({ session }: { session: Session }) {
 
           <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4">
             <IntegrationHeader
-              icon={Cable}
+              logo="slack"
               title="Slack"
               description="Notify one channel whenever a new finding is submitted."
               connected={settings.slackConnected}
@@ -3159,7 +3162,7 @@ function SettingsPage({ session }: { session: Session }) {
 
           <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4">
             <IntegrationHeader
-              icon={Workflow}
+              logo="linear"
               title="Linear"
               description="Send finding issues to the right Linear team."
               connected={settings.linearConnected}
@@ -3224,7 +3227,7 @@ function SettingsPage({ session }: { session: Session }) {
 
           <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4 xl:col-span-2">
             <IntegrationHeader
-              icon={Github}
+              logo="github"
               title="GitHub"
               description="Create issues and replay known findings against pull request previews."
               connected={settings.githubConnected}
