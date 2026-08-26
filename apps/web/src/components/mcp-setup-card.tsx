@@ -1,4 +1,4 @@
-import { Check, Copy } from "lucide-react";
+import { Bot, Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
@@ -33,12 +33,17 @@ export function McpSetupCard({
   }
 
   return (
-    <Card data-testid="mcp-setup-card">
-      <CardHeader>
-        <CardTitle>Agent configuration</CardTitle>
+    <Card data-testid="mcp-setup-card" className="overflow-hidden rounded-xl shadow-sm">
+      <CardHeader className="flex items-start gap-3 bg-slate-50/50 px-5 py-4">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700">
+          <Bot aria-hidden="true" className="h-5 w-5" />
+        </span>
+        <div>
+          <CardTitle>Agent configuration</CardTitle>
+          <p className="mt-1 text-sm leading-6 text-slate-600">Connect an agent and control what it can report.</p>
+        </div>
       </CardHeader>
-      <CardContent className="space-y-4">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Connect an agent</h3>
+      <CardContent className="space-y-4 p-5">
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
           <div className="min-w-0 space-y-1">
             <p className="text-sm text-slate-700">
@@ -103,7 +108,7 @@ export function McpSetupCard({
           Hosted submissions encode artifacts inline: files may be up to 25 MB each and the complete encoded request may be up to 40 MB. Use the local stdio MCP for larger videos. Restart or reconnect the client to pick up server tool changes.
         </p>
 
-        <label className="flex cursor-pointer items-center justify-between gap-4 px-3 py-3">
+        <label className="flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-3">
           <span className="min-w-0">
             <span className="block text-sm font-medium text-slate-800">Report missing features</span>
             <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">

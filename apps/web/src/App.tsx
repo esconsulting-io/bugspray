@@ -31,7 +31,10 @@ import { descriptionSectionLabel } from "@shared/descriptions";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   ArrowUpDown,
+  Activity,
+  Bot,
   BugOff,
+  Cable,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -40,6 +43,7 @@ import {
   Download,
   Ellipsis,
   ExternalLink,
+  Github,
   LoaderCircle,
   LogOut,
   Maximize2,
@@ -47,13 +51,17 @@ import {
   Pause,
   Pencil,
   Play,
+  PlayCircle,
   Plus,
   RotateCcw,
   Search,
+  Settings2,
+  ShieldCheck,
   Square,
   Trash2,
   Volume2,
   VolumeX,
+  Workflow,
   X
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router-dom";
@@ -2564,6 +2572,71 @@ function editableSettings(settings: Settings) {
   };
 }
 
+const settingsNavigation = [
+  { href: "#agent-setup", label: "Agent setup", icon: Bot },
+  { href: "#integrations", label: "Integrations", icon: Cable },
+  { href: "#authentication", label: "Authentication", icon: ShieldCheck },
+  { href: "#reproduction", label: "Reproduction", icon: PlayCircle },
+  { href: "#operations", label: "Operations", icon: Activity }
+] as const;
+
+function SettingsSectionHeading({
+  icon: Icon,
+  title,
+  description
+}: {
+  icon: typeof Bot;
+  title: string;
+  description: string;
+}) {
+  return (
+    <div className="flex items-start gap-3">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700">
+        <Icon aria-hidden="true" className="h-5 w-5" />
+      </span>
+      <div className="min-w-0">
+        <h2 className="text-base font-semibold text-slate-950">{title}</h2>
+        <p className="mt-1 text-sm leading-6 text-slate-600">{description}</p>
+      </div>
+    </div>
+  );
+}
+
+function IntegrationHeader({
+  icon: Icon,
+  title,
+  description,
+  connected
+}: {
+  icon: typeof Cable;
+  title: string;
+  description: string;
+  connected: boolean;
+}) {
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="flex min-w-0 items-start gap-3">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-slate-700 ring-1 ring-slate-200">
+          <Icon aria-hidden="true" className="h-4 w-4" />
+        </span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold text-slate-950">{title}</h3>
+          <p className="mt-1 text-xs leading-5 text-slate-500">{description}</p>
+        </div>
+      </div>
+      <Badge className={cn(
+        "shrink-0 gap-1.5 rounded-full",
+        connected
+          ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+          : "border-slate-200 bg-white text-slate-600"
+      )}>
+        <span aria-hidden="true" className={cn("h-1.5 w-1.5 rounded-full", connected ? "bg-emerald-500" : "bg-slate-300")} />
+        {connected ? "Connected" : "Not connected"}
+      </Badge>
+    </div>
+  );
+}
+
 function SettingsPage({ session }: { session: Session }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const savedSettings = useRef("");
@@ -2947,7 +3020,12 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
-  if (!settings) return <div className="mx-auto max-w-5xl"><Skeleton className="h-72" /></div>;
+  if (!settings) return <div className="mx-auto max-w-6xl"><Skeleton className="h-72" /></div>;
+  const connectedIntegrationCount = [
+    settings.slackConnected,
+    settings.linearConnected,
+    settings.githubConnected
+  ].filter(Boolean).length;
   return (
     <>
       {settingsSaveStatus !== "idle" && (
@@ -2958,37 +3036,83 @@ function SettingsPage({ session }: { session: Session }) {
         </div>
       )}
 
-      <div className="content-reveal mx-auto max-w-5xl">
-      <div className="space-y-5">
-          <McpSetupCard
-            reportMissingFeatures={settings.reportMissingFeatures}
-            onReportMissingFeaturesChange={(reportMissingFeatures) => setSettings({ ...settings, reportMissingFeatures })}
-          />
-          {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-          {success && (
-            <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
-              <Check aria-hidden="true" className="h-4 w-4 shrink-0" /> {success}
+      <div className="content-reveal mx-auto max-w-6xl">
+        <header className="mb-6 flex flex-col gap-4 border-b border-slate-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
+              <Settings2 aria-hidden="true" className="h-4 w-4" /> Workspace preferences
             </div>
-          )}
+            <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-950">Settings</h1>
+            <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
+              Configure how Bugspray connects to agents, authenticates test accounts, and routes findings to your team.
+            </p>
+          </div>
+          <div className="inline-flex w-fit items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700">
+            <Check aria-hidden="true" className="h-3.5 w-3.5" /> Changes save automatically
+          </div>
+        </header>
 
-          <section className="space-y-6 rounded-lg border border-slate-200 bg-white p-5">
-            <div>
-              <h2 className="text-base font-semibold text-slate-950">Integrations</h2>
-              <p className="mt-1 text-sm leading-6 text-slate-600">Send published findings to the tools your team already uses.</p>
-            </div>
-
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
-                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.slackConnected ? "Connected" : "Not connected"}
-                </Badge>
+        <div className="grid gap-6 lg:grid-cols-[13rem_minmax(0,1fr)] lg:items-start">
+          <aside className="rounded-xl border border-slate-200 bg-white p-2 shadow-sm lg:sticky lg:top-20">
+            <nav aria-label="Settings sections" className="grid grid-cols-2 gap-1 sm:grid-cols-5 lg:grid-cols-1">
+              {settingsNavigation.map(({ href, label, icon: Icon }) => (
+                <a
+                  key={href}
+                  className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-300"
+                  href={href}
+                >
+                  <Icon aria-hidden="true" className="h-4 w-4 shrink-0" />
+                  {label}
+                </a>
+              ))}
+            </nav>
+            <div className="mt-2 hidden border-t border-slate-200 px-3 pb-2 pt-4 lg:block">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700">Integrations</span>
+                <span className="text-slate-500">{connectedIntegrationCount} of 3</span>
               </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Notify one Slack channel whenever a new finding is submitted.
+              <div aria-hidden="true" className="mt-2 flex gap-1">
+                {[0, 1, 2].map((index) => (
+                  <span key={index} className={cn("h-1.5 flex-1 rounded-full", index < connectedIntegrationCount ? "bg-emerald-500" : "bg-slate-200")} />
+                ))}
+              </div>
+              <p className="mt-3 text-xs text-slate-500">
+                {authProfiles.length} authentication profile{authProfiles.length === 1 ? "" : "s"}
               </p>
             </div>
+          </aside>
+
+          <div className="min-w-0 space-y-6">
+            {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+            {success && (
+              <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                <Check aria-hidden="true" className="h-4 w-4 shrink-0" /> {success}
+              </div>
+            )}
+
+            <div id="agent-setup" className="scroll-mt-20">
+              <McpSetupCard
+                reportMissingFeatures={settings.reportMissingFeatures}
+                onReportMissingFeaturesChange={(reportMissingFeatures) => setSettings({ ...settings, reportMissingFeatures })}
+              />
+            </div>
+
+            <section id="integrations" className="scroll-mt-20 space-y-6 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+              <SettingsSectionHeading
+                icon={Cable}
+                title="Integrations"
+                description="Send published findings to the tools your team already uses."
+              />
+
+              <div className="grid gap-4 xl:grid-cols-2">
+
+          <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4">
+            <IntegrationHeader
+              icon={Cable}
+              title="Slack"
+              description="Notify one channel whenever a new finding is submitted."
+              connected={settings.slackConnected}
+            />
             {settings.slackConnected ? (
               <>
                 <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
@@ -3014,7 +3138,7 @@ function SettingsPage({ session }: { session: Session }) {
                   </select>
                 </label>
                 {slackChannels.length === 0 && (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">
                     Invite the Bugspray Slack app to a channel, then refresh this page.
                   </p>
                 )}
@@ -3023,7 +3147,7 @@ function SettingsPage({ session }: { session: Session }) {
                 </Button>
               </>
             ) : !settings.slackAppAvailable ? (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">
                 The deployment administrator must configure the Slack app secrets before it can be connected.
               </p>
             ) : (
@@ -3033,18 +3157,13 @@ function SettingsPage({ session }: { session: Session }) {
             )}
           </div>
 
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
-                <Badge className={settings.linearConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.linearConnected ? "Connected" : "Not connected"}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Install the Bugspray Linear app, then choose the team that should receive finding issues.
-              </p>
-            </div>
+          <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4">
+            <IntegrationHeader
+              icon={Workflow}
+              title="Linear"
+              description="Send finding issues to the right Linear team."
+              connected={settings.linearConnected}
+            />
             {settings.linearConnected ? (
               <>
                 <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.linearWorkspaceName}</span>.</p>
@@ -3097,24 +3216,19 @@ function SettingsPage({ session }: { session: Session }) {
             ) : settings.linearAppAvailable ? (
               <Button type="button" onClick={() => window.location.assign("/api/integrations/linear/install")}>Connect Linear</Button>
             ) : (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">
                 The deployment administrator must configure the Linear OAuth app before it can be connected.
               </p>
             )}
           </div>
 
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
-                <Badge className={settings.githubConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.githubConnected ? "Connected" : "Not connected"}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Install the Bugspray GitHub App with Issues access on only the repositories Bugspray should use.
-              </p>
-            </div>
+          <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4 xl:col-span-2">
+            <IntegrationHeader
+              icon={Github}
+              title="GitHub"
+              description="Create issues and replay known findings against pull request previews."
+              connected={settings.githubConnected}
+            />
             {settings.githubConnected ? (
               <>
                 <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
@@ -3185,7 +3299,7 @@ function SettingsPage({ session }: { session: Session }) {
                     </div>
                   </>
                 ) : (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">
                     Restore the GitHub App deployment secrets before creating issues.
                   </p>
                 )}
@@ -3194,7 +3308,7 @@ function SettingsPage({ session }: { session: Session }) {
                 </Button>
               </>
             ) : !settings.githubAppAvailable ? (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">
                 The deployment administrator must configure the GitHub App secrets before it can be connected.
               </p>
             ) : (
@@ -3203,20 +3317,24 @@ function SettingsPage({ session }: { session: Session }) {
               </Button>
             )}
           </div>
+          </div>
           </section>
 
-          <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
-            <div>
-              <h2 className="text-base font-semibold text-slate-950">Authentication profiles</h2>
-              <p className="mt-1 text-sm leading-6 text-slate-600">
-                {settings.localAuthBrowserAvailable
-                  ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
-                  : settings.automaticReauthAvailable
-                    ? "Upload a session through the local bugspray MCP or configure encrypted credentials for a dedicated test account. Automatic sign-in runs only inside Bugspray's isolated browser and credentials are never exposed to agents."
-                    : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
-              </p>
-            </div>
-            <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
+          <section id="authentication" className="scroll-mt-20 space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <SettingsSectionHeading
+              icon={ShieldCheck}
+              title="Authentication profiles"
+              description={settings.localAuthBrowserAvailable
+                ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
+                : settings.automaticReauthAvailable
+                  ? "Upload a session through the local Bugspray MCP or configure encrypted credentials for a dedicated test account."
+                  : "Create a profile here, then authenticate it securely through the local Bugspray MCP server."}
+            />
+            <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
+              <div className="md:col-span-3">
+                <h3 className="text-sm font-semibold text-slate-900">Add a test account</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-500">Use a dedicated account with only the access required for reproduction.</p>
+              </div>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Profile name</span>
                 <Input
@@ -3491,12 +3609,13 @@ function SettingsPage({ session }: { session: Session }) {
             )}
           </section>
 
-          <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
-            <div>
-              <h2 className="text-base font-semibold text-slate-950">Reproduction</h2>
-              <p className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</p>
-            </div>
-            <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
+          <section id="reproduction" className="scroll-mt-20 space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <SettingsSectionHeading
+              icon={PlayCircle}
+              title="Reproduction"
+              description="Set the defaults for server-side Playwright reproduction runs."
+            />
+            <div className="grid gap-4 rounded-lg border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Timeout</span>
                 <div className="relative">
@@ -3530,16 +3649,24 @@ function SettingsPage({ session }: { session: Session }) {
               <TenantAccessCard user={session.user || null} />
             </section>
           )}
-          <div className="space-y-5">
-            {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
-            <AgentFeedbackCard
-              feedback={agentFeedback}
-              error={feedbackError}
-              onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
+          <section id="operations" className="scroll-mt-20 space-y-4">
+            <SettingsSectionHeading
+              icon={Activity}
+              title="Operations"
+              description="Monitor ingestion quality and close the loop on agent feedback."
             />
-            {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
-          </div>
-      </div>
+            <div className="space-y-5">
+              {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+              <AgentFeedbackCard
+                feedback={agentFeedback}
+                error={feedbackError}
+                onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
+              />
+              {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
+            </div>
+          </section>
+        </div>
+        </div>
       </div>
     </>
   );
