@@ -166,6 +166,7 @@ for (const pullRequestNumber of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINIT
 function replay(outcome: PrRunReplayOutcome, selectedStatus: FindingStatus = "fixed"): PrRunReplay {
   return {
     findingId: `f_${outcome}`,
+    findingNumber: 1,
     findingTitle: `Finding ${outcome}`,
     findingUrl: "https://app.example.com/accounts/1",
     routePath: "/accounts/:uuid",

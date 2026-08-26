@@ -511,7 +511,8 @@ async function startCandidateReplay(
 export async function listPrGateReplays(env: BugsprayBindings, prRunId: string): Promise<PrRunReplay[]> {
   const rows = await all<Record<string, unknown>>(
     env.DB,
-    `SELECT replays.*, findings.title AS finding_title, findings.url AS finding_url,
+    `SELECT replays.*, findings.public_number AS finding_number,
+            findings.title AS finding_title, findings.url AS finding_url,
             repro_runs.outcome AS repro_outcome, repro_runs.finished_at AS repro_finished_at
        FROM pr_run_replays AS replays
        JOIN findings ON findings.id = replays.finding_id
@@ -525,6 +526,7 @@ export async function listPrGateReplays(env: BugsprayBindings, prRunId: string):
     const selectedStatus = String(row.selected_status) as FindingStatus;
     return {
       findingId: String(row.finding_id),
+      findingNumber: Number(row.finding_number),
       findingTitle: String(row.finding_title),
       findingUrl: (row.finding_url as string | null) ?? null,
       routePath: String(row.route_path),

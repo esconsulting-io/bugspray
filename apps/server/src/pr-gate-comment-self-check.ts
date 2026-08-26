@@ -195,6 +195,12 @@ function addFinding(input: { id: string; title: string; url: string; status: str
 addFinding({ id: "f_forecast", title: "Forecast totals wrong", url: "https://app.example.com/revenue/forecast", status: "fixed", withScript: true });
 addFinding({ id: "f_swept", title: "Sweep found a broken filter", url: "https://app.example.com/revenue/forecast", status: "needs_review", withScript: false });
 
+function findingNumber(id: string) {
+  const publicNumber = Number(database.prepare("SELECT public_number FROM findings WHERE id = ?").get(id)?.public_number);
+  assert.ok(Number.isSafeInteger(publicNumber) && publicNumber > 0, `${id} has a public number`);
+  return publicNumber;
+}
+
 const impact: PrRunImpact = {
   coverage: "partial",
   routePaths: ["/", "/records", "/revenue", "/revenue/forecast"],
@@ -398,14 +404,14 @@ assert.equal(comments.size, 1);
 assert.match(concluded.body, /found a regression:/);
 assert.match(
   concluded.body,
-  new RegExp(`\\[Forecast totals wrong\\]\\(${publicUrl}/findings/f_forecast\\) is back on \`/revenue/forecast\``),
+  new RegExp(`\\[Forecast totals wrong\\]\\(${publicUrl}/findings/${findingNumber("f_forecast")}\\) is back on \`/revenue/forecast\``),
   "the one result that blocks a merge is named in the comment, not counted and linked"
 );
 assert.match(concluded.body, /found a regression:/);
 assert.equal(/is checking the/.test(concluded.body), false, "the running headline is replaced, not appended to");
 assert.match(
   concluded.body,
-  new RegExp(`The sweep also filed \\[Sweep found a broken filter\\]\\(${publicUrl}/findings/f_swept\\)`),
+  new RegExp(`The sweep also filed \\[Sweep found a broken filter\\]\\(${publicUrl}/findings/${findingNumber("f_swept")}\\)`),
   "what was explored is reported alongside what was replayed, and the run page never lists it"
 );
 
@@ -589,7 +595,7 @@ const wide = gateCommentFor(3137);
 assert.match(wide.body, /found a regression:/);
 assert.match(
   wide.body,
-  new RegExp(`\\[Workflow detail regression candidate 1\\]\\(${publicUrl}/findings/f_wf_01\\) is back on \`/workflows/:uuid\``),
+  new RegExp(`\\[Workflow detail regression candidate 1\\]\\(${publicUrl}/findings/${findingNumber("f_wf_01")}\\) is back on \`/workflows/:uuid\``),
   "the regression is legible in the comment itself, at any scale"
 );
 // The regression is named; the other thirteen results are on the run page, not counted here.

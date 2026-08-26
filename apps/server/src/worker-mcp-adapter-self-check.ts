@@ -444,8 +444,14 @@ database.prepare("UPDATE settings SET slack_channel_id = NULL WHERE id = 1").run
 const stagedFinding = await api("/findings", {
   method: "POST",
   body: JSON.stringify({ metadata: { ...metadata, title: "Staged discovery evidence" }, uploadIds: [discoveryScreenshot.uploadId] })
-}) as { id: string; artifactCount: number };
+}) as { id: string; publicNumber: number; artifactCount: number };
 assert.equal(stagedFinding.artifactCount, 1);
+const stagedFindingByNumber = await api(`/findings/${stagedFinding.publicNumber}`) as {
+  id: string;
+  publicNumber: number;
+};
+assert.equal(stagedFindingByNumber.id, stagedFinding.id);
+assert.equal(stagedFindingByNumber.publicNumber, stagedFinding.publicNumber);
 assert.equal(database.prepare("SELECT status FROM staged_uploads WHERE id = ?").get(discoveryScreenshot.uploadId)?.status, "consumed");
 const stagedDiscoveryObject = database.prepare("SELECT object_key FROM artifacts WHERE finding_id = ?")
   .get(stagedFinding.id)?.object_key;
@@ -480,13 +486,13 @@ globalThis.fetch = async (_input, init) => {
     headers: { "Content-Type": "application/json" }
   });
 };
-let created: { id: string; status: string };
+let created: { id: string; publicNumber: number; status: string };
 let mutedFinding: { id: string };
 try {
   created = await api("/findings", {
     method: "POST",
     body: JSON.stringify({ metadata, inlineFiles })
-  }) as { id: string; status: string };
+  }) as { id: string; publicNumber: number; status: string };
   mutedFinding = await api("/findings", {
     method: "POST",
     body: JSON.stringify({ metadata: { ...metadata, title: "Muted worker finding", notifySlack: false }, inlineFiles })
@@ -533,11 +539,13 @@ database.prepare("DELETE FROM findings WHERE id = ?").run(mutedFinding.id);
 database.prepare("DELETE FROM ingestion_events WHERE finding_id = ?").run(mutedFinding.id);
 await artifacts.delete(String(mutedObjectKey));
 assert.equal(objects.size, 1);
-const inProgress = await api(`/findings/${created.id}`, {
+const inProgress = await api(`/findings/${created.publicNumber}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "in_progress" })
-}) as { status: string };
+}) as { id: string; status: string };
+assert.equal(inProgress.id, created.id);
 assert.equal(inProgress.status, "in_progress");
+assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(created.id)?.status, "in_progress");
 await assert.rejects(() => api(`/findings/${created.id}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "dismissed" })
@@ -652,8 +660,9 @@ for (let index = 0; index < 50; index += 1) {
 const bindBoundaryResult = await api(`/findings?${bindBoundarySearch}`) as { findings: Array<{ id: string }> };
 assert.deepEqual(bindBoundaryResult.findings, []);
 database.prepare("DELETE FROM findings WHERE id LIKE 'finding_search_%'").run();
-const createdStatus = await api(`/findings/${created.id}?view=status`) as Record<string, unknown>;
+const createdStatus = await api(`/findings/${created.publicNumber}?view=status`) as Record<string, unknown>;
 assert.equal(createdStatus.id, created.id);
+assert.equal(createdStatus.publicNumber, created.publicNumber);
 assert.equal(createdStatus.reproValidationStatus, "not_required");
 assert.equal("artifacts" in createdStatus, false);
 assert.equal("reproRuns" in createdStatus, false);
@@ -822,7 +831,7 @@ database.prepare("UPDATE settings SET slack_channel_id = 'CWORKER' WHERE id = 1"
 const validationDraft = await api("/findings", {
   method: "POST",
   body: JSON.stringify({ metadata: validationMetadata, inlineFiles: validationFiles })
-}) as { id: string; reproValidationStatus: string; reproRunId: string };
+}) as { id: string; publicNumber: number; reproValidationStatus: string; reproRunId: string };
 assert.equal(validationDraft.reproValidationStatus, "pending");
 assert.equal(queuedJobs.length, queuedBeforeValidation + 1);
 const hiddenDrafts = await api("/findings?q=validation-gated") as { findings: Array<{ id: string }> };
@@ -947,7 +956,7 @@ const platformDraft = await api("/findings", {
     metadata: { ...validationMetadata, title: "Platform retry worker finding" },
     inlineFiles: validationFiles
   })
-}) as { id: string; reproRunId: string };
+}) as { id: string; publicNumber: number; reproRunId: string };
 const failedFirstRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(platformDraft.reproRunId) as Record<string, unknown>;
 database.prepare("UPDATE repro_runs SET outcome = 'failed_to_run' WHERE id = ?").run(platformDraft.reproRunId);
 await completeWorkerReproValidation(bindings, failedFirstRun, "failed_to_run");
@@ -1026,7 +1035,7 @@ assert.deepEqual(validationStats.reproValidation, {
   platformRetries: 3,
   platformErrors: 1
 });
-assert.deepEqual(await api(`/findings/${platformDraft.id}/validation-draft`, { method: "DELETE" }), {
+assert.deepEqual(await api(`/findings/${platformDraft.publicNumber}/validation-draft`, { method: "DELETE" }), {
   id: platformDraft.id,
   withdrawn: true
 });
@@ -1087,7 +1096,7 @@ const originalActiveScriptId = String(database.prepare(
 const originalLastReproRunId = String(database.prepare(
   "SELECT last_repro_run_id FROM findings WHERE id = ?"
 ).get(validationDraft.id)?.last_repro_run_id);
-const replacement = await api(`/findings/${validationDraft.id}/repro-script`, {
+const replacement = await api(`/findings/${validationDraft.publicNumber}/repro-script`, {
   method: "POST",
   body: JSON.stringify({
     reproScript: {
@@ -1412,6 +1421,31 @@ const workerServer = workerApp.listen(0, "127.0.0.1");
 await once(workerServer, "listening");
 const workerAddress = workerServer.address();
 assert.ok(workerAddress && typeof workerAddress === "object");
+database.prepare(`INSERT INTO mcp_activity
+  (id, tool_name, status, duration_ms, finding_id, validation_errors, validation_warnings, created_at)
+  VALUES (?, 'submit_finding', 'success', 1, ?, '[]', '[]', ?)`)
+  .run("mcp_activity_finding_link", validationDraft.id, new Date().toISOString());
+const mcpLogin = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
+  method: "POST",
+  headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, "Content-Type": "application/json" },
+  body: JSON.stringify({ password: bindings.BUGSPRAY_ADMIN_PASSWORD })
+});
+assert.equal(mcpLogin.status, 200, await mcpLogin.text());
+const mcpCookie = String(mcpLogin.headers.getSetCookie()[0]).split(";")[0];
+const mcpActivityList = await fetch(`http://127.0.0.1:${workerAddress.port}/api/mcp-activity`, {
+  headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, Cookie: mcpCookie }
+});
+const mcpActivityListText = await mcpActivityList.text();
+assert.equal(mcpActivityList.status, 200, mcpActivityListText);
+const mcpActivityListBody = JSON.parse(mcpActivityListText) as { activity: Array<{
+  id: string;
+  findingId: string | null;
+  findingPublicNumber: number | null;
+}> };
+const linkedMcpActivity = mcpActivityListBody.activity.find((event) => event.id === "mcp_activity_finding_link");
+assert.ok(linkedMcpActivity);
+assert.equal(linkedMcpActivity.findingId, validationDraft.id);
+assert.equal(linkedMcpActivity.findingPublicNumber, validationDraft.publicNumber);
 const canonicalFixTimeoutResponse = await fetch(
   `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${canonicalFixRunnerMessage.jobId}/complete`,
   {
@@ -1621,6 +1655,16 @@ try {
     Cookie: (loginResponse.headers.get("set-cookie") || "").split(";", 1)[0],
     Origin: String(bindings.QA_SUITE_PUBLIC_URL)
   };
+  const numericStatusResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.publicNumber}?view=status`,
+    { headers: applicationHeaders }
+  );
+  const numericStatusText = await numericStatusResponse.text();
+  assert.equal(numericStatusResponse.status, 200, numericStatusText);
+  const numericStatus = JSON.parse(numericStatusText) as Record<string, unknown>;
+  assert.equal(numericStatus.id, validationDraft.id);
+  assert.equal(numericStatus.publicNumber, validationDraft.publicNumber);
+  assert.equal("artifacts" in numericStatus, false);
   const feedbackListResponse = await fetch(
     `http://127.0.0.1:${workerAddress.port}/api/agent-feedback`,
     { headers: applicationHeaders }
@@ -1644,7 +1688,7 @@ try {
   const feedbackUpdateText = await feedbackUpdateResponse.text();
   assert.equal(feedbackUpdateResponse.status, 200, feedbackUpdateText);
   assert.equal((JSON.parse(feedbackUpdateText) as { status: string }).status, "addressed");
-  const validationDraftUrl = `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}`;
+  const validationDraftUrl = `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.publicNumber}`;
   const archiveResponse = await fetch(validationDraftUrl, { method: "DELETE", headers: applicationHeaders });
   const archiveText = await archiveResponse.text();
   assert.equal(archiveResponse.status, 200, archiveText);

@@ -1560,6 +1560,7 @@ function findingStatusView(data: unknown) {
   const finding = data as Record<string, unknown>;
   return {
     id: finding.id,
+    publicNumber: finding.publicNumber,
     status: finding.status,
     reproValidationStatus: finding.reproValidationStatus,
     publicationStatus: finding.publicationStatus,

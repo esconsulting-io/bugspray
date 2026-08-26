@@ -1,12 +1,14 @@
+import { findingPath } from "@shared/findings";
+
 type AgentHandoffInput = {
-  findingId: string;
+  findingNumber: number;
   findingTitle: string;
   bugsprayOrigin: string;
   repository?: string;
 };
 
-export function buildAgentHandoff({ findingId, findingTitle, bugsprayOrigin, repository = "" }: AgentHandoffInput) {
-  const findingUrl = new URL(`/findings/${encodeURIComponent(findingId)}`, bugsprayOrigin).href;
+export function buildAgentHandoff({ findingNumber, findingTitle, bugsprayOrigin, repository = "" }: AgentHandoffInput) {
+  const findingUrl = new URL(findingPath(findingNumber), bugsprayOrigin).href;
   const repo = repository.trim();
   const prompt = [
     `Fix this Bugspray finding with the connected MCP: ${findingUrl}`,
