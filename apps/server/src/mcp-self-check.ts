@@ -446,6 +446,7 @@ try {
   assert.match(preflightTool?.description || "", /aggregate or opaque terminal evidence/i);
   assert.match(preflightTool?.description || "", /warnings for hard-coded counts/i);
   assert.match(preflightTool?.description || "", /synthetic user-visible inputs/i);
+  assert.match(preflightTool?.description || "", /form controls used as terminal evidence/i);
   assert.ok(preflightTool?.inputSchema.required?.includes("reproSteps"));
   assert.match(JSON.stringify(preflightTool?.inputSchema), /literal await test\.step/);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
@@ -511,6 +512,8 @@ try {
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
     /positive visible healthy signal/,
+    /separate rendered label, row, or status/,
+    /select the rendered evidence locator for the winning outcome/,
     /runtime, value-agnostic invariant/,
     /no claim-level invariant can still test the original symptom/,
     /toBeInViewport\(\{ ratio: 1 \}\)/,
@@ -534,6 +537,7 @@ try {
     /retry once/,
     /schema_error, upload_error, or server_error/
   ]) assert.match(guideText, expected);
+  assert.doesNotMatch(guideText, /scroll the exact terminal locator/i);
   const liveSchema = await client.readResource({ uri: "bugspray://ingestion-schema" });
   assert.match(JSON.stringify(liveSchema.contents), /POST \/api\/findings/);
 
