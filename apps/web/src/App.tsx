@@ -63,6 +63,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
+import { oauthReturnPath } from "./oauth-return";
+import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
 import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
@@ -166,6 +168,7 @@ type EvidenceGroup = { id: string; artifacts: Artifact[]; run: ReproRun | null; 
 
 function App() {
   const [session, setSession] = useState<Session | null>(null);
+  const oauthReturn = oauthReturnPath(window.location.search);
 
   useEffect(() => {
     const unauthenticated = () => setSession((current) => ({
@@ -191,6 +194,7 @@ function App() {
   if (!session.authenticated) {
     return <LoginPage authMode={session.authMode} onAuthenticated={() => setSession({ ...session, authenticated: true })} />;
   }
+  if (oauthReturn) return <OAuthReturn target={oauthReturn} />;
   return <AuthenticatedApp
     session={session}
     onSignOut={session.accessControl ? () => setSession({ ...session, authenticated: false }) : null}
@@ -241,6 +245,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <Route path="/findings/:id" element={<FindingPage />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
+          <Route path="/oauth/consent" element={<OAuthConsentPage />} />
           <Route path="/settings" element={<SettingsPage session={session} />} />
         </Routes>
       </main>
@@ -2961,6 +2966,7 @@ function SettingsPage({ session }: { session: Session }) {
       <div className="content-reveal mx-auto max-w-5xl">
       <div className="space-y-5">
           <McpSetupCard
+            oauthAvailable={settings.mcpOauthAvailable}
             reportMissingFeatures={settings.reportMissingFeatures}
             onReportMissingFeaturesChange={(reportMissingFeatures) => setSettings({ ...settings, reportMissingFeatures })}
           />

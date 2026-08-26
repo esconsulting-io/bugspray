@@ -6,7 +6,7 @@ bugspray provides both the self-describing MCP server and HTTP API documented be
 
 ## Deploy
 
-Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and Cloudflare Access application. A shared integration broker enables customer self-service Linear, Slack, and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md) and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
+Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and path-scoped Cloudflare Access configuration. A shared integration broker enables customer self-service Linear, Slack, and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md) and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
 
 ## Run Locally
 
@@ -31,19 +31,29 @@ http://localhost:3737/api
 
 ## MCP Server
 
-bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.
+bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates OAuth-first install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.
 
-Set the agent's `QA_SUITE_TOKEN` environment variable to a scoped service token issued by that tenant's owner, then connect Codex to that tenant's deployed instance:
+Connect Codex to the tenant's deployed instance, then authorize it in the browser:
 
 ```bash
 codex mcp add bugspray \
-  --url https://TENANT.bugspray.io/mcp \
-  --bearer-token-env-var QA_SUITE_TOKEN
+  --url https://TENANT.bugspray.io/mcp
+codex mcp login bugspray
 ```
 
 Use the exact hostname shown by that tenant's Settings page (`https://syncly.bugspray.io/mcp` for the Syncly tenant).
 
-Cloudflare Access and portal passwords do not authorize MCP clients. Agent tokens are tenant-bound, scoped, expiring, revocable, and stored only as hashes. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
+The OAuth flow signs the user into Bugspray, shows the requesting client and permissions, and issues short-lived tenant-bound access tokens plus rotating refresh tokens. Tokens are stored only as hashes, and removing the user from the tenant invalidates their connection. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
+
+Unattended sweeps cannot complete an interactive login. Create a dedicated service token with only the `mcp` scope, expose it to that one agent as `BUGSPRAY_MCP_TOKEN`, and configure the explicit automation fallback:
+
+```bash
+codex mcp add bugspray \
+  --url https://TENANT.bugspray.io/mcp \
+  --bearer-token-env-var BUGSPRAY_MCP_TOKEN
+```
+
+Service tokens are tenant-bound, expiring, revocable, and stored only as hashes. Do not reuse one token across scheduled sweeps or interactive users.
 
 ### Codex plugin pilot
 
@@ -53,7 +63,7 @@ The repo-local Bugspray plugin packages the same MCP server for installation thr
 codex plugin marketplace add .
 ```
 
-Open `/plugins`, install **Bugspray** from the **Personal** marketplace, and start a new session. The Codex process must have `QA_SUITE_TOKEN` set.
+Open `/plugins`, install **Bugspray** from the **Personal** marketplace, and start a new session. Connect Bugspray when prompted; no service-token environment variable is required for interactive use.
 
 The repository also retains a local stdio MCP for development and visible-browser authentication. When it points at a hosted bugspray origin, it stages artifacts directly into R2 with multipart uploads instead of putting the files inside one MCP request. Start bugspray with `pnpm dev`, then configure a client to spawn:
 
@@ -72,7 +82,7 @@ The repository also retains a local stdio MCP for development and visible-browse
 }
 ```
 
-Point `BUGSPRAY_URL` at a deployed HTTPS origin when the local bridge should work with hosted findings. The token authenticates read, submission, artifact, and authentication-state calls; administrator mutations still require a signed-in UI session. For a skill-free evaluation, disable the `agent-qa-suite` skill in the test client and connect only this MCP server.
+Point `BUGSPRAY_URL` at a deployed HTTPS origin when the local bridge should work with hosted findings. This trusted development bridge still uses that deployment's bootstrap `QA_SUITE_TOKEN` because it calls the REST and artifact APIs directly; interactive remote clients should use OAuth and unattended remote clients should use a dedicated `mcp`-scoped service token instead. Administrator mutations still require a signed-in UI session. For a skill-free evaluation, disable the `agent-qa-suite` skill in the test client and connect only this MCP server.
 
 Available tools:
 

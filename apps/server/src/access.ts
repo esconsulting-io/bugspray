@@ -179,6 +179,21 @@ export function createAccessControl(options: AccessOptions) {
     return res.status(401).json({ error: "Provide a valid bugspray service token." });
   }
 
+  async function requireHumanAccess(req: express.Request, res: express.Response, next: express.NextFunction) {
+    const identity = await humanIdentity(req);
+    if (identity && mutationOriginAllowed(req)) {
+      res.locals.bugsprayActor = identity.email || identity.id;
+      res.locals.bugsprayIdentity = identity;
+      return next();
+    }
+    if (identity) return res.status(403).json({ error: "The request origin does not match this bugspray deployment." });
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method === "GET" && req.path === "/oauth/authorize" && req.originalUrl.length <= 8_192) {
+      return res.redirect(302, `/?oauth_return=${encodeURIComponent(req.originalUrl)}`);
+    }
+    return res.status(401).json({ error: "Sign in to bugspray before authorizing this connection." });
+  }
+
   function hasApiToken(req: express.Request) {
     return hasApiTokenValue(req.header("authorization") || "", options.apiToken);
   }
@@ -211,7 +226,7 @@ export function createAccessControl(options: AccessOptions) {
     return req.header("origin") === expected;
   }
 
-  return { login, logout, requireApiAccess, requireServiceToken, sessionStatus };
+  return { login, logout, requireApiAccess, requireHumanAccess, requireServiceToken, sessionStatus };
 }
 
 async function accessIdentity(assertion: string | null | undefined, verifier: AccessJwtVerifier | undefined) {

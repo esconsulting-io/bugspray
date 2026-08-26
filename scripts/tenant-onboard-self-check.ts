@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import {
   buildHumanPolicy,
+  buildMcpPublicAccessApplications,
+  buildMcpPublicAccessPolicy,
   buildServicePolicy,
+  ensureAccessApplicationForDomain,
   missingSecrets,
   nextDeployCommand,
   parseOnboardArgs,
@@ -105,6 +108,34 @@ assert.deepEqual(buildServicePolicy("abccorp", "token-id", "broker-token-id"), {
     { service_token: { token_id: "broker-token-id" } }
   ]
 });
+assert.deepEqual(buildMcpPublicAccessApplications("abccorp", "abccorp.bugspray.io"), [
+  {
+    key: "metadata",
+    name: "Bugspray abccorp MCP metadata",
+    domain: "abccorp.bugspray.io/.well-known/*"
+  },
+  {
+    key: "registration",
+    name: "Bugspray abccorp MCP registration",
+    domain: "abccorp.bugspray.io/oauth/register"
+  },
+  {
+    key: "token",
+    name: "Bugspray abccorp MCP token",
+    domain: "abccorp.bugspray.io/oauth/token"
+  },
+  {
+    key: "transport",
+    name: "Bugspray abccorp MCP transport",
+    domain: "abccorp.bugspray.io/mcp"
+  }
+]);
+assert.deepEqual(buildMcpPublicAccessPolicy("abccorp", "token"), {
+  name: "Bugspray abccorp MCP token public",
+  decision: "bypass",
+  precedence: 1,
+  include: [{ everyone: {} }]
+});
 assert.equal(
   nextDeployCommand("abccorp", "production"),
   "pnpm tenant:onboard -- abccorp --deploy --backup-dir /secure/bugspray-backups --canary canary"
@@ -146,5 +177,37 @@ await assert.rejects(() => upsertPolicy({
     throw new Error("must not choose between duplicate policies");
   }
 }, "app-id", undefined, { name: adoptedPolicy.name }), /Multiple unclaimed Access policies/);
+
+const resumableApplication = {
+  id: "resumed-app",
+  name: "Bugspray abccorp MCP token",
+  audience: "resumed-audience",
+  domain: "abccorp.bugspray.io/oauth/token",
+  type: "self_hosted"
+};
+let pendingClaimPersisted = false;
+assert.deepEqual(await ensureAccessApplicationForDomain({
+  async getApplication() { return null; },
+  async listApplications() { return []; },
+  async createApplication() {
+    assert.equal(pendingClaimPersisted, true);
+    return resumableApplication;
+  }
+}, undefined, resumableApplication.name, resumableApplication.domain, undefined, () => {
+  pendingClaimPersisted = true;
+}), resumableApplication);
+assert.deepEqual(await ensureAccessApplicationForDomain({
+  async getApplication() { return null; },
+  async listApplications() { return [resumableApplication]; },
+  async createApplication() { throw new Error("must adopt the pending application"); }
+}, undefined, resumableApplication.name, resumableApplication.domain, {
+  pendingName: resumableApplication.name,
+  pendingDomain: resumableApplication.domain
+}), resumableApplication);
+await assert.rejects(() => ensureAccessApplicationForDomain({
+  async getApplication() { return null; },
+  async listApplications() { return [resumableApplication]; },
+  async createApplication() { throw new Error("must not create over a collision"); }
+}, undefined, resumableApplication.name, resumableApplication.domain), /not claimed/);
 
 console.log("tenant onboard self-check passed");

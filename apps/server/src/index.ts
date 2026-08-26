@@ -1012,6 +1012,7 @@ function getSettings(): Settings {
     appBaseUrl: String(row.app_base_url || ""),
     reportMissingFeatures: Number(row.report_missing_features) === 1,
     mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
+    mcpOauthAvailable: false,
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
     automaticReauthAvailable: false,
