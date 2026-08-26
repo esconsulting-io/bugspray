@@ -1,3 +1,4 @@
+-- OAuth storage is intentionally separate from the user-facing finding schema.
 CREATE TABLE mcp_oauth_clients (
   client_id TEXT PRIMARY KEY,
   client_name TEXT NOT NULL,

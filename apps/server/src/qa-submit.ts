@@ -47,6 +47,8 @@ async function fileOrText(value: string) {
 const metadata = {
   title: required("title"),
   description: await fileOrText(required("description")),
+  analysis: await fileOrText(required("analysis")),
+  analysisConfidence: required("analysis-confidence"),
   url: required("url"),
   severity: Number(required("severity")),
   reproSteps: JSON.parse(await fileOrText(required("steps"))) as string[],

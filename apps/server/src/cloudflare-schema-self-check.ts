@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { FINDING_ANALYSIS_CONFIDENCES } from "../../shared/types.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const initialMigration = await readFile(path.join(rootDir, "migrations/0001_initial.sql"), "utf8");
@@ -77,7 +78,11 @@ const missingFeatureReportingMigration = await readFile(
   path.join(rootDir, "migrations/0032_missing_feature_reporting.sql"),
   "utf8"
 );
-const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0033_mcp_oauth.sql"), "utf8");
+const findingAnalysisMigration = await readFile(
+  path.join(rootDir, "migrations/0033_finding_analysis.sql"),
+  "utf8"
+);
+const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -150,6 +155,7 @@ database.prepare("UPDATE findings SET false_positive_feedback = 'Legacy feedback
 database.exec(falsePositiveFeedbackSoftDeleteMigration);
 database.exec(reproRetryScheduleMigration);
 database.exec(missingFeatureReportingMigration);
+database.exec(findingAnalysisMigration);
 database.exec(mcpOauthMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
@@ -164,6 +170,22 @@ assert.equal(
 );
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare("SELECT notify_slack FROM findings WHERE id = 'finding_addressed'").get()?.notify_slack, null);
+assert.deepEqual({ ...database.prepare(
+  "SELECT analysis, analysis_confidence FROM findings WHERE id = 'finding_addressed'"
+).get() }, { analysis: null, analysis_confidence: null });
+for (const analysisConfidence of FINDING_ANALYSIS_CONFIDENCES) {
+  database.prepare(
+    "UPDATE findings SET analysis_confidence = ? WHERE id = 'finding_addressed'"
+  ).run(analysisConfidence);
+  assert.equal(
+    database.prepare("SELECT analysis_confidence FROM findings WHERE id = 'finding_addressed'")
+      .get()?.analysis_confidence,
+    analysisConfidence
+  );
+}
+assert.throws(() => database.prepare(
+  "UPDATE findings SET analysis_confidence = 'certain' WHERE id = 'finding_addressed'"
+).run());
 assert.deepEqual({ ...database.prepare(
   "SELECT false_positive_feedback, false_positive_feedback_deleted_at FROM findings WHERE id = 'finding_addressed'"
 ).get() }, { false_positive_feedback: "Legacy feedback.", false_positive_feedback_deleted_at: null });

@@ -4,8 +4,11 @@ export const RUNNER_ACTIVE_LIMIT = 4;
 export const MCP_ACTIVITY_RECENT_LIMIT = 100;
 export const AGENT_FEEDBACK_RECENT_LIMIT = 100;
 export const MCP_SETTABLE_FINDING_STATUSES = ["open", "in_progress", "fixed", "dismissed", "duplicate"] as const;
+export const FINDING_ANALYSIS_CONFIDENCES = ["low", "medium", "high"] as const;
 
 export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "duplicate" | "needs_review";
+
+export type FindingAnalysisConfidence = (typeof FINDING_ANALYSIS_CONFIDENCES)[number];
 
 export type ReproValidationStatus = "not_required" | "pending" | "passed" | "action_required" | "platform_error";
 
@@ -54,6 +57,8 @@ export type Finding = {
   id: string;
   title: string;
   description: string;
+  analysis: string | null;
+  analysisConfidence: FindingAnalysisConfidence | null;
   url: string | null;
   severity: number;
   status: FindingStatus;

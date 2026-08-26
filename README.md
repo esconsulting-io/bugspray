@@ -95,7 +95,7 @@ Available tools:
 - `submit_feedback`
 - `submit_finding`
 
-The hosted Cloudflare MCP additionally exposes authenticated discovery session and `browser_*` tools. An agent selects a ready profile or one with automatic reauthentication configured, starts and polls an isolated session, explores only within that profile's application origin, and captures staged screenshots or a clean WebM for `submit_finding`. Sessions expire after 15 idle minutes or two hours total and never return credentials or cookies. Bugspray saves the latest validated browser state when a session starts or stops; if it has expired, hosted deployments can automatically sign in with encrypted dedicated test-account credentials configured in Settings. The local stdio MCP additionally exposes `authenticate_profile` for visible sign-in. Agents can use `submit_feedback` when bugspray's tools, guidance, authentication, errors, or submission experience are confusing or block reporting. The finding submit tool requires final-state verification; a duplicate-check attestation containing `confirmed: true`, the `search_findings` queries used, and a brief review result; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings must select a ready server-managed profile returned by `list_auth_profiles`; findings without one are outside the current supported scope. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The hosted Cloudflare MCP additionally exposes authenticated discovery session and `browser_*` tools. An agent selects a ready profile or one with automatic reauthentication configured, starts and polls an isolated session, explores only within that profile's application origin, and captures staged screenshots or a clean WebM for `submit_finding`. Sessions expire after 15 idle minutes or two hours total and never return credentials or cookies. Bugspray saves the latest validated browser state when a session starts or stops; if it has expired, hosted deployments can automatically sign in with encrypted dedicated test-account credentials configured in Settings. The local stdio MCP additionally exposes `authenticate_profile` for visible sign-in. Agents can use `submit_feedback` when bugspray's tools, guidance, authentication, errors, or submission experience are confusing or block reporting. The finding submit tool requires final-state verification; a duplicate-check attestation containing `confirmed: true`, the `search_findings` queries used, and a brief review result; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; explicit authentication intent; a best-effort internal analysis; and low, medium, or high confidence in that analysis. Protected findings must select a ready server-managed profile returned by `list_auth_profiles`; findings without one are outside the current supported scope. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 The paste-ready Cursor cloud automation prompt for scheduled Syncly Next QA lives in [docs/cloud-agent-instructions.md](docs/cloud-agent-instructions.md). Treat that file as the canonical prompt when creating or updating the automation.
 
@@ -136,6 +136,8 @@ curl -X POST http://localhost:3737/api/findings \
   -F 'metadata={
     "title":"[Settings] Save button opens blank modal",
     "description":"What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nActual behavior:\nThe modal body is empty.\n\nUser impact:\nUsers cannot tell whether their profile was saved.\n\nEvidence:\nSee the attached video and console log.",
+    "analysis":"The settled modal contradicts the documented save result. The request and implementation path were not inspected, so the root cause remains unknown.",
+    "analysisConfidence":"medium",
     "url":"http://localhost:3000/settings/profile",
     "severity":7.5,
     "reproSteps":["Open /settings/profile","Change Display Name","Click Save","Observe blank modal"],
@@ -198,6 +200,8 @@ The `metadata` multipart field must be a JSON object with only these fields:
 {
   title: string;           // required, non-empty
   description: string;     // required; sections: What happened, Expected behavior, Actual behavior, User impact, Evidence
+  analysis: string;        // required internal best-effort explanation, checks, alternatives, intent questions, and limitations
+  analysisConfidence: "low" | "medium" | "high"; // required confidence in the analysis, not the reproduction
   url: string;             // required, absolute http(s) URL where the bug occurred
   severity: number;        // required, 1.0 through 10.0
   reproSteps: string[];    // required, at least one non-empty step
@@ -240,6 +244,8 @@ GET /api/ingestion-stats
 pnpm qa-submit \
   --title "[Settings] Save button opens blank modal" \
   --description ./finding.md \
+  --analysis ./analysis.md \
+  --analysis-confidence medium \
   --url "http://localhost:3000/settings/profile" \
   --severity 7.5 \
   --steps ./steps.json \

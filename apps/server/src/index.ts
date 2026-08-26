@@ -46,6 +46,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import {
+  FINDING_LIST_COLUMNS,
   FINDING_SEARCH_EXACT_MATCH_SQL,
   FINDING_SEARCH_MATCH_SQL,
   findingSearchPatterns
@@ -263,6 +264,8 @@ function ingestionGuide() {
     metadataSchema: {
       title: "string, required, non-empty",
       description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
+      analysis: "string, required; best-effort internal analysis covering checks performed, likely or unknown explanation, alternatives, product-intent questions, and limitations",
+      analysisConfidence: "low | medium | high, required; confidence in the analysis rather than reproduction",
       url: "string, required, absolute http or https URL for the page where the bug occurred",
       severity: "number, required, 1.0 through 10.0",
       reproSteps: 'string[], required; validated repro scripts must contain one sequential await test.step("Repro N", ...) marker per item',
@@ -291,6 +294,9 @@ function ingestionGuide() {
       title: "[Settings] Save button opens blank modal",
       description:
         "What happened:\nClicking Save opens a blank confirmation modal.\n\nExpected behavior:\nThe modal explains the save result and offers actions.\n\nActual behavior:\nThe modal body is empty.\n\nUser impact:\nUsers cannot tell whether their profile was saved.\n\nEvidence:\nSee the attached video and console log.",
+      analysis:
+        "The settled modal contradicts the documented save result. The request and implementation path were not inspected, so the root cause remains unknown.",
+      analysisConfidence: "medium",
       url: "http://localhost:3000/settings/profile",
       severity: 7.5,
       reproSteps: ["Open /settings/profile", "Change Display Name", "Click Save", "Observe blank modal"],
@@ -306,7 +312,7 @@ function ingestionGuide() {
         "When ffmpeg is available, uploaded WebM videos also get an MP4 download artifact. The original WebM remains the playback source."
     },
     exampleCurl:
-      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\\n\\nExpected behavior:\\nThe modal explains the save result and offers actions.\\n\\nActual behavior:\\nThe modal body is empty.\\n\\nUser impact:\\nUsers cannot tell whether their profile was saved.\\n\\nEvidence:\\nSee the attached video.\",\"url\":\"http://localhost:3000/settings/profile\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
+      "curl -X POST http://localhost:3737/api/findings -F 'metadata={\"title\":\"[Settings] Save button opens blank modal\",\"description\":\"What happened:\\nClicking Save opens a blank confirmation modal.\\n\\nExpected behavior:\\nThe modal explains the save result and offers actions.\\n\\nActual behavior:\\nThe modal body is empty.\\n\\nUser impact:\\nUsers cannot tell whether their profile was saved.\\n\\nEvidence:\\nSee the attached video.\",\"analysis\":\"The settled modal contradicts the documented save result; the root cause remains unknown.\",\"analysisConfidence\":\"medium\",\"url\":\"http://localhost:3000/settings/profile\",\"severity\":7.5,\"reproSteps\":[\"Open /settings/profile\",\"Click Save\",\"Observe blank modal\"],\"tags\":[\"settings\",\"modal\"],\"agentName\":\"codex-cli\"}' -F video=@./bug-video.webm"
   };
 }
 
@@ -336,6 +342,8 @@ db.exec(`
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     description TEXT NOT NULL,
+    analysis TEXT,
+    analysis_confidence TEXT CHECK (analysis_confidence IN ('low', 'medium', 'high')),
     url TEXT,
     severity REAL NOT NULL CHECK (severity >= 1.0 AND severity <= 10.0),
     status TEXT NOT NULL,
@@ -486,6 +494,8 @@ ensureColumn("findings", "linear_issue_url", "TEXT");
 ensureColumn("findings", "github_issue_number", "INTEGER");
 ensureColumn("findings", "github_issue_url", "TEXT");
 ensureColumn("findings", "tags", "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn("findings", "analysis", "TEXT");
+ensureColumn("findings", "analysis_confidence", "TEXT CHECK (analysis_confidence IN ('low', 'medium', 'high'))");
 ensureColumn("findings", "false_positive_feedback", "TEXT");
 ensureColumn("findings", "false_positive_feedback_deleted_at", "TEXT");
 ensureColumn("findings", "archived_at", "TEXT");
@@ -618,6 +628,10 @@ function asFinding(row: Record<string, unknown>): Finding {
     id: String(row.id),
     title: String(row.title),
     description: String(row.description),
+    analysis: row.analysis ? String(row.analysis) : null,
+    analysisConfidence: row.analysis_confidence
+      ? String(row.analysis_confidence) as Finding["analysisConfidence"]
+      : null,
     url: row.url ? String(row.url) : null,
     severity: Number(row.severity),
     status: String(row.status) as FindingStatus,
@@ -2268,13 +2282,15 @@ app.post(
       const timestamp = nowIso();
       db.prepare(
         `INSERT INTO findings
-          (id, title, description, url, severity, status, repro_steps, tags, agent_name, source_run_id,
+          (id, title, description, analysis, analysis_confidence, url, severity, status, repro_steps, tags, agent_name, source_run_id,
            app_base_url, requires_auth, auth_profile_id, notify_slack, repro_validation_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         findingId,
         metadata.title,
         metadata.description,
+        metadata.analysis,
+        metadata.analysisConfidence,
         metadata.url,
         metadata.severity,
         JSON.stringify(metadata.reproSteps),
@@ -2487,7 +2503,7 @@ app.get("/api/findings", (req, res, next) => {
     if (paginated) rowParams.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
     const rows = db
       .prepare(
-        `SELECT f.*,
+        `SELECT ${FINDING_LIST_COLUMNS},
           latest.outcome AS latest_outcome,
           CASE WHEN latest.id IS NULL THEN NULL
             WHEN latest.finished_at IS NOT NULL THEN 'finished'

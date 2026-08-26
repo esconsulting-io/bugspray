@@ -5,7 +5,13 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { createServer } from "node:http";
 import { generateKeyPairSync, verify } from "node:crypto";
 import path from "node:path";
-import type { AuthProfile, FindingDetail, ReproRun, Settings } from "../../shared/types.js";
+import type {
+  AuthProfile,
+  FindingAnalysisConfidence,
+  FindingDetail,
+  ReproRun,
+  Settings
+} from "../../shared/types.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 import { postFindingToSlack } from "./slack.js";
 
@@ -180,6 +186,10 @@ const validDescription = [
   "User impact:\nThe finding remains available for triage.",
   "Evidence:\nThe API response and stored record agree."
 ].join("\n\n");
+const validAnalysisMetadata = {
+  analysis: "The settled behavior contradicts the documented workflow. The request and implementation path were not inspected, so the root cause remains unknown.",
+  analysisConfidence: "medium" as const
+};
 
 await mkdir(ffmpegBinDir);
 await writeFile(path.join(ffmpegBinDir, "ffmpeg"), `#!/bin/sh
@@ -416,6 +426,7 @@ try {
   automaticFindingForm.set("metadata", JSON.stringify({
     title: "Automatic issue finding",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 6,
     reproSteps: ["Open settings", "Observe the finding"],
@@ -516,7 +527,13 @@ try {
   // Cleared to NULL, not to an empty string: the gate reads this column to decide whether it has a
   // preview to derive, and a blank value it treated as configured would be a preview it cannot use.
   assert.equal(storedSettings.pr_preview_url_template, null);
-  const legacyDetail = await json<{ artifacts: Array<{ kind: string }> }>(`${baseUrl}/api/findings/finding_legacy`);
+  const legacyDetail = await json<{
+    analysis: string | null;
+    analysisConfidence: FindingAnalysisConfidence | null;
+    artifacts: Array<{ kind: string }>;
+  }>(`${baseUrl}/api/findings/finding_legacy`);
+  assert.equal(legacyDetail.analysis, null);
+  assert.equal(legacyDetail.analysisConfidence, null);
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
   const legacyStatus = await json<Record<string, unknown>>(`${baseUrl}/api/findings/finding_legacy?view=status`);
   assert.equal(legacyStatus.id, "finding_legacy");
@@ -664,13 +681,28 @@ try {
   assert.equal(clearedKey.github_token, null);
   assert.equal(clearedKey.github_installation_id, null);
 
-  const initialList = await json<{ findings: Array<{ id: string; tags: string[]; hasReproScript: boolean; falsePositiveFeedback: string | null; requiresAuth: boolean; authProfileId: string | null; notifySlack: boolean | null }> }>(`${baseUrl}/api/findings`);
-  assert.deepEqual(initialList.findings.find((finding) => finding.id === "finding_legacy")?.tags, []);
-  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.hasReproScript, false);
-  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.falsePositiveFeedback, null);
-  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.requiresAuth, false);
-  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.authProfileId, null);
-  assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.notifySlack, null);
+  const initialList = await json<{
+    findings: Array<{
+      id: string;
+      analysis: string | null;
+      analysisConfidence: FindingAnalysisConfidence | null;
+      tags: string[];
+      hasReproScript: boolean;
+      falsePositiveFeedback: string | null;
+      requiresAuth: boolean;
+      authProfileId: string | null;
+      notifySlack: boolean | null;
+    }>;
+  }>(`${baseUrl}/api/findings`);
+  const listedLegacyFinding = initialList.findings.find((finding) => finding.id === "finding_legacy");
+  assert.equal(listedLegacyFinding?.analysis, null);
+  assert.equal(listedLegacyFinding?.analysisConfidence, null);
+  assert.deepEqual(listedLegacyFinding?.tags, []);
+  assert.equal(listedLegacyFinding?.hasReproScript, false);
+  assert.equal(listedLegacyFinding?.falsePositiveFeedback, null);
+  assert.equal(listedLegacyFinding?.requiresAuth, false);
+  assert.equal(listedLegacyFinding?.authProfileId, null);
+  assert.equal(listedLegacyFinding?.notifySlack, null);
 
   const searchDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   searchDb.prepare(`INSERT INTO findings
@@ -740,6 +772,7 @@ try {
   form.append("metadata", JSON.stringify({
     title: "Tagged API smoke",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 6.5,
     reproSteps: ["Submit finding", "Search tags"],
@@ -765,6 +798,7 @@ test("wait for cancellation", async () => {
   rejectedValidationEvidence.append("metadata", JSON.stringify({
     title: "Rejected agent visual evidence",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 5,
     reproSteps: ["Open settings", "Observe the failure"],
@@ -790,6 +824,7 @@ test("wait for cancellation", async () => {
   rejectedStaticRepro.append("metadata", JSON.stringify({
     title: "Rejected static repro",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 5,
     reproSteps: ["Open settings", "Observe the failure"],
@@ -820,6 +855,7 @@ test("wait for cancellation", async () => {
   mutedForm.append("metadata", JSON.stringify({
     title: "Muted Slack finding",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 5,
     reproSteps: ["Submit the finding"],
@@ -889,6 +925,7 @@ test("wait for cancellation", async () => {
   missingUrlForm.append("metadata", JSON.stringify({
     title: "Missing URL",
     description: validDescription,
+    ...validAnalysisMetadata,
     severity: 5,
     reproSteps: ["Open the page"]
   }));
@@ -902,6 +939,7 @@ test("wait for cancellation", async () => {
   unassignedProfileForm.append("metadata", JSON.stringify({
     title: "Unassigned profile",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 5,
     reproSteps: ["Open Settings"],
@@ -919,6 +957,7 @@ test("wait for cancellation", async () => {
   missingProfileForm.append("metadata", JSON.stringify({
     title: "Missing profile",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 5,
     reproSteps: ["Open Settings"],
@@ -931,11 +970,29 @@ test("wait for cancellation", async () => {
   }, 400);
   assert.match(missingProfile.error, /configured authentication profile/);
 
-  const list = await json<{ findings: Array<{ id: string; hasReproScript: boolean }> }>(`${baseUrl}/api/findings`);
-  assert.equal(list.findings.find((finding) => finding.id === created.id)?.hasReproScript, true);
+  const list = await json<{
+    findings: Array<{
+      id: string;
+      analysis: string | null;
+      analysisConfidence: FindingAnalysisConfidence | null;
+      hasReproScript: boolean;
+    }>;
+  }>(`${baseUrl}/api/findings`);
+  const listedFinding = list.findings.find((finding) => finding.id === created.id);
+  assert.equal(listedFinding?.hasReproScript, true);
+  assert.equal(listedFinding?.analysis, null);
+  assert.equal(listedFinding?.analysisConfidence, null);
 
-  const detail = await json<{ tags: string[]; requiresAuth: boolean; authProfileId: string | null }>(`${baseUrl}/api/findings/${created.id}`);
+  const detail = await json<{
+    tags: string[];
+    analysis: string | null;
+    analysisConfidence: FindingAnalysisConfidence | null;
+    requiresAuth: boolean;
+    authProfileId: string | null;
+  }>(`${baseUrl}/api/findings/${created.id}`);
   assert.deepEqual(detail.tags, ["settings", "needs\"review", "windows\\path"]);
+  assert.equal(detail.analysis, validAnalysisMetadata.analysis);
+  assert.equal(detail.analysisConfidence, validAnalysisMetadata.analysisConfidence);
   assert.equal(detail.requiresAuth, true);
   assert.equal(detail.authProfileId, authProfile.id);
   await json(`${baseUrl}/api/auth-profiles/${authProfile.id}`, { method: "DELETE" }, 409);
@@ -1278,6 +1335,7 @@ test("verify proposed fix", async ({ page }) => {
   videoForm.append("metadata", JSON.stringify({
     title: "Video download API smoke",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/video`,
     severity: 5,
     reproSteps: ["Upload a WebM video"]
@@ -1328,6 +1386,7 @@ test("verify proposed fix", async ({ page }) => {
   failedSlackForm.append("metadata", JSON.stringify({
     title: "Slack failure does not reject ingestion",
     description: validDescription,
+    ...validAnalysisMetadata,
     url: `${baseUrl}/settings`,
     severity: 5,
     reproSteps: ["Upload a screenshot"]
