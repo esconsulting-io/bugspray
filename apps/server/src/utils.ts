@@ -28,6 +28,35 @@ export function findingSearchPatterns(value: string): { exact: string; tokens: s
   return { exact, tokens: tokens.map((token) => `%${escapeLikePattern(token)}%`) };
 }
 
+export const FINDING_LIST_COLUMNS = `
+  f.id,
+  f.title,
+  f.description,
+  f.url,
+  f.severity,
+  f.status,
+  f.repro_validation_status,
+  f.active_repro_script_artifact_id,
+  f.false_positive_feedback,
+  f.false_positive_feedback_deleted_at,
+  f.repro_steps,
+  f.tags,
+  f.agent_name,
+  f.source_run_id,
+  f.app_base_url,
+  f.requires_auth,
+  f.auth_profile_id,
+  f.notify_slack,
+  f.created_at,
+  f.updated_at,
+  f.archived_at,
+  f.last_repro_run_id,
+  f.linear_issue_id,
+  f.linear_issue_identifier,
+  f.linear_issue_url,
+  f.github_issue_number,
+  f.github_issue_url`;
+
 export const FINDING_SEARCH_MATCH_SQL = `NOT EXISTS (
   SELECT 1 FROM json_each(?) AS search
   WHERE NOT COALESCE(f.title LIKE search.value ESCAPE '\\'

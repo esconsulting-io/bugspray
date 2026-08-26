@@ -10,7 +10,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
-import { MCP_SETTABLE_FINDING_STATUSES, type AuthProfile, type Settings } from "../../shared/types.js";
+import {
+  FINDING_ANALYSIS_CONFIDENCES,
+  MCP_SETTABLE_FINDING_STATUSES,
+  type AuthProfile,
+  type Settings
+} from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
@@ -58,6 +63,8 @@ const missingFeaturePolicy = (reportMissingFeatures: boolean) => reportMissingFe
 const productIntentPolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
   ? "- For claims that shipped behavior is broken, establish that the observation contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, do not present the claim as broken existing behavior."
   : "- Before submitting, establish that the observed behavior contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, investigate further or do not submit.";
+const findingAnalysisGuidance =
+  "Before submission, write a best-effort analysis that separates observed facts from hypotheses. State the checks performed, the likely explanation or `unknown`, credible alternative explanations, any unresolved product-intent question, and investigation limitations. Do not invent a root cause to sound certain.";
 const findingBar = (reportMissingFeatures: boolean) => `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
 ${productIntentPolicy(reportMissingFeatures)}
@@ -117,7 +124,7 @@ Use this sequence:
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
-Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. In descriptions and repro steps, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
+Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. ${findingAnalysisGuidance} Set analysisConfidence to low, medium, or high for the explanation, independently of confidence that the visible behavior reproduced. In descriptions and repro steps, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
 ${severityRubric}
 
@@ -286,6 +293,12 @@ const submitBaseSchema = z.object({
       `Must include these labeled sections: ${DESCRIPTION_SECTION_LABELS.join(", ")}.`
     )
     .describe("Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections. Use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning."),
+  analysis: z.string().trim().min(1).describe(
+    `${findingAnalysisGuidance} This internal field is separate from the user-facing description.`
+  ),
+  analysisConfidence: z.enum(FINDING_ANALYSIS_CONFIDENCES).describe(
+    "Confidence in the analysis and likely explanation, not confidence that the visible behavior reproduced. Use low when product intent or root cause remains unverified."
+  ),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: reproStepsSchema.describe(
@@ -1135,7 +1148,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
+        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. ${findingAnalysisGuidance} Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1150,6 +1163,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const metadata = {
         title: input.title,
         description: input.description,
+        analysis: input.analysis,
+        analysisConfidence: input.analysisConfidence,
         url: input.url,
         severity: input.severity,
         reproSteps: input.reproSteps,

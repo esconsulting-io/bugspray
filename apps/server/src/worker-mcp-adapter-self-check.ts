@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { RUNNER_ACTIVE_LIMIT } from "../../shared/types.js";
+import { RUNNER_ACTIVE_LIMIT, type FindingAnalysisConfidence } from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import {
   claimRunnerSlot,
@@ -432,6 +432,8 @@ const metadata = {
     "User impact:\nUsers cannot complete the workflow.",
     "Evidence:\nSee final-state.png."
   ].join("\n\n"),
+  analysis: "The settled control state contradicts the documented workflow. The implementation path was not inspected, so the root cause remains unknown.",
+  analysisConfidence: "medium" as const,
   url: "https://app.example.com/settings",
   severity: 5,
   reproSteps: ["Open Settings", "Observe the disabled control"],
@@ -502,10 +504,28 @@ assert.equal(slackRequest?.authorization, "Bearer xoxb-worker-test");
 assert.equal(slackRequest?.body.channel, "CWORKER");
 assert.match(String(slackRequest?.body.text), /Worker MCP adapter self-check/);
 
-const detail = await api(`/findings/${created.id}`) as { title: string; notifySlack: boolean | null; artifacts: Array<{ id: string; filename: string }> };
+const detail = await api(`/findings/${created.id}`) as {
+  title: string;
+  analysis: string | null;
+  analysisConfidence: FindingAnalysisConfidence | null;
+  notifySlack: boolean | null;
+  artifacts: Array<{ id: string; filename: string }>;
+};
 assert.equal(detail.title, metadata.title);
+assert.equal(detail.analysis, metadata.analysis);
+assert.equal(detail.analysisConfidence, metadata.analysisConfidence);
 assert.equal(detail.notifySlack, null);
 assert.deepEqual(detail.artifacts.map((artifact) => artifact.filename), ["final-state.png"]);
+const list = await api("/findings") as {
+  findings: Array<{
+    id: string;
+    analysis: string | null;
+    analysisConfidence: FindingAnalysisConfidence | null;
+  }>;
+};
+const listedFinding = list.findings.find((finding) => finding.id === created.id);
+assert.equal(listedFinding?.analysis, null);
+assert.equal(listedFinding?.analysisConfidence, null);
 const mutedDetail = await api(`/findings/${mutedFinding.id}`) as { notifySlack: boolean | null };
 assert.equal(mutedDetail.notifySlack, false);
 const mutedObjectKey = database.prepare("SELECT object_key FROM artifacts WHERE finding_id = ?")
@@ -640,7 +660,25 @@ assert.equal("artifacts" in createdStatus, false);
 assert.equal("reproRuns" in createdStatus, false);
 assert.equal("description" in createdStatus, false);
 await assert.rejects(() => api(`/findings/${created.id}?view=history`), /view must be "full" or "status"/);
-const workerInitialList = await api("/findings") as { findings: Array<{ id: string }> };
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_legacy', 'Legacy worker finding', '', 5, 'open', '[]', '2026-01-01', '2026-01-01')`).run();
+const legacyWorkerDetail = await api("/findings/finding_legacy") as {
+  analysis: string | null;
+  analysisConfidence: FindingAnalysisConfidence | null;
+};
+assert.equal(legacyWorkerDetail.analysis, null);
+assert.equal(legacyWorkerDetail.analysisConfidence, null);
+const workerInitialList = await api("/findings") as {
+  findings: Array<{
+    id: string;
+    analysis: string | null;
+    analysisConfidence: FindingAnalysisConfidence | null;
+  }>;
+};
+const listedLegacyWorkerFinding = workerInitialList.findings.find((finding) => finding.id === "finding_legacy");
+assert.equal(listedLegacyWorkerFinding?.analysis, null);
+assert.equal(listedLegacyWorkerFinding?.analysisConfidence, null);
 const insertPageFinding = database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
   VALUES (?, ?, '', 5, 'open', '[]', ?, ?)`);

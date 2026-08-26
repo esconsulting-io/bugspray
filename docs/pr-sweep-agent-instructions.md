@@ -206,7 +206,11 @@ accessibility issues, transient loading states, browser-tool failures, and specu
    previously reported bugs more often than a rotating one does — an unchecked duplicate is the fastest
    way to make this gate ignorable. Retain the exact search queries and a brief conclusion explaining why
    no returned finding represents the same bug.
-6. Submit only a verified, non-duplicate finding through `bugspray.submit_finding`, referencing the
+6. Before submission, write the required internal best-effort analysis: separate observations from
+   hypotheses, record checks performed, state the likely explanation or `unknown`, note credible
+   alternatives and unresolved product intent, and choose low, medium, or high confidence in that
+   explanation.
+7. Submit only a verified, non-duplicate finding through `bugspray.submit_finding`, referencing the
    staged evidence IDs. Set `duplicateCheck.confirmed` to `true` and include the retained queries and
    review conclusion in `duplicateCheck`. Findings land in the normal inbox alongside every other finding.
    Additionally:
@@ -216,9 +220,9 @@ accessibility issues, transient loading states, browser-tool failures, and specu
    - Set `requiresAuth` and `authProfileId` for protected findings.
    - In the Evidence section, record `<HEAD_SHA>` and the equivalent path on the durable tenant host, so
      the finding stays actionable after the preview is torn down.
-7. Pass all submitted finding IDs to `bugspray.wait_for_findings` instead of polling each finding
+8. Pass all submitted finding IDs to `bugspray.wait_for_findings` instead of polling each finding
    separately.
-8. After validation passes, call `bugspray.get_finding_video_download` and review the retained repro
+9. After validation passes, call `bugspray.get_finding_video_download` and review the retained repro
    video. If the exact named symptom is not readable in the viewport, replace and revalidate the script
    before reporting the submission complete.
 
