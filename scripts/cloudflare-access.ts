@@ -18,6 +18,12 @@ export type AccessPolicy = {
   name: string;
 };
 
+export type AccessIdentityProvider = {
+  id: string;
+  name: string;
+  type: string;
+};
+
 export type ServiceToken = {
   id: string;
   name: string;
@@ -109,6 +115,17 @@ export class CloudflareAccessApi {
       body
     );
     return parsePolicy(policy);
+  }
+
+  async listIdentityProviders() {
+    const query = new URLSearchParams({ per_page: "1000" });
+    const providers = await this.#json<unknown[]>("GET", `/access/identity_providers?${query}`);
+    return providers.map(parseIdentityProvider);
+  }
+
+  async createIdentityProvider(body: Record<string, unknown>) {
+    const provider = await this.#json<Record<string, unknown>>("POST", "/access/identity_providers", body);
+    return parseIdentityProvider(provider);
   }
 
   async listServiceTokens(name: string) {
@@ -212,6 +229,15 @@ function parsePolicy(value: unknown): AccessPolicy {
   return {
     id: requiredString(policy, "id", "Access policy id"),
     name: requiredString(policy, "name", "Access policy name")
+  };
+}
+
+function parseIdentityProvider(value: unknown): AccessIdentityProvider {
+  const provider = record(value, "Access identity provider");
+  return {
+    id: requiredString(provider, "id", "Access identity provider id"),
+    name: requiredString(provider, "name", "Access identity provider name"),
+    type: requiredString(provider, "type", "Access identity provider type")
   };
 }
 
