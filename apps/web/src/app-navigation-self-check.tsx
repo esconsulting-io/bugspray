@@ -21,6 +21,6 @@ assert.doesNotMatch(findingsNavigation, /aria-current="page"/);
 
 const settingsNavigation = renderNavigation("/settings");
 assert.match(settingsNavigation, /aria-current="page"/);
-assert.match(settingsNavigation, /bg-slate-100/);
+assert.doesNotMatch(settingsNavigation, /\sbg-slate-100(?:\s|")/);
 
 console.log("app navigation self-check passed");

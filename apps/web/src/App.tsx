@@ -383,10 +383,7 @@ export function AppNavigation() {
       <Link
         aria-current={settingsActive ? "page" : undefined}
         aria-label="Settings"
-        className={cn(
-          "flex h-9 w-9 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950",
-          settingsActive && "bg-slate-100 text-slate-950"
-        )}
+        className="flex h-9 w-9 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950"
         title="Settings"
         to="/settings"
       >
