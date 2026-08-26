@@ -10,6 +10,7 @@ import {
   shouldRetainReproVideo,
   videoShortcut
 } from "../../shared/video.js";
+import { FINDING_ANALYSIS_CONFIDENCES } from "../../shared/types.js";
 import { escapeLikePattern, findingSearchPattern, findingSearchPatterns } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
@@ -154,6 +155,8 @@ assert.deepEqual(missingDescriptionSections(validDescription), []);
 const baseMetadata = {
   title: "Blank modal",
   description: validDescription,
+  analysis: "The settled UI contradicts the documented save contract; request and implementation details were not inspected.",
+  analysisConfidence: "medium",
   url: "http://localhost:3737/settings",
   severity: 7.5,
   reproSteps: ["Click Save"]
@@ -171,9 +174,17 @@ const valid = parseFindingMetadata(
 assert.equal(valid.title, "Blank modal");
 assert.equal(valid.url, "http://localhost:3737/settings");
 assert.equal(valid.severity, 7.5);
+assert.equal(valid.analysis, baseMetadata.analysis);
+assert.equal(valid.analysisConfidence, "medium");
 assert.deepEqual(valid.reproSteps, ["Open settings", "Click Save"]);
 assert.deepEqual(valid.tags, ["UI", "settings"]);
 assert.equal(valid.notifySlack, null);
+for (const analysisConfidence of FINDING_ANALYSIS_CONFIDENCES) {
+  assert.equal(
+    parseFindingMetadata(JSON.stringify({ ...baseMetadata, analysisConfidence })).analysisConfidence,
+    analysisConfidence
+  );
+}
 assert.equal(parseFindingMetadata(JSON.stringify({ ...baseMetadata, notifySlack: true })).notifySlack, true);
 assert.equal(parseFindingMetadata(JSON.stringify({ ...baseMetadata, notifySlack: false })).notifySlack, false);
 assert.throws(
@@ -187,6 +198,34 @@ assert.throws(
 );
 assert.equal(valid.requiresAuth, false);
 assert.equal(valid.authProfileId, null);
+
+assert.throws(
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, analysis: undefined })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.analysis is required and must be a non-empty string."
+    ]);
+    return true;
+  }
+);
+assert.throws(
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, analysisConfidence: "certain" })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.analysisConfidence must be one of: low, medium, high."
+    ]);
+    return true;
+  }
+);
+assert.throws(
+  () => parseFindingMetadata(JSON.stringify({ ...baseMetadata, analysisConfidence: undefined })),
+  (error: unknown) => {
+    assert.deepEqual((error as { details?: string[] }).details, [
+      "metadata.analysisConfidence must be one of: low, medium, high."
+    ]);
+    return true;
+  }
+);
 
 const protectedFinding = parseFindingMetadata(JSON.stringify({
   ...baseMetadata,
@@ -299,9 +338,11 @@ try {
 } catch (error) {
   assert.equal((error as { status?: number }).status, 400);
   assert.deepEqual((error as { details?: string[] }).details, [
-      "metadata.extra is not allowed. Allowed fields: title, description, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, notifySlack, reproValidationRequired.",
+    "metadata.extra is not allowed. Allowed fields: title, description, analysis, analysisConfidence, url, severity, reproSteps, tags, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, notifySlack, reproValidationRequired.",
     "metadata.title must not be empty.",
     "metadata.description is required and must be a non-empty string.",
+    "metadata.analysis is required and must be a non-empty string.",
+    "metadata.analysisConfidence must be one of: low, medium, high.",
     "metadata.url is required and must be a non-empty string.",
     "metadata.severity must be a number from 1.0 to 10.0.",
     "metadata.reproSteps[0] must be a string."
