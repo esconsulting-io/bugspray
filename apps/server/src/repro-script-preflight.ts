@@ -13,6 +13,10 @@ export type ReproScriptPreflight = {
 
 const allowedImports = new Set(["@playwright/test"]);
 
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export function reproStepNumbers(source: string) {
   const scannable = maskComments(source);
   return [...scannable.matchAll(/\bawait\s+test\s*\.\s*step\s*\(\s*(["'`])Repro ([1-9]\d*)\1\s*,/g)]
@@ -29,6 +33,16 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   );
   const aggregateTextLocatorNames = new Set(
     [...scannable.matchAll(/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}(?:getByRole\s*\(\s*["'](?:dialog|grid|list|main|region|rowgroup|table)["']|locator\s*\(\s*["'](?:body|main|table)["'])[^;]{0,1000};/g)]
+      .map((match) => match[1])
+  );
+  const formControlLocators = [...scannable.matchAll(
+    /\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]{0,1000}?\.getByRole\s*\(\s*["'](checkbox|radio|switch)["']/g
+  )].map((match) => ({ name: match[1], role: match[2], index: match.index }));
+  const terminalRaces = [...structure.matchAll(
+    /\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]{0,2000}\.or\s*\([^;]{0,2000});/g
+  )].map((match) => ({ name: match[1], expression: match[2] }));
+  const viewportEvidenceRaceNames = new Set(
+    [...structure.matchAll(/\bexpect\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\.\s*toBeInViewport\s*\(/g)]
       .map((match) => match[1])
   );
   const add = (
@@ -105,7 +119,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       "error",
       "missing-terminal-viewport-proof",
       0,
-      "Ensure the exact terminal locator is in view and assert expect(locator).toBeInViewport({ ratio: 1 }) before writing a conclusive outcome."
+      "Ensure the rendered evidence locator that proves the selected terminal outcome is in view and assert expect(evidence).toBeInViewport({ ratio: 1 }) before writing a conclusive outcome."
     );
   }
   for (const match of scannable.matchAll(/\bfailed_to_run\b/g)) {
@@ -212,7 +226,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     const usesAggregateLocator =
       /(?:getByRole\s*\(\s*["'](?:dialog|grid|list|main|region|rowgroup|table)["']|locator\s*\(\s*["'](?:body|main|table)["'])/.test(statement) ||
       [...aggregateTextLocatorNames].some((name) =>
-        new RegExp(`\\bexpect\\s*\\(\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\)`).test(statement)
+        new RegExp(`\\bexpect\\s*\\(\\s*${escapeRegExp(name)}\\s*\\)`).test(statement)
       );
     if (!usesAggregateLocator) continue;
     add(
@@ -281,6 +295,19 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
       `.${match[1]}() can select stale or unrelated shared data; scope the locator to stable identity and behavioral preconditions.`
     );
   }
+  for (const locator of formControlLocators) {
+    const locatorReference = new RegExp(`(?<![\\w$])${escapeRegExp(locator.name)}(?![\\w$])`);
+    const usedAsViewportEvidence = terminalRaces.some((race) =>
+      viewportEvidenceRaceNames.has(race.name) && locatorReference.test(race.expression)
+    );
+    if (!usedAsViewportEvidence) continue;
+    add(
+      "warning",
+      "form-control-terminal-evidence",
+      locator.index,
+      `A ${locator.role} role locator in the viewport-proven terminal race may resolve to a visually hidden native input in a custom control. Use it to detect state or interact, but prove the outcome with a separate rendered label, row, or status locator.`
+    );
+  }
   for (const match of scannable.matchAll(/\.toHaveCount\s*\(\s*(\d[\d_]*)/g)) {
     add(
       "warning",
@@ -343,7 +370,7 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     const stateSpecificTextGate =
       /\bexpect\s*\([\s\S]*\.getByText\s*\([\s\S]*\)\s*\)\s*$/.test(statement) ||
       [...textLocatorNames].some((name) =>
-        new RegExp(`\\bexpect\\s*\\(\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\)\\s*$`).test(statement)
+        new RegExp(`\\bexpect\\s*\\(\\s*${escapeRegExp(name)}\\s*\\)\\s*$`).test(statement)
       );
     if (!stateSpecificTextGate ||
         /\.or\s*\(/.test(statement) ||
