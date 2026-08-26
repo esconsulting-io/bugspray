@@ -49,15 +49,15 @@ assert.equal((await api.updatePolicy("app-id", "policy-id", {
   include: [{ email: { email: "owner@example.com" } }]
 })).id, "policy-id");
 assert.deepEqual(await api.listIdentityProviders(), [{
-  id: "otp-id",
-  name: "Email code",
-  type: "onetimepin"
+  id: "google-id",
+  name: "Google",
+  type: "google"
 }]);
 assert.equal((await api.createIdentityProvider({
-  name: "Email code",
-  type: "onetimepin",
-  config: {}
-})).id, "otp-id");
+  name: "Google",
+  type: "google",
+  config: { client_id: "client-id", client_secret: "client-secret" }
+})).id, "google-id");
 assert.deepEqual(await api.listServiceTokens("Bugspray tenant runner"), [{
   id: "service-token-id",
   name: "Bugspray tenant runner",
@@ -96,9 +96,6 @@ assert.deepEqual(
   calls.find((call) => call.method === "POST" && call.path.endsWith("/access/service_tokens"))?.body,
   { duration: "8760h", name: "Bugspray tenant runner" }
 );
-assert.ok(calls.some((call) =>
-  call.method === "GET" && call.path.endsWith("/access/identity_providers?per_page=1000")
-));
 
 console.log("Cloudflare Access API self-check passed");
 
@@ -125,10 +122,10 @@ function responseFor(method: string, pathname: string): { status: number; body: 
     return success({ id: "policy-id", name: "Bugspray tenant people" });
   }
   if (pathname.endsWith("/access/identity_providers") && method === "GET") {
-    return success([{ id: "otp-id", name: "Email code", type: "onetimepin" }]);
+    return success([{ id: "google-id", name: "Google", type: "google" }]);
   }
   if (pathname.includes("/access/identity_providers")) {
-    return success({ id: "otp-id", name: "Email code", type: "onetimepin" });
+    return success({ id: "google-id", name: "Google", type: "google" });
   }
   if (pathname.endsWith("/access/service_tokens") && method === "GET") {
     return success([serviceToken()]);

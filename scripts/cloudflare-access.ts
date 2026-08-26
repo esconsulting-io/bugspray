@@ -118,8 +118,7 @@ export class CloudflareAccessApi {
   }
 
   async listIdentityProviders() {
-    const query = new URLSearchParams({ per_page: "1000" });
-    const providers = await this.#json<unknown[]>("GET", `/access/identity_providers?${query}`);
+    const providers = await this.#json<unknown[]>("GET", "/access/identity_providers");
     return providers.map(parseIdentityProvider);
   }
 
