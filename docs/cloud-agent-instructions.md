@@ -35,8 +35,8 @@ For each possible bug:
    When using a hard-coded workflow fixture, assert its behavioral preconditions before `Repro 1` and return an inconclusive `fixture_changed:` result when they no longer hold.
    Before writing a conclusive outcome, scroll the exact bug-or-healthy terminal locator into view and assert `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` alone can pass for evidence outside the recorded viewport.
    Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray excludes that step from the retained video.
-5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding.
-6. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs.
+5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding. Retain the exact search queries and a brief conclusion explaining why no returned finding represents the same bug.
+6. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs. Set duplicateCheck.confirmed to true and include the retained queries and review conclusion in duplicateCheck.
 7. Pass all submitted finding IDs to bugspray.wait_for_findings instead of polling each finding separately.
 8. After validation passes, call bugspray.get_finding_video_download and review the retained repro video. If the exact named symptom is not readable in the viewport, replace and revalidate the script before reporting the submission complete.
 

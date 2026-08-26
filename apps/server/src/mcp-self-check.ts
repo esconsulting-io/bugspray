@@ -398,6 +398,7 @@ try {
   assert.match(submitTool?.description || "", /Deterministic does not mean synthetic/i);
   assert.match(submitTool?.description || "", /use a fixed natural value/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
+  assert.ok(submitTool?.inputSchema.required?.includes("duplicateCheck"));
   assert.ok(!submitTool?.inputSchema.required?.includes("visualEvidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
   assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
@@ -768,6 +769,7 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
   assert.equal((reportingGuide.structuredContent as { reproStepStyle?: string }).reproStepStyle, "interaction");
   assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
+  assert.match(JSON.stringify(reportingGuide.content), /submit_finding\.duplicateCheck/);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
@@ -838,6 +840,28 @@ try {
   });
   assert.match(JSON.stringify(withdrawn.content), /withdrawn/);
   assert.deepEqual(withdrawnFindingIds, ["finding_1"]);
+
+  const missingDuplicateCheckArguments: Record<string, unknown> = validSubmission();
+  delete missingDuplicateCheckArguments.duplicateCheck;
+  const missingDuplicateCheck = await client.callTool({
+    name: "submit_finding",
+    arguments: missingDuplicateCheckArguments
+  });
+  assert.equal(missingDuplicateCheck.isError, true);
+  assert.match(JSON.stringify(missingDuplicateCheck.content), /duplicateCheck/);
+
+  const unconfirmedDuplicateCheck = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({
+      duplicateCheck: {
+        confirmed: false,
+        queries: ["settings empty modal"],
+        result: "No matching findings returned."
+      }
+    })
+  });
+  assert.equal(unconfirmedDuplicateCheck.isError, true);
+  assert.match(JSON.stringify(unconfirmedDuplicateCheck.content), /duplicateCheck|confirmed/);
 
   const missingDescriptionSections = await client.callTool({
     name: "submit_finding",
@@ -940,6 +964,7 @@ try {
   assert.match(submittedBody, /"notifySlack":false/);
   assert.match(submittedBody, /auth_member/);
   assert.doesNotMatch(submittedBody, /finalStateVerified/);
+  assert.doesNotMatch(submittedBody, /duplicateCheck/);
   const activity = activityBodies.map((body) => JSON.parse(body) as Record<string, unknown>);
   const scriptSha256 = createHash("sha256").update(validReproScript).digest("hex");
   assert.ok(activity.some((event) => event.toolName === "validate_repro_script" &&
@@ -1129,6 +1154,11 @@ function validSubmission(overrides: Record<string, unknown> = {}) {
     url: "http://localhost:8080/settings",
     severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
+    duplicateCheck: {
+      confirmed: true,
+      queries: ["settings empty modal", "save modal blank"],
+      result: "No matching findings returned."
+    },
     finalStateVerified: true,
     automation: { status: "attached", reproScriptPath },
     authentication: { mode: "profile", profileId: "auth_member" },

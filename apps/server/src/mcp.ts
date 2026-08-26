@@ -111,7 +111,7 @@ Use this sequence:
 5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
 6. ${reproStepGuidance}
    ${reproStepMarkerContract}
-7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
+7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting finding and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
@@ -236,6 +236,15 @@ const authenticationSchema = z.discriminatedUnion("mode", [
     profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles.")
   }).describe("Run with a specific server-managed authentication profile.")
 ]);
+const duplicateCheckSchema = z.object({
+  confirmed: z.literal(true).describe("Set true only after searching Bugspray for duplicate findings."),
+  queries: z.array(z.string().trim().min(1).max(200)).min(1).max(10).describe(
+    "The search_findings queries used to check for duplicates."
+  ),
+  result: z.string().trim().min(1).max(500).describe(
+    "Briefly summarize why no returned finding represents the same bug."
+  )
+}).strict().describe("Required self-attestation that duplicate findings were checked before submission.");
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
   `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} ${durableOutcomeGuidance} ${generatedContentInvariantGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
@@ -296,6 +305,7 @@ const submitBaseSchema = z.object({
   authentication: authenticationSchema.describe(
     "Declare whether the finding runs logged out or uses a ready configured profile."
   ),
+  duplicateCheck: duplicateCheckSchema,
   finalStateVerified: z.literal(true).describe(
     "Set true only after waiting for and inspecting the settled final state."
   ),
