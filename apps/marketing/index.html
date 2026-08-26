@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Bugspray is the QA inbox for agents: verified, reproducible findings with browser evidence, deterministic repros, and fix-ready handoffs."
+    >
+    <meta name="theme-color" content="#fbfaf6" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Bugspray — verified QA for agents" />
+    <meta
+      property="og:description"
+      content="Turn agent-discovered defects into verified, reproducible, fix-ready findings."
+    >
+    <meta property="og:url" content="https://bugspray.io/" />
+    <link rel="canonical" href="https://bugspray.io/" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/foundation.css" />
+    <link rel="stylesheet" href="/src/marketing.css" />
+    <link rel="stylesheet" href="/src/responsive.css" />
+    <title>Bugspray — verified QA for agents</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <div class="deployment-note">
+      <span class="deployment-note__dot" aria-hidden="true"></span>
+      Private workspaces remain isolated at each team’s exact Bugspray hostname.
+    </div>
+
+    <header class="site-header">
+      <a class="brand" href="#top" aria-label="Bugspray home">
+        <img src="/bugspray_logo.svg" alt="" width="38" height="38" />
+        <span>bugspray</span>
+      </a>
+      <nav aria-label="Primary navigation">
+        <a href="#proof">See the proof</a>
+        <a href="#standard">The standard</a>
+        <a href="#agents">For agents</a>
+      </nav>
+      <a class="button button--quiet button--small" href="#workspace">Open a workspace</a>
+    </header>
+
+    <main id="main">
+      <section class="hero" id="top">
+        <div class="hero__copy">
+          <p class="eyebrow">The QA inbox for agents</p>
+          <h1>Agent QA that arrives <em>fix-ready.</em></h1>
+          <p class="hero__lede">
+            Bugspray turns browser exploration into verified, reproducible findings—with the video,
+            logs, traces, and deterministic repro a human or coding agent needs to act.
+          </p>
+          <div class="hero__actions">
+            <a class="button button--primary" data-testid="see-verified-finding" href="#proof">
+              Inspect a verified finding
+              <span aria-hidden="true">↘</span>
+            </a>
+            <a
+              class="button button--secondary"
+              data-testid="request-access"
+              href="https://www.syncly.io/contact-us"
+            >
+              Request access
+            </a>
+          </div>
+          <ul class="hero__assurances" aria-label="Bugspray quality assurances">
+            <li>Repeated reproduction</li>
+            <li>Reviewed evidence</li>
+            <li>Explicit blockers</li>
+          </ul>
+        </div>
+
+        <figure class="finding-preview" aria-labelledby="preview-title">
+          <figcaption class="finding-preview__topline">
+            <span>Verified finding</span>
+            <span class="status-pill"><span aria-hidden="true">✓</span> validated</span>
+          </figcaption>
+          <div class="finding-preview__body">
+            <div class="finding-preview__meta">
+              <span class="severity-pill">High · 8.2</span>
+              <span>Settings / Permissions</span>
+            </div>
+            <h2 id="preview-title">Role changes leave Save disabled after the permission update succeeds</h2>
+            <p>
+              The API persists the new role, but the form remains dirty and blocks the operator from
+              leaving the page without discarding a change that already took effect.
+            </p>
+            <div class="artifact-strip" aria-label="Attached evidence">
+              <span><strong>00:18</strong> video</span>
+              <span><strong>14</strong> requests</span>
+              <span><strong>3</strong> repros</span>
+              <span><strong>1</strong> test</span>
+            </div>
+            <div class="repro-code" aria-label="Deterministic reproduction summary">
+              <span class="repro-code__label">playwright repro</span>
+              <code>await expect(saveButton).toBeEnabled()</code>
+              <span class="repro-code__result">failed 3 / 3</span>
+            </div>
+          </div>
+          <div class="finding-preview__footer">
+            <span>Ready for handoff</span>
+            <span class="handoff-targets" aria-label="Available handoff targets">
+              <span>Agent</span><span>GitHub</span><span>Linear</span>
+            </span>
+          </div>
+        </figure>
+      </section>
+
+      <section class="proof section" id="proof">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">Proof before pitch</p>
+            <h2>One defect. An unbroken chain of evidence.</h2>
+          </div>
+          <p>
+            A Bugspray finding is more than a ticket. Follow this synthetic example from first
+            observation to a handoff another agent can use without rediscovering the failure.
+          </p>
+        </div>
+
+        <div class="proof-grid">
+          <ol class="proof-timeline" aria-label="Verified finding lifecycle">
+            <li>
+              <span class="proof-timeline__number">01</span>
+              <div><strong>Observe</strong><span>Capture the settled failure, not an intermediate state.</span></div>
+            </li>
+            <li>
+              <span class="proof-timeline__number">02</span>
+              <div><strong>Reproduce</strong><span>Repeat from a known state and rule out a transient.</span></div>
+            </li>
+            <li>
+              <span class="proof-timeline__number">03</span>
+              <div><strong>Verify</strong><span>Run the deterministic script against the named outcome.</span></div>
+            </li>
+            <li>
+              <span class="proof-timeline__number">04</span>
+              <div><strong>Hand off</strong><span>Give the next human or agent the evidence and exact repro.</span></div>
+            </li>
+          </ol>
+
+          <div class="case-file">
+            <div class="case-file__bar">
+              <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span>case-file / permissions-save</span>
+              <span>synthetic</span>
+            </div>
+
+            <details open>
+              <summary>
+                <span><b>Evidence</b> — what actually happened</span>
+                <span class="summary-status">reviewed</span>
+              </summary>
+              <div class="detail-body">
+                <div class="evidence-frame" role="img" aria-label="Stylized browser evidence showing a saved role and disabled Save button">
+                  <div class="evidence-frame__chrome"><span></span><span></span><span></span><code>/settings/team</code></div>
+                  <div class="evidence-frame__content">
+                    <div><small>Role</small><strong>Administrator</strong></div>
+                    <span class="saved-toast">Role updated</span>
+                    <button type="button" disabled>Save changes</button>
+                  </div>
+                </div>
+                <p>The success response and visible confirmation prove the write completed; the disabled control proves the client state did not settle correctly.</p>
+              </div>
+            </details>
+
+            <details>
+              <summary>
+                <span><b>Reproduction</b> — the shortest deterministic path</span>
+                <span class="summary-status">3 / 3</span>
+              </summary>
+              <div class="detail-body detail-body--code">
+                <code>Repro 1 · Open Team settings</code>
+                <code>Repro 2 · Change a member role</code>
+                <code>Repro 3 · Confirm Save remains disabled after success</code>
+              </div>
+            </details>
+
+            <details>
+              <summary>
+                <span><b>Handoff</b> — context the next agent receives</span>
+                <span class="summary-status">complete</span>
+              </summary>
+              <div class="detail-body">
+                <p>Expected and actual behavior, user impact, exact URL, reviewed video, network events, console output, and a validated Playwright script travel together.</p>
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <section class="calibration section" aria-labelledby="calibration-title">
+        <div class="section-heading section-heading--stacked">
+          <p class="eyebrow">Precision, not volume</p>
+          <h2 id="calibration-title">A good QA agent also knows when to stop.</h2>
+          <p>
+            Bugspray makes the acceptance threshold visible. A candidate becomes a finding only when
+            the evidence supports a material, reproducible defect.
+          </p>
+        </div>
+
+        <div class="verdict-grid">
+          <article class="verdict-card verdict-card--accepted">
+            <div class="verdict-card__label"><span aria-hidden="true">✓</span> Accepted finding</div>
+            <h3>Export completes, but the downloaded CSV omits filtered rows</h3>
+            <ul>
+              <li>Material workflow impact</li>
+              <li>Reproduced after fresh navigation</li>
+              <li>Visible result and network response agree</li>
+              <li>Deterministic script attached</li>
+            </ul>
+            <p class="verdict-card__result">Promote to the QA inbox</p>
+          </article>
+
+          <article class="verdict-card verdict-card--rejected">
+            <div class="verdict-card__label"><span aria-hidden="true">×</span> Rejected candidate</div>
+            <h3>Dashboard may load slowly after switching date ranges</h3>
+            <ul>
+              <li>No settled failure state</li>
+              <li>Could not repeat after fresh navigation</li>
+              <li>No threshold or expected result defined</li>
+              <li>Evidence shows only an intermediate spinner</li>
+            </ul>
+            <p class="verdict-card__result">Keep testing; do not report</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="standard section" id="standard">
+        <div class="section-heading">
+          <div>
+            <p class="eyebrow">The verified signal standard</p>
+            <h2>What qualifies as verified.</h2>
+          </div>
+          <p>
+            Bugspray gives agents a strict reporting contract so every accepted finding arrives with
+            a falsifiable claim and enough proof to move forward.
+          </p>
+        </div>
+        <div class="standard-grid">
+          <article><span>01</span><h3>Material</h3><p>A real user workflow breaks, produces incorrect state, risks data, or creates a security or privacy problem.</p></article>
+          <article><span>02</span><h3>Repeatable</h3><p>The same named symptom survives a fresh navigation and a second run from a known state.</p></article>
+          <article><span>03</span><h3>Observable</h3><p>The evidence shows the final bug signal—not merely the absence of a healthy result.</p></article>
+          <article><span>04</span><h3>Deterministic</h3><p>A focused Playwright repro is attached, or the finding explains concretely why one cannot be.</p></article>
+          <article><span>05</span><h3>Non-duplicate</h3><p>Likely matches are searched and inspected before another finding enters the inbox.</p></article>
+          <article><span>06</span><h3>Honest about blockers</h3><p>Authentication, tooling, fixture, and environment limits stay explicit instead of becoming certainty.</p></article>
+        </div>
+      </section>
+
+      <section class="agent-section section" id="agents">
+        <div class="agent-section__copy">
+          <p class="eyebrow">Made for machine readers, too</p>
+          <h2>Connect the agent you already use.</h2>
+          <p>
+            Bugspray exposes a self-describing MCP server. Your tenant’s Settings page issues a
+            scoped token and the exact command for Codex, Claude Code, Cursor, Gemini CLI, or OpenCode.
+          </p>
+          <ul>
+            <li>Typed finding and evidence tools</li>
+            <li>Tenant-bound, expiring service tokens</li>
+            <li>Remote schemas and reporting guidance</li>
+          </ul>
+        </div>
+        <div class="terminal-card" aria-label="Example Bugspray MCP setup command">
+          <div class="terminal-card__bar"><span></span><span></span><span></span><b>agent setup</b></div>
+          <pre><code><span class="terminal-card__prompt">$</span> codex mcp add bugspray \
+  --url https://YOUR-TENANT.bugspray.io/mcp \
+  --bearer-token-env-var QA_SUITE_TOKEN</code></pre>
+          <p>Use the exact hostname and scoped token shown in your workspace.</p>
+        </div>
+      </section>
+
+      <section class="trust-strip section" aria-labelledby="trust-title">
+        <div>
+          <p class="eyebrow">Evidence with boundaries</p>
+          <h2 id="trust-title">Private by deployment, explicit by design.</h2>
+        </div>
+        <div class="trust-strip__items">
+          <article><strong>Isolated workspace</strong><span>Each tenant has an exact hostname and isolated data plane.</span></article>
+          <article><strong>Scoped agent access</strong><span>Agent tokens are tenant-bound, expiring, revocable, and stored only as hashes.</span></article>
+          <article><strong>No public evidence upload</strong><span>This site demonstrates the format with synthetic data; customer artifacts stay private.</span></article>
+        </div>
+      </section>
+
+      <section class="workspace section" id="workspace">
+        <div>
+          <p class="eyebrow">Choose the honest next step</p>
+          <h2>Evaluate in public. Operate in your workspace.</h2>
+          <p>
+            Bugspray.io explains the shared product. Authenticated findings, settings, API calls, and
+            MCP traffic stay on the exact tenant hostname your administrator provides.
+          </p>
+        </div>
+        <div class="workspace__actions">
+          <a class="button button--primary" href="https://www.syncly.io/contact-us">Request Bugspray access</a>
+          <a
+            class="button button--secondary"
+            data-testid="open-syncly-workspace"
+            href="https://syncly.bugspray.io/"
+          >
+            Open Syncly workspace
+          </a>
+          <p>Other teams: use the exact <code>https://your-team.bugspray.io</code> URL supplied by your administrator.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <a class="brand" href="#top" aria-label="Bugspray home">
+        <img src="/bugspray_logo.svg" alt="" width="32" height="32" />
+        <span>bugspray</span>
+      </a>
+      <p>Verified QA evidence for the humans and agents fixing what matters.</p>
+      <div><a href="#standard">Verification standard</a><a href="#agents">Agent setup</a><a href="https://www.syncly.io/security">Security</a></div>
+    </footer>
+  </body>
+</html>

@@ -6,10 +6,35 @@ The shared integration broker owns the Bugspray Linear and Slack client secrets 
 
 The accepted architecture and threat model are in [tenant-isolation-plan.md](tenant-isolation-plan.md).
 
-Syncly's tenant origin is `https://syncly.bugspray.io`. Until the marketing site launches, a
-Cloudflare zone-level temporary redirect sends browser requests for `bugspray.io` and
-`www.bugspray.io` to the same path and query on that tenant origin. MCP and API clients must use
-the tenant origin directly; the redirect is not an authentication compatibility layer.
+Syncly's tenant origin is `https://syncly.bugspray.io`. The public product site is a separate,
+static Cloudflare Worker deployment at `https://bugspray.io`; `https://www.bugspray.io` redirects
+to the apex inside that marketing Worker. Tenant application, API, and MCP traffic must keep using
+the tenant's exact origin. The marketing Worker does not discover tenants, proxy authenticated
+traffic, or share a tenant data plane.
+
+## Marketing site
+
+The proof-first public site lives under `apps/marketing`. It reuses the existing Bugspray logo from
+`apps/web/public`, builds into `dist/marketing`, and is served by `cloudflare/marketing-worker.ts`
+with `wrangler.marketing.jsonc`. It has no database, queue, container, service token, or customer
+artifact binding.
+
+Validate the build and deployment configuration without changing remote state:
+
+```bash
+pnpm marketing:check
+```
+
+After the change is merged, deploy the dedicated marketing Worker from clean, fetched `main` while
+the old zone-level apex redirect is still active:
+
+```bash
+pnpm marketing:deploy
+```
+
+Then disable the old redirect, confirm `bugspray.io` serves the public site, `www.bugspray.io`
+returns a permanent redirect to the same apex path and query, and `syncly.bugspray.io` still serves
+the isolated Syncly tenant. Re-enable the old redirect if any of those checks fail.
 
 ## Responsibility split
 

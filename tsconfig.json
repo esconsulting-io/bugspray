@@ -18,5 +18,11 @@
     },
     "noEmit": true
   },
-  "include": ["apps/**/*.ts", "apps/**/*.tsx", "vite.config.ts", "playwright.repro.config.ts"]
+  "include": [
+    "apps/**/*.ts",
+    "apps/**/*.tsx",
+    "vite.config.ts",
+    "vite.marketing.config.ts",
+    "playwright.repro.config.ts"
+  ]
 }
