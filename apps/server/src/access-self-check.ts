@@ -296,6 +296,11 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
     url: "https://app.example.com/settings",
     severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
+    duplicateCheck: {
+      confirmed: true,
+      queries: ["settings empty modal", "save modal blank"],
+      result: "No matching findings returned."
+    },
     finalStateVerified: true,
     automation: {
       status: "attached",

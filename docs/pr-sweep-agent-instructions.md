@@ -204,9 +204,12 @@ accessibility issues, transient loading states, browser-tool failures, and specu
 5. Call `bugspray.search_findings` and inspect likely matches with `bugspray.get_finding`. Search before
    every submission. The route list is derived from finding history, so a directed sweep lands on
    previously reported bugs more often than a rotating one does — an unchecked duplicate is the fastest
-   way to make this gate ignorable.
+   way to make this gate ignorable. Retain the exact search queries and a brief conclusion explaining why
+   no returned finding represents the same bug.
 6. Submit only a verified, non-duplicate finding through `bugspray.submit_finding`, referencing the
-   staged evidence IDs. Findings land in the normal inbox alongside every other finding. Additionally:
+   staged evidence IDs. Set `duplicateCheck.confirmed` to `true` and include the retained queries and
+   review conclusion in `duplicateCheck`. Findings land in the normal inbox alongside every other finding.
+   Additionally:
    - Include `pr-<PR_NUMBER>` in `tags`.
    - Set `sourceRunId` to `<BUGSPRAY_RUN_ID>`.
    - Set `appBaseUrl` to `<PREVIEW_URL>` and `url` to the preview URL where the behavior occurred.

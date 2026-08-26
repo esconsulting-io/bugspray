@@ -30,6 +30,46 @@ const missingTerminalRace = validateReproScript(valid.replace(
   "const terminal = bug;"
 ));
 assert.ok(missingTerminalRace.errors.some(({ ruleId }) => ruleId === "missing-terminal-locator-race"));
+const formControlTerminalEvidence = validateReproScript(valid.replace(
+  'const healthy = page.getByText("Healthy");',
+  'const healthy = page.getByRole("checkbox", { name: "Healthy" });'
+));
+assert.match(
+  formControlTerminalEvidence.warnings.find(({ ruleId }) => ruleId === "form-control-terminal-evidence")?.message || "",
+  /separate rendered label, row, or status/
+);
+const dollarPrefixedFormControl = validateReproScript(valid
+  .replace('const healthy = page.getByText("Healthy");', 'const $healthy = page.getByRole("checkbox", { name: "Healthy" });')
+  .replace('bug.or(healthy)', 'bug.or($healthy)')
+  .replace('healthy.isVisible()', '$healthy.isVisible()'));
+assert.ok(dollarPrefixedFormControl.warnings.some(({ ruleId }) => ruleId === "form-control-terminal-evidence"));
+const separateFormControlEvidence = validateReproScript(valid
+  .replace(
+    'const healthy = page.getByText("Healthy");',
+    'const healthy = page.getByRole("checkbox", { name: "Healthy" });\n  const healthyEvidence = page.getByText("Healthy");'
+  )
+  .replace(
+    `await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 1 });`,
+    `const evidence = await bug.isVisible() ? bug : healthyEvidence;
+  await evidence.scrollIntoViewIfNeeded();
+  await expect(evidence).toBeInViewport({ ratio: 1 });`
+  ));
+assert.equal(
+  separateFormControlEvidence.warnings.some(({ ruleId }) => ruleId === "form-control-terminal-evidence"),
+  false
+);
+const stringNamedFormControl = validateReproScript(valid
+  .replace(
+    'const healthy = page.getByText("Healthy");',
+    'const healthy = page.getByRole("checkbox", { name: "Healthy" });\n  const healthyEvidence = page.getByText("healthy");'
+  )
+  .replace('bug.or(healthy)', 'bug.or(page.getByText("healthy"))')
+  .replace('healthy.isVisible()', 'healthyEvidence.isVisible()'));
+assert.equal(
+  stringNamedFormControl.warnings.some(({ ruleId }) => ruleId === "form-control-terminal-evidence"),
+  false
+);
 const chaptered = valid.replace(
   '  const bug = page.getByText("Bug");',
   `  await test.step("Repro 1", async () => {

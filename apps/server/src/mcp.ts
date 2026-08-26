@@ -89,7 +89,7 @@ const isolatedFixtureGuidance =
 const reproReliabilityRequirements =
   `Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run. ${realisticInputGuidance}`;
 const durableOutcomeGuidance =
-  "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Use an explicit bug-or-healthy locator race instead of an opaque boolean predicate. Before writing either conclusive outcome, scroll the winning terminal locator into view and assert expect(locator).toBeInViewport({ ratio: 1 }); toBeVisible alone does not prove that the retained video shows the evidence.";
+  "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Interaction and evidence locators have different jobs: a checkbox, radio, or switch locator may resolve to a visually hidden native input in a custom control. Use it to detect state or interact, but prove the outcome with a separate rendered label, row, or status locator. Use an explicit bug-or-healthy locator race instead of an opaque boolean predicate. Before writing either conclusive outcome, select the rendered evidence locator for the winning outcome, scroll that evidence locator into view, and assert expect(evidence).toBeInViewport({ ratio: 1 }); toBeVisible alone does not prove that the retained video shows the evidence.";
 const inconclusiveReasonGuidance =
   "Actionable inconclusive result (required): prefix every inconclusive summary with exactly one reason category: fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed:.";
 const reproStepMarkerContract =
@@ -111,7 +111,7 @@ Use this sequence:
 5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
 6. ${reproStepGuidance}
    ${reproStepMarkerContract}
-7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
+7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting finding and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
@@ -138,7 +138,7 @@ When Bugspray runs an attached repro, it automatically records at 2048x1152 with
 
 - Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - ${reproStepMarkerContract}
-- Before a conclusive result, scroll the exact terminal locator into view and assert \`expect(locator).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not make the evidence visible in the recording.
+- Before a conclusive result, select and scroll the rendered evidence locator for the winning outcome, then assert \`expect(evidence).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not make the evidence visible in the recording.
 - Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
@@ -236,6 +236,15 @@ const authenticationSchema = z.discriminatedUnion("mode", [
     profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles.")
   }).describe("Run with a specific server-managed authentication profile.")
 ]);
+const duplicateCheckSchema = z.object({
+  confirmed: z.literal(true).describe("Set true only after searching Bugspray for duplicate findings."),
+  queries: z.array(z.string().trim().min(1).max(200)).min(1).max(10).describe(
+    "The search_findings queries used to check for duplicates."
+  ),
+  result: z.string().trim().min(1).max(500).describe(
+    "Briefly summarize why no returned finding represents the same bug."
+  )
+}).strict().describe("Required self-attestation that duplicate findings were checked before submission.");
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
   `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} ${durableOutcomeGuidance} ${generatedContentInvariantGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
@@ -296,6 +305,7 @@ const submitBaseSchema = z.object({
   authentication: authenticationSchema.describe(
     "Declare whether the finding runs logged out or uses a ready configured profile."
   ),
+  duplicateCheck: duplicateCheckSchema,
   finalStateVerified: z.literal(true).describe(
     "Set true only after waiting for and inspecting the settled final state."
   ),
@@ -536,7 +546,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Validate a Playwright repro script",
       description:
-        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Supply the exact ordered reproSteps that the script maps with Repro N markers. Fix every error, including missing bug-or-healthy races, aggregate or opaque terminal evidence, one-sided text gates, premature conclusive outcomes, unverified shared fixtures, absence-only healthy outcomes, and unclassified inconclusive results. Review warnings for hard-coded counts, synthetic user-visible inputs, shared data, or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
+        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Supply the exact ordered reproSteps that the script maps with Repro N markers. Fix every error, including missing bug-or-healthy races, aggregate or opaque terminal evidence, one-sided text gates, premature conclusive outcomes, unverified shared fixtures, absence-only healthy outcomes, and unclassified inconclusive results. Review warnings for hard-coded counts, synthetic user-visible inputs, form controls used as terminal evidence, shared data, or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
       inputSchema: reproPreflightSchema,
       annotations: readOnlyAnnotations
     },
