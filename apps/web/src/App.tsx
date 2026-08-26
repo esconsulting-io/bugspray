@@ -2577,6 +2577,7 @@ const settingsNavigation = [
   { href: "#reproduction", label: "Reproduction", icon: PlayCircle },
   { href: "#operations", label: "Operations", icon: Activity }
 ] as const;
+const integrationCardClassName = "space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4";
 
 function SettingsSectionHeading({
   icon: Icon,
@@ -3107,9 +3108,9 @@ function SettingsPage({ session }: { session: Session }) {
                 description="Send published findings to the tools your team already uses."
               />
 
-              <div className="grid gap-4 xl:grid-cols-2">
+              <div className="space-y-4">
 
-          <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4">
+          <div className={integrationCardClassName}>
             <IntegrationHeader
               logo="slack"
               title="Slack"
@@ -3160,7 +3161,7 @@ function SettingsPage({ session }: { session: Session }) {
             )}
           </div>
 
-          <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4">
+          <div className={integrationCardClassName}>
             <IntegrationHeader
               logo="linear"
               title="Linear"
@@ -3225,7 +3226,7 @@ function SettingsPage({ session }: { session: Session }) {
             )}
           </div>
 
-          <div className="space-y-4 rounded-lg border border-slate-200 bg-slate-50/60 p-4 xl:col-span-2">
+          <div className={integrationCardClassName}>
             <IntegrationHeader
               logo="github"
               title="GitHub"
