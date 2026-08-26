@@ -30,6 +30,46 @@ const missingTerminalRace = validateReproScript(valid.replace(
   "const terminal = bug;"
 ));
 assert.ok(missingTerminalRace.errors.some(({ ruleId }) => ruleId === "missing-terminal-locator-race"));
+const formControlTerminalEvidence = validateReproScript(valid.replace(
+  'const healthy = page.getByText("Healthy");',
+  'const healthy = page.getByRole("checkbox", { name: "Healthy" });'
+));
+assert.match(
+  formControlTerminalEvidence.warnings.find(({ ruleId }) => ruleId === "form-control-terminal-evidence")?.message || "",
+  /separate rendered label, row, or status/
+);
+const dollarPrefixedFormControl = validateReproScript(valid
+  .replace('const healthy = page.getByText("Healthy");', 'const $healthy = page.getByRole("checkbox", { name: "Healthy" });')
+  .replace('bug.or(healthy)', 'bug.or($healthy)')
+  .replace('healthy.isVisible()', '$healthy.isVisible()'));
+assert.ok(dollarPrefixedFormControl.warnings.some(({ ruleId }) => ruleId === "form-control-terminal-evidence"));
+const separateFormControlEvidence = validateReproScript(valid
+  .replace(
+    'const healthy = page.getByText("Healthy");',
+    'const healthy = page.getByRole("checkbox", { name: "Healthy" });\n  const healthyEvidence = page.getByText("Healthy");'
+  )
+  .replace(
+    `await terminal.scrollIntoViewIfNeeded();
+  await expect(terminal).toBeInViewport({ ratio: 1 });`,
+    `const evidence = await bug.isVisible() ? bug : healthyEvidence;
+  await evidence.scrollIntoViewIfNeeded();
+  await expect(evidence).toBeInViewport({ ratio: 1 });`
+  ));
+assert.equal(
+  separateFormControlEvidence.warnings.some(({ ruleId }) => ruleId === "form-control-terminal-evidence"),
+  false
+);
+const stringNamedFormControl = validateReproScript(valid
+  .replace(
+    'const healthy = page.getByText("Healthy");',
+    'const healthy = page.getByRole("checkbox", { name: "Healthy" });\n  const healthyEvidence = page.getByText("healthy");'
+  )
+  .replace('bug.or(healthy)', 'bug.or(page.getByText("healthy"))')
+  .replace('healthy.isVisible()', 'healthyEvidence.isVisible()'));
+assert.equal(
+  stringNamedFormControl.warnings.some(({ ruleId }) => ruleId === "form-control-terminal-evidence"),
+  false
+);
 const chaptered = valid.replace(
   '  const bug = page.getByText("Bug");',
   `  await test.step("Repro 1", async () => {
@@ -93,6 +133,16 @@ assert.deepEqual(brittle.warnings.map(({ ruleId }) => ruleId), [
 ]);
 assert.ok(brittle.errors.some(({ ruleId }) => ruleId === "unverified-shared-workflow-fixture"));
 assert.ok(brittle.errors.some(({ ruleId }) => ruleId === "unhandled-shared-workflow-drift"));
+
+const generatedVisibleCopy = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  'const bug = page.getByText("Investigate why this generated recommendation changed after the next analysis run");'
+));
+assert.ok(generatedVisibleCopy.warnings.some(({ ruleId }) => ruleId === "generated-visible-copy"));
+assert.match(
+  generatedVisibleCopy.warnings.find(({ ruleId }) => ruleId === "generated-visible-copy")?.message || "",
+  /runtime, value-agnostic invariant/
+);
 
 const superficiallyIsolated = validateReproScript(valid.replace(
   'const bug = page.getByText("Bug");',
@@ -232,6 +282,23 @@ const hardcodedCount = validateReproScript(valid.replace(
 ));
 assert.equal(hardcodedCount.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"), false);
 assert.ok(hardcodedCount.warnings.some(({ ruleId }) => ruleId === "hardcoded-displayed-count"));
+
+const syntheticInput = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `const draft = "UNSENT_DRAFT: summarize the prior reply.";
+  await page.getByRole("textbox").fill(draft);
+  const bug = page.getByText("Bug");`
+));
+assert.match(
+  syntheticInput.warnings.find(({ ruleId }) => ruleId === "synthetic-input-marker")?.message || "",
+  /fixed natural value/
+);
+const naturalInput = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `await page.getByRole("textbox").fill("Summarize the renewal risks from the prior reply.");
+  const bug = page.getByText("Bug");`
+));
+assert.equal(naturalInput.warnings.some(({ ruleId }) => ruleId === "synthetic-input-marker"), false);
 
 const guardedLiteralFinish = validateReproScript(valid.replace(
   `if (await bug.isVisible()) {

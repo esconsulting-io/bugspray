@@ -41,9 +41,19 @@ codex mcp add bugspray \
   --bearer-token-env-var QA_SUITE_TOKEN
 ```
 
-Use the exact hostname shown by that tenant's Settings page (`https://www.bugspray.io/mcp` for the existing Syncly tenant).
+Use the exact hostname shown by that tenant's Settings page (`https://syncly.bugspray.io/mcp` for the Syncly tenant).
 
 Cloudflare Access and portal passwords do not authorize MCP clients. Agent tokens are tenant-bound, scoped, expiring, revocable, and stored only as hashes. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
+
+### Codex plugin pilot
+
+The repo-local Bugspray plugin packages the same MCP server for installation through Codex's plugin browser. This pre-approval pilot targets the Syncly tenant; direct MCP setup remains available for every tenant and non-plugin client.
+
+```bash
+codex plugin marketplace add .
+```
+
+Open `/plugins`, install **Bugspray** from the **Personal** marketplace, and start a new session. The Codex process must have `QA_SUITE_TOKEN` set.
 
 The repository also retains a local stdio MCP for development and visible-browser authentication. When it points at a hosted bugspray origin, it stages artifacts directly into R2 with multipart uploads instead of putting the files inside one MCP request. Start bugspray with `pnpm dev`, then configure a client to spawn:
 
@@ -75,7 +85,7 @@ Available tools:
 - `submit_feedback`
 - `submit_finding`
 
-The hosted Cloudflare MCP additionally exposes authenticated discovery session and `browser_*` tools. An agent selects a ready profile or one with automatic reauthentication configured, starts and polls an isolated session, explores only within that profile's application origin, and captures staged screenshots or a clean WebM for `submit_finding`. Sessions expire after 15 idle minutes or two hours total and never return credentials or cookies. Bugspray saves the latest validated browser state when a session starts or stops; if it has expired, hosted deployments can automatically sign in with encrypted dedicated test-account credentials configured in Settings. The local stdio MCP additionally exposes `authenticate_profile` for visible sign-in. Agents can use `submit_feedback` when bugspray's tools, guidance, authentication, errors, or submission experience are confusing or block reporting. The finding submit tool requires final-state verification; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings must select a ready server-managed profile returned by `list_auth_profiles`; findings without one are outside the current supported scope. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
+The hosted Cloudflare MCP additionally exposes authenticated discovery session and `browser_*` tools. An agent selects a ready profile or one with automatic reauthentication configured, starts and polls an isolated session, explores only within that profile's application origin, and captures staged screenshots or a clean WebM for `submit_finding`. Sessions expire after 15 idle minutes or two hours total and never return credentials or cookies. Bugspray saves the latest validated browser state when a session starts or stops; if it has expired, hosted deployments can automatically sign in with encrypted dedicated test-account credentials configured in Settings. The local stdio MCP additionally exposes `authenticate_profile` for visible sign-in. Agents can use `submit_feedback` when bugspray's tools, guidance, authentication, errors, or submission experience are confusing or block reporting. The finding submit tool requires final-state verification; a duplicate-check attestation containing `confirmed: true`, the `search_findings` queries used, and a brief review result; inspected visual evidence classified as static (screenshots required) or temporal (reviewed video and an observed-sequence summary required), with both allowed; a deterministic Playwright repro or a concrete reason it cannot be provided; and explicit authentication intent. Protected findings must select a ready server-managed profile returned by `list_auth_profiles`; findings without one are outside the current supported scope. The server also exposes `bugspray://reporting-guide`, `bugspray://ingestion-schema`, and the `report_verified_bug` prompt.
 
 The paste-ready Cursor cloud automation prompt for scheduled Syncly Next QA lives in [docs/cloud-agent-instructions.md](docs/cloud-agent-instructions.md). Treat that file as the canonical prompt when creating or updating the automation.
 
@@ -149,7 +159,7 @@ Bugspray engineering registers the distributed Linear OAuth app once with callba
 Used for links back from Linear to bugspray, and required in production:
 
 ```bash
-QA_SUITE_PUBLIC_URL=https://www.bugspray.io
+QA_SUITE_PUBLIC_URL=https://syncly.bugspray.io
 ```
 
 ## GitHub
@@ -273,4 +283,4 @@ failed_to_run
 
 ## Storage
 
-Local development stores SQLite and artifacts under `QA_SUITE_DATA_DIR` (the repository `data/` directory by default). A Cloudflare deployment instead stores all application records in D1 and all finding, repro, and encrypted authentication-state objects in a private R2 bucket. Local beta data is not imported, modified, or deleted by deployment.
+Local development stores SQLite and artifacts under `QA_SUITE_DATA_DIR` (the repository `data/` directory by default). A Cloudflare deployment instead stores all application records in D1 and all finding, repro, and encrypted authentication-state objects in a private R2 bucket. Hosted repro stdout and stderr artifacts expire after 30 days; the scheduled cleanup removes both the R2 object and its D1 artifact record. Explicit Worker logs use Cloudflare's bounded retention, while invocation logs are disabled to control volume. Local beta data is not imported, modified, or deleted by deployment.

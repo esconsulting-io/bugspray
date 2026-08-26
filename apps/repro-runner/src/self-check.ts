@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -48,6 +48,7 @@ const repro = parseBundle({
   storageState: { cookies: [], origins: [] },
   loginUrl: "https://example.com/login",
   verifyUrl: "https://example.com/settings",
+  authStateOrigin: "https://example.com",
   automaticReauth: {
     username: "test@example.com",
     password: "test-password",
@@ -57,11 +58,13 @@ const repro = parseBundle({
 assert.equal(repro.mode, "repro");
 assert.equal(repro.reproStepCount, 3);
 assert.equal(repro.script.content.toString(), "// repro");
+assert.equal(repro.authStateOrigin, "https://example.com");
 assert.equal(repro.automaticReauth?.username, "test@example.com");
 assert.equal(
   decorateReproScript(Buffer.from("// repro")).toString(),
   'import "./bugspray-provisional-result.mjs";\nimport "./bugspray-video-cursor.mjs";\n// repro'
 );
+assert.equal(artifactForFile(path.join(tmpdir(), ".playwright-artifacts-0", "transient.zip")), null);
 
 const auth = parseBundle({
   mode: "validate_auth",
@@ -77,6 +80,7 @@ const discovery = parseBundle({
   storageState: { cookies: [], origins: [] },
   loginUrl: "https://example.com/login",
   verifyUrl: "https://example.com/settings",
+  authStateOrigin: "https://example.com",
   allowedOrigin: "https://example.com",
   automaticReauth: {
     username: "test@example.com",
@@ -86,6 +90,7 @@ const discovery = parseBundle({
 });
 assert.equal(discovery.mode, "discovery");
 assert.equal(discovery.allowedOrigin, "https://example.com");
+assert.equal(discovery.authStateOrigin, "https://example.com");
 assert.deepEqual(discovery.automaticReauth?.allowedOrigins, ["https://auth.example.com"]);
 assert.equal(discoveryNavigationAllowed("https://example.com/account", discovery.allowedOrigin), true);
 assert.equal(
@@ -426,7 +431,9 @@ await assert.rejects(
 assert.equal(beforeForceStopCalls, 1);
 assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 
-const authServer = createServer((request, response) => {
+const credentialPostHosts: string[] = [];
+const authServerHandler = (request: IncomingMessage, response: ServerResponse) => {
+  const sessionCookie = "session=valid";
   if (request.url === "/unavailable-api") {
     request.socket.destroy();
     return;
@@ -438,7 +445,7 @@ const authServer = createServer((request, response) => {
   }
   if (request.url === "/delayed-settings") {
     response.setHeader("Content-Type", "text/html");
-    response.end(request.headers.cookie?.includes("session=valid")
+    response.end(request.headers.cookie?.includes(sessionCookie)
       ? "<h1>Settings</h1>"
       : '<script>setTimeout(() => location.href = "/delayed-login", 700)</script>');
     return;
@@ -469,14 +476,14 @@ const authServer = createServer((request, response) => {
   }
   if (request.url === "/navigation-race-settings") {
     response.setHeader("Content-Type", "text/html");
-    response.end(request.headers.cookie?.includes("session=valid")
+    response.end(request.headers.cookie?.includes(sessionCookie)
       ? "<h1>Settings</h1>"
       : '<script>location.href = "/navigation-race-login"</script>');
     return;
   }
   if (request.url === "/navigation-race-complete") {
     response.writeHead(302, {
-      "Set-Cookie": "session=valid; Path=/; HttpOnly",
+      "Set-Cookie": `${sessionCookie}; Path=/; HttpOnly`,
       Location: "/navigation-race-settings"
     }).end();
     return;
@@ -492,12 +499,20 @@ const authServer = createServer((request, response) => {
   }
   if (request.url === "/settings") {
     response.setHeader("Content-Type", "text/html");
-    response.end(request.headers.cookie?.includes("session=valid")
-      ? "<h1>Settings</h1>"
+    response.end(request.headers.cookie?.includes(sessionCookie)
+      ? `<script>
+          if (location.hostname === "localhost" && localStorage.getItem("session") !== "valid") {
+            location.href = "/login";
+          } else {
+            localStorage.setItem("session", "valid");
+            document.body.innerHTML = "<h1>Settings</h1>";
+          }
+        </script>`
       : '<script>setTimeout(() => location.href = "/login", 700)</script>');
     return;
   }
   if ((request.url === "/login" || request.url === "/delayed-login") && request.method === "POST") {
+    credentialPostHosts.push(request.headers.host || "");
     const chunks: Buffer[] = [];
     request.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     request.on("end", () => {
@@ -507,7 +522,7 @@ const authServer = createServer((request, response) => {
         return;
       }
       response.writeHead(302, {
-        "Set-Cookie": "session=valid; Path=/; HttpOnly",
+        "Set-Cookie": `${sessionCookie}; Path=/; HttpOnly`,
         Location: request.url === "/delayed-login" ? "/delayed-settings" : "/settings"
       }).end();
     });
@@ -519,11 +534,17 @@ const authServer = createServer((request, response) => {
     return;
   }
   response.writeHead(404).end();
-});
+};
+const authServer = createServer(authServerHandler);
+const previewAuthServer = createServer(authServerHandler);
 authServer.listen(0, "127.0.0.1");
 await once(authServer, "listening");
+previewAuthServer.listen(0, "localhost");
+await once(previewAuthServer, "listening");
 const authAddress = authServer.address();
+const previewAuthAddress = previewAuthServer.address();
 assert.ok(authAddress && typeof authAddress === "object");
+assert.ok(previewAuthAddress && typeof previewAuthAddress === "object");
 const authStateDir = mkdtempSync(path.join(tmpdir(), "bugspray-auth-check-"));
 const authStatePath = path.join(authStateDir, "storage-state.json");
 writeFileSync(authStatePath, JSON.stringify({ cookies: [], origins: [] }));
@@ -545,6 +566,37 @@ try {
   assert.equal(
     (result.storageState?.cookies as Array<{ name: string }> | undefined)?.some(({ name }) => name === "session"),
     true
+  );
+  const previewResult = await validateAuthInChild({
+    statePath: authStatePath,
+    loginUrl: `${baseUrl}/login`,
+    verifyUrl: `http://localhost:${previewAuthAddress.port}/settings`,
+    authStateOrigin: new URL(baseUrl).origin,
+    timeoutSeconds: 10,
+    automaticReauth: {
+      username: "test@example.com",
+      password: "test-password",
+      allowedOrigins: []
+    }
+  });
+  assert.equal(previewResult.valid, true, previewResult.error || undefined);
+  assert.equal(previewResult.reauthenticated, true, "a preview login must not pass authentication preflight");
+  assert.equal(
+    credentialPostHosts.includes(`localhost:${previewAuthAddress.port}`),
+    false,
+    "automatic reauthentication must not submit reusable credentials to preview code"
+  );
+  assert.equal(
+    (previewResult.storageState?.cookies as Array<{ domain: string; name: string }> | undefined)
+      ?.some(({ domain, name }) => domain === "localhost" && name === "session"),
+    true
+  );
+  assert.deepEqual(
+    (previewResult.storageState?.origins as Array<{
+      origin: string;
+      localStorage: Array<{ name: string; value: string }>;
+    }> | undefined)?.find(({ origin }) => origin === `http://localhost:${previewAuthAddress.port}`)?.localStorage,
+    [{ name: "session", value: "valid" }]
   );
   const delayedResult = await validateAuthInChild({
     statePath: authStatePath,
@@ -611,8 +663,10 @@ try {
   assert.equal(hangingResult.valid, false);
   assert.match(hangingResult.error || "", /^Automatic reauthentication failed:/);
 } finally {
-  authServer.close();
-  await once(authServer, "close");
+  await Promise.all([authServer, previewAuthServer].map((server) => new Promise<void>((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  })));
   rmSync(authStateDir, { recursive: true, force: true });
 }
 

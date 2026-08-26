@@ -36,14 +36,18 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleUserRound,
   Download,
   Ellipsis,
   ExternalLink,
+  LoaderCircle,
   LogOut,
   Maximize2,
   Minimize2,
   Pause,
+  Pencil,
   Play,
+  Plus,
   RotateCcw,
   Search,
   Square,
@@ -59,6 +63,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
+import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
@@ -147,6 +152,7 @@ const lastReproFilterOptions = [
 const playbackRates = [0.5, 1, 1.5, 2, 2.5, 3] as const;
 const MILLISECONDS_PER_SECOND = 1000;
 const MCP_SCRIPT_HASH_PREVIEW_LENGTH = 10;
+const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "always" });
 type VideoFeedbackValue = "play" | "pause" | "mute" | "unmute" | `${number}x` | number;
 const scrollPositions = new Map<string, number>();
 
@@ -195,6 +201,11 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
   const pathname = useLocation().pathname;
   const fullWidthPage = pathname === "/" || pathname.startsWith("/findings/");
 
+  useEffect(() => dismissPopoversOnScroll(
+    window,
+    () => document.querySelectorAll<HTMLElement>("[popover]:popover-open")
+  ), []);
+
   async function signOut() {
     const response = await fetch("/api/session", { method: "DELETE" });
     const result = await response.json() as { logoutUrl?: string };
@@ -217,8 +228,8 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <div className="flex items-center gap-2">
             <AppNavigation />
             {onSignOut && (
-              <Button variant="ghost" onClick={() => void signOut()}>
-                <LogOut className="h-4 w-4" /> Sign out
+              <Button variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
+                <LogOut className="h-4 w-4" aria-hidden="true" />
               </Button>
             )}
           </div>
@@ -299,7 +310,7 @@ function LoginPage({
         <CardContent>
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
             <label className="block space-y-2">
-              <span className="text-sm font-medium text-slate-700">Password</span>
+              <span className="block text-sm font-medium text-slate-700">Password</span>
               <Input
                 autoFocus
                 autoComplete="current-password"
@@ -1160,7 +1171,6 @@ function FindingPage() {
   }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt, detail?.latestReproReplacementRun?.id, detail?.latestReproReplacementRun?.finishedAt]);
 
   useEffect(() => {
-    if (!detail?.latestReproRun || detail.latestReproRun.finishedAt) return;
     setDurationNow(Date.now());
     const timer = window.setInterval(() => setDurationNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
@@ -1184,6 +1194,7 @@ function FindingPage() {
   const evidence = evidenceGroups(detail);
   const selectedEvidence = evidence.find((group) => group.id === selectedEvidenceId) || evidence[evidence.length - 1];
   const selectedArtifact = primaryEvidenceArtifact(selectedEvidence);
+  const theaterModeActive = theaterMode && Boolean(selectedArtifact);
   const reproStepTimings = selectedEvidence?.run?.reproStepTimings || [];
   const downloadVideo = selectedArtifact?.kind === "video"
     ? selectedEvidence?.run
@@ -1193,7 +1204,6 @@ function FindingPage() {
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
   const linkedPullRequestRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
-  const reproRunning = reproStarting || Boolean(activeReproRun);
   const showFixVerifications = hasFixVerifications(visibleReproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
@@ -1201,6 +1211,8 @@ function FindingPage() {
     integrationSettings.githubConnected &&
     integrationSettings.githubRepository
   );
+  const linearIssueActionLabel = linearUnavailable ? "Create Linear issue unavailable: Connect Linear in Settings" : linearBusy ? "Creating Linear issue" : detail.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue";
+  const githubIssueActionLabel = githubUnavailable ? "Create GitHub issue unavailable: Connect GitHub in Settings" : githubBusy ? "Creating GitHub issue" : detail.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue";
   const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
   const authenticationValue = !detail.requiresAuth
     ? "none"
@@ -1214,8 +1226,10 @@ function FindingPage() {
       label: profile.name
     }))
   ];
+  const authenticationLabel = authenticationOptions.find(({ value }) => value === authenticationValue)?.label || authenticationValue;
   const agentHandoff = buildAgentHandoff({
     findingId: detail.id,
+    findingTitle: detail.title,
     bugsprayOrigin: window.location.origin,
     repository: integrationSettings?.githubRepository
   });
@@ -1228,6 +1242,16 @@ function FindingPage() {
     });
     await load();
     await loadFindings();
+  }
+
+  async function deleteFalsePositiveFeedback() {
+    if (!window.confirm("Delete this false positive feedback and reopen the finding?")) return;
+    setActionError("");
+    try {
+      await patch({ status: "open", falsePositiveFeedback: null });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   }
 
   async function runRepro() {
@@ -1352,89 +1376,66 @@ function FindingPage() {
   }
 
   return (
-    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
-      <FindingsSideNav
-        findings={findings}
-        currentFinding={detail}
-        error={findingsError}
-        loading={findingsLoading}
-        pagination={findingsPagination}
-        sortMode={sideSortMode}
-        onSortChange={setSideSortMode}
-        onShowMore={() => void loadFindings(findingsPagination.page + 1, true)}
-      />
+    <div className={cn("grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4", !theaterModeActive && "xl:grid-cols-[300px_minmax(0,1fr)]")}>
+      {!theaterModeActive && (
+        <FindingsSideNav
+          findings={findings}
+          currentFinding={detail}
+          error={findingsError}
+          loading={findingsLoading}
+          pagination={findingsPagination}
+          sortMode={sideSortMode}
+          onSortChange={setSideSortMode}
+          onShowMore={() => void loadFindings(findingsPagination.page + 1, true)}
+        />
+      )}
       <div className="finding-detail-panel content-reveal min-w-0 space-y-4">
-        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1
-                id="finding-detail-title"
-                className={cn("text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
-              >
-                <InlineCodeText>{detail.title}</InlineCodeText>
-              </h1>
-            </div>
-            <FindingTags tags={detail.tags} />
-            <div className="flex flex-wrap gap-3 text-sm text-slate-500">
-              <span>{formatDate(detail.createdAt)}</span>
-              <span>{detail.agentName || "Unknown agent"}</span>
-              {detail.url && (
-                <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
-                  {detail.url}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )}
-              {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-2">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-start justify-end gap-2">
+            <h1
+              id="finding-detail-title"
+              className={cn("min-w-0 flex-auto text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
+            >
+              <InlineCodeText>{detail.title}</InlineCodeText>
+            </h1>
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
             <MenuSelect
               value={authenticationValue}
               options={authenticationOptions}
               onValueChange={(value) => void updateAuthentication(value)}
-              aria-label="Authentication for this finding"
+              align="right"
+              triggerContent={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
+              menuWidth={192}
+              aria-label={`Authentication: ${authenticationLabel}`}
             />
-            <span title={linearUnavailable ? "Connect Linear in Settings to create an issue" : undefined}>
+            <span title={linearIssueActionLabel}>
               <Button
                 variant="secondary"
+                className="!gap-1.5 !px-2"
                 disabled={linearBusy || linearUnavailable}
-                aria-label={linearUnavailable ? "Create Linear issue unavailable: Connect Linear in Settings" : linearBusy ? "Creating Linear issue" : detail.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue"}
+                aria-label={linearIssueActionLabel}
                 onClick={() => void openLinearIssue()}
               >
-                <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 100 100" fill="currentColor">
+                <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 100 100" fill="currentColor">
                   <path d="M1.22541 61.5228c-.2225-.9485.90748-1.5459 1.59638-.857L39.3342 97.1782c.6889.6889.0915 1.8189-.857 1.5964C20.0515 94.4522 5.54779 79.9485 1.22541 61.5228ZM.00189135 46.8891c-.01764375.2833.08887215.5599.28957165.7606L52.3503 99.7085c.2007.2007.4773.3075.7606.2896 2.3692-.1476 4.6938-.46 6.9624-.9259.7645-.157 1.0301-1.0963.4782-1.6481L2.57595 39.4485c-.55186-.5519-1.49117-.2863-1.648174.4782-.465915 2.2686-.77832 4.5932-.92588465 6.9624ZM4.21093 29.7054c-.16649.3738-.08169.8106.20765 1.1l64.77602 64.776c.2894.2894.7262.3742 1.1.2077 1.7861-.7956 3.5171-1.6927 5.1855-2.684.5521-.328.6373-1.0867.1832-1.5407L8.43566 24.3367c-.45409-.4541-1.21271-.3689-1.54074.1832-.99132 1.6684-1.88843 3.3994-2.68399 5.1855ZM12.6587 18.074c-.3701-.3701-.393-.9637-.0443-1.3541C21.7795 6.45931 35.1114 0 49.9519 0 77.5927 0 100 22.4073 100 50.0481c0 14.8405-6.4593 28.1724-16.7199 37.3375-.3903.3487-.984.3258-1.3542-.0443L12.6587 18.074Z" />
                 </svg>
-                {linearBusy ? "Creating issue…" : detail.linearIssueUrl ? "Go to issue" : "Create issue"}
+                {linearBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.linearIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
               </Button>
             </span>
-            <span title={githubUnavailable ? "Connect GitHub in Settings to create an issue" : undefined}>
+            <span title={githubIssueActionLabel}>
               <Button
                 variant="secondary"
+                className="!gap-1.5 !px-2"
                 disabled={githubBusy || githubUnavailable}
-                aria-label={githubUnavailable ? "Create GitHub issue unavailable: Connect GitHub in Settings" : githubBusy ? "Creating GitHub issue" : detail.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue"}
+                aria-label={githubIssueActionLabel}
                 onClick={() => void openGitHubIssue()}
               >
-                <svg aria-hidden="true" className="h-4 w-4" viewBox="0 0 98 96" fill="currentColor">
+                <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 98 96" fill="currentColor">
                   <path d="M41.4395 69.3848C28.8066 67.8535 19.9062 58.7617 19.9062 46.9902C19.9062 42.2051 21.6289 37.0371 24.5 33.5918C23.2559 30.4336 23.4473 23.7344 24.8828 20.959C28.7109 20.4805 33.8789 22.4902 36.9414 25.2656C40.5781 24.1172 44.4062 23.543 49.0957 23.543C53.7852 23.543 57.6133 24.1172 61.0586 25.1699C64.0254 22.4902 69.2891 20.4805 73.1172 20.959C74.457 23.543 74.6484 30.2422 73.4043 33.4961C76.4668 37.1328 78.0937 42.0137 78.0937 46.9902C78.0937 58.7617 69.1934 67.6621 56.3691 69.2891C59.623 71.3945 61.8242 75.9883 61.8242 81.252V91.2051C61.8242 94.0762 64.2168 95.7031 67.0879 94.5547C84.4102 87.9512 98 70.6289 98 49.1914C98 22.1074 75.9883 0 48.9043 0C21.8203 0 0 22.1074 0 49.1914C0 70.4375 13.4941 88.0469 31.6777 94.6504C34.2617 95.6074 36.75 93.8848 36.75 91.3008V83.6445C35.4102 84.2188 33.6875 84.6016 32.1562 84.6016C25.8398 84.6016 22.1074 81.1563 19.4277 74.7441C18.375 72.1602 17.2266 70.6289 15.0254 70.3418C13.877 70.2461 13.4941 69.7676 13.4941 69.1934C13.4941 68.0449 15.4082 67.1836 17.3223 67.1836C20.0977 67.1836 22.4902 68.9063 24.9785 72.4473C26.8926 75.2227 28.9023 76.4668 31.2949 76.4668C33.6875 76.4668 35.2187 75.6055 37.4199 73.4043C39.0469 71.7773 40.291 70.3418 41.4395 69.3848Z" />
                 </svg>
-                {githubBusy ? "Creating issue…" : detail.githubIssueUrl ? "Go to issue" : "Create issue"}
+                {githubBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.githubIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
               </Button>
             </span>
-            <Button
-              className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
-              disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
-              title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
-              aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
-              onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
-            >
-              {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
-                : activeReproRun ? <>
-                  <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
-                  <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
-                </>
-                : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run repro"}</>}
-            </Button>
             <div className="flex gap-2">
               <SeveritySelect
                 severity={detail.severity}
@@ -1456,26 +1457,38 @@ function FindingPage() {
               />
             </div>
           </div>
+          <FindingTags tags={detail.tags} />
+          <div className="flex flex-wrap gap-3 text-sm text-slate-500">
+            <span>{formatDate(detail.createdAt)}</span>
+            <span>{detail.agentName || "Unknown agent"}</span>
+            {detail.url && (
+              <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                {detail.url}
+                <ExternalLink className="h-3.5 w-3.5" />
+              </a>
+            )}
+            {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
+          </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
         {detail.falsePositiveFeedback && (
           <Card>
             <CardHeader className="flex items-center justify-between gap-3">
               <CardTitle>False positive feedback</CardTitle>
-              <Button variant="secondary" onClick={() => setFalsePositiveMode("edit")}>Edit</Button>
+              <div className="flex items-center gap-1">
+                <Button className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-edit-btn" aria-label="Edit false positive feedback" title="Edit feedback" onClick={() => setFalsePositiveMode("edit")}>
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                </Button>
+                <Button className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-delete-btn" aria-label="Delete false positive feedback" title="Delete feedback" onClick={() => void deleteFalsePositiveFeedback()}>
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </Button>
+              </div>
             </CardHeader>
             <CardContent><p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.falsePositiveFeedback}</p></CardContent>
           </Card>
         )}
 
-        <div
-          className={cn(
-            "grid items-start gap-4",
-            theaterMode
-              ? "lg:grid-cols-1"
-              : "lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]"
-          )}
-        >
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <Card id="finding-video-panel">
             <CardTitle className="sr-only">Evidence</CardTitle>
             <CardContent className="space-y-4">
@@ -1493,7 +1506,7 @@ function FindingPage() {
                     key={selectedArtifact.id}
                     artifact={selectedArtifact}
                     downloadArtifact={downloadVideo!}
-                    theaterMode={theaterMode}
+                    theaterMode={theaterModeActive}
                     onToggleTheater={toggleTheaterMode}
                     videoRef={findingVideoRef}
                     stepTimings={reproStepTimings}
@@ -1507,7 +1520,7 @@ function FindingPage() {
             </CardContent>
           </Card>
 
-          <div className={cn("space-y-4", theaterMode ? "lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0" : "lg:row-span-2")}>
+          <div className="space-y-4 lg:row-span-2">
             <Card>
               <CardContent>
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
@@ -1570,14 +1583,25 @@ function FindingPage() {
             </Card>
           </div>
 
-          <Card>
+          <Card className="min-w-0">
             <CardHeader>
-              <CardTitle>Repro History</CardTitle>
-              {visibleReproRuns[0] && (
-                <div className="pt-2">
-                  {reproRunning ? <RunningIndicator status={activeReproRun?.runnerStatus} run={activeReproRun} /> : visibleReproRuns[0].outcome && <OutcomeBadge outcome={visibleReproRuns[0].outcome} />}
-                </div>
-              )}
+              <div className="flex items-center justify-between gap-3">
+                <CardTitle>Repro History</CardTitle>
+                <Button
+                  className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
+                  disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
+                  title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
+                  aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
+                  onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
+                >
+                  {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
+                    : activeReproRun ? <>
+                      <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
+                      <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
+                    </>
+                    : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run"}</>}
+                </Button>
+              </div>
             </CardHeader>
             <CardContent>
               {visibleReproRuns.length === 0 ? (
@@ -1587,7 +1611,7 @@ function FindingPage() {
                   <Table>
                     <thead>
                       <tr>
-                        <Th>Queued / started</Th>
+                        <Th>Started</Th>
                         <Th>Outcome</Th>
                         {showFixVerifications && <Th>Fix</Th>}
                         <Th>Summary</Th>
@@ -1596,9 +1620,12 @@ function FindingPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {visibleReproRuns.map((run) => (
-                        <tr key={run.id}>
-                          <Td>{run.startedAt ? "Started" : "Queued"} {formatDate(run.startedAt || run.queuedAt)}</Td>
+                      {visibleReproRuns.map((run) => {
+                        const timestamp = run.startedAt || run.queuedAt;
+                        return <tr key={run.id}>
+                          <Td className="whitespace-nowrap">
+                            {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={durationNow} />
+                          </Td>
                           <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
                           {showFixVerifications && <Td className="whitespace-nowrap">
                             {run.verificationPullRequestUrl ? (
@@ -1608,8 +1635,8 @@ function FindingPage() {
                           <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
                           <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
                           <Td>{run.exitCode ?? "N/A"}</Td>
-                        </tr>
-                      ))}
+                        </tr>;
+                      })}
                     </tbody>
                   </Table>
                 </div>
@@ -1654,9 +1681,9 @@ function FindingDescription({ description }: { description: string }) {
 }
 
 export function InlineCodeText({ children }: { children: string }) {
-  return children.split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
+  return <span className="[overflow-wrap:anywhere]">{children.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
     ? <code key={index} className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">{part.slice(1, -1)}</code>
-    : part);
+    : part)}</span>;
 }
 
 function FalsePositiveDialog({
@@ -1888,8 +1915,11 @@ function FindingVideo({
       const shortcut = videoShortcut(event.key);
       if (shortcut === null) return;
       event.preventDefault();
-      if (shortcut === "toggle") togglePlayback();
-      else if (shortcut === "theater") onToggleTheater();
+      if (shortcut === "toggle") {
+        const resumedWithSpace = event.key === " " && videoRef.current?.paused && !videoRef.current.ended;
+        togglePlayback();
+        if (resumedWithSpace) showControls(1500);
+      } else if (shortcut === "theater") onToggleTheater();
       else if (shortcut === "fullscreen") void toggleFullscreen();
       else if (shortcut === "mute") toggleMute();
       else if (shortcut === "speed-down") changePlaybackRate(-0.25);
@@ -2465,7 +2495,7 @@ function PullRequestLink({ run, header = false }: { run: ReproRun; header?: bool
   }[status];
   return (
     <>
-      <span className={header ? "contents" : "inline-flex items-center gap-2"}>
+      <span className="inline-flex items-center gap-2">
         <a
           className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
           href={url}
@@ -2523,6 +2553,7 @@ function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
 function editableSettings(settings: Settings) {
   return {
     appBaseUrl: settings.appBaseUrl,
+    reportMissingFeatures: settings.reportMissingFeatures,
     reproTimeoutSeconds: settings.reproTimeoutSeconds,
     linearTeamId: settings.linearTeamId,
     autoCreateLinearIssues: settings.autoCreateLinearIssues,
@@ -2918,17 +2949,21 @@ function SettingsPage({ session }: { session: Session }) {
 
   if (!settings) return <div className="mx-auto max-w-5xl"><Skeleton className="h-72" /></div>;
   return (
-    <div className="content-reveal mx-auto max-w-5xl space-y-6">
+    <>
       {settingsSaveStatus !== "idle" && (
-        <div className="flex justify-end">
+        <div className="fixed right-4 top-16 z-50 sm:right-6">
           <span role="status" className="inline-flex h-9 items-center gap-2 rounded-full border border-slate-200 bg-white px-3 text-sm text-slate-600 shadow-sm">
             {settingsSaveStatus === "saving" ? "Saving…" : <><Check aria-hidden="true" className="h-4 w-4 text-emerald-600" /> Saved</>}
           </span>
         </div>
       )}
 
+      <div className="content-reveal mx-auto max-w-5xl">
       <div className="space-y-5">
-          <McpSetupCard />
+          <McpSetupCard
+            reportMissingFeatures={settings.reportMissingFeatures}
+            onReportMissingFeaturesChange={(reportMissingFeatures) => setSettings({ ...settings, reportMissingFeatures })}
+          />
           {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
           {success && (
             <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
@@ -2941,6 +2976,62 @@ function SettingsPage({ session }: { session: Session }) {
               <h2 className="text-base font-semibold text-slate-950">Integrations</h2>
               <p className="mt-1 text-sm leading-6 text-slate-600">Send published findings to the tools your team already uses.</p>
             </div>
+
+          <div className="space-y-4 border-t border-slate-200 pt-5">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
+                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
+                  {settings.slackConnected ? "Connected" : "Not connected"}
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs leading-5 text-slate-500">
+                Notify one Slack channel whenever a new finding is submitted.
+              </p>
+            </div>
+            {settings.slackConnected ? (
+              <>
+                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
+                <label className="block max-w-sm space-y-2">
+                  <span className="block text-sm font-medium text-slate-700">Notification channel</span>
+                  <select
+                    data-testid="slack-channel"
+                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    value={settings.slackChannelId ?? ""}
+                    onChange={(event) => {
+                      const channel = slackChannels.find(({ id }) => id === event.target.value);
+                      setSettings({
+                        ...settings,
+                        slackChannelId: channel?.id ?? null,
+                        slackChannelName: channel?.name ?? ""
+                      });
+                    }}
+                  >
+                    <option value="">Select a channel</option>
+                    {slackChannels.map((channel) => (
+                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
+                    ))}
+                  </select>
+                </label>
+                {slackChannels.length === 0 && (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                    Invite the Bugspray Slack app to a channel, then refresh this page.
+                  </p>
+                )}
+                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
+                  <Trash2 className="h-4 w-4" /> Disconnect Slack
+                </Button>
+              </>
+            ) : !settings.slackAppAvailable ? (
+              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                The deployment administrator must configure the Slack app secrets before it can be connected.
+              </p>
+            ) : (
+              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
+                Connect Slack
+              </Button>
+            )}
+          </div>
 
           <div className="space-y-4 border-t border-slate-200 pt-5">
             <div>
@@ -3009,62 +3100,6 @@ function SettingsPage({ session }: { session: Session }) {
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                 The deployment administrator must configure the Linear OAuth app before it can be connected.
               </p>
-            )}
-          </div>
-
-          <div className="space-y-4 border-t border-slate-200 pt-5">
-            <div>
-              <div className="flex items-center justify-between gap-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
-                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.slackConnected ? "Connected" : "Not connected"}
-                </Badge>
-              </div>
-              <p className="mt-1 text-xs leading-5 text-slate-500">
-                Notify one Slack channel whenever a new finding is submitted.
-              </p>
-            </div>
-            {settings.slackConnected ? (
-              <>
-                <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
-                <label className="block max-w-sm space-y-2">
-                  <span className="block text-sm font-medium text-slate-700">Notification channel</span>
-                  <select
-                    data-testid="slack-channel"
-                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                    value={settings.slackChannelId ?? ""}
-                    onChange={(event) => {
-                      const channel = slackChannels.find(({ id }) => id === event.target.value);
-                      setSettings({
-                        ...settings,
-                        slackChannelId: channel?.id ?? null,
-                        slackChannelName: channel?.name ?? ""
-                      });
-                    }}
-                  >
-                    <option value="">Select a channel</option>
-                    {slackChannels.map((channel) => (
-                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
-                    ))}
-                  </select>
-                </label>
-                {slackChannels.length === 0 && (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                    Invite the Bugspray Slack app to a channel, then refresh this page.
-                  </p>
-                )}
-                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
-                  <Trash2 className="h-4 w-4" /> Disconnect Slack
-                </Button>
-              </>
-            ) : !settings.slackAppAvailable ? (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                The deployment administrator must configure the Slack app secrets before it can be connected.
-              </p>
-            ) : (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
-                Connect Slack
-              </Button>
             )}
           </div>
 
@@ -3505,7 +3540,8 @@ function SettingsPage({ session }: { session: Session }) {
             {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
           </div>
       </div>
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -3918,6 +3954,9 @@ function IngestionReason({ event }: { event: IngestionEvent }) {
 }
 
 function McpActivityCard({ activity }: { activity: McpActivity[] }) {
+  const [page, setPage] = useState(1);
+  const pageSize = 10;
+  const visibleActivity = activity.slice((page - 1) * pageSize, page * pageSize);
   const failures = activity.filter((event) => event.status === "error").length;
   const actors = new Set(activity.map((event) =>
     event.serviceTokenId || event.serviceTokenName || event.agentName || event.clientName
@@ -3957,7 +3996,7 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
                 </tr>
               </thead>
               <tbody>
-                {activity.map((event) => (
+                {visibleActivity.map((event) => (
                   <tr key={event.id}>
                     <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
                     <Td className="font-mono text-xs">{event.toolName}</Td>
@@ -3976,6 +4015,7 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
             </Table>
           </div>
         )}
+        <PaginationFooter label="MCP activity" page={page} pageSize={pageSize} total={activity.length} onPageChange={setPage} />
       </CardContent>
     </Card>
   );
@@ -4549,7 +4589,7 @@ function OutcomeBadge({
   outcome,
   className
 }: {
-  outcome: ReproOutcome | "queued" | "running" | "not_run" | "no_test";
+  outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test";
   className?: string;
 }) {
   const color = {
@@ -4559,6 +4599,7 @@ function OutcomeBadge({
     failed_to_run: "border-orange-200 bg-orange-50 text-orange-800",
     cancelled: "border-slate-200 bg-slate-50 text-slate-700",
     queued: "border-blue-200 bg-blue-50 text-blue-800",
+    starting: "border-cyan-200 bg-cyan-50 text-cyan-800",
     running: "border-cyan-200 bg-cyan-50 text-cyan-800",
     not_run: "border-sky-200 bg-sky-50 text-sky-800",
     no_test: "border-violet-200 bg-violet-50 text-violet-800"
@@ -4601,7 +4642,7 @@ function statusLabel(status: FindingStatus) {
   }[status];
 }
 
-function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" | "no_test") {
+function outcomeLabel(outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test") {
   return {
     reproduced: "Still failing",
     not_reproduced: "Passed",
@@ -4609,6 +4650,7 @@ function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" |
     failed_to_run: "Failed to run",
     cancelled: "Cancelled",
     queued: "Queued",
+    starting: "Starting",
     running: "Running",
     not_run: "Not run",
     no_test: "No test attached"
@@ -4616,20 +4658,29 @@ function outcomeLabel(outcome: ReproOutcome | "queued" | "running" | "not_run" |
 }
 
 function reproState(outcome?: ReproOutcome | null, status?: ReproRunStatus | null) {
-  if (status === "queued" || status === "starting") return "queued" as const;
+  if (status === "queued") return "queued" as const;
+  if (status === "starting") return "starting" as const;
   if (status === "running") return "running" as const;
   return outcome;
 }
 
-function pendingReproLabel(status?: ReproRunStatus) {
-  return status === "queued" || status === "starting" ? "Queued" : "Running";
+export function pendingReproLabel(status?: ReproRunStatus) {
+  if (status === "queued") return "Queued";
+  if (status === "starting") return "Starting";
+  return "Running";
 }
 
-function queueStatusDetails(run: ReproRun) {
+export function queueStatusDetails(run: ReproRun, now = Date.now()) {
   if (run.runnerStatus !== "queued" && run.runnerStatus !== "starting") return null;
   const details = [];
-  if (run.platformRetry) details.push("Retry returned to queue");
-  if (run.queuePosition !== null) {
+  if (run.retryAt) {
+    details.push(Date.parse(run.retryAt) > now
+      ? `Automatic retry scheduled for ${formatDate(run.retryAt)}`
+      : "Automatic retry is ready; waiting for a runner");
+  } else if (run.platformRetry) {
+    details.push("Automatic retry");
+  }
+  if (run.runnerStatus === "queued" && !run.retryAt && run.queuePosition !== null) {
     const ahead = Math.max(0, run.queuePosition - 1);
     details.push(`Approx. position ${run.queuePosition} (${ahead} ${ahead === 1 ? "job" : "jobs"} ahead)`);
   }
@@ -4650,6 +4701,22 @@ function ingestionOutcomeLabel(outcome: IngestionOutcome) {
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+export function formatRelativeDate(value: string, now = Date.now()) {
+  const seconds = (Date.parse(value) - now) / 1000;
+  const [unit, secondsPerUnit] = ([
+    ["year", 31_536_000],
+    ["month", 2_592_000],
+    ["day", 86_400],
+    ["hour", 3_600],
+    ["minute", 60]
+  ] as const).find(([, threshold]) => Math.abs(seconds) >= threshold) || ["second", 1];
+  return relativeTimeFormatter.format(Math.sign(seconds) * Math.round(Math.abs(seconds) / secondsPerUnit), unit);
+}
+
+export function RelativeTimestamp({ timestamp, now }: { timestamp: string; now?: number }) {
+  return <time dateTime={timestamp} title={timestamp}>{formatRelativeDate(timestamp, now)}</time>;
 }
 
 function formatDurationMs(durationMs: number) {

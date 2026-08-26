@@ -61,6 +61,22 @@ const findingSlackOverrideMigration = await readFile(
   path.join(rootDir, "migrations/0028_finding_slack_override.sql"),
   "utf8"
 );
+const reproReplacementPreflightMigration = await readFile(
+  path.join(rootDir, "migrations/0029_repro_replacement_preflight.sql"),
+  "utf8"
+);
+const falsePositiveFeedbackSoftDeleteMigration = await readFile(
+  path.join(rootDir, "migrations/0030_false_positive_feedback_soft_delete.sql"),
+  "utf8"
+);
+const reproRetryScheduleMigration = await readFile(
+  path.join(rootDir, "migrations/0031_repro_retry_schedule.sql"),
+  "utf8"
+);
+const missingFeatureReportingMigration = await readFile(
+  path.join(rootDir, "migrations/0032_missing_feature_reporting.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -121,6 +137,18 @@ database.exec(previewOriginMigration);
 database.exec(automaticIssueCreationMigration);
 database.exec(prPreviewUrlTemplateMigration);
 database.exec(findingSlackOverrideMigration);
+database.prepare("UPDATE findings SET last_repro_run_id = 'run_legacy_validation' WHERE id = 'finding_addressed'").run();
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, finished_at, outcome, created_artifacts, repro_script_artifact_id,
+   validation_attempt, validation_purpose, validation_expected_outcome)
+  VALUES ('run_rejected_replacement', 'finding_addressed', '2026-01-02', '2026-01-02',
+          'inconclusive', '[]', 'artifact_legacy_repro', 1, 'replacement', 'reproduced')`).run();
+database.prepare("UPDATE findings SET last_repro_run_id = 'run_rejected_replacement' WHERE id = 'finding_addressed'").run();
+database.exec(reproReplacementPreflightMigration);
+database.prepare("UPDATE findings SET false_positive_feedback = 'Legacy feedback.' WHERE id = 'finding_addressed'").run();
+database.exec(falsePositiveFeedbackSoftDeleteMigration);
+database.exec(reproRetryScheduleMigration);
+database.exec(missingFeatureReportingMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -134,6 +162,20 @@ assert.equal(
 );
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = 'finding_addressed'").get()?.status, "fixed");
 assert.equal(database.prepare("SELECT notify_slack FROM findings WHERE id = 'finding_addressed'").get()?.notify_slack, null);
+assert.deepEqual({ ...database.prepare(
+  "SELECT false_positive_feedback, false_positive_feedback_deleted_at FROM findings WHERE id = 'finding_addressed'"
+).get() }, { false_positive_feedback: "Legacy feedback.", false_positive_feedback_deleted_at: null });
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = 'finding_addressed'").get()?.last_repro_run_id,
+  "run_legacy_validation");
+database.prepare(`INSERT INTO repro_runs
+  (id, finding_id, started_at, finished_at, outcome, created_artifacts, repro_script_artifact_id,
+   validation_attempt, validation_purpose, validation_expected_outcome)
+  VALUES ('run_activated_replacement', 'finding_addressed', '2026-01-03', '2026-01-03',
+          'not_reproduced', '[]', 'artifact_legacy_repro', 2, 'replacement', 'not_reproduced')`).run();
+database.prepare("UPDATE findings SET last_repro_run_id = 'run_activated_replacement' WHERE id = 'finding_addressed'").run();
+database.exec(reproReplacementPreflightMigration);
+assert.equal(database.prepare("SELECT last_repro_run_id FROM findings WHERE id = 'finding_addressed'").get()?.last_repro_run_id,
+  "run_activated_replacement");
 assert.throws(() => database.prepare("UPDATE findings SET notify_slack = 2 WHERE id = 'finding_addressed'").run());
 assert.equal(database.prepare(
   "SELECT active_repro_script_artifact_id FROM findings WHERE id = 'finding_addressed'"
@@ -189,7 +231,7 @@ const settings = database.prepare(
           slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name, linear_api_key,
           linear_oauth_tokens, linear_workspace_id, linear_workspace_name, linear_app_user_id, linear_team_name,
           repro_media_backfilled_at, auto_create_linear_issues, auto_create_github_issues,
-          pr_preview_url_template
+          pr_preview_url_template, report_missing_features
    FROM settings WHERE id = 1`
 ).get();
 assert.equal(settings?.github_token, null);
@@ -210,6 +252,7 @@ assert.equal(settings?.linear_team_name, "");
 assert.equal(settings?.repro_media_backfilled_at, null);
 assert.equal(settings?.auto_create_linear_issues, 0);
 assert.equal(settings?.auto_create_github_issues, 0);
+assert.equal(settings?.report_missing_features, 0);
 // Null rather than an empty string: a deployment that has configured no preview URL template has
 // no preview to replay against, and the gate must be able to tell that apart from a blank one.
 assert.equal(settings?.pr_preview_url_template, null);
@@ -230,6 +273,7 @@ assert.ok(reproColumns.includes("validation_purpose"));
 assert.ok(reproColumns.includes("validation_expected_outcome"));
 assert.ok(reproColumns.includes("queued_at"));
 assert.ok(reproColumns.includes("runner_started_at"));
+assert.ok(reproColumns.includes("retry_at"));
 for (const column of ["status", "resolution", "pull_request_url", "updated_at"]) {
   assert.ok(agentFeedbackColumns.includes(column), `${column} column is missing`);
 }

@@ -2,13 +2,22 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, evidenceGroupLabel, evidenceGroups, hasFixVerifications, InlineCodeText, isVisibleReproRun } from "./App.js";
+import { activeReproScript, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp } from "./App.js";
 
 assert.equal(
   renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save` on `/settings`." })),
-  'Click <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">Save</code> on <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">/settings</code>.'
+  '<span class="[overflow-wrap:anywhere]">Click <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">Save</code> on <code class="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">/settings</code>.</span>'
 );
-assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save." })), "Click `Save.");
+assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save." })), '<span class="[overflow-wrap:anywhere]">Click `Save.</span>');
+assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m) failed" })), '<span class="[overflow-wrap:anywhere]">expect(locator) failed</span>');
+assert.equal(pendingReproLabel("starting"), "Starting");
+assert.equal(formatRelativeDate("2026-08-21T11:59:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "1 minute ago");
+assert.equal(formatRelativeDate("2026-08-21T10:00:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "2 hours ago");
+assert.equal(formatRelativeDate("2026-08-18T12:00:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "3 days ago");
+assert.equal(
+  renderToStaticMarkup(createElement(RelativeTimestamp, { timestamp: "2026-08-21T11:59:00.000Z", now: Date.parse("2026-08-21T12:00:00.000Z") })),
+  '<time dateTime="2026-08-21T11:59:00.000Z" title="2026-08-21T11:59:00.000Z">1 minute ago</time>'
+);
 
 const artifact = (id: string, kind: "video" | "screenshot", createdAt: string): Artifact => ({
   id,
@@ -47,6 +56,12 @@ const run = (id: string, startedAt: string, item: Artifact): ReproRun => ({
   artifacts: [item]
 });
 const firstScreenshot = artifact("first-screenshot", "screenshot", "2026-07-14T10:00:00.000Z");
+const queuedRetry = run("queued-retry", "2026-07-14T10:00:00.000Z", artifact("unused-retry", "video", "2026-07-14T10:00:00.000Z"));
+queuedRetry.runnerStatus = "queued";
+queuedRetry.retryAt = "2026-07-14T10:02:00.000Z";
+queuedRetry.platformRetry = 1;
+assert.match(queueStatusDetails(queuedRetry, Date.parse("2026-07-14T10:01:00.000Z")) || "", /scheduled for/);
+assert.equal(queueStatusDetails(queuedRetry, Date.parse("2026-07-14T10:03:00.000Z")), "Automatic retry is ready; waiting for a runner");
 const secondScreenshot = artifact("second-screenshot", "screenshot", "2026-07-14T10:01:00.000Z");
 const olderVideo = artifact("older-video", "video", "2026-07-14T13:00:00.000Z");
 const olderRun = run("older", "2026-07-14T11:00:00.000Z", olderVideo);

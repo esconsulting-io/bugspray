@@ -10,7 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
-import type { AuthProfile } from "../../shared/types.js";
+import { MCP_SETTABLE_FINDING_STATUSES, type AuthProfile, type Settings } from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
@@ -50,9 +50,21 @@ type ObservableToolHandler = (
   request: ObservableToolRequest,
   extra: unknown
 ) => CallToolResult | Promise<CallToolResult>;
-const findingBar = `Finding bar:
+const realisticInputGuidance =
+  "Deterministic does not mean synthetic: every value visibly entered or created in the product must read like plausible user data. Do not add QA sentinels, run IDs, marker prefixes, or instructions such as 'reply with exactly ...' merely to simplify assertions; use a fixed natural value and assert it exactly instead.";
+const missingFeaturePolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
+  ? "- Missing or unimplemented capabilities may be submitted only when they materially impair a real user workflow. Prefix the title with `[Feature gap]`, state that no shipped contract promises the capability, and describe the gap without calling it a regression or broken existing behavior."
+  : "- Missing or unimplemented capabilities are product ideas, not bugs. Do not submit a finding when the observation merely lacks persistence, warnings, restoration, filtering, export, or another capability that no authoritative product contract promises.";
+const productIntentPolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
+  ? "- For claims that shipped behavior is broken, establish that the observation contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, do not present the claim as broken existing behavior."
+  : "- Before submitting, establish that the observed behavior contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, investigate further or do not submit.";
+const findingBar = (reportMissingFeatures: boolean) => `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
+${productIntentPolicy(reportMissingFeatures)}
+${missingFeaturePolicy(reportMissingFeatures)}
 - Start every publishable scenario from a plausible user goal, using inputs and actions a reasonable user could conceivably choose in real product use. Source-guided exploration may reveal features to test, but do not submit a scenario whose main purpose is to name or force an internal tool or implementation detail, manufacture malformed internal input, or perform an implausible sequence solely to provoke a failure. Reproduce the issue through natural user intent before submission; if that framing does not reach it, do not submit.
+- Do not report behavior whose only trigger is direct URL navigation, including page.goto, address-bar entry, bookmarks, copied links, or deep links. Direct routes may set up a repro, and a fresh reload or refresh verification may be tested, but direct navigation itself must not be the reported defect.
+- ${realisticInputGuidance}
 - Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visibly demonstrated in the repro. Do not submit when the condition can only be created or proved with raw internal GraphQL or API calls, database edits, DevTools, or hidden fixture state; those shortcuts may only set up an equivalent user-reachable state that the recording shows.
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
 - Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport. If the only discrepancy is non-visible metadata and it does not materially impair assistive-technology use or a normal workflow, do not submit it. A passing locator assertion does not establish the reporting bar; the finding title and description must match what the retained video visibly demonstrates.
@@ -70,23 +82,25 @@ const severityRubric = `Severity rubric:
 Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
 const sharedFixtureGuidance =
   "For existing shared data, locate records by stable identity and assert behavioral preconditions instead of mutable displayed values. A hard-coded workflow must verify those preconditions before Repro 1 and report fixture_changed: when they no longer hold. Never hardcode amounts, counts, dates, or timestamps unless that exact value is the symptom. Read current values at runtime and continue when the required preconditions still hold; use inconclusive only when the stable identity or required preconditions are absent. Explicitly set every stateful filter, scope, period, and sort that affects the result instead of inheriting browser-profile state.";
+const generatedContentInvariantGuidance =
+  "For generated or volatile content, express the finding and both repro outcomes as a runtime, value-agnostic invariant. Treat quoted generated values as examples, not stable selectors, unless the exact value is the defect.";
 const isolatedFixtureGuidance =
   "When isolated fixture names are user-visible, use a short descriptive label and rely on a product-assigned number for identity when available. Add a suffix only when the product requires unique names, and keep it as short as that constraint allows. Never expose the full QA_REPRO_RUN_ID in a user-visible name.";
 const reproReliabilityRequirements =
-  "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
+  `Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run. ${realisticInputGuidance}`;
 const durableOutcomeGuidance =
-  "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Use an explicit bug-or-healthy locator race instead of an opaque boolean predicate. Before writing either conclusive outcome, scroll the winning terminal locator into view and assert expect(locator).toBeInViewport({ ratio: 1 }); toBeVisible alone does not prove that the retained video shows the evidence.";
+  "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Interaction and evidence locators have different jobs: a checkbox, radio, or switch locator may resolve to a visually hidden native input in a custom control. Use it to detect state or interact, but prove the outcome with a separate rendered label, row, or status locator. Use an explicit bug-or-healthy locator race instead of an opaque boolean predicate. Before writing either conclusive outcome, select the rendered evidence locator for the winning outcome, scroll that evidence locator into view, and assert expect(evidence).toBeInViewport({ ratio: 1 }); toBeVisible alone does not prove that the retained video shows the evidence.";
 const inconclusiveReasonGuidance =
   "Actionable inconclusive result (required): prefix every inconclusive summary with exactly one reason category: fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed:.";
 const reproStepMarkerContract =
-  'Wrap each submitted reproSteps item in exactly one literal await test.step("Repro N", async () => { ... }) Playwright block, numbered sequentially from 1 in the same order. A block must contain exactly one required visible user action or exactly one bug-relevant observation. Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block. Enter the block before the first described action so its timestamp seeks to the start of the step. Initial page.goto navigation and readiness checks belong in setup before Repro 1 and must be omitted from reproSteps so the retained video starts on settled application UI; include navigation in a Repro N block only when navigation or loading behavior is itself under test. Only prerequisites omitted from reproSteps may run outside those blocks; do not relabel required repro actions or observations as setup. Setup stays before Repro 1 and cleanup stays in await test.step("Cleanup"). Bugspray rejects scripts whose marker count or order differs from reproSteps and rejects conclusive runs that do not execute every marker.';
+  'Wrap each submitted reproSteps item in exactly one literal await test.step("Repro N", async () => { ... }) Playwright block, numbered sequentially from 1 in the same order. A block must contain exactly one required visible user action or exactly one bug-relevant observation. Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block. Enter the block before the first described action so its timestamp seeks to the start of the step. Initial page.goto navigation and readiness checks belong in setup before Repro 1 and must be omitted from reproSteps so the retained video starts on settled application UI. Direct URL navigation must not appear in a Repro N block; a reload or refresh may appear only when refresh or loading behavior is under test. Only prerequisites omitted from reproSteps may run outside those blocks; do not relabel required repro actions or observations as setup. Setup stays before Repro 1 and cleanup stays in await test.step("Cleanup"). Bugspray rejects scripts whose marker count or order differs from reproSteps and rejects conclusive runs that do not execute every marker.';
 const reproStepStyle = "interaction";
 const reproStepGuidance =
-  "Assigned reproduction-step style: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as click, drag, fill, select, press, reload, or navigation that is itself under test—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
+  "Assigned reproduction-step style: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as click, drag, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 
-const reportingGuide = () => `# Reporting findings with bugspray
+const reportingGuide = (reportMissingFeatures = false) => `# Reporting findings with bugspray
 
-${findingBar}
+${findingBar(reportMissingFeatures)}
 
 Use this sequence:
 
@@ -97,9 +111,9 @@ Use this sequence:
 5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
 6. ${reproStepGuidance}
    ${reproStepMarkerContract}
-7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
+7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
-9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
+9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting finding and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
@@ -124,7 +138,7 @@ When Bugspray runs an attached repro, it automatically records at 2048x1152 with
 
 - Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - ${reproStepMarkerContract}
-- Before a conclusive result, scroll the exact terminal locator into view and assert \`expect(locator).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not make the evidence visible in the recording.
+- Before a conclusive result, select and scroll the rendered evidence locator for the winning outcome, then assert \`expect(evidence).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not make the evidence visible in the recording.
 - Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
 - Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
@@ -140,6 +154,7 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Give initial readiness and terminal-state assertions an explicit timeout that tolerates cold starts and deployments; 30 seconds is the default example below.
 - Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
 - ${durableOutcomeGuidance}
+- ${generatedContentInvariantGuidance}
 - After the repro action, every assertion that gates outcome selection must be valid in both the bug and healthy states. Put state-specific locators inside one bug-or-healthy terminal race; never first require bug-only, healthy-only, or incidental exact copy and then sample the other branch.
 - Every reproduced branch must prove the exact symptom named by the finding. If only a related invariant or ambiguous fallback state fails, return inconclusive or report it as a separately titled finding; never use reproduced as a catch-all.
 - Determine the outcome only after a concrete final-state signal. Never sample isVisible immediately after an action for a temporal defect; that can capture an intermediate state.
@@ -203,7 +218,7 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 
 - Call run_finding_repro to rerun the finding's canonical attached script. Call wait_for_findings for the new repro run.
 - Call withdraw_validation_draft when an action_required or platform_error draft is no longer a valid bug. This archives the draft and retains its evidence; it cannot withdraw published findings or running validation.
-- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray validates the candidate twice sequentially while keeping the current script active. Call wait_for_findings until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Updating the script never changes the finding status. Inconclusive, failed, cancelled, or inconsistent results leave the current script active. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
+- If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray live-validates the candidate exactly twice while keeping the current script active and its latest result unchanged. Call wait_for_findings until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Inconclusive, failed, cancelled, or inconsistent results reject the candidate before attachment and retain its diagnostics. Before declaring the finding unrepairable, verify that no claim-level invariant can still test the original symptom. If the exact claim is then no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
 - ${remediationLifecycleGuidance}
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
 - Fix verification does not replace the canonical finding repro. A conclusive result updates the finding status: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress. A conclusive result is retained only when the runner produced a non-empty video.
@@ -221,11 +236,20 @@ const authenticationSchema = z.discriminatedUnion("mode", [
     profileId: z.string().trim().min(1).describe("A ready profile ID returned by list_auth_profiles.")
   }).describe("Run with a specific server-managed authentication profile.")
 ]);
+const duplicateCheckSchema = z.object({
+  confirmed: z.literal(true).describe("Set true only after searching Bugspray for duplicate findings."),
+  queries: z.array(z.string().trim().min(1).max(200)).min(1).max(10).describe(
+    "The search_findings queries used to check for duplicates."
+  ),
+  result: z.string().trim().min(1).max(500).describe(
+    "Briefly summarize why no returned finding represents the same bug."
+  )
+}).strict().describe("Required self-attestation that duplicate findings were checked before submission.");
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} ${durableOutcomeGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
+  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} ${durableOutcomeGuidance} ${generatedContentInvariantGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
 const reproStepsSchema = z.array(z.string().trim().min(1)).min(1).describe(
-  `The ordered reproduction steps represented by the script. ${reproStepMarkerContract}`
+  `The ordered reproduction steps represented by the script. ${generatedContentInvariantGuidance} ${reproStepMarkerContract}`
 );
 const localAutomationSchema = z.object({
   status: z.literal("attached"),
@@ -270,7 +294,9 @@ const submitBaseSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
     .optional(),
-  agentName: z.string().trim().min(1).optional(),
+  agentName: z.string().trim().min(1).describe(
+    "The exact model name and configured reasoning effort for this run, preserving the runtime's labels (for example, `GPT-5.6 Sol, xhigh`). Do not use a task, role, or invented persona; if either value is unavailable, say `unknown` rather than guessing."
+  ).optional(),
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
   notifySlack: z.boolean().optional().describe(
@@ -279,6 +305,7 @@ const submitBaseSchema = z.object({
   authentication: authenticationSchema.describe(
     "Declare whether the finding runs logged out or uses a ready configured profile."
   ),
+  duplicateCheck: duplicateCheckSchema,
   finalStateVerified: z.literal(true).describe(
     "Set true only after waiting for and inspecting the settled final state."
   ),
@@ -404,6 +431,11 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }
     return finding.reproSteps as string[];
   };
+  const currentReportingPolicy = async () => {
+    const settings = await api("/settings") as Partial<Settings>;
+    const reportMissingFeatures = settings.reportMissingFeatures === true;
+    return { guide: reportingGuide(reportMissingFeatures), reportMissingFeatures };
+  };
 
   const server = new McpServer(
     { name: "bugspray", version: "0.1.0" },
@@ -456,14 +488,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       annotations: readOnlyAnnotations
     },
     async () => {
-      const guide = reportingGuide();
       try {
-        const [schema, findings] = await Promise.all([
+        const [policy, schema, findings] = await Promise.all([
+          currentReportingPolicy(),
           api("/findings/schema"),
           api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc")
         ]);
         return toolResult({
-          guide,
+          ...policy,
           reproStepStyle,
           schema,
           validationDrafts: unresolvedValidationDrafts(findings),
@@ -471,7 +503,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         });
       } catch (error) {
         return toolResult({
-          guide,
+          guide: reportingGuide(false),
+          reportMissingFeatures: false,
           reproStepStyle,
           bugsprayUrl: publicBugsprayUrl.href,
           connectionError: error instanceof Error ? error.message : String(error)
@@ -484,7 +517,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "search_findings",
     {
       title: "Search bugspray findings",
-      description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. Matches title, description, URL, and tags.",
+      description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. Matches title, description, URL, and tags with up to eight unique query terms in any order; exact phrases rank first. Longer valid queries use exact-phrase matching.",
       inputSchema: z.object({
         query: z.string().trim().optional(),
         status: z.enum(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]).optional(),
@@ -513,7 +546,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Validate a Playwright repro script",
       description:
-        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Supply the exact ordered reproSteps that the script maps with Repro N markers. Fix every error, including missing bug-or-healthy races, aggregate or opaque terminal evidence, one-sided text gates, premature conclusive outcomes, unverified shared fixtures, absence-only healthy outcomes, and unclassified inconclusive results. Review warnings for hard-coded counts, shared data, or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
+        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Supply the exact ordered reproSteps that the script maps with Repro N markers. Fix every error, including missing bug-or-healthy races, aggregate or opaque terminal evidence, one-sided text gates, premature conclusive outcomes, unverified shared fixtures, absence-only healthy outcomes, and unclassified inconclusive results. Review warnings for hard-coded counts, synthetic user-visible inputs, form controls used as terminal evidence, shared data, or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
       inputSchema: reproPreflightSchema,
       annotations: readOnlyAnnotations
     },
@@ -580,9 +613,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   server.registerTool(
     "get_finding_video_download",
     {
-      title: "Download a finding proof video",
+      title: "Download a finding video",
       description:
-        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes; tokenless localhost instances return their direct local URL. Prefer this pre-fix proof when preparing a fix PR. Download it immediately, then upload the file to GitHub; never paste a hosted temporary URL into a PR.",
+        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes and should be downloaded immediately; tokenless localhost instances return their direct local URL.",
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: readOnlyAnnotations
     },
@@ -619,17 +652,26 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, and open to return it to the backlog. False-positive and duplicate decisions remain human-controlled.",
+        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
-        status: z.enum(["open", "in_progress", "fixed"])
+        status: z.enum(MCP_SETTABLE_FINDING_STATUSES),
+        falsePositiveFeedback: z.string().trim().min(1).nullable().optional().describe("Required when status is dismissed; explain why the finding is not a bug. Pass null with a non-dismissed status to withdraw previous feedback.")
+      }).strict().superRefine((input, context) => {
+        if (input.status === "dismissed" && !input.falsePositiveFeedback) {
+          context.addIssue({
+            code: "custom",
+            path: ["falsePositiveFeedback"],
+            message: "falsePositiveFeedback is required when marking a finding as a false positive."
+          });
+        }
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
-    async ({ findingId, status }) => toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}`, {
+    async ({ findingId, status, falsePositiveFeedback }) => toolResult(decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status })
+      body: JSON.stringify({ status, falsePositiveFeedback })
     })))
   );
 
@@ -1093,7 +1135,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1155,7 +1197,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Replace a published finding's repro script",
       description:
-        'Stage and validate a revised canonical Playwright script for a published finding without changing its claim or status. Run validate_repro_script first. The current script stays active while the candidate runs and remains active after inconclusive, failed, cancelled, or inconsistent results. Call wait_for_findings until reproReplacementStatus is terminal; activation requires two matching conclusive outcomes and non-empty runner video.',
+        'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -1180,7 +1222,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       return toolResult(withReproPreflight({
         ...queued,
         requiredAction:
-          `The candidate is staged and the current canonical script remains active. Call wait_for_findings for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates after two matching conclusive outcomes with non-empty video; updating it never changes the finding status.`
+          `The candidate is in live pre-attach validation; the current canonical script and latest result remain active. Call wait_for_findings for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates only after exactly two matching conclusive outcomes with non-empty video; updating it never changes the finding status.`
       }, preflight));
     }
   );
@@ -1226,7 +1268,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description: "Complete skill-free workflow for verified findings and deterministic Playwright repros.",
       mimeType: "text/markdown"
     },
-    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: reportingGuide() }] })
+    async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: "text/markdown", text: (await currentReportingPolicy()).guide }]
+    })
   );
 
   server.registerResource(
@@ -1250,12 +1294,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         "Guide an agent through settled-state verification, duplicate checking, evidence capture, and submission.",
       argsSchema: { candidate: z.string().describe("The observed symptom and any evidence already collected.") }
     },
-    ({ candidate }) => ({
+    async ({ candidate }) => ({
       messages: [{
         role: "user" as const,
         content: {
           type: "text" as const,
-          text: `${reportingGuide()}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
+          text: `${(await currentReportingPolicy()).guide}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
         }
       }]
     })
@@ -1486,8 +1530,8 @@ function decorateValidationState(data: unknown) {
   if (finding.reproValidationStatus !== "passed" && finding.reproValidationStatus !== "not_required") return data;
   const replacementAction = finding.reproReplacementStatus === "pending"
     ? 'A candidate repro replacement is still validating. The current canonical script remains active; call wait_for_findings until reproReplacementStatus is terminal.'
-    : finding.reproReplacementStatus === "action_required"
-      ? "The candidate repro replacement was not activated. The current canonical script remains active; inspect latestReproReplacementRun, repair the candidate without changing the finding's claim, and call replace_repro_script again. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead; archiving preserves its evidence."
+    : finding.reproReplacementStatus === "rejected" || finding.reproReplacementStatus === "action_required"
+      ? "The candidate failed live pre-attach validation and was not activated. The current canonical script and latest result remain active; inspect latestReproReplacementRun for diagnostics, then submit a repaired candidate only if it still proves the exact finding. If the exact claim is no longer user-reachable, ask a human to Archive the finding in Bugspray instead; archiving preserves its evidence."
       : finding.reproReplacementStatus === "platform_error"
         ? "The candidate repro replacement could not run. The current canonical script remains active; retry the same candidate after the platform recovers."
         : null;
@@ -1524,6 +1568,7 @@ function compactReproRun(data: unknown) {
     ...(run.outcome ? { outcome: run.outcome } : {}),
     ...(run.summary ? { summary: compactText(run.summary) } : {}),
     ...(run.error ? { error: compactText(run.error) } : {}),
+    ...(run.retryAt ? { retryAt: run.retryAt } : {}),
     ...(typeof run.queuePosition === "number" ? { queuePosition: run.queuePosition } : {}),
     ...(Number(run.platformRetry) > 0 ? { platformRetry: run.platformRetry } : {})
   };

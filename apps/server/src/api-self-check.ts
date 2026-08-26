@@ -224,6 +224,7 @@ try {
   const initialSettings = await json<Settings>(`${baseUrl}/api/settings`);
   assert.deepEqual(initialSettings, {
     appBaseUrl: "http://legacy.local",
+    reportMissingFeatures: false,
     mcpActivityAvailable: false,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: true,
@@ -252,6 +253,10 @@ try {
   assert.equal(hiddenMcpActivity.status, 404);
   await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateLinearIssues: true }), 400);
   await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateGitHubIssues: true }), 400);
+  const featureGapSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
+    reportMissingFeatures: true
+  }));
+  assert.equal(featureGapSettings.reportMissingFeatures, true);
 
   const submittedFeedback = await json<{ id: string; received: true }>(`${baseUrl}/api/agent-feedback`, {
     method: "POST",
@@ -452,6 +457,7 @@ try {
     { linearTeamId: 123 },
     { autoCreateLinearIssues: "true" },
     { autoCreateGitHubIssues: "true" },
+    { reportMissingFeatures: "true" },
     { prPreviewUrlTemplate: "https://preview.example.com" },
     { prPreviewUrlTemplate: "https://pr-{pr}.example.com" },
     { prPreviewUrlTemplate: "http://pr-{number}.example.com" },
@@ -484,7 +490,7 @@ try {
     `SELECT linear_api_key, github_token, github_installation_id, github_repository_id,
             github_repository, slack_access_token, slack_team_id, slack_team_name, slack_channel_id,
             slack_channel_name, auto_create_linear_issues, auto_create_github_issues,
-            pr_preview_url_template
+            pr_preview_url_template, report_missing_features
      FROM settings WHERE id = 1`
   ).get() as Record<string, unknown>;
   settingsDb.exec(`
@@ -505,6 +511,7 @@ try {
   assert.equal(storedSettings.slack_channel_name, "bugs");
   assert.equal(storedSettings.auto_create_linear_issues, 0);
   assert.equal(storedSettings.auto_create_github_issues, 0);
+  assert.equal(storedSettings.report_missing_features, 1);
   // Cleared to NULL, not to an empty string: the gate reads this column to decide whether it has a
   // preview to derive, and a blank value it treated as configured would be a preview it cannot use.
   assert.equal(storedSettings.pr_preview_url_template, null);
@@ -664,6 +671,36 @@ try {
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.authProfileId, null);
   assert.equal(initialList.findings.find((finding) => finding.id === "finding_legacy")?.notifySlack, null);
 
+  const searchDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  searchDb.prepare(`INSERT INTO findings
+    (id, title, description, url, tags, severity, status, repro_steps, created_at, updated_at)
+    VALUES
+      ('finding_search_exact', 'Account Emails exposes unassociated threads', '', '', '["duplicate"]', 5, 'open', '[]', '2026-01-01', '2026-01-01'),
+      ('finding_search_reordered', 'Emails exposes', 'unassociated threads', 'https://example.test/Account', '["duplicate"]', 5, 'open', '[]', '2026-01-02', '2026-01-02'),
+      ('finding_search_nine', 'one two three four five six seven eight nine', '', '', '[]', 5, 'open', '[]', '2026-01-03', '2026-01-03')`).run();
+  searchDb.close();
+  const reorderedSearch = await json<{ findings: Array<{ id: string }> }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({ q: "unassociated Emails Account duplicate" })}`
+  );
+  assert.deepEqual(
+    new Set(reorderedSearch.findings.map(({ id }) => id)),
+    new Set(["finding_search_exact", "finding_search_reordered"])
+  );
+  const exactPhraseFirst = await json<{ findings: Array<{ id: string }> }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({ q: "Account Emails exposes" })}`
+  );
+  assert.deepEqual(
+    exactPhraseFirst.findings.map(({ id }) => id),
+    ["finding_search_exact", "finding_search_reordered"]
+  );
+  const nineWordExactSearch = await json<{ findings: Array<{ id: string }> }>(
+    `${baseUrl}/api/findings?${new URLSearchParams({ q: "one two three four five six seven eight nine" })}`
+  );
+  assert.deepEqual(nineWordExactSearch.findings.map(({ id }) => id), ["finding_search_nine"]);
+  const searchCleanupDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  searchCleanupDb.prepare("DELETE FROM findings WHERE id LIKE 'finding_search_%'").run();
+  searchCleanupDb.close();
+
   const paginationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const insertPageFinding = paginationDb.prepare(`INSERT INTO findings
     (id, title, description, severity, status, repro_steps, created_at, updated_at)
@@ -809,14 +846,14 @@ test("wait for cancellation", async () => {
   sortDb.prepare(`INSERT INTO findings
     (id, title, description, severity, status, repro_steps, created_at, updated_at)
     VALUES ('finding_updated_newer', 'Updated sort sample', '', 5, 'open', '[]', '2026-01-03', '2026-03-01')`).run();
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_newer', ?, '2026-03-01')`).run(created.id);
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_tied_older', ?, '2026-04-01')`).run(created.id);
-  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
-    VALUES ('repro_sort_tied_newer', ?, '2026-04-01')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01', 'running')`).run();
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_newer', ?, '2026-03-01', 'running')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_tied_older', ?, '2026-04-01', 'running')`).run(created.id);
+  sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
+    VALUES ('repro_sort_tied_newer', ?, '2026-04-01', 'running')`).run(created.id);
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_older' WHERE id = 'finding_sort_older'").run();
   sortDb.prepare("UPDATE findings SET last_repro_run_id = 'repro_sort_newer' WHERE id = ?").run(created.id);
   sortDb.close();
@@ -1014,8 +1051,10 @@ test("wait for cancellation", async () => {
     202
   );
   assert.equal(failedReplacement.expectedOutcome, "reproduced");
-  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "action_required");
+  const failedReplacementDetail = await waitForReplacement(baseUrl, created.id, "rejected");
   assert.equal(failedReplacementDetail.activeReproScriptArtifactId, canonicalScriptArtifactId);
+  assert.equal(failedReplacementDetail.lastReproRunId, findingBeforeFix.lastReproRunId);
+  assert.equal(failedReplacementDetail.latestReproRun?.id, findingBeforeFix.lastReproRunId);
   assert.equal(failedReplacementDetail.reproValidationStatus, findingBeforeFix.reproValidationStatus);
   const failedReplacementRuns = failedReplacementDetail.reproRuns.filter((run) =>
     run.validationPurpose === "replacement" &&
@@ -1144,6 +1183,11 @@ test("verify proposed fix", async ({ page }) => {
     reproducedReplacementDetail.activeReproScriptArtifactId,
     reproducedReplacement.candidateReproScriptArtifactId
   );
+  assert.equal(reproducedReplacementDetail.reproRuns.filter((run) =>
+    run.validationPurpose === "replacement" &&
+    run.reproScriptArtifactId === reproducedReplacement.candidateReproScriptArtifactId
+  ).length, 2);
+  assert.equal(reproducedReplacementDetail.lastReproRunId, reproducedReplacementDetail.latestReproReplacementRun?.id);
   assert.equal(reproducedReplacementDetail.status, findingBeforeFix.status);
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "in_progress" }));
   const reproducedRun = await json<{ reproRunId: string }>(
@@ -1178,6 +1222,10 @@ test("verify proposed fix", async ({ page }) => {
     oppositeOutcomeReplacementDetail.activeReproScriptArtifactId,
     oppositeOutcomeReplacement.candidateReproScriptArtifactId
   );
+  assert.equal(oppositeOutcomeReplacementDetail.reproRuns.filter((run) =>
+    run.validationPurpose === "replacement" &&
+    run.reproScriptArtifactId === oppositeOutcomeReplacement.candidateReproScriptArtifactId
+  ).length, 2);
   assert.equal(oppositeOutcomeReplacementDetail.status, "in_progress");
 
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "fixed" }));
@@ -1332,6 +1380,32 @@ test("verify proposed fix", async ({ page }) => {
   });
   assert.equal(dismissed.status, "dismissed");
   assert.equal(dismissed.falsePositiveFeedback, "The reported state is expected here.");
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", {
+    falsePositiveFeedback: null
+  }), 400);
+  const reopened = await json<{ status: string; falsePositiveFeedback: string | null }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { status: "open", falsePositiveFeedback: null })
+  );
+  assert.equal(reopened.status, "open");
+  assert.equal(reopened.falsePositiveFeedback, null);
+  const redismissed = await json<{ status: string; falsePositiveFeedback: string }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { status: "dismissed", falsePositiveFeedback: "The corrected explanation." })
+  );
+  assert.equal(redismissed.falsePositiveFeedback, "The corrected explanation.");
+  const reopenedAgain = await json<{ falsePositiveFeedback: string | null }>(
+    `${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { status: "open", falsePositiveFeedback: null })
+  );
+  assert.equal(reopenedAgain.falsePositiveFeedback, null);
+  const falsePositiveDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const storedFalsePositive = falsePositiveDb.prepare(
+    "SELECT false_positive_feedback, false_positive_feedback_deleted_at FROM findings WHERE id = ?"
+  ).get(created.id) as Record<string, unknown>;
+  falsePositiveDb.close();
+  assert.equal(storedFalsePositive.false_positive_feedback, "The corrected explanation.");
+  assert.equal(typeof storedFalsePositive.false_positive_feedback_deleted_at, "string");
 
   const invalid = await json<{ details: string[] }>(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",

@@ -1,4 +1,9 @@
-import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
+import {
+  AGENT_FEEDBACK_RECENT_LIMIT,
+  MCP_ACTIVITY_RECENT_LIMIT,
+  MCP_SETTABLE_FINDING_STATUSES,
+  RUNNER_TOKEN_TTL_SECONDS
+} from "../../shared/types.js";
 import type {
   AgentFeedback,
   Artifact,
@@ -60,7 +65,13 @@ import {
   statement,
   validateDataKey
 } from "./cloudflare-storage.js";
-import { findingSearchPattern, makeId, nowIso } from "./utils.js";
+import {
+  FINDING_SEARCH_EXACT_MATCH_SQL,
+  FINDING_SEARCH_MATCH_SQL,
+  findingSearchPatterns,
+  makeId,
+  nowIso
+} from "./utils.js";
 import {
   badRequest,
   enforceReproScriptPreflight,
@@ -146,6 +157,7 @@ const RUNNER_TOKEN_TTL_MS = RUNNER_TOKEN_TTL_SECONDS * 1000;
 const PR_GATE_ANALYSIS_TIMEOUT_SECONDS = 900;
 const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
+const REPRO_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;
 const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
 const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
@@ -407,7 +419,9 @@ function asFinding(row: Record<string, unknown>): Finding {
     activeReproScriptArtifactId: row.active_repro_script_artifact_id
       ? String(row.active_repro_script_artifact_id)
       : null,
-    falsePositiveFeedback: row.false_positive_feedback ? String(row.false_positive_feedback) : null,
+    falsePositiveFeedback: row.false_positive_feedback && !row.false_positive_feedback_deleted_at
+      ? String(row.false_positive_feedback)
+      : null,
     reproSteps: parseJson<string[]>(row.repro_steps, []),
     tags: parseJson<string[]>(row.tags, []),
     agentName: row.agent_name ? String(row.agent_name) : null,
@@ -446,7 +460,9 @@ function asAuthProfile(row: Record<string, unknown>): AuthProfile {
     status: String(row.status) as AuthProfileStatus,
     automaticReauthConfigured: Boolean(row.automatic_reauth_credentials),
     automaticReauthOrigins: parseJson(row.automatic_reauth_origins, []),
-    automaticReauthBlockedUntil: row.reauth_blocked_until ? String(row.reauth_blocked_until) : null,
+    automaticReauthBlockedUntil: row.reauth_blocked_until && String(row.reauth_blocked_until) > nowIso()
+      ? String(row.reauth_blocked_until)
+      : null,
     previewOriginPatterns: readPreviewOriginPatterns(row),
     activeFindingCount: Number(row.active_finding_count || 0),
     lastValidatedAt: row.last_validated_at ? String(row.last_validated_at) : null,
@@ -482,6 +498,7 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? String(row.outcome) as ReproOutcome : null,
     runnerStatus,
+    retryAt: row.retry_at ? String(row.retry_at) : null,
     queuePosition: null,
     activeWorkers: null,
     workerCapacity: null,
@@ -556,6 +573,46 @@ export async function backfillHistoricalReproMedia(
 
   await run(env.DB, "UPDATE settings SET repro_media_backfilled_at = ? WHERE id = 1", [completedAt]);
   return deletedArtifacts;
+}
+
+export async function pruneExpiredReproLogs(
+  env: Pick<BugsprayBindings, "ARTIFACTS" | "DB">,
+  now = new Date()
+) {
+  const cutoff = new Date(now.getTime() - REPRO_LOG_RETENTION_MS).toISOString();
+  const artifacts = await all(env.DB, `SELECT artifacts.id, artifacts.repro_run_id, artifacts.object_key
+    FROM artifacts
+    JOIN repro_runs ON repro_runs.id = artifacts.repro_run_id
+    WHERE artifacts.kind IN ('stdout', 'stderr')
+      AND artifacts.created_at <= ?
+      AND repro_runs.finished_at IS NOT NULL
+    ORDER BY artifacts.created_at, artifacts.id
+    LIMIT 100`, [cutoff]);
+  let deleted = 0;
+
+  for (const artifact of artifacts) {
+    const artifactId = String(artifact.id);
+    const reproRunId = String(artifact.repro_run_id);
+    try {
+      if (artifact.object_key) await env.ARTIFACTS.delete(String(artifact.object_key));
+      await env.DB.batch([
+        statement(env.DB, "DELETE FROM artifacts WHERE id = ? AND kind IN ('stdout', 'stderr')", [artifactId]),
+        statement(env.DB, `UPDATE repro_runs SET created_artifacts = (
+          SELECT json_group_array(id) FROM (
+            SELECT id FROM artifacts WHERE repro_run_id = ? ORDER BY created_at, id
+          )
+        ) WHERE id = ?`, [
+          reproRunId,
+          reproRunId
+        ])
+      ]);
+      deleted += 1;
+    } catch (error) {
+      console.error(`Could not expire repro log ${artifactId}:`, error);
+    }
+  }
+
+  return deleted;
 }
 
 function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
@@ -1250,6 +1307,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    reportMissingFeatures: Number(row.report_missing_features) === 1,
     mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
@@ -1440,6 +1498,22 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
   };
 }
 
+export async function markDiscoverySessionRunning(
+  env: Pick<BugsprayBindings, "DB">,
+  sessionId: string,
+  now = Date.now()
+) {
+  const timestamp = new Date(now).toISOString();
+  return run(
+    env.DB,
+    `UPDATE discovery_sessions
+     SET status = 'running', started_at = COALESCE(started_at, ?), last_active_at = ?,
+         idle_expires_at = MIN(?, hard_expires_at)
+     WHERE id = ? AND status = 'starting' AND hard_expires_at > ?`,
+    [timestamp, timestamp, new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString(), sessionId, timestamp]
+  );
+}
+
 async function getDiscoverySession(env: BugsprayBindings, sessionId: string) {
   const row = await first(env.DB, "SELECT * FROM discovery_sessions WHERE id = ?", [sessionId]);
   if (!row) throw new HttpError(404, "Discovery session not found.");
@@ -1544,7 +1618,8 @@ async function recoverDiscoverySession(
   const started = await run(
     env.DB,
     `UPDATE discovery_sessions
-     SET status = 'queued', token_hash = ?, token_expires_at = ?, error = ?
+     SET status = 'queued', token_hash = ?, token_expires_at = ?, error = ?,
+         idle_expires_at = hard_expires_at
      WHERE id = ? AND status = 'running'`,
     [await hashToken(token), runnerTokenExpiration(), recoveryMessage, sessionId]
   );
@@ -1737,8 +1812,8 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   const now = Date.now();
   const createdAt = new Date(now).toISOString();
   const tokenExpiresAt = new Date(now + RUNNER_TOKEN_TTL_MS).toISOString();
-  const idleExpiresAt = new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString();
   const hardExpiresAt = new Date(now + DISCOVERY_HARD_TTL_MS).toISOString();
+  const idleExpiresAt = hardExpiresAt;
   const inserted = await run(
     env.DB,
     `INSERT INTO discovery_sessions
@@ -1771,14 +1846,14 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
   if (!Number(inserted.meta.changes || 0)) {
     const activeProfileSession = await first(
       env.DB,
-      `SELECT id FROM discovery_sessions
+      `SELECT 1 FROM discovery_sessions
        WHERE auth_profile_id = ? AND status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?`,
       [profileId, createdAt, createdAt]
     );
     if (activeProfileSession) {
       throw new HttpError(
         409,
-        `This authentication profile already has an active discovery session: ${String(activeProfileSession.id)}.`
+        "This authentication profile already has an active discovery session. Retry after it finishes or select another profile; do not use a session from another run."
       );
     }
     throw new HttpError(429, `At most ${MAX_DISCOVERY_SESSIONS} discovery sessions may run at once.`);
@@ -2165,14 +2240,34 @@ export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryContro
     const findingUpdateMatch = url.pathname.match(/^\/api\/findings\/([^/]+)$/);
     if (method === "PATCH" && findingUpdateMatch) {
       const body = parseMcpJsonBody(init?.body);
-      if (Object.keys(body).length !== 1 || !["open", "in_progress", "fixed"].includes(String(body.status))) {
-        throw badRequest("MCP agents may only set status to open, in_progress, or fixed.");
+      const status = String(body.status);
+      const hasFalsePositiveFeedback = Object.hasOwn(body, "falsePositiveFeedback");
+      const falsePositiveFeedback = typeof body.falsePositiveFeedback === "string"
+        ? body.falsePositiveFeedback.trim()
+        : body.falsePositiveFeedback;
+      if (!MCP_SETTABLE_FINDING_STATUSES.some((candidate) => candidate === status) ||
+          Object.keys(body).length !== (hasFalsePositiveFeedback ? 2 : 1) ||
+          (hasFalsePositiveFeedback && falsePositiveFeedback !== null &&
+            (typeof falsePositiveFeedback !== "string" || !falsePositiveFeedback)) ||
+          (status === "dismissed" && typeof falsePositiveFeedback !== "string")) {
+        throw badRequest("MCP agents may set status to open, in_progress, fixed, duplicate, or dismissed with non-empty falsePositiveFeedback; pass null with a non-dismissed status to withdraw feedback.");
       }
       const findingId = decodeRouteSegment(findingUpdateMatch[1]);
+      const updates = ["status = ?"];
+      const values: SqlValue[] = [status];
+      if (typeof falsePositiveFeedback === "string") {
+        updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
+        values.push(falsePositiveFeedback);
+      } else if (hasFalsePositiveFeedback) {
+        updates.push("false_positive_feedback_deleted_at = ?");
+        values.push(nowIso());
+      }
+      updates.push("updated_at = ?");
+      values.push(nowIso(), findingId);
       const result = await run(
         env.DB,
-        "UPDATE findings SET status = ?, updated_at = ? WHERE id = ?",
-        [String(body.status), nowIso(), findingId]
+        `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`,
+        values
       );
       if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
       return getWorkerFinding(env, findingId);
@@ -2275,7 +2370,9 @@ async function handleWorkerArtifactRequest(request: Request, env: BugsprayBindin
     "Accept-Ranges": "bytes",
     "Cache-Control": "no-store",
     "Content-Length": String(range ? range.length : object.size),
-    "Content-Type": row.mime_type ? String(row.mime_type) : "application/octet-stream",
+    "Content-Type": row.mime_type && row.mime_type !== "application/octet-stream"
+      ? String(row.mime_type)
+      : inferredMimeType(String(row.kind) as ArtifactKind, String(row.filename)) || "application/octet-stream",
     ETag: object.httpEtag
   });
   if (range) headers.set("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${size}`);
@@ -2825,11 +2922,12 @@ function registerApplicationRoutes(
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
-    for (const key of ["autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
+    for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
       if (req.body[key] !== undefined && typeof req.body[key] !== "boolean") {
         throw badRequest(`${key} must be a boolean.`);
       }
     }
+    const reportMissingFeatures = req.body.reportMissingFeatures ?? current.reportMissingFeatures;
     const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
     const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
     const prPreviewUrlTemplate = prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
@@ -2923,7 +3021,7 @@ function registerApplicationRoutes(
     await run(
       env.DB,
       `UPDATE settings
-       SET app_base_url = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, report_missing_features = ?, repro_timeout_seconds = ?,
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?,
@@ -2932,6 +3030,7 @@ function registerApplicationRoutes(
        WHERE id = 1`,
       [
         appBaseUrl,
+        reportMissingFeatures ? 1 : 0,
         Math.floor(timeout),
         linearTeamId,
         linearTeamName,
@@ -3837,6 +3936,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const tagWhere = [...where];
   const values: SqlValue[] = [];
+  let exactSearchPattern: string | null = null;
   const status = searchParams.get("status");
   if (status) {
     if (!statuses.has(status as FindingStatus)) throw badRequest("Unsupported status.");
@@ -3873,12 +3973,12 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   const excludedTags = validateTags(searchParams.getAll("excludeTag"), tagFilterDetails, "excludeTag", 50);
   if (tagFilterDetails.length) throw badRequest("Invalid tag filter.", tagFilterDetails);
   if (includedTags.length) {
-    where.push(`EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${includedTags.map(() => "?").join(", ")}))`);
-    values.push(...includedTags);
+    where.push("EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+    values.push(JSON.stringify(includedTags));
   }
   if (excludedTags.length) {
-    where.push(`NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${excludedTags.map(() => "?").join(", ")}))`);
-    values.push(...excludedTags);
+    where.push("NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+    values.push(JSON.stringify(excludedTags));
   }
   const lastRepro = searchParams.get("lastRepro");
   if (lastRepro !== null) {
@@ -3899,10 +3999,11 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const search = searchParams.get("q")?.trim().replace(/^#/, "");
   if (search) {
-    const pattern = findingSearchPattern(search);
-    if (!pattern) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
-    where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
-    values.push(pattern, pattern, pattern, pattern);
+    const patterns = findingSearchPatterns(search);
+    if (!patterns) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
+    where.push(FINDING_SEARCH_MATCH_SQL);
+    values.push(JSON.stringify(patterns.tokens.length ? patterns.tokens : [patterns.exact]));
+    exactSearchPattern = patterns.exact;
   }
   const pageParam = searchParams.get("page");
   const paginated = pageParam !== null;
@@ -3919,6 +4020,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   const totalPages = Math.max(1, Math.ceil(total / FINDINGS_PAGE_SIZE));
   const page = paginated ? Math.min(requestedPage, totalPages) : 1;
   const rowValues = [...values];
+  if (exactSearchPattern) rowValues.push(exactSearchPattern, exactSearchPattern, exactSearchPattern, exactSearchPattern);
   if (paginated) rowValues.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
   const rows = await all(
     env.DB,
@@ -3929,7 +4031,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
       (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
       (f.active_repro_script_artifact_id IS NOT NULL) AS has_repro_script
      ${from}
-     ORDER BY ${nullsLast ? `${sortMap[sort]} IS NULL, ` : ""}${sortMap[sort]} ${direction}, f.created_at DESC
+     ORDER BY ${exactSearchPattern ? `CASE WHEN ${FINDING_SEARCH_EXACT_MATCH_SQL} THEN 1 ELSE 0 END DESC, ` : ""}${nullsLast ? `${sortMap[sort]} IS NULL, ` : ""}${sortMap[sort]} ${direction}, f.created_at DESC
      ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`,
     rowValues
   );
@@ -4035,7 +4137,7 @@ function workerReplacementStatus(
   if (run.outcome === "failed_to_run") return "platform_error";
   if ((run.outcome === "reproduced" || run.outcome === "not_reproduced") &&
       run.reproScriptArtifactId === finding.activeReproScriptArtifactId) return "passed";
-  return "action_required";
+  return "rejected";
 }
 
 export async function cancelWorkerRepro(
@@ -4137,12 +4239,20 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       values.push(req.body.status);
     }
     if (req.body.falsePositiveFeedback !== undefined) {
-      if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
+      if (req.body.falsePositiveFeedback === null) {
+        if ((req.body.status ?? finding.status) === "dismissed") {
+          throw badRequest("Move the finding out of dismissed status before withdrawing falsePositiveFeedback.");
+        }
+        falsePositiveFeedback = null;
+        updates.push("false_positive_feedback_deleted_at = ?");
+        values.push(nowIso());
+      } else if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
         throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
+      } else {
+        falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
+        updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
+        values.push(falsePositiveFeedback);
       }
-      falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
-      updates.push("false_positive_feedback = ?");
-      values.push(falsePositiveFeedback);
     }
     if (req.body.status === "dismissed" && !falsePositiveFeedback && req.body.bulkDismiss !== true) {
       throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
@@ -4586,9 +4696,7 @@ async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string
         VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [
         job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp
       ]),
-      statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
-        reproRunId, timestamp, finding.id
-      ])
+      statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])
     ]);
     persisted = true;
     try {
@@ -5140,6 +5248,7 @@ function registerInternalRunnerRoutes(
         storageState,
         loginUrl: String(profileRow.login_url),
         verifyUrl,
+        authStateOrigin: new URL(profileVerifyUrl).origin,
         allowedOrigin: applicationOrigin || new URL(profileVerifyUrl).origin,
         automaticReauth
       });
@@ -5182,6 +5291,7 @@ function registerInternalRunnerRoutes(
     let storageState: Record<string, unknown> | undefined;
     let loginUrl: string | undefined;
     let verifyUrl: string | undefined;
+    let authStateOrigin: string | undefined;
     let automaticReauth: Awaited<ReturnType<typeof readAutomaticReauth>> = undefined;
     if (finding.requiresAuth && finding.authProfileId) {
       const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [finding.authProfileId]);
@@ -5190,6 +5300,7 @@ function registerInternalRunnerRoutes(
       if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
       storageState = await decryptJson(env.BUGSPRAY_DATA_KEY, await stateObject.text());
       loginUrl = String(profileRow.login_url);
+      authStateOrigin = new URL(String(profileRow.verify_url)).origin;
       // Rebased onto the run's target build, so the browser proves its session against the host
       // the script is about to run on rather than against the one the profile was captured on.
       verifyUrl = reproVerifyUrl(
@@ -5220,6 +5331,7 @@ function registerInternalRunnerRoutes(
       storageState,
       loginUrl,
       verifyUrl,
+      authStateOrigin,
       automaticReauth,
       appBaseUrl: runRow.verification_target_url
         ? String(runRow.verification_target_url)
@@ -5247,9 +5359,9 @@ function registerInternalRunnerRoutes(
       }
       const profile = await getWorkerAuthProfile(env, finding.authProfileId);
       if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
-      // A run rebased onto a preview reauthenticates there, so what comes back holds that
-      // preview's cookies. The shared profile is the durable session every other finding replays
-      // with, and it keeps only the state belonging to its own origin -- the same filter
+      // A run rebased onto a preview receives a copy of the canonical session, so what comes back
+      // also holds that preview's cookies. The shared profile is the durable session every other
+      // finding replays with, and it keeps only the state belonging to its own origin -- the same filter
       // `persistWorkerDiscoveryState` applies for exactly the same reason.
       const previewOrigin = reproPreviewOrigin(profile, runRow.verification_target_url
         ? String(runRow.verification_target_url)
@@ -5287,9 +5399,12 @@ function registerInternalRunnerRoutes(
       }
       const artifactId = makeId("artifact");
       const filename = sanitizeFilename(req.file.originalname);
+      const mimeType = req.file.mimetype && req.file.mimetype !== "application/octet-stream"
+        ? req.file.mimetype
+        : inferredMimeType(kind, filename);
       const objectKey = `runs/${job.repro_run_id}/${artifactId}/${filename}`;
       await env.ARTIFACTS.put(objectKey, req.file.buffer, {
-        httpMetadata: { contentType: req.file.mimetype || "application/octet-stream" }
+        httpMetadata: { contentType: mimeType || "application/octet-stream" }
       });
       try {
         await run(
@@ -5297,7 +5412,7 @@ function registerInternalRunnerRoutes(
           `INSERT INTO artifacts
             (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
            VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-          [artifactId, String(job.repro_run_id), kind, filename, req.file.mimetype || null, req.file.size, objectKey, nowIso()]
+          [artifactId, String(job.repro_run_id), kind, filename, mimeType, req.file.size, objectKey, nowIso()]
         );
       } catch (error) {
         await env.ARTIFACTS.delete(objectKey);
@@ -5494,13 +5609,14 @@ export async function completeWorkerReproValidation(
     if (!(await confirmWorkerReproValidation(env, runRow, outcome))) return;
     await run(
       env.DB,
-      `UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ?
+      `UPDATE findings SET active_repro_script_artifact_id = ?, last_repro_run_id = ?, updated_at = ?
        WHERE id = ? AND archived_at IS NULL AND repro_validation_status IN ('not_required', 'passed')
          AND status NOT IN ('dismissed', 'duplicate')
          AND EXISTS (SELECT 1 FROM artifacts
            WHERE id = ? AND finding_id = ? AND kind = 'repro_script')`,
       [
         String(runRow.repro_script_artifact_id),
+        String(runRow.id),
         nowIso(),
         findingId,
         String(runRow.repro_script_artifact_id),
@@ -5570,14 +5686,14 @@ async function confirmWorkerReproValidation(
   runRow: Record<string, unknown>,
   outcome: ReproOutcome
 ) {
-  const prior = await first(env.DB, `SELECT id FROM repro_runs
+  const prior = await first(env.DB, `SELECT outcome FROM repro_runs
     WHERE id != ?
       AND finding_id = ?
       AND repro_script_artifact_id = ?
       AND validation_attempt = ?
       AND validation_purpose = ?
       AND validation_expected_outcome = ?
-      AND outcome = ?
+      AND outcome IN ('reproduced', 'not_reproduced')
       AND EXISTS (SELECT 1 FROM artifacts
         WHERE repro_run_id = repro_runs.id AND kind = 'video' AND size_bytes > 0)
     LIMIT 1`, [
@@ -5586,10 +5702,9 @@ async function confirmWorkerReproValidation(
     String(runRow.repro_script_artifact_id),
     Number(runRow.validation_attempt),
     String(runRow.validation_purpose),
-    String(runRow.validation_expected_outcome),
-    outcome
+    String(runRow.validation_expected_outcome)
   ]);
-  if (prior) return true;
+  if (prior) return prior.outcome === outcome;
   await queueWorkerValidationRun(env, runRow);
   return false;
 }
@@ -5601,13 +5716,16 @@ async function queueWorkerValidationRun(
 ) {
   const reproRunId = makeId("repro");
   const timestamp = nowIso();
+  const retryAt = options.delaySeconds
+    ? new Date(Date.parse(timestamp) + options.delaySeconds * 1_000).toISOString()
+    : null;
   const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
   await env.DB.batch([
     statement(env.DB, `INSERT INTO repro_runs
       (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
        validation_attempt, platform_retry, validation_purpose, validation_expected_outcome,
-       verification_pull_request_url, verification_commit_sha, verification_target_url)
-      VALUES (?, ?, ?, '[]', 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`, [
+       verification_pull_request_url, verification_commit_sha, verification_target_url, retry_at)
+      VALUES (?, ?, ?, '[]', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
       reproRunId,
       String(previousRun.finding_id),
       timestamp,
@@ -5620,14 +5738,19 @@ async function queueWorkerValidationRun(
       previousRun.validation_expected_outcome ? String(previousRun.validation_expected_outcome) : null,
       previousRun.verification_pull_request_url ? String(previousRun.verification_pull_request_url) : null,
       previousRun.verification_commit_sha ? String(previousRun.verification_commit_sha) : null,
-      previousRun.verification_target_url ? String(previousRun.verification_target_url) : null
+      previousRun.verification_target_url ? String(previousRun.verification_target_url) : null,
+      retryAt
     ]),
     statement(env.DB, `INSERT INTO runner_jobs
       (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
       VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp]),
-    statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
-      reproRunId, timestamp, String(previousRun.finding_id)
-    ])
+    previousRun.validation_purpose === "replacement"
+      ? statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [
+          timestamp, String(previousRun.finding_id)
+        ])
+      : statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
+          reproRunId, timestamp, String(previousRun.finding_id)
+        ])
   ]);
   try {
     await env.REPRO_QUEUE.send(

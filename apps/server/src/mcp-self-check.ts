@@ -65,6 +65,7 @@ const searchedStatuses: Array<string | null> = [];
 const searchedSorts: Array<string | null> = [];
 const findingViews: Array<string | null> = [];
 let waitedFindingReads = 0;
+let reportMissingFeatures = false;
 let findingReproRuns: Array<Record<string, unknown>> = [
   { id: "repro_1", outcome: "inconclusive", summary: "The expected locator was missing.", artifacts: [] },
   {
@@ -105,6 +106,10 @@ const apiServer = createServer((request, response) => {
     response.end(JSON.stringify({ endpoint: "POST /api/findings" }));
     return;
   }
+  if (request.method === "GET" && url.pathname === "/api/settings") {
+    response.end(JSON.stringify({ reportMissingFeatures }));
+    return;
+  }
   if (request.method === "GET" && url.pathname === "/api/findings") {
     searchedStatuses.push(url.searchParams.get("status"));
     searchedSorts.push(url.searchParams.get("sort"));
@@ -136,7 +141,8 @@ const apiServer = createServer((request, response) => {
         queuePosition: 3,
         activeWorkers: 4,
         workerCapacity: 4,
-        platformRetry: 1
+        platformRetry: 1,
+        retryAt: "2026-07-22T00:02:00.000Z"
       }
     }));
     return;
@@ -187,7 +193,7 @@ const apiServer = createServer((request, response) => {
       id: "replacement_action",
       title: "Published bug with a rejected candidate",
       reproValidationStatus: "passed",
-      reproReplacementStatus: "action_required"
+      reproReplacementStatus: "rejected"
     }));
     return;
   }
@@ -373,8 +379,15 @@ try {
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
   assert.match(reportingGuideTool?.description || "", /call this before new discovery/i);
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /dismissed/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /duplicate/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /falsePositiveFeedback/);
+  assert.match(JSON.stringify(updateTool?.inputSchema), /null/);
+  assert.match(updateTool?.description || "", /reverse a false-positive decision/i);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
+  assert.match(submitTool?.description || "", /Reproduction proves occurrence, not defect/i);
+  assert.match(submitTool?.description || "", /Source code.*does not by itself prove product intent/i);
   assert.match(submitTool?.description || "", /accessible name.*visible product label/i);
   assert.match(submitTool?.description || "", /rendered and readable in the recorded viewport/i);
   assert.match(submitTool?.description || "", /passing locator assertion does not establish the reporting bar/i);
@@ -382,7 +395,10 @@ try {
   assert.match(submitTool?.description || "", /hidden fixture, database, DevTools, or raw internal API state/i);
   assert.match(submitTool?.description || "", /plausible user goal/i);
   assert.match(submitTool?.description || "", /name or force an internal tool or implementation detail/i);
+  assert.match(submitTool?.description || "", /Deterministic does not mean synthetic/i);
+  assert.match(submitTool?.description || "", /use a fixed natural value/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
+  assert.ok(submitTool?.inputSchema.required?.includes("duplicateCheck"));
   assert.ok(!submitTool?.inputSchema.required?.includes("visualEvidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
   assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
@@ -395,6 +411,10 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
+  const agentNameSchema = submitTool?.inputSchema.properties?.agentName as { description?: string } | undefined;
+  const agentNameDescription = agentNameSchema?.description || "";
+  assert.match(agentNameDescription, /exact model name and configured reasoning effort/i);
+  assert.match(agentNameDescription, /Do not use a task, role, or invented persona/i);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
@@ -402,6 +422,8 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /Add a suffix only when the product requires unique names/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /runtime, value-agnostic invariant/);
+  assert.match(JSON.stringify(submitTool?.inputSchema), /quoted generated values as examples, not stable selectors/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Explicitly set every stateful filter, scope, period, and sort/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /both the bug and healthy terminal states/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /positive visible healthy signal/);
@@ -416,14 +438,16 @@ try {
   assert.match(JSON.stringify(retryTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const replacementTool = tools.tools.find((tool) => tool.name === "replace_repro_script");
-  assert.match(replacementTool?.description || "", /current script stays active/i);
-  assert.match(replacementTool?.description || "", /two matching conclusive outcomes/i);
+  assert.match(replacementTool?.description || "", /current script and latest canonical result stay unchanged/i);
+  assert.match(replacementTool?.description || "", /exactly two matching conclusive outcomes/i);
   assert.match(JSON.stringify(replacementTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
   assert.match(preflightTool?.description || "", /absence-only healthy outcomes/i);
   assert.match(preflightTool?.description || "", /aggregate or opaque terminal evidence/i);
   assert.match(preflightTool?.description || "", /warnings for hard-coded counts/i);
+  assert.match(preflightTool?.description || "", /synthetic user-visible inputs/i);
+  assert.match(preflightTool?.description || "", /form controls used as terminal evidence/i);
   assert.ok(preflightTool?.inputSchema.required?.includes("reproSteps"));
   assert.match(JSON.stringify(preflightTool?.inputSchema), /literal await test\.step/);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
@@ -445,11 +469,20 @@ try {
   const guideText = JSON.stringify(guide.contents);
   for (const expected of [
     /Finding bar/,
+    /observed behavior contradicts intended behavior/,
+    /Reproduction proves occurrence, not defect/,
+    /If intent remains unclear or evidence conflicts, investigate further or do not submit/,
     /every required precondition must be reachable/,
     /raw internal GraphQL or API calls/,
     /plausible user goal/,
     /main purpose is to name or force an internal tool or implementation detail/,
     /Reproduce the issue through natural user intent before submission/,
+    /Do not report behavior whose only trigger is direct URL navigation/,
+    /Direct routes may set up a repro/,
+    /fresh reload or refresh verification/,
+    /Direct URL navigation must not appear in a Repro N block/,
+    /Deterministic does not mean synthetic/,
+    /use a fixed natural value and assert it exactly/,
     /Do not spend time collecting evidence for them/,
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /accessible name.*aria-label.*title.*automation locator text.*visible product label/i,
@@ -480,6 +513,10 @@ try {
     /Define both terminal states/,
     /Never wait only for the bug symptom/,
     /positive visible healthy signal/,
+    /separate rendered label, row, or status/,
+    /select the rendered evidence locator for the winning outcome/,
+    /runtime, value-agnostic invariant/,
+    /no claim-level invariant can still test the original symptom/,
     /toBeInViewport\(\{ ratio: 1 \}\)/,
     /review the retained video/,
     /fixture_changed:/,
@@ -501,6 +538,7 @@ try {
     /retry once/,
     /schema_error, upload_error, or server_error/
   ]) assert.match(guideText, expected);
+  assert.doesNotMatch(guideText, /scroll the exact terminal locator/i);
   const liveSchema = await client.readResource({ uri: "bugspray://ingestion-schema" });
   assert.match(JSON.stringify(liveSchema.contents), /POST \/api\/findings/);
 
@@ -601,13 +639,14 @@ try {
     /Existing modal bug|artifacts|reproRuns|remediationGuidance|requiredAction|queuedAt|startedAt|finishedAt/
   );
   const statusContent = findingStatus.structuredContent as {
-    latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown };
+    latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown; retryAt?: unknown };
   };
   assert.equal(String(statusContent.latestReproRun?.error).length, 500);
   assert.deepEqual(statusContent.latestReproRun, {
     id: "repro_1",
     runnerStatus: "queued",
     error: `${"x".repeat(497)}...`,
+    retryAt: "2026-07-22T00:02:00.000Z",
     queuePosition: 3,
     platformRetry: 1
   });
@@ -643,12 +682,37 @@ try {
   });
   assert.equal(invalidStatusUpdate.isError, true);
   assert.equal(updatedFindingBodies.length, 0);
+  const dismissedFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: {
+      findingId: "finding_1",
+      status: "dismissed",
+      falsePositiveFeedback: "  The reported state is expected here.  "
+    }
+  });
+  assert.match(JSON.stringify(dismissedFinding.content), /dismissed/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[0]), {
+    status: "dismissed",
+    falsePositiveFeedback: "The reported state is expected here."
+  });
+  const reopenedFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "open", falsePositiveFeedback: null }
+  });
+  assert.match(JSON.stringify(reopenedFinding.content), /open/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[1]), { status: "open", falsePositiveFeedback: null });
   const updatedFinding = await client.callTool({
     name: "update_finding_status",
     arguments: { findingId: "finding_1", status: "fixed" }
   });
   assert.match(JSON.stringify(updatedFinding.content), /fixed/);
-  assert.deepEqual(JSON.parse(updatedFindingBodies[0]), { status: "fixed" });
+  assert.deepEqual(JSON.parse(updatedFindingBodies[2]), { status: "fixed" });
+  const duplicateFinding = await client.callTool({
+    name: "update_finding_status",
+    arguments: { findingId: "finding_1", status: "duplicate" }
+  });
+  assert.match(JSON.stringify(duplicateFinding.content), /duplicate/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[3]), { status: "duplicate" });
   const canonicalRepro = await client.callTool({
     name: "run_finding_repro",
     arguments: { findingId: "finding_1" }
@@ -695,16 +759,30 @@ try {
     }
   });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.equal((reportingGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, false);
+  assert.match(JSON.stringify(reportingGuide.content), /Missing or unimplemented capabilities are product ideas, not bugs/);
   assert.match(JSON.stringify(reportingGuide.content), /authoritative visual evidence/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(reportingGuide.content), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
   assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
+  assert.match(JSON.stringify(reportingGuide.content), /quoted generated values as examples, not stable selectors/);
   assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
   assert.equal((reportingGuide.structuredContent as { reproStepStyle?: string }).reproStepStyle, "interaction");
   assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
+  assert.match(JSON.stringify(reportingGuide.content), /submit_finding\.duplicateCheck/);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
+  reportMissingFeatures = true;
+  const featureGapGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.equal((featureGapGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, true);
+  assert.match(JSON.stringify(featureGapGuide.content), /Prefix the title with `\[Feature gap\]`/);
+  assert.doesNotMatch(JSON.stringify(featureGapGuide.content), /product ideas, not bugs/);
+  assert.match(JSON.stringify((await client.readResource({ uri: "bugspray://reporting-guide" })).contents), /\[Feature gap\]/);
+  assert.match(JSON.stringify((await client.getPrompt({
+    name: "report_verified_bug",
+    arguments: { candidate: "A material capability is missing." }
+  })).messages), /\[Feature gap\]/);
   const ingestionStats = await client.callTool({ name: "get_ingestion_stats", arguments: {} });
   assert.match(JSON.stringify(ingestionStats.content), /successes/);
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
@@ -762,6 +840,28 @@ try {
   });
   assert.match(JSON.stringify(withdrawn.content), /withdrawn/);
   assert.deepEqual(withdrawnFindingIds, ["finding_1"]);
+
+  const missingDuplicateCheckArguments: Record<string, unknown> = validSubmission();
+  delete missingDuplicateCheckArguments.duplicateCheck;
+  const missingDuplicateCheck = await client.callTool({
+    name: "submit_finding",
+    arguments: missingDuplicateCheckArguments
+  });
+  assert.equal(missingDuplicateCheck.isError, true);
+  assert.match(JSON.stringify(missingDuplicateCheck.content), /duplicateCheck/);
+
+  const unconfirmedDuplicateCheck = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({
+      duplicateCheck: {
+        confirmed: false,
+        queries: ["settings empty modal"],
+        result: "No matching findings returned."
+      }
+    })
+  });
+  assert.equal(unconfirmedDuplicateCheck.isError, true);
+  assert.match(JSON.stringify(unconfirmedDuplicateCheck.content), /duplicateCheck|confirmed/);
 
   const missingDescriptionSections = await client.callTool({
     name: "submit_finding",
@@ -834,8 +934,8 @@ try {
     arguments: { findingId: "finding_published", reproScriptPath }
   });
   assert.match(JSON.stringify(replacement.content), /repro_replacement/);
-  assert.match(JSON.stringify(replacement.content), /current canonical script remains active/i);
-  assert.match(JSON.stringify(replacement.content), /two matching conclusive outcomes with non-empty video/i);
+  assert.match(JSON.stringify(replacement.content), /current canonical script and latest result remain active/i);
+  assert.match(JSON.stringify(replacement.content), /exactly two matching conclusive outcomes with non-empty video/i);
   assert.deepEqual(JSON.parse(replacementBodies[0]), {
     reproScript: {
       filename: "repro.spec.ts",
@@ -844,8 +944,8 @@ try {
   });
 
   const replacementAction = await client.callTool({ name: "get_finding", arguments: { id: "replacement_action" } });
-  assert.match(JSON.stringify(replacementAction.content), /candidate repro replacement was not activated/i);
-  assert.match(JSON.stringify(replacementAction.content), /replace_repro_script again/i);
+  assert.match(JSON.stringify(replacementAction.content), /failed live pre-attach validation and was not activated/i);
+  assert.match(JSON.stringify(replacementAction.content), /latest result remain active/i);
   assert.match(JSON.stringify(replacementAction.content), /Archive the finding.*preserves its evidence/i);
 
   const apiRejection = await client.callTool({
@@ -864,6 +964,7 @@ try {
   assert.match(submittedBody, /"notifySlack":false/);
   assert.match(submittedBody, /auth_member/);
   assert.doesNotMatch(submittedBody, /finalStateVerified/);
+  assert.doesNotMatch(submittedBody, /duplicateCheck/);
   const activity = activityBodies.map((body) => JSON.parse(body) as Record<string, unknown>);
   const scriptSha256 = createHash("sha256").update(validReproScript).digest("hex");
   assert.ok(activity.some((event) => event.toolName === "validate_repro_script" &&
@@ -1007,7 +1108,7 @@ const remoteTokenlessServer = createBugsprayMcpServer({
   }),
   artifactMode: "inline",
   localAuthentication: false,
-  publicBaseUrl: "https://www.bugspray.io"
+  publicBaseUrl: "https://syncly.bugspray.io"
 });
 const remoteTokenlessClient = new Client({ name: "bugspray-remote-tokenless-check", version: "1.0.0" });
 await remoteTokenlessServer.connect(remoteServerTransport);
@@ -1053,6 +1154,11 @@ function validSubmission(overrides: Record<string, unknown> = {}) {
     url: "http://localhost:8080/settings",
     severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
+    duplicateCheck: {
+      confirmed: true,
+      queries: ["settings empty modal", "save modal blank"],
+      result: "No matching findings returned."
+    },
     finalStateVerified: true,
     automation: { status: "attached", reproScriptPath },
     authentication: { mode: "profile", profileId: "auth_member" },

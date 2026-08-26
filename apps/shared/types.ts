@@ -3,6 +3,7 @@ export const RUNNER_TOKEN_TTL_SECONDS = 15 * 60;
 export const RUNNER_ACTIVE_LIMIT = 4;
 export const MCP_ACTIVITY_RECENT_LIMIT = 100;
 export const AGENT_FEEDBACK_RECENT_LIMIT = 100;
+export const MCP_SETTABLE_FINDING_STATUSES = ["open", "in_progress", "fixed", "dismissed", "duplicate"] as const;
 
 export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "duplicate" | "needs_review";
 
@@ -10,7 +11,7 @@ export type ReproValidationStatus = "not_required" | "pending" | "passed" | "act
 
 export type ReproValidationPurpose = "submission" | "replacement";
 
-export type ReproScriptReplacementStatus = "not_requested" | "pending" | "passed" | "action_required" | "platform_error";
+export type ReproScriptReplacementStatus = "not_requested" | "pending" | "passed" | "rejected" | "action_required" | "platform_error";
 
 export type ReproOutcome = "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run" | "cancelled" | "not_run";
 
@@ -301,6 +302,7 @@ export type ReproRun = {
   finishedAt: string | null;
   outcome: ReproOutcome | null;
   runnerStatus?: ReproRunStatus;
+  retryAt?: string | null;
   queuePosition: number | null;
   activeWorkers: number | null;
   workerCapacity: number | null;
@@ -363,6 +365,7 @@ export type FindingDetail = Finding & {
 
 export type Settings = {
   appBaseUrl: string;
+  reportMissingFeatures: boolean;
   mcpActivityAvailable: boolean;
   reproExecutionAvailable: boolean;
   localAuthBrowserAvailable: boolean;

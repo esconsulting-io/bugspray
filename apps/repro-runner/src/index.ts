@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page } from "@playwright/test";
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { analyzeCheckoutRouteImpact } from "../../server/src/route-impact.js";
 
 const execFileAsync = promisify(execFile);
@@ -128,6 +128,7 @@ type ReproBundle = {
   storageState?: Record<string, unknown>;
   loginUrl?: string;
   verifyUrl?: string;
+  authStateOrigin?: string;
   automaticReauth?: AutomaticReauth;
 };
 
@@ -144,6 +145,7 @@ type DiscoveryBundle = {
   storageState: Record<string, unknown>;
   loginUrl: string;
   verifyUrl: string;
+  authStateOrigin?: string;
   allowedOrigin: string;
   automaticReauth?: AutomaticReauth;
 };
@@ -225,6 +227,13 @@ function httpUrl(value: unknown, name: string) {
   return parsed.toString();
 }
 
+function httpOrigin(value: unknown, name: string) {
+  const url = httpUrl(value, name);
+  const origin = new URL(url).origin;
+  if (url.replace(/\/$/, "") !== origin) throw new Error(`${name} must be an http(s) origin without a path.`);
+  return origin;
+}
+
 function timeoutSeconds(value: unknown, maximum: number = MAX_REPRO_TIMEOUT_SECONDS) {
   if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > maximum) {
     throw new Error(`timeoutSeconds must be an integer between 1 and ${maximum}.`);
@@ -298,6 +307,7 @@ export function parseBundle(value: unknown): RunnerBundle {
       storageState: storageState(input.storageState),
       loginUrl,
       verifyUrl,
+      ...(input.authStateOrigin === undefined ? {} : { authStateOrigin: httpOrigin(input.authStateOrigin, "authStateOrigin") }),
       allowedOrigin: new URL(allowedOrigin).origin
     };
     if (input.automaticReauth !== undefined) {
@@ -360,6 +370,9 @@ export function parseBundle(value: unknown): RunnerBundle {
     parsed.storageState = storageState(input.storageState);
     parsed.loginUrl = httpUrl(input.loginUrl, "loginUrl");
     parsed.verifyUrl = httpUrl(input.verifyUrl, "verifyUrl");
+    if (input.authStateOrigin !== undefined) {
+      parsed.authStateOrigin = httpOrigin(input.authStateOrigin, "authStateOrigin");
+    }
     if (input.automaticReauth !== undefined) parsed.automaticReauth = automaticReauth(input.automaticReauth);
   }
   return parsed;
@@ -668,6 +681,7 @@ function safeFilename(filename: string) {
 }
 
 export function artifactForFile(fullPath: string): OutputArtifact | null {
+  if (fullPath.includes(`${path.sep}.playwright-artifacts-`)) return null;
   if (/^page_[0-9a-f]{32}-\d+\.jpeg$/i.test(path.basename(fullPath))) return null;
   if (path.basename(fullPath) === REPRO_STEP_TIMING_FILENAME) {
     return {
@@ -1002,6 +1016,7 @@ type AuthChildInput = {
   statePath: string;
   loginUrl: string;
   verifyUrl: string;
+  authStateOrigin?: string;
   timeoutSeconds: number;
   automaticReauth?: AutomaticReauth;
 };
@@ -1013,18 +1028,88 @@ type AuthChildResult = {
   reauthenticated?: boolean;
 };
 
-function sameLoginPage(current: URL, login: URL) {
+type PlaywrightStorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+
+function cookieAppliesToHost(domain: string, hostname: string) {
+  const cookieDomain = domain.replace(/^\./, "");
+  return hostname === cookieDomain || hostname.endsWith(`.${cookieDomain}`);
+}
+
+function storageStateForApplicationOrigin(
+  state: PlaywrightStorageState,
+  authStateOrigin: string | undefined,
+  verifyUrl: string
+): PlaywrightStorageState {
+  if (!authStateOrigin) return state;
+  const source = new URL(authStateOrigin);
+  const target = new URL(verifyUrl);
+  if (source.origin === target.origin) return state;
+
+  const sourceCookies = state.cookies.filter((cookie) =>
+    cookieAppliesToHost(cookie.domain, source.hostname) && !cookieAppliesToHost(cookie.domain, target.hostname)
+  );
+  const copiedCookieKeys = new Set(sourceCookies.map((cookie) => `${cookie.name}\0${cookie.path}`));
+  const cookies = state.cookies
+    .filter((cookie) => !cookieAppliesToHost(cookie.domain, target.hostname) ||
+      !copiedCookieKeys.has(`${cookie.name}\0${cookie.path}`))
+    .concat(sourceCookies.map((cookie) => ({ ...cookie, domain: target.hostname })));
+  const sourceStorage = state.origins.find(({ origin }) => origin === source.origin);
+  const origins = sourceStorage
+    ? state.origins.filter(({ origin }) => origin !== target.origin)
+      .concat({ ...sourceStorage, origin: target.origin })
+    : state.origins;
+  return { cookies, origins };
+}
+
+async function transferAuthStateToApplicationOrigin(
+  page: Page,
+  authStateOrigin: string | undefined,
+  verifyUrl: string
+) {
+  if (!authStateOrigin) return;
+  const targetOrigin = new URL(verifyUrl).origin;
+  if (new URL(authStateOrigin).origin === targetOrigin) return;
+  const context = page.context();
+  const state = storageStateForApplicationOrigin(await context.storageState(), authStateOrigin, verifyUrl);
+  await context.addCookies(state.cookies.filter((cookie) =>
+    cookieAppliesToHost(cookie.domain, new URL(verifyUrl).hostname)
+  ));
+  const targetStorage = state.origins.find(({ origin }) => origin === targetOrigin);
+  if (targetStorage) {
+    await context.addInitScript(({ origin, entries }) => {
+      if (window.location.origin !== origin) return;
+      window.localStorage.clear();
+      for (const { name, value } of entries) window.localStorage.setItem(name, value);
+    }, { origin: targetOrigin, entries: targetStorage.localStorage });
+  }
+}
+
+function sameLoginPage(current: URL, login: URL, applicationOrigin = login.origin) {
   const normalize = (pathname: string) => pathname.replace(/\/+$/, "") || "/";
   const currentPath = normalize(current.pathname);
   const loginPath = normalize(login.pathname);
-  return current.origin === login.origin &&
+  return (current.origin === login.origin || current.origin === applicationOrigin) &&
     (currentPath === loginPath || (loginPath !== "/" && currentPath.startsWith(`${loginPath}/`)));
 }
 
 function authenticatedPage(page: Page, loginUrl: string, verifyUrl: string) {
   try {
     const current = new URL(page.url());
-    return current.origin === new URL(verifyUrl).origin && !sameLoginPage(current, new URL(loginUrl));
+    const verifyOrigin = new URL(verifyUrl).origin;
+    return current.origin === verifyOrigin && !sameLoginPage(current, new URL(loginUrl), verifyOrigin);
+  } catch {
+    return false;
+  }
+}
+
+function signInCompletedPage(page: Page, loginUrl: string, verifyUrl: string, authStateOrigin?: string) {
+  if (authenticatedPage(page, loginUrl, verifyUrl)) return true;
+  try {
+    const current = new URL(page.url());
+    const login = new URL(loginUrl);
+    const sourceOrigin = authStateOrigin ? new URL(authStateOrigin).origin : login.origin;
+    return (current.origin === login.origin || current.origin === sourceOrigin) &&
+      !sameLoginPage(current, login, sourceOrigin);
   } catch {
     return false;
   }
@@ -1063,7 +1148,7 @@ function observeAuthApplicationFailure(page: Page) {
 
 async function automaticReauthenticatePage(
   page: Page,
-  input: Pick<AuthChildInput, "loginUrl" | "verifyUrl" | "automaticReauth">,
+  input: Pick<AuthChildInput, "loginUrl" | "verifyUrl" | "authStateOrigin" | "automaticReauth">,
   navigationTimeoutMs: number
 ) {
   const credentials = input.automaticReauth!;
@@ -1072,13 +1157,14 @@ async function automaticReauthenticatePage(
   const signInOrigins = new Set([
     new URL(input.verifyUrl).origin,
     new URL(input.loginUrl).origin,
+    ...(input.authStateOrigin ? [new URL(input.authStateOrigin).origin] : []),
     ...credentials.allowedOrigins
   ]);
   await page.goto(input.loginUrl, { waitUntil: "domcontentloaded", timeout: navigationTimeoutMs });
   await settleAuthPage(page);
 
   for (let attempt = 0; attempt < AUTOMATIC_REAUTH_MAX_ATTEMPTS &&
-    !authenticatedPage(page, input.loginUrl, input.verifyUrl); attempt += 1) {
+    !signInCompletedPage(page, input.loginUrl, input.verifyUrl, input.authStateOrigin); attempt += 1) {
     const currentOrigin = new URL(page.url()).origin;
     if (!signInOrigins.has(currentOrigin)) {
       throw new Error(`Sign-in navigated to unapproved origin ${currentOrigin}.`);
@@ -1124,9 +1210,12 @@ async function automaticReauthenticatePage(
       submitError = error;
     }
     await settleAuthPage(page);
-    if (submitError && !authenticatedPage(page, input.loginUrl, input.verifyUrl)) throw submitError;
+    if (submitError && !signInCompletedPage(page, input.loginUrl, input.verifyUrl, input.authStateOrigin)) {
+      throw submitError;
+    }
   }
 
+  await transferAuthStateToApplicationOrigin(page, input.authStateOrigin, input.verifyUrl);
   const response = await page.goto(input.verifyUrl, { waitUntil: "domcontentloaded", timeout: navigationTimeoutMs });
   await settleAuthPage(page);
   if (!authenticatedPage(page, input.loginUrl, input.verifyUrl)) {
@@ -1141,10 +1230,14 @@ export async function validateAuthInChild(input: AuthChildInput): Promise<AuthCh
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
-    const context = await browser.newContext({ storageState: input.statePath });
+    const initialStorageState = JSON.parse(fs.readFileSync(input.statePath, "utf8")) as PlaywrightStorageState;
+    const context = await browser.newContext({
+      storageState: storageStateForApplicationOrigin(initialStorageState, input.authStateOrigin, input.verifyUrl)
+    });
     const allowedOrigins = [
       new URL(input.verifyUrl).origin,
       new URL(input.loginUrl).origin,
+      ...(input.authStateOrigin ? [new URL(input.authStateOrigin).origin] : []),
       ...(input.automaticReauth?.allowedOrigins || [])
     ];
     await context.route("**/*", async (route) => {
@@ -1169,7 +1262,7 @@ export async function validateAuthInChild(input: AuthChildInput): Promise<AuthCh
     if (!authenticatedPage(page, input.loginUrl, input.verifyUrl)) {
       if (!input.automaticReauth) {
         const current = new URL(page.url());
-        return sameLoginPage(current, new URL(input.loginUrl))
+        return sameLoginPage(current, new URL(input.loginUrl), new URL(input.verifyUrl).origin)
           ? { valid: false, error: "Authentication validation redirected to the login page." }
           : { valid: false, error: "Authentication validation redirected outside the application origin." };
       }
@@ -1212,6 +1305,7 @@ async function runAuthChild() {
 async function checkAuthState(
   runId: string,
   bundle: Pick<ValidateAuthBundle, "timeoutSeconds" | "storageState" | "loginUrl" | "verifyUrl"> & {
+    authStateOrigin?: string;
     automaticReauth?: AutomaticReauth;
   }
 ) {
@@ -1224,6 +1318,7 @@ async function checkAuthState(
       statePath,
       loginUrl: bundle.loginUrl,
       verifyUrl: bundle.verifyUrl,
+      authStateOrigin: bundle.authStateOrigin,
       timeoutSeconds: bundle.timeoutSeconds,
       automaticReauth: bundle.automaticReauth
     }), { mode: 0o600 });
@@ -1344,7 +1439,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
   let page!: Page;
   let recording = false;
   let authenticationOriginsAllowed = false;
-  let currentStorageState = bundle.storageState as BrowserContextOptions["storageState"];
+  let currentStorageState = bundle.storageState as PlaywrightStorageState;
 
   const ensureAllowedPage = () => {
     const current = new URL(page.url());
@@ -1366,7 +1461,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
   const openContext = async (recordVideo: boolean) => {
     authenticationOriginsAllowed = Boolean(bundle.automaticReauth);
     context = await browser!.newContext({
-      storageState: currentStorageState,
+      storageState: storageStateForApplicationOrigin(currentStorageState, bundle.authStateOrigin, bundle.verifyUrl),
       viewport: { width: 1280, height: 720 },
       ...(recordVideo ? { recordVideo: { dir: outputDir, size: { width: 1280, height: 720 } } } : {})
     });
@@ -1797,6 +1892,7 @@ async function main() {
             storageState: bundle.storageState,
             loginUrl: bundle.loginUrl!,
             verifyUrl: bundle.verifyUrl!,
+            authStateOrigin: bundle.authStateOrigin,
             automaticReauth: bundle.automaticReauth
           })
         : null;
