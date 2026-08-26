@@ -685,6 +685,7 @@ try {
   const initialList = await json<{
     findings: Array<{
       id: string;
+      publicNumber: number;
       analysis: string | null;
       analysisConfidence: FindingAnalysisConfidence | null;
       tags: string[];
@@ -696,6 +697,7 @@ try {
     }>;
   }>(`${baseUrl}/api/findings`);
   const listedLegacyFinding = initialList.findings.find((finding) => finding.id === "finding_legacy");
+  assert.equal(listedLegacyFinding?.publicNumber, legacyDetail.publicNumber);
   assert.equal(listedLegacyFinding?.analysis, null);
   assert.equal(listedLegacyFinding?.analysisConfidence, null);
   assert.deepEqual(listedLegacyFinding?.tags, []);

@@ -524,11 +524,13 @@ assert.deepEqual(detail.artifacts.map((artifact) => artifact.filename), ["final-
 const list = await api("/findings") as {
   findings: Array<{
     id: string;
+    publicNumber: number;
     analysis: string | null;
     analysisConfidence: FindingAnalysisConfidence | null;
   }>;
 };
 const listedFinding = list.findings.find((finding) => finding.id === created.id);
+assert.equal(listedFinding?.publicNumber, created.publicNumber);
 assert.equal(listedFinding?.analysis, null);
 assert.equal(listedFinding?.analysisConfidence, null);
 const mutedDetail = await api(`/findings/${mutedFinding.id}`) as { notifySlack: boolean | null };
