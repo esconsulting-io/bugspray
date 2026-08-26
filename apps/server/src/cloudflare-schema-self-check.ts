@@ -82,6 +82,10 @@ const findingAnalysisMigration = await readFile(
   path.join(rootDir, "migrations/0033_finding_analysis.sql"),
   "utf8"
 );
+const runnerClaimLeaseMigration = await readFile(
+  path.join(rootDir, "migrations/0035_runner_claim_lease.sql"),
+  "utf8"
+);
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -155,6 +159,24 @@ database.exec(falsePositiveFeedbackSoftDeleteMigration);
 database.exec(reproRetryScheduleMigration);
 database.exec(missingFeatureReportingMigration);
 database.exec(findingAnalysisMigration);
+database.prepare(`INSERT INTO runner_jobs
+  (id, kind, auth_profile_id, status, token_hash, token_expires_at, created_at)
+  VALUES ('job_claim_legacy', 'validate_auth', 'auth_legacy', 'starting', 'hash',
+          '2026-01-02T00:15:00.000Z', '2026-01-02T00:00:00.000Z')`).run();
+database.prepare("UPDATE discovery_sessions SET status = 'starting' WHERE id = 'discovery_legacy'").run();
+database.exec(runnerClaimLeaseMigration);
+assert.equal(
+  database.prepare("SELECT claim_expires_at FROM runner_jobs WHERE id = 'job_claim_legacy'")
+    .get()?.claim_expires_at,
+  "2026-01-02T00:15:00.000Z",
+  "an in-flight runner keeps its existing token deadline as the migration claim lease"
+);
+assert.equal(
+  database.prepare("SELECT claim_expires_at FROM discovery_sessions WHERE id = 'discovery_legacy'")
+    .get()?.claim_expires_at,
+  "2026-01-02",
+  "an in-flight discovery session keeps its existing token deadline as the migration claim lease"
+);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,

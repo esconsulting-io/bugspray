@@ -161,7 +161,8 @@ globalThis.fetch = async (input, init) => {
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
 
-const app = createWorkerApp(bindings, async () => {});
+const stoppedRunnerJobs: string[] = [];
+const app = createWorkerApp(bindings, async (jobId) => { stoppedRunnerJobs.push(jobId); });
 const server = app.listen(0, "127.0.0.1");
 await once(server, "listening");
 const address = server.address();
@@ -1230,11 +1231,14 @@ const superseded = await startReplays(supersededRunId, {
 const supersededReplays = replayedReplays(superseded);
 assert.equal(supersededReplays.length, 2);
 const startedReplay = supersededReplays[0]!;
-const queuedReplay = supersededReplays[1]!;
+const claimedReplay = supersededReplays[1]!;
 // This one's container has already been handed the job, so it is seconds from reporting.
 database.prepare("UPDATE runner_jobs SET status = 'running' WHERE repro_run_id = ?").run(startedReplay.reproRunId!);
-const queuedJobId = String(
-  (database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(queuedReplay.reproRunId!) as { id: string }).id
+// This one crossed the queue boundary while supersession was being handled but has not started a
+// container. It still belongs to the obsolete run and must not escape the queued-work cleanup.
+database.prepare("UPDATE runner_jobs SET status = 'starting' WHERE repro_run_id = ?").run(claimedReplay.reproRunId!);
+const claimedJobId = String(
+  (database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(claimedReplay.reproRunId!) as { id: string }).id
 );
 
 const newHeadRunId = await trigger(1030, "5e".repeat(20));
@@ -1258,16 +1262,17 @@ function reproRow(reproRunId: string) {
 }
 
 // The replay that had not started is cancelled through the same path a person clicking Stop uses.
-assert.equal(reproRow(queuedReplay.reproRunId!).outcome, "cancelled");
-assert.ok(reproRow(queuedReplay.reproRunId!).finished_at, "the cancelled replay is finished");
+assert.equal(reproRow(claimedReplay.reproRunId!).outcome, "cancelled");
+assert.ok(reproRow(claimedReplay.reproRunId!).finished_at, "the cancelled replay is finished");
 assert.equal(
-  String((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(queuedJobId) as { status: string }).status),
+  String((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(claimedJobId) as { status: string }).status),
   "finished"
 );
+assert.ok(stoppedRunnerJobs.includes(claimedJobId), "the claimed container is stopped if it started during cancellation");
 // Which is what the queue consumer reads when the message finally arrives: the job is no longer
 // waiting, so admission drops it instead of starting a container for a run nobody is reading.
 assert.equal(
-  await claimRunnerSlot(bindings.DB, queuedJobId, false),
+  await claimRunnerSlot(bindings.DB, claimedJobId, false),
   "unavailable",
   "a cancelled replay's queue message starts nothing"
 );

@@ -1508,6 +1508,7 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
 export async function markDiscoverySessionRunning(
   env: Pick<BugsprayBindings, "DB">,
   sessionId: string,
+  claimExpiresAt: string,
   now = Date.now()
 ) {
   const timestamp = new Date(now).toISOString();
@@ -1516,8 +1517,10 @@ export async function markDiscoverySessionRunning(
     `UPDATE discovery_sessions
      SET status = 'running', started_at = COALESCE(started_at, ?), last_active_at = ?,
          idle_expires_at = MIN(?, hard_expires_at)
-     WHERE id = ? AND status = 'starting' AND hard_expires_at > ?`,
-    [timestamp, timestamp, new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString(), sessionId, timestamp]
+     WHERE id = ? AND status = 'starting' AND hard_expires_at > ?
+       AND claim_expires_at = ?`,
+    [timestamp, timestamp, new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString(), sessionId, timestamp,
+      claimExpiresAt]
   );
 }
 
@@ -3292,11 +3295,11 @@ async function publishWorkerPrGateComment(
  * of work rather than replacing it. Three label cycles left 42 jobs queued, all of them competing
  * for the same pool as the one run anybody was reading.
  *
- * Only jobs still `queued` are cancelled. A replay whose container is already `starting` or
- * `running` is left to finish: it is seconds from reporting, its result is recorded against a run
- * that simply will not publish it, and stopping it mid-flight would throw away the work already
- * spent and the artifacts half-written. What matters is that no *new* container starts for a run
- * nobody is reading, and cancelling the queued jobs is exactly that.
+ * Jobs still `queued` or `starting` are cancelled. Including `starting` closes the claim race: a
+ * consumer may take a queued job while this cleanup is selecting it but before it has started a
+ * container. A replay already `running` is left to finish because it is seconds from reporting,
+ * its result is recorded against a run that simply will not publish it, and stopping it mid-flight
+ * would throw away the work already spent and the artifacts half-written.
  *
  * `cancelWorkerRepro` does the work, so a gate replay is cancelled through the same path a person
  * clicking Stop uses. It marks the repro run cancelled and the runner job finished, which is what
@@ -3322,15 +3325,15 @@ async function cancelWorkerPrGateReplays(
         WHERE replays.pr_run_id = ?
           AND replays.repro_run_id IS NOT NULL
           AND repro_runs.finished_at IS NULL
-          AND runner_jobs.status = 'queued'`,
+          AND runner_jobs.status IN ('queued', 'starting')`,
       [prRun.id]
     );
     for (const row of queuedReplays) {
       try {
         await cancelWorkerRepro(env, String(row.repro_run_id), stopRunnerJob);
       } catch (error) {
-        // A replay that started or finished between the query and here. Nothing to do: its result
-        // lands on a run that has already concluded and will never publish it.
+        // A replay that finished between the query and here. Nothing to do: its result lands on a
+        // run that has already concluded and will never publish it.
         console.warn(`Could not cancel queued gate replay ${String(row.repro_run_id)}`, error);
       }
     }

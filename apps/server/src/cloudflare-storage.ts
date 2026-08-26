@@ -3,6 +3,7 @@
 import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
 
 export const RUNNER_CAPACITY_RETRY_DELAY_SECONDS = 15;
+export const RUNNER_CLAIM_TTL_SECONDS = 2 * 60;
 
 export type BugsprayBindings = {
   ASSETS: Fetcher;
@@ -76,6 +77,10 @@ export function runnerTokenExpiration(now = Date.now()) {
   return new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString();
 }
 
+export function runnerClaimExpiration(now = Date.now()) {
+  return new Date(now + RUNNER_CLAIM_TTL_SECONDS * 1000).toISOString();
+}
+
 /**
  * The auth profile a job's browser will drive, or null when it needs none.
  *
@@ -147,11 +152,11 @@ export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
 }
 
 /**
- * Why a job was or was not admitted. `unavailable` covers every reason that is not the pool being
- * full -- another delivery already started it, or it was cancelled while queued -- and those must
- * be dropped rather than retried.
+ * Why a job was or was not admitted. `claimed_elsewhere` preserves crash recovery without letting
+ * a duplicate delivery start the same job; `unavailable` covers terminal or missing work and is
+ * dropped rather than retried.
  */
-export type RunnerAdmission = "claimed" | "no_capacity" | "unavailable";
+export type RunnerAdmission = "claimed" | "claimed_elsewhere" | "no_capacity" | "unavailable";
 
 /**
  * Takes a slot for a job and marks it starting, in one statement.
@@ -163,29 +168,99 @@ export type RunnerAdmission = "claimed" | "no_capacity" | "unavailable";
  * A conditional UPDATE cannot interleave that way, so the queue's concurrency is free to match
  * `RUNNER_ACTIVE_LIMIT` instead of serialising every batch to make this check safe.
  *
- * The status transitions are exactly the ones the caller used to perform itself, so a re-delivery
- * that recovers a job stranded in `starting` still does.
+ * A live `starting` lease belongs to the delivery that claimed it, so a duplicate cannot start the
+ * same container. Once that lease has expired, a redelivery can atomically take over a consumer
+ * that disappeared before reporting the job `running`. The lease is separate from the callback
+ * token deadline so scheduled token cleanup cannot race normal claim recovery.
  */
 export async function claimRunnerSlot(
   db: D1Database,
   jobId: string,
-  discovery: boolean
+  discovery: boolean,
+  now = Date.now()
 ): Promise<RunnerAdmission> {
   const table = discovery ? "discovery_sessions" : "runner_jobs";
   const profileId = await runnerAuthProfileId(db, jobId);
+  const claimedAt = new Date(now).toISOString();
+  const claimExpiresAt = runnerClaimExpiration(now);
   const claimed = await run(
     db,
-    `UPDATE ${table} SET status = 'starting', error = NULL
-      WHERE id = ? AND status IN ('queued', 'starting') AND ${RUNNER_CAPACITY_PREDICATE}`,
-    [jobId, jobId, jobId, profileId, jobId, profileId, jobId, profileId]
+    `UPDATE ${table}
+      SET status = 'starting', token_expires_at = ?, claim_expires_at = ?, error = NULL
+      WHERE id = ?
+        AND (status = 'queued' OR
+          (status = 'starting' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))
+        AND ${RUNNER_CAPACITY_PREDICATE}`,
+    [runnerTokenExpiration(now), claimExpiresAt, jobId, claimedAt,
+      jobId, jobId, profileId, jobId, profileId, jobId, profileId]
   );
   if (Number(claimed.meta.changes || 0)) return "claimed";
   // Nothing changed, for one of two reasons that must not be treated alike: a full pool has to
   // wait and be redelivered, while a job that is no longer waiting has to be dropped. Only this
   // losing path pays for the extra read.
-  const row = await first<{ status: string }>(db, `SELECT status FROM ${table} WHERE id = ?`, [jobId]);
+  const row = await first<{ status: string; claim_expires_at: string | null }>(
+    db,
+    `SELECT status, claim_expires_at FROM ${table} WHERE id = ?`,
+    [jobId]
+  );
   const status = String(row?.status || "");
-  return status === "queued" || status === "starting" ? "no_capacity" : "unavailable";
+  const abandoned = status === "starting" && (
+    !row?.claim_expires_at || String(row.claim_expires_at) <= claimedAt
+  );
+  if (status === "starting" && !abandoned) return "claimed_elsewhere";
+  return status === "queued" || abandoned ? "no_capacity" : "unavailable";
+}
+
+export async function runnerClaimIsCurrent(
+  db: D1Database,
+  jobId: string,
+  discovery: boolean,
+  claimExpiresAt: string,
+  now = Date.now()
+) {
+  const table = discovery ? "discovery_sessions" : "runner_jobs";
+  const row = await first<{ current: number }>(
+    db,
+    `SELECT CASE WHEN status IN ('starting', 'running')
+        AND claim_expires_at = ? AND claim_expires_at > ?
+      THEN 1 ELSE 0 END AS current FROM ${table} WHERE id = ?`,
+    [claimExpiresAt, new Date(now).toISOString(), jobId]
+  );
+  return Number(row?.current || 0) === 1;
+}
+
+export function releaseRunnerClaim(
+  db: D1Database,
+  jobId: string,
+  discovery: boolean,
+  claimExpiresAt: string
+) {
+  const table = discovery ? "discovery_sessions" : "runner_jobs";
+  return run(
+    db,
+    `UPDATE ${table} SET claim_expires_at = NULL WHERE id = ? AND claim_expires_at = ?`,
+    [jobId, claimExpiresAt]
+  );
+}
+
+export function resetRunnerClaimForRetry(
+  db: D1Database,
+  jobId: string,
+  discovery: boolean,
+  claimExpiresAt: string,
+  error: string
+) {
+  return run(
+    db,
+    discovery
+      ? `UPDATE discovery_sessions
+           SET status = 'queued', error = ?, idle_expires_at = hard_expires_at,
+               claim_expires_at = NULL
+           WHERE id = ? AND status IN ('starting', 'running') AND claim_expires_at = ?`
+      : `UPDATE runner_jobs SET status = 'queued', error = ?, claim_expires_at = NULL
+           WHERE id = ? AND status IN ('starting', 'running') AND claim_expires_at = ?`,
+    [error, jobId, claimExpiresAt]
+  );
 }
 
 export async function runnerQueueState(db: D1Database, reproRunId: string) {
@@ -226,18 +301,49 @@ export async function runnerQueueState(db: D1Database, reproRunId: string) {
   };
 }
 
+/**
+ * Keeps one recovery delivery alive while another consumer owns a job's starting lease. Most of
+ * these delayed messages observe `running` and disappear; if the owner crashes, one returns when
+ * the lease expires and can take the abandoned claim.
+ */
+export async function deferRunnerForClaimRecovery(
+  env: Pick<BugsprayBindings, "DB" | "REPRO_QUEUE">,
+  message: RunnerQueueMessage,
+  discovery: boolean,
+  now = Date.now()
+) {
+  const table = discovery ? "discovery_sessions" : "runner_jobs";
+  const row = await first<{ status: string; claim_expires_at: string | null }>(
+    env.DB,
+    `SELECT status, claim_expires_at FROM ${table} WHERE id = ?`,
+    [message.jobId]
+  );
+  if (row?.status !== "starting") return false;
+  const expiresAt = Date.parse(String(row.claim_expires_at || ""));
+  const delaySeconds = Number.isFinite(expiresAt)
+    ? Math.max(1, Math.ceil((expiresAt - now) / 1000))
+    : RUNNER_CAPACITY_RETRY_DELAY_SECONDS;
+  await env.REPRO_QUEUE.send(message, { delaySeconds });
+  return true;
+}
+
 export async function deferRunnerForCapacity(
   env: Pick<BugsprayBindings, "DB" | "REPRO_QUEUE">,
   message: RunnerQueueMessage,
   discovery: boolean,
   now = Date.now()
 ) {
+  const deferredAt = new Date(now).toISOString();
   const deferred = await run(
     env.DB,
     discovery
-      ? "UPDATE discovery_sessions SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')"
-      : "UPDATE runner_jobs SET token_expires_at = ? WHERE id = ? AND status IN ('queued', 'starting')",
-    [runnerTokenExpiration(now), message.jobId]
+      ? `UPDATE discovery_sessions SET status = 'queued', token_expires_at = ?, claim_expires_at = NULL
+           WHERE id = ? AND (status = 'queued' OR
+             (status = 'starting' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))`
+      : `UPDATE runner_jobs SET status = 'queued', token_expires_at = ?, claim_expires_at = NULL
+           WHERE id = ? AND (status = 'queued' OR
+             (status = 'starting' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))`,
+    [runnerTokenExpiration(now), message.jobId, deferredAt]
   );
   if (!Number(deferred.meta.changes || 0)) return false;
   // A fresh delayed message keeps capacity waits out of the job's start-failure retry budget.
