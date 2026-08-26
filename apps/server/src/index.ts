@@ -45,7 +45,11 @@ import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
 import { createBugsprayMcpServer } from "./mcp.js";
-import { findingSearchPattern } from "./utils.js";
+import {
+  FINDING_SEARCH_EXACT_MATCH_SQL,
+  FINDING_SEARCH_MATCH_SQL,
+  findingSearchPatterns
+} from "./utils.js";
 import { isMcpActivityDeployment } from "./tenant.js";
 import {
   REPRO_VIDEO_CONFIG,
@@ -380,6 +384,9 @@ db.exec(`
     exit_code INTEGER,
     error TEXT,
     created_artifacts TEXT NOT NULL DEFAULT '[]',
+    runner_status TEXT NOT NULL DEFAULT 'queued'
+      CHECK (runner_status IN ('queued', 'starting', 'running', 'finished')),
+    retry_at TEXT,
     repro_script_artifact_id TEXT,
     validation_attempt INTEGER,
     validation_purpose TEXT,
@@ -394,6 +401,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     app_base_url TEXT NOT NULL DEFAULT '',
+    report_missing_features INTEGER NOT NULL DEFAULT 0,
     trusted_repro_execution INTEGER NOT NULL DEFAULT 0,
     repro_timeout_seconds INTEGER NOT NULL DEFAULT 120,
     linear_api_key TEXT,
@@ -488,15 +496,24 @@ ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_
 ensureColumn("findings", "active_repro_script_artifact_id", "TEXT");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
+const hadRunnerStatus = (db.prepare("PRAGMA table_info(repro_runs)").all() as Array<{ name: string }>)
+  .some((row) => row.name === "runner_status");
+ensureColumn("repro_runs", "runner_status", "TEXT NOT NULL DEFAULT 'queued'");
+if (!hadRunnerStatus) {
+  db.prepare("UPDATE repro_runs SET runner_status = CASE WHEN finished_at IS NULL THEN 'running' ELSE 'finished' END").run();
+}
+ensureColumn("repro_runs", "retry_at", "TEXT");
 ensureColumn("repro_runs", "queued_at", "TEXT");
 ensureColumn("repro_runs", "runner_started_at", "TEXT");
 db.prepare("UPDATE repro_runs SET queued_at = started_at WHERE queued_at IS NULL").run();
-db.prepare("UPDATE repro_runs SET runner_started_at = started_at WHERE runner_started_at IS NULL").run();
-db.exec(`CREATE TRIGGER IF NOT EXISTS repro_runs_set_queued_at
+db.prepare(`UPDATE repro_runs SET runner_started_at = started_at
+  WHERE runner_started_at IS NULL AND runner_status IN ('running', 'finished')`).run();
+db.exec(`DROP TRIGGER IF EXISTS repro_runs_set_queued_at;
+  CREATE TRIGGER repro_runs_set_queued_at
   AFTER INSERT ON repro_runs
   WHEN NEW.queued_at IS NULL
   BEGIN
-    UPDATE repro_runs SET queued_at = NEW.started_at, runner_started_at = NEW.started_at WHERE id = NEW.id;
+    UPDATE repro_runs SET queued_at = NEW.started_at WHERE id = NEW.id;
   END`);
 ensureColumn("repro_runs", "validation_attempt", "INTEGER");
 ensureColumn("repro_runs", "validation_purpose", "TEXT");
@@ -506,6 +523,7 @@ ensureColumn("repro_runs", "verification_pull_request_url", "TEXT");
 ensureColumn("repro_runs", "verification_commit_sha", "TEXT");
 ensureColumn("repro_runs", "verification_target_url", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
+ensureColumn("settings", "report_missing_features", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "linear_oauth_tokens", "TEXT");
 ensureColumn("settings", "linear_workspace_id", "TEXT NOT NULL DEFAULT ''");
@@ -673,14 +691,20 @@ function asArtifact(row: Record<string, unknown>): Artifact {
 }
 
 function asReproRun(row: Record<string, unknown>): ReproRun {
+  const runnerStatus = row.finished_at
+    ? "finished"
+    : ["queued", "starting", "running"].includes(String(row.runner_status))
+      ? String(row.runner_status) as ReproRunStatus
+      : "running";
   return {
     id: String(row.id),
     findingId: String(row.finding_id),
     queuedAt: String(row.queued_at || row.started_at),
-    startedAt: String(row.runner_started_at || row.started_at),
+    startedAt: row.runner_started_at ? String(row.runner_started_at) : null,
     finishedAt: row.finished_at ? String(row.finished_at) : null,
     outcome: row.outcome ? (String(row.outcome) as ReproOutcome) : null,
-    runnerStatus: row.finished_at ? "finished" : "running",
+    runnerStatus,
+    retryAt: row.retry_at ? String(row.retry_at) : null,
     queuePosition: null,
     activeWorkers: null,
     workerCapacity: null,
@@ -986,6 +1010,7 @@ function getSettings(): Settings {
     : Number(row.github_installation_id);
   return {
     appBaseUrl: String(row.app_base_url || ""),
+    reportMissingFeatures: Number(row.report_missing_features) === 1,
     mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
@@ -1960,11 +1985,12 @@ app.patch("/api/settings", async (req, res, next) => {
     if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
       throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
     }
-    for (const key of ["autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
+    for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
       if (req.body[key] !== undefined && typeof req.body[key] !== "boolean") {
         throw badRequest(`${key} must be a boolean.`);
       }
     }
+    const reportMissingFeatures = req.body.reportMissingFeatures ?? current.reportMissingFeatures;
     const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
     const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
     const prPreviewUrlTemplate = prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
@@ -2046,7 +2072,7 @@ app.patch("/api/settings", async (req, res, next) => {
     }
     db.prepare(
       `UPDATE settings
-       SET app_base_url = ?, repro_timeout_seconds = ?,
+       SET app_base_url = ?, report_missing_features = ?, repro_timeout_seconds = ?,
            linear_team_id = ?, linear_team_name = ?,
            github_repository_id = ?, github_repository = ?,
            slack_channel_id = ?, slack_channel_name = ?,
@@ -2055,6 +2081,7 @@ app.patch("/api/settings", async (req, res, next) => {
        WHERE id = 1`
     ).run(
       appBaseUrl,
+      reportMissingFeatures ? 1 : 0,
       Math.floor(timeout),
       linearTeamId,
       linearTeamName,
@@ -2370,6 +2397,7 @@ app.get("/api/findings", (req, res, next) => {
     }
     const tagWhere = [...where];
     const params: SQLInputValue[] = [];
+    let exactSearchPattern: string | null = null;
 
     if (typeof req.query.status === "string" && req.query.status) {
       if (!statuses.has(req.query.status as FindingStatus)) throw badRequest("Unsupported status.");
@@ -2404,12 +2432,12 @@ app.get("/api/findings", (req, res, next) => {
     const excludedTags = validateTags(queryValues(req.query.excludeTag), tagFilterDetails, "excludeTag", 50);
     if (tagFilterDetails.length) throw badRequest("Invalid tag filter.", tagFilterDetails);
     if (includedTags.length) {
-      where.push(`EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${includedTags.map(() => "?").join(", ")}))`);
-      params.push(...includedTags);
+      where.push("EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+      params.push(JSON.stringify(includedTags));
     }
     if (excludedTags.length) {
-      where.push(`NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (${excludedTags.map(() => "?").join(", ")}))`);
-      params.push(...excludedTags);
+      where.push("NOT EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value IN (SELECT value FROM json_each(?)))");
+      params.push(JSON.stringify(excludedTags));
     }
     if (req.query.lastRepro !== undefined) {
       if (typeof req.query.lastRepro !== "string") throw badRequest("Unsupported last repro result.");
@@ -2431,10 +2459,11 @@ app.get("/api/findings", (req, res, next) => {
     if (typeof req.query.q === "string" && req.query.q.trim()) {
       const query = req.query.q.trim().replace(/^#/, "");
       if (query) {
-        const pattern = findingSearchPattern(query);
-        if (!pattern) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
-        where.push("(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\' OR f.url LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(f.tags) AS tag WHERE tag.value LIKE ? ESCAPE '\\'))");
-        params.push(pattern, pattern, pattern, pattern);
+        const patterns = findingSearchPatterns(query);
+        if (!patterns) throw badRequest("Search query is too long.", ["Use fewer words or fewer wildcard characters."]);
+        where.push(FINDING_SEARCH_MATCH_SQL);
+        params.push(JSON.stringify(patterns.tokens.length ? patterns.tokens : [patterns.exact]));
+        exactSearchPattern = patterns.exact;
       }
     }
 
@@ -2453,17 +2482,21 @@ app.get("/api/findings", (req, res, next) => {
     const totalPages = Math.max(1, Math.ceil(total / FINDINGS_PAGE_SIZE));
     const page = paginated ? Math.min(requestedPage, totalPages) : 1;
     const rowParams = [...params];
+    if (exactSearchPattern) rowParams.push(exactSearchPattern, exactSearchPattern, exactSearchPattern, exactSearchPattern);
     if (paginated) rowParams.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
     const rows = db
       .prepare(
         `SELECT f.*,
           latest.outcome AS latest_outcome,
-          CASE WHEN latest.id IS NULL THEN NULL WHEN latest.finished_at IS NULL THEN 'running' ELSE 'finished' END AS latest_runner_status,
+          CASE WHEN latest.id IS NULL THEN NULL
+            WHEN latest.finished_at IS NOT NULL THEN 'finished'
+            ELSE latest.runner_status
+          END AS latest_runner_status,
           latest.started_at AS latest_repro_at,
           (SELECT COUNT(*) FROM artifacts a WHERE a.finding_id = f.id) AS artifact_count,
           (f.active_repro_script_artifact_id IS NOT NULL) AS has_repro_script
          ${from}
-         ORDER BY ${nullsLast ? `${sortMap[sortKey]} IS NULL, ` : ""}${sortMap[sortKey]} ${direction}, f.created_at DESC
+         ORDER BY ${exactSearchPattern ? `CASE WHEN ${FINDING_SEARCH_EXACT_MATCH_SQL} THEN 1 ELSE 0 END DESC, ` : ""}${nullsLast ? `${sortMap[sortKey]} IS NULL, ` : ""}${sortMap[sortKey]} ${direction}, f.created_at DESC
          ${paginated ? "LIMIT ? OFFSET ?" : "LIMIT 500"}`
       )
       .all(...rowParams) as Record<string, unknown>[];
@@ -3337,6 +3370,8 @@ async function runRepro(reproRunId: string) {
       | Record<string, unknown>
       | undefined;
     if (!runRow) return;
+    db.prepare(`UPDATE repro_runs SET runner_status = 'running', runner_started_at = COALESCE(runner_started_at, ?)
+      WHERE id = ? AND runner_status IN ('queued', 'starting')`).run(nowIso(), reproRunId);
     const run = asReproRun(runRow);
     const finding = getFinding(run.findingId);
     const settings = getSettings();
@@ -3695,7 +3730,7 @@ function finishRepro(
 ) {
   const result = db.prepare(
     `UPDATE repro_runs
-     SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?
+     SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?, runner_status = 'finished'
      WHERE id = ? AND finished_at IS NULL`
   ).run(
     nowIso(),

@@ -146,7 +146,7 @@ sandbox and no reset. Treat every write as a write to someone else's working env
 - Do not assume state you observe was created by you, and do not assume state you created is still yours.
   Another sweep, another preview, or a person may be acting on the same data concurrently. Verify by your
   own identifier before you modify or delete anything.
-- Restore the original state before finishing. Verify the restoration after a fresh navigation, not from
+- Restore the original state before finishing. Verify the restoration after a fresh reload, not from
   the post-action view.
 - State the restoration outcome explicitly in the run summary. If a restoration failed or is uncertain,
   say so prominently and list the exact identifiers of what you left behind so a human can clean up.
@@ -170,36 +170,34 @@ accessibility issues, transient loading states, browser-tool failures, and specu
 
 ## For each possible bug
 
-1. Reproduce it from a known state and again after a fresh navigation.
+1. Start from a known state, reproduce the bug, then reload that page and reproduce it once more.
 2. Use Bugspray browser snapshots and actions for authenticated interaction.
 3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when
    timing or sequence is essential.
 4. Create and attach the shortest deterministic Playwright repro possible.
-   Treat the initial `page.goto` and readiness checks as setup before `Repro 1`, and omit that setup
-   navigation from the submitted reproduction steps so the retained video starts on settled application
-   UI. Include navigation in a `Repro N` block only when navigation or loading behavior is itself under
-   test.
-   Wrap each submitted reproduction step in exactly one literal `await test.step("Repro N", async () => {
-   ... })` block, numbered from 1 in the same order. A block must contain exactly one required visible
-   action or one bug-relevant observation. Every navigation, interaction, or observation described by a
-   reproduction step must execute inside its matching `Repro N` block. Enter the block before the first
-   described action so its timestamp seeks to the start of the step. Only prerequisites omitted from the
-   submitted reproduction steps may run outside those blocks; do not relabel required repro actions or
-   observations as setup.
-   Write conclusive outcomes only after every `Repro N` block. Use one explicit, scoped bug-or-healthy
-   locator race; aggregate container text, opaque predicates, and a required one-sided text state after
-   the repro action fail preflight.
-   For generated or volatile content, express the finding and both repro outcomes as a runtime,
-   value-agnostic invariant. Treat quoted generated values as examples, not stable selectors, unless the
-   exact value is the defect. Before declaring a finding unrepairable, verify that no claim-level
-   invariant can still test the original symptom.
-   When using a hard-coded workflow fixture, assert its behavioral preconditions before `Repro 1` and
-   return an inconclusive `fixture_changed:` result when they no longer hold.
-   Before writing a conclusive outcome, scroll the exact bug-or-healthy terminal locator into view and
-   assert `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` alone can pass for evidence
-   outside the recorded viewport.
-   Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray
-   excludes that step from the retained video.
+   Keep every user-visible value realistic: use a fixed natural prompt or name and assert it exactly;
+   never add QA sentinels, run IDs, marker prefixes, or `reply with exactly` scaffolding merely to
+   simplify locators.
+   Keep the initial `page.goto` and readiness checks in setup before `Repro 1`; do not submit that setup
+   navigation as a reproduction step. A direct URL cannot be a `Repro N` action. Only a reload or refresh
+   may be one when the bug concerns refresh or loading behavior.
+   Give each submitted step one matching literal, sequential `await test.step("Repro N", async () => {
+   ... })` block. Each block holds one visible action or one bug-relevant observation. Enter it before the
+   described action, and execute every described navigation, interaction, or observation inside its
+   matching block. Setup may contain only prerequisites omitted from the submitted steps; it cannot hide
+   required repro actions or observations.
+   Choose the conclusive outcome only after the last `Repro N` block. Race one explicit, scoped bug
+   locator against one healthy locator; aggregate text, opaque predicates, and one-sided required states
+   fail preflight.
+   Express generated or volatile results as runtime, value-agnostic invariants in the finding and both
+   outcomes. Quoted generated values are examples unless the exact value is the defect. Before dropping a
+   candidate as unrepairable, verify that no claim-level invariant can test the symptom.
+   Verify every hard-coded workflow fixture's behavioral preconditions before `Repro 1`; return
+   inconclusive `fixture_changed:` when they no longer hold.
+   Scroll the winning bug-or-healthy locator into view before reporting an outcome, then assert
+   `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` can pass outside the recorded viewport.
+   Put required teardown in a `finally` block under `await test.step("Cleanup", async () => { ... })`;
+   Bugspray leaves cleanup out of the retained video.
    **Build every URL in the script from the `APP_BASE_URL` environment variable the repro runner
    provides. Never hard-code `<PREVIEW_URL>`.** The preview is deleted when the pull request closes, and a
    script pinned to it becomes unrunnable the moment it is most useful.
@@ -222,9 +220,9 @@ accessibility issues, transient loading states, browser-tool failures, and specu
    before reporting the submission complete.
 
 Do not abandon a candidate solely because a locator is ambiguous. Within the time box, use snapshots,
-scoped or CSS locators, direct routes, and observable URL/content state to find another deterministic
-repro. If direct navigation persistently displays the wrong product surface, investigate and reproduce
-that behavior independently of the ambiguous control.
+scoped or CSS locators, normal product controls, and observable URL/content state to find another
+deterministic repro. Treat a direct route as setup only; drop any candidate that depends on entering its
+URL directly.
 
 ## Session recovery
 
@@ -249,7 +247,7 @@ The run summary must state, factually and without a verdict:
 
 - Which routes from `<ROUTE_TABLE>` were visited and which workflows were completed on each.
 - Which routes were not reached, and why — time box, blocker, or unreachable.
-- Every state change made, and whether restoration was confirmed after fresh navigation.
+- Every state change made, and whether restoration was confirmed after a fresh reload.
 - Any residue left behind, by exact identifier.
 - Finding IDs submitted, and any unverified observations dropped at the ceiling.
 - Whether discovery cleanup was confirmed.

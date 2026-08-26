@@ -1,9 +1,28 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { useId, useRef } from "react";
 
 export function cn(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
+}
+
+export function MenuChevron({ className }: { className?: string }) {
+  return (
+    <svg
+      className={cn("menu-select-chevron", className)}
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path className="menu-select-chevron-left" d="M 12 12 H 3.5" />
+      <path className="menu-select-chevron-right" d="M 12 12 H 20.5" />
+    </svg>
+  );
 }
 
 export function Button({
@@ -81,6 +100,8 @@ export function MenuSelect({
   align = "left",
   className,
   menuClassName,
+  triggerContent,
+  menuWidth,
   disabled = false,
   "aria-label": ariaLabel
 }: {
@@ -90,6 +111,8 @@ export function MenuSelect({
   align?: "left" | "right";
   className?: string;
   menuClassName?: string;
+  triggerContent?: ReactNode;
+  menuWidth?: number;
   disabled?: boolean;
   "aria-label": string;
 }) {
@@ -104,19 +127,21 @@ export function MenuSelect({
     if (!trigger || !menu) return;
 
     const triggerRect = trigger.getBoundingClientRect();
-    const menuWidth = triggerRect.width;
+    const positionedMenuWidth = menuWidth || triggerRect.width;
     const menuHeight = options.length * 40 + 10;
     const gap = 4;
     const viewportPadding = 8;
-    const preferredLeft = align === "right" ? triggerRect.right - menuWidth : triggerRect.left;
-    const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - menuWidth - viewportPadding);
+    const preferredLeft = align === "right" ? triggerRect.right - positionedMenuWidth : triggerRect.left;
+    const left = Math.min(Math.max(viewportPadding, preferredLeft), window.innerWidth - positionedMenuWidth - viewportPadding);
     const below = triggerRect.bottom + gap;
     const opensBelow = below + menuHeight <= window.innerHeight - viewportPadding;
     const top = opensBelow ? below : Math.max(viewportPadding, triggerRect.top - menuHeight - gap);
 
-    menu.style.width = `${menuWidth}px`;
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
+    Object.assign(menu.style, {
+      width: `${positionedMenuWidth}px`,
+      left: `${left}px`,
+      top: `${top}px`
+    });
     menu.dataset.placement = opensBelow ? "bottom" : "top";
   }
 
@@ -127,16 +152,18 @@ export function MenuSelect({
         type="button"
         popoverTarget={menuId}
         className={cn(
-          "menu-select-trigger inline-flex h-9 min-w-36 items-center justify-between gap-3 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200 disabled:cursor-not-allowed disabled:opacity-50",
+          "menu-select-trigger inline-flex h-9 items-center rounded-md border border-slate-200 bg-white text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200 disabled:cursor-not-allowed disabled:opacity-50",
+          triggerContent ? "justify-center gap-1 px-2" : "min-w-36 justify-between gap-3 px-3",
           className
         )}
         disabled={disabled}
         onClick={positionMenu}
         aria-label={ariaLabel}
         aria-haspopup="menu"
+        title={triggerContent ? ariaLabel : undefined}
       >
-        <span className="truncate">{selected?.label || value}</span>
-        <ChevronDown className="h-4 w-4 shrink-0 opacity-60" aria-hidden="true" />
+        {triggerContent ?? <span className="truncate">{selected?.label || value}</span>}
+        <MenuChevron className="h-4 w-4 shrink-0 opacity-60" />
       </button>
       <div
         ref={menuRef}

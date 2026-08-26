@@ -10,7 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
-import { MCP_SETTABLE_FINDING_STATUSES, type AuthProfile } from "../../shared/types.js";
+import { MCP_SETTABLE_FINDING_STATUSES, type AuthProfile, type Settings } from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
@@ -50,10 +50,21 @@ type ObservableToolHandler = (
   request: ObservableToolRequest,
   extra: unknown
 ) => CallToolResult | Promise<CallToolResult>;
-const findingBar = `Finding bar:
+const realisticInputGuidance =
+  "Deterministic does not mean synthetic: every value visibly entered or created in the product must read like plausible user data. Do not add QA sentinels, run IDs, marker prefixes, or instructions such as 'reply with exactly ...' merely to simplify assertions; use a fixed natural value and assert it exactly instead.";
+const missingFeaturePolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
+  ? "- Missing or unimplemented capabilities may be submitted only when they materially impair a real user workflow. Prefix the title with `[Feature gap]`, state that no shipped contract promises the capability, and describe the gap without calling it a regression or broken existing behavior."
+  : "- Missing or unimplemented capabilities are product ideas, not bugs. Do not submit a finding when the observation merely lacks persistence, warnings, restoration, filtering, export, or another capability that no authoritative product contract promises.";
+const productIntentPolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
+  ? "- For claims that shipped behavior is broken, establish that the observation contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, do not present the claim as broken existing behavior."
+  : "- Before submitting, establish that the observed behavior contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, investigate further or do not submit.";
+const findingBar = (reportMissingFeatures: boolean) => `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
-- Before submitting, establish that the observed behavior contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, investigate further or do not submit.
+${productIntentPolicy(reportMissingFeatures)}
+${missingFeaturePolicy(reportMissingFeatures)}
 - Start every publishable scenario from a plausible user goal, using inputs and actions a reasonable user could conceivably choose in real product use. Source-guided exploration may reveal features to test, but do not submit a scenario whose main purpose is to name or force an internal tool or implementation detail, manufacture malformed internal input, or perform an implausible sequence solely to provoke a failure. Reproduce the issue through natural user intent before submission; if that framing does not reach it, do not submit.
+- Do not report behavior whose only trigger is direct URL navigation, including page.goto, address-bar entry, bookmarks, copied links, or deep links. Direct routes may set up a repro, and a fresh reload or refresh verification may be tested, but direct navigation itself must not be the reported defect.
+- ${realisticInputGuidance}
 - Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visibly demonstrated in the repro. Do not submit when the condition can only be created or proved with raw internal GraphQL or API calls, database edits, DevTools, or hidden fixture state; those shortcuts may only set up an equivalent user-reachable state that the recording shows.
 - Skip cosmetic polish, wording, best-practice-only observations, and minor accessibility or keyboard-navigation gaps when the task still succeeds without material user harm. Do not spend time collecting evidence for them.
 - Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport. If the only discrepancy is non-visible metadata and it does not materially impair assistive-technology use or a normal workflow, do not submit it. A passing locator assertion does not establish the reporting bar; the finding title and description must match what the retained video visibly demonstrates.
@@ -76,20 +87,20 @@ const generatedContentInvariantGuidance =
 const isolatedFixtureGuidance =
   "When isolated fixture names are user-visible, use a short descriptive label and rely on a product-assigned number for identity when available. Add a suffix only when the product requires unique names, and keep it as short as that constraint allows. Never expose the full QA_REPRO_RUN_ID in a user-visible name.";
 const reproReliabilityRequirements =
-  "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
+  `Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run. ${realisticInputGuidance}`;
 const durableOutcomeGuidance =
   "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Use an explicit bug-or-healthy locator race instead of an opaque boolean predicate. Before writing either conclusive outcome, scroll the winning terminal locator into view and assert expect(locator).toBeInViewport({ ratio: 1 }); toBeVisible alone does not prove that the retained video shows the evidence.";
 const inconclusiveReasonGuidance =
   "Actionable inconclusive result (required): prefix every inconclusive summary with exactly one reason category: fixture_changed:, selector_drift:, no_terminal_state:, or cleanup_failed:.";
 const reproStepMarkerContract =
-  'Wrap each submitted reproSteps item in exactly one literal await test.step("Repro N", async () => { ... }) Playwright block, numbered sequentially from 1 in the same order. A block must contain exactly one required visible user action or exactly one bug-relevant observation. Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block. Enter the block before the first described action so its timestamp seeks to the start of the step. Initial page.goto navigation and readiness checks belong in setup before Repro 1 and must be omitted from reproSteps so the retained video starts on settled application UI; include navigation in a Repro N block only when navigation or loading behavior is itself under test. Only prerequisites omitted from reproSteps may run outside those blocks; do not relabel required repro actions or observations as setup. Setup stays before Repro 1 and cleanup stays in await test.step("Cleanup"). Bugspray rejects scripts whose marker count or order differs from reproSteps and rejects conclusive runs that do not execute every marker.';
+  'Wrap each submitted reproSteps item in exactly one literal await test.step("Repro N", async () => { ... }) Playwright block, numbered sequentially from 1 in the same order. A block must contain exactly one required visible user action or exactly one bug-relevant observation. Every navigation, interaction, or observation described by a reproSteps item must execute inside its matching Repro N block. Enter the block before the first described action so its timestamp seeks to the start of the step. Initial page.goto navigation and readiness checks belong in setup before Repro 1 and must be omitted from reproSteps so the retained video starts on settled application UI. Direct URL navigation must not appear in a Repro N block; a reload or refresh may appear only when refresh or loading behavior is under test. Only prerequisites omitted from reproSteps may run outside those blocks; do not relabel required repro actions or observations as setup. Setup stays before Repro 1 and cleanup stays in await test.step("Cleanup"). Bugspray rejects scripts whose marker count or order differs from reproSteps and rejects conclusive runs that do not execute every marker.';
 const reproStepStyle = "interaction";
 const reproStepGuidance =
-  "Assigned reproduction-step style: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as click, drag, fill, select, press, reload, or navigation that is itself under test—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
+  "Assigned reproduction-step style: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as click, drag, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
 
-const reportingGuide = () => `# Reporting findings with bugspray
+const reportingGuide = (reportMissingFeatures = false) => `# Reporting findings with bugspray
 
-${findingBar}
+${findingBar(reportMissingFeatures)}
 
 Use this sequence:
 
@@ -102,7 +113,7 @@ Use this sequence:
    ${reproStepMarkerContract}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
-9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting bug and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
+9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting finding and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
@@ -274,7 +285,9 @@ const submitBaseSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
     .optional(),
-  agentName: z.string().trim().min(1).optional(),
+  agentName: z.string().trim().min(1).describe(
+    "The exact model name and configured reasoning effort for this run, preserving the runtime's labels (for example, `GPT-5.6 Sol, xhigh`). Do not use a task, role, or invented persona; if either value is unavailable, say `unknown` rather than guessing."
+  ).optional(),
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
   notifySlack: z.boolean().optional().describe(
@@ -408,6 +421,11 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }
     return finding.reproSteps as string[];
   };
+  const currentReportingPolicy = async () => {
+    const settings = await api("/settings") as Partial<Settings>;
+    const reportMissingFeatures = settings.reportMissingFeatures === true;
+    return { guide: reportingGuide(reportMissingFeatures), reportMissingFeatures };
+  };
 
   const server = new McpServer(
     { name: "bugspray", version: "0.1.0" },
@@ -460,14 +478,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       annotations: readOnlyAnnotations
     },
     async () => {
-      const guide = reportingGuide();
       try {
-        const [schema, findings] = await Promise.all([
+        const [policy, schema, findings] = await Promise.all([
+          currentReportingPolicy(),
           api("/findings/schema"),
           api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc")
         ]);
         return toolResult({
-          guide,
+          ...policy,
           reproStepStyle,
           schema,
           validationDrafts: unresolvedValidationDrafts(findings),
@@ -475,7 +493,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         });
       } catch (error) {
         return toolResult({
-          guide,
+          guide: reportingGuide(false),
+          reportMissingFeatures: false,
           reproStepStyle,
           bugsprayUrl: publicBugsprayUrl.href,
           connectionError: error instanceof Error ? error.message : String(error)
@@ -488,7 +507,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "search_findings",
     {
       title: "Search bugspray findings",
-      description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. Matches title, description, URL, and tags.",
+      description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. Matches title, description, URL, and tags with up to eight unique query terms in any order; exact phrases rank first. Longer valid queries use exact-phrase matching.",
       inputSchema: z.object({
         query: z.string().trim().optional(),
         status: z.enum(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]).optional(),
@@ -517,7 +536,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Validate a Playwright repro script",
       description:
-        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Supply the exact ordered reproSteps that the script maps with Repro N markers. Fix every error, including missing bug-or-healthy races, aggregate or opaque terminal evidence, one-sided text gates, premature conclusive outcomes, unverified shared fixtures, absence-only healthy outcomes, and unclassified inconclusive results. Review warnings for hard-coded counts, shared data, or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
+        "Run deterministic static checks before submit_finding, retry_repro_validation, or replace_repro_script. Supply the exact ordered reproSteps that the script maps with Repro N markers. Fix every error, including missing bug-or-healthy races, aggregate or opaque terminal evidence, one-sided text gates, premature conclusive outcomes, unverified shared fixtures, absence-only healthy outcomes, and unclassified inconclusive results. Review warnings for hard-coded counts, synthetic user-visible inputs, shared data, or brittle locators, then rerun this tool after revisions. This does not create a finding or queue a browser run.",
       inputSchema: reproPreflightSchema,
       annotations: readOnlyAnnotations
     },
@@ -584,9 +603,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   server.registerTool(
     "get_finding_video_download",
     {
-      title: "Download a finding proof video",
+      title: "Download a finding video",
       description:
-        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes; tokenless localhost instances return their direct local URL. Prefer this pre-fix proof when preparing a fix PR. Download it immediately, then upload the file to GitHub; never paste a hosted temporary URL into a PR.",
+        "Get a download URL for the latest retained runner video whose outcome is reproduced. Hosted URLs expire in five minutes and should be downloaded immediately; tokenless localhost instances return their direct local URL.",
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: readOnlyAnnotations
     },
@@ -1106,7 +1125,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        "Submit one real, non-duplicate bug that meets the finding bar after the application has settled. Before submission, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect, and unclear or conflicting intent does not qualify. Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.",
+        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1239,7 +1258,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description: "Complete skill-free workflow for verified findings and deterministic Playwright repros.",
       mimeType: "text/markdown"
     },
-    async (uri) => ({ contents: [{ uri: uri.href, mimeType: "text/markdown", text: reportingGuide() }] })
+    async (uri) => ({
+      contents: [{ uri: uri.href, mimeType: "text/markdown", text: (await currentReportingPolicy()).guide }]
+    })
   );
 
   server.registerResource(
@@ -1263,12 +1284,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         "Guide an agent through settled-state verification, duplicate checking, evidence capture, and submission.",
       argsSchema: { candidate: z.string().describe("The observed symptom and any evidence already collected.") }
     },
-    ({ candidate }) => ({
+    async ({ candidate }) => ({
       messages: [{
         role: "user" as const,
         content: {
           type: "text" as const,
-          text: `${reportingGuide()}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
+          text: `${(await currentReportingPolicy()).guide}\n\nCandidate observation:\n${candidate}\n\nUse the bugspray MCP tools to verify and submit only if every requirement is met.`
         }
       }]
     })
@@ -1537,6 +1558,7 @@ function compactReproRun(data: unknown) {
     ...(run.outcome ? { outcome: run.outcome } : {}),
     ...(run.summary ? { summary: compactText(run.summary) } : {}),
     ...(run.error ? { error: compactText(run.error) } : {}),
+    ...(run.retryAt ? { retryAt: run.retryAt } : {}),
     ...(typeof run.queuePosition === "number" ? { queuePosition: run.queuePosition } : {}),
     ...(Number(run.platformRetry) > 0 ? { platformRetry: run.platformRetry } : {})
   };

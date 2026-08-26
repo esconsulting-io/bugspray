@@ -111,7 +111,7 @@ export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
 }
 
 export async function runnerQueueState(db: D1Database, reproRunId: string) {
-  const row = await first<{ queue_position: number | null; active_workers: number }>(
+  const row = await first<{ runner_status: string | null; queue_position: number | null; active_workers: number }>(
     db,
     `WITH target AS (
        SELECT id, status, created_at
@@ -126,6 +126,7 @@ export async function runnerQueueState(db: D1Database, reproRunId: string) {
        SELECT id, created_at FROM discovery_sessions WHERE status IN ('queued', 'starting')
      )
      SELECT
+       (SELECT status FROM target) AS runner_status,
        CASE WHEN (SELECT status FROM target) IN ('queued', 'starting') THEN
          1 + (SELECT COUNT(*) FROM pending
               WHERE created_at < (SELECT created_at FROM target)
@@ -136,6 +137,9 @@ export async function runnerQueueState(db: D1Database, reproRunId: string) {
     [reproRunId]
   );
   return {
+    runnerStatus: row?.runner_status === "starting" || row?.runner_status === "running"
+      ? row.runner_status
+      : "queued" as const,
     queuePosition: row?.queue_position === null || row?.queue_position === undefined
       ? null
       : Number(row.queue_position),

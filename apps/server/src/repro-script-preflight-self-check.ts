@@ -243,6 +243,23 @@ const hardcodedCount = validateReproScript(valid.replace(
 assert.equal(hardcodedCount.errors.some(({ ruleId }) => ruleId === "absence-only-count-assertion"), false);
 assert.ok(hardcodedCount.warnings.some(({ ruleId }) => ruleId === "hardcoded-displayed-count"));
 
+const syntheticInput = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `const draft = "UNSENT_DRAFT: summarize the prior reply.";
+  await page.getByRole("textbox").fill(draft);
+  const bug = page.getByText("Bug");`
+));
+assert.match(
+  syntheticInput.warnings.find(({ ruleId }) => ruleId === "synthetic-input-marker")?.message || "",
+  /fixed natural value/
+);
+const naturalInput = validateReproScript(valid.replace(
+  'const bug = page.getByText("Bug");',
+  `await page.getByRole("textbox").fill("Summarize the renewal risks from the prior reply.");
+  const bug = page.getByText("Bug");`
+));
+assert.equal(naturalInput.warnings.some(({ ruleId }) => ruleId === "synthetic-input-marker"), false);
+
 const guardedLiteralFinish = validateReproScript(valid.replace(
   `if (await bug.isVisible()) {
     writeFileSync(resultPath, JSON.stringify({ outcome: "reproduced" }));

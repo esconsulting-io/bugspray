@@ -65,6 +65,7 @@ const searchedStatuses: Array<string | null> = [];
 const searchedSorts: Array<string | null> = [];
 const findingViews: Array<string | null> = [];
 let waitedFindingReads = 0;
+let reportMissingFeatures = false;
 let findingReproRuns: Array<Record<string, unknown>> = [
   { id: "repro_1", outcome: "inconclusive", summary: "The expected locator was missing.", artifacts: [] },
   {
@@ -105,6 +106,10 @@ const apiServer = createServer((request, response) => {
     response.end(JSON.stringify({ endpoint: "POST /api/findings" }));
     return;
   }
+  if (request.method === "GET" && url.pathname === "/api/settings") {
+    response.end(JSON.stringify({ reportMissingFeatures }));
+    return;
+  }
   if (request.method === "GET" && url.pathname === "/api/findings") {
     searchedStatuses.push(url.searchParams.get("status"));
     searchedSorts.push(url.searchParams.get("sort"));
@@ -136,7 +141,8 @@ const apiServer = createServer((request, response) => {
         queuePosition: 3,
         activeWorkers: 4,
         workerCapacity: 4,
-        platformRetry: 1
+        platformRetry: 1,
+        retryAt: "2026-07-22T00:02:00.000Z"
       }
     }));
     return;
@@ -389,6 +395,8 @@ try {
   assert.match(submitTool?.description || "", /hidden fixture, database, DevTools, or raw internal API state/i);
   assert.match(submitTool?.description || "", /plausible user goal/i);
   assert.match(submitTool?.description || "", /name or force an internal tool or implementation detail/i);
+  assert.match(submitTool?.description || "", /Deterministic does not mean synthetic/i);
+  assert.match(submitTool?.description || "", /use a fixed natural value/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(!submitTool?.inputSchema.required?.includes("visualEvidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
@@ -402,6 +410,10 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
+  const agentNameSchema = submitTool?.inputSchema.properties?.agentName as { description?: string } | undefined;
+  const agentNameDescription = agentNameSchema?.description || "";
+  assert.match(agentNameDescription, /exact model name and configured reasoning effort/i);
+  assert.match(agentNameDescription, /Do not use a task, role, or invented persona/i);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
@@ -433,6 +445,7 @@ try {
   assert.match(preflightTool?.description || "", /absence-only healthy outcomes/i);
   assert.match(preflightTool?.description || "", /aggregate or opaque terminal evidence/i);
   assert.match(preflightTool?.description || "", /warnings for hard-coded counts/i);
+  assert.match(preflightTool?.description || "", /synthetic user-visible inputs/i);
   assert.ok(preflightTool?.inputSchema.required?.includes("reproSteps"));
   assert.match(JSON.stringify(preflightTool?.inputSchema), /literal await test\.step/);
   const fixVerificationTool = tools.tools.find((tool) => tool.name === "submit_fix_verification");
@@ -462,6 +475,12 @@ try {
     /plausible user goal/,
     /main purpose is to name or force an internal tool or implementation detail/,
     /Reproduce the issue through natural user intent before submission/,
+    /Do not report behavior whose only trigger is direct URL navigation/,
+    /Direct routes may set up a repro/,
+    /fresh reload or refresh verification/,
+    /Direct URL navigation must not appear in a Repro N block/,
+    /Deterministic does not mean synthetic/,
+    /use a fixed natural value and assert it exactly/,
     /Do not spend time collecting evidence for them/,
     /Accessibility remains in scope when it prevents or materially impairs completing a workflow/,
     /accessible name.*aria-label.*title.*automation locator text.*visible product label/i,
@@ -615,13 +634,14 @@ try {
     /Existing modal bug|artifacts|reproRuns|remediationGuidance|requiredAction|queuedAt|startedAt|finishedAt/
   );
   const statusContent = findingStatus.structuredContent as {
-    latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown };
+    latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown; retryAt?: unknown };
   };
   assert.equal(String(statusContent.latestReproRun?.error).length, 500);
   assert.deepEqual(statusContent.latestReproRun, {
     id: "repro_1",
     runnerStatus: "queued",
     error: `${"x".repeat(497)}...`,
+    retryAt: "2026-07-22T00:02:00.000Z",
     queuePosition: 3,
     platformRetry: 1
   });
@@ -734,6 +754,8 @@ try {
     }
   });
   const reportingGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.equal((reportingGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, false);
+  assert.match(JSON.stringify(reportingGuide.content), /Missing or unimplemented capabilities are product ideas, not bugs/);
   assert.match(JSON.stringify(reportingGuide.content), /authoritative visual evidence/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never hardcode amounts, counts, dates, or timestamps/);
   assert.match(JSON.stringify(reportingGuide.content), /Never expose the full QA_REPRO_RUN_ID in a user-visible name/);
@@ -745,6 +767,16 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
+  reportMissingFeatures = true;
+  const featureGapGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.equal((featureGapGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, true);
+  assert.match(JSON.stringify(featureGapGuide.content), /Prefix the title with `\[Feature gap\]`/);
+  assert.doesNotMatch(JSON.stringify(featureGapGuide.content), /product ideas, not bugs/);
+  assert.match(JSON.stringify((await client.readResource({ uri: "bugspray://reporting-guide" })).contents), /\[Feature gap\]/);
+  assert.match(JSON.stringify((await client.getPrompt({
+    name: "report_verified_bug",
+    arguments: { candidate: "A material capability is missing." }
+  })).messages), /\[Feature gap\]/);
   const ingestionStats = await client.callTool({ name: "get_ingestion_stats", arguments: {} });
   assert.match(JSON.stringify(ingestionStats.content), /successes/);
   const authProfiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });

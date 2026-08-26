@@ -15,7 +15,9 @@ import {
   createWorkerApp,
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest,
+  markDiscoverySessionRunning,
   persistWorkerDiscoveryState,
+  pruneExpiredReproLogs,
   recordDiscoveryContainerEvent,
   recordAutomaticReauthFailure,
   sweepWorkerPrGateRuns,
@@ -205,6 +207,11 @@ export default {
         message.ack();
         continue;
       }
+      if (discovery && String(job.hard_expires_at) <= new Date().toISOString()) {
+        await finishFailedJob(requestBindings, { ...job, kind: "discovery" }, "Discovery session expired.");
+        message.ack();
+        continue;
+      }
 
       // max_concurrency: 1 serializes this admission check across queue batches.
       if (!(await runnerCapacityAvailable(requestBindings.DB, jobId))) {
@@ -227,6 +234,13 @@ export default {
           message.ack();
           continue;
         }
+        if (!discovery && job.repro_run_id) {
+          await run(
+            requestBindings.DB,
+            "UPDATE repro_runs SET runner_status = 'starting' WHERE id = ? AND runner_status = 'queued'",
+            [String(job.repro_run_id)]
+          );
+        }
         const startOptions = runnerStartOptions(
           requestBindings,
           tenant.id,
@@ -244,11 +258,13 @@ export default {
         } else {
           await container.startJob(jobId, startOptions, false);
         }
-        const timestamp = new Date().toISOString();
-        const running = await run(requestBindings.DB, discovery
-          ? "UPDATE discovery_sessions SET status = 'running', started_at = COALESCE(started_at, ?) WHERE id = ? AND status = 'starting'"
-          : "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
-        discovery ? [timestamp, jobId] : [jobId]);
+        const running = discovery
+          ? await markDiscoverySessionRunning(requestBindings, jobId)
+          : await run(
+            requestBindings.DB,
+            "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
+            [jobId]
+          );
         if (!Number(running.meta.changes || 0)) {
           try {
             await container.stop("SIGTERM");
@@ -260,6 +276,7 @@ export default {
           continue;
         }
         if (!discovery && job.repro_run_id) {
+          const timestamp = new Date().toISOString();
           await run(
             requestBindings.DB,
             "UPDATE repro_runs SET runner_status = 'running', runner_started_at = ? WHERE id = ? AND runner_status IN ('queued', 'starting')",
@@ -283,8 +300,15 @@ export default {
         }
         if (message.attempts < 3 && !(discovery && detail.includes(AUTOMATIC_REAUTH_ERROR_PREFIX))) {
           await run(requestBindings.DB, discovery
-            ? "UPDATE discovery_sessions SET status = 'queued', error = ? WHERE id = ?"
+            ? "UPDATE discovery_sessions SET status = 'queued', error = ?, idle_expires_at = hard_expires_at WHERE id = ?"
             : "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
+          if (!discovery && job.repro_run_id) {
+            await run(
+              requestBindings.DB,
+              "UPDATE repro_runs SET runner_status = 'queued' WHERE id = ? AND runner_status = 'starting'",
+              [String(job.repro_run_id)]
+            );
+          }
           message.retry({ delaySeconds: Math.min(message.attempts * 5, 30) });
           continue;
         }
@@ -538,4 +562,6 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
   if (deletedMedia !== null) {
     console.log(`Historical repro media backfill removed ${deletedMedia} duplicate artifacts.`);
   }
+  const deletedLogs = await pruneExpiredReproLogs(requestBindings);
+  if (deletedLogs) console.log(`Expired ${deletedLogs} repro log artifacts.`);
 }

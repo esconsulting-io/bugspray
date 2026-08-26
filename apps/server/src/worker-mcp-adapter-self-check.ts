@@ -25,6 +25,8 @@ import {
   createWorkerArtifactResponse,
   createWorkerApp,
   createWorkerMcpApiRequest,
+  markDiscoverySessionRunning,
+  pruneExpiredReproLogs,
   resolveTenantMember
 } from "./worker-app.js";
 
@@ -62,6 +64,7 @@ const db = {
   prepare(sql: string) {
     return {
       bind(...values: SqlValue[]) {
+        assert.ok(values.length <= 100, `D1 statement exceeded 100 bind parameters (${values.length})`);
         return boundStatement(sql, values);
       }
     };
@@ -240,10 +243,11 @@ assert.equal((await api("/auth-profiles") as { authProfiles: Array<Record<string
 const discovery = await api("/discovery-sessions", {
   method: "POST",
   body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_discovery" })
-}) as { id: string; status: string; ready: boolean };
+}) as { id: string; status: string; ready: boolean; idleExpiresAt: string; hardExpiresAt: string };
 assert.match(discovery.id, /^discovery_/);
 assert.equal(discovery.status, "queued");
 assert.equal(discovery.ready, false);
+assert.equal(discovery.idleExpiresAt, discovery.hardExpiresAt, "queued time must not consume the idle lifetime");
 assert.equal(queuedJobs[0]?.jobId, discovery.id);
 assert.equal(queuedJobs[0]?.tenantId, "self-check");
 assert.ok(queuedJobs[0]?.token);
@@ -252,10 +256,26 @@ await assert.rejects(
     method: "POST",
     body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_duplicate" })
   }),
-  new RegExp(`already has an active discovery session: ${discovery.id}`)
+  (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /already has an active discovery session/);
+    assert.doesNotMatch(error.message, /discovery_/);
+    return true;
+  }
 );
-database.prepare("UPDATE discovery_sessions SET status = 'running', started_at = ? WHERE id = ?")
-  .run("2026-01-01T00:00:01.000Z", discovery.id);
+database.prepare("UPDATE discovery_sessions SET status = 'starting' WHERE id = ?").run(discovery.id);
+const expiredStart = await markDiscoverySessionRunning(bindings, discovery.id, Date.parse(discovery.hardExpiresAt));
+assert.equal(Number(expiredStart.meta.changes || 0), 0, "an expired queued session must not become usable");
+const discoveryStartedAt = Date.now();
+await markDiscoverySessionRunning(bindings, discovery.id, discoveryStartedAt);
+assert.deepEqual({ ...database.prepare(
+  "SELECT started_at, last_active_at, idle_expires_at, hard_expires_at FROM discovery_sessions WHERE id = ?"
+).get(discovery.id) }, {
+  started_at: new Date(discoveryStartedAt).toISOString(),
+  last_active_at: new Date(discoveryStartedAt).toISOString(),
+  idle_expires_at: new Date(discoveryStartedAt + 15 * 60_000).toISOString(),
+  hard_expires_at: discovery.hardExpiresAt
+});
 const browserSnapshot = await api(`/discovery-sessions/${discovery.id}/action`, {
   method: "POST",
   body: JSON.stringify({ action: "snapshot" })
@@ -307,9 +327,18 @@ assert.equal(
   database.prepare("SELECT status FROM discovery_sessions WHERE id = ?").get(recoveringDiscovery.id)?.status,
   "queued"
 );
+const queuedRecoveryLifetime = database.prepare(
+  "SELECT idle_expires_at, hard_expires_at FROM discovery_sessions WHERE id = ?"
+).get(recoveringDiscovery.id);
+assert.equal(
+  queuedRecoveryLifetime?.idle_expires_at,
+  queuedRecoveryLifetime?.hard_expires_at,
+  "recovery queue time must not consume the idle lifetime"
+);
 discoveryUnavailable = false;
-database.prepare("UPDATE discovery_sessions SET status = 'running', error = NULL WHERE id = ?")
+database.prepare("UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ?")
   .run(recoveringDiscovery.id);
+await markDiscoverySessionRunning(bindings, recoveringDiscovery.id);
 const recoveredStatus = await api(`/discovery-sessions/${recoveringDiscovery.id}`) as {
   status: string;
   ready: boolean;
@@ -537,6 +566,10 @@ assert.deepEqual(new Uint8Array(await signedResponse.arrayBuffer()), artifactByt
 const fullResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
 assert.equal(fullResponse.status, 200);
 assert.deepEqual(new Uint8Array(await fullResponse.arrayBuffer()), artifactBytes);
+database.prepare("UPDATE artifacts SET kind = 'video', filename = 'legacy.webm', mime_type = 'application/octet-stream' WHERE id = ?")
+  .run(detail.artifacts[0].id);
+const legacyVideoResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
+assert.equal(legacyVideoResponse.headers.get("Content-Type"), "video/webm");
 const rangeResponse = await createWorkerArtifactResponse(new Request(artifactUrl, {
   headers: { ...authorization, Range: "bytes=4090-8199" }
 }), bindings);
@@ -559,6 +592,45 @@ try {
 }
 const search = await api("/findings?q=worker") as { findings: Array<{ id: string }> };
 assert.deepEqual(search.findings.map((finding) => finding.id), [created.id]);
+database.prepare(`INSERT INTO findings
+  (id, title, description, url, tags, severity, status, repro_steps, created_at, updated_at)
+  VALUES
+    ('finding_search_exact', 'Account Emails exposes unassociated threads', '', '', '["duplicate"]', 5, 'open', '[]', '2026-01-01', '2026-01-01'),
+    ('finding_search_reordered', 'Emails exposes', 'unassociated threads', 'https://example.test/Account', '["duplicate"]', 5, 'open', '[]', '2026-01-02', '2026-01-02'),
+    ('finding_search_nine', 'one two three four five six seven eight nine', '', '', '[]', 5, 'open', '[]', '2026-01-03', '2026-01-03')`).run();
+const reorderedSearch = await api(`/findings?${new URLSearchParams({ q: "unassociated Emails Account duplicate" })}`) as {
+  findings: Array<{ id: string }>;
+};
+assert.deepEqual(
+  new Set(reorderedSearch.findings.map(({ id }) => id)),
+  new Set(["finding_search_exact", "finding_search_reordered"])
+);
+const exactPhraseFirst = await api(`/findings?${new URLSearchParams({ q: "Account Emails exposes" })}`) as {
+  findings: Array<{ id: string }>;
+};
+assert.deepEqual(
+  exactPhraseFirst.findings.map(({ id }) => id),
+  ["finding_search_exact", "finding_search_reordered"]
+);
+const nineWordExactSearch = await api(`/findings?${new URLSearchParams({
+  q: "one two three four five six seven eight nine"
+})}`) as { findings: Array<{ id: string }> };
+assert.deepEqual(nineWordExactSearch.findings.map(({ id }) => id), ["finding_search_nine"]);
+const bindBoundarySearch = new URLSearchParams({
+  q: "a b c d e f g h",
+  status: "open",
+  minSeverity: "0",
+  maxSeverity: "10",
+  lastRepro: "reproduced",
+  page: "1"
+});
+for (let index = 0; index < 50; index += 1) {
+  bindBoundarySearch.append("includeTag", `include-${index}`);
+  bindBoundarySearch.append("excludeTag", `exclude-${index}`);
+}
+const bindBoundaryResult = await api(`/findings?${bindBoundarySearch}`) as { findings: Array<{ id: string }> };
+assert.deepEqual(bindBoundaryResult.findings, []);
+database.prepare("DELETE FROM findings WHERE id LIKE 'finding_search_%'").run();
 const createdStatus = await api(`/findings/${created.id}?view=status`) as Record<string, unknown>;
 assert.equal(createdStatus.id, created.id);
 assert.equal(createdStatus.reproValidationStatus, "not_required");
@@ -883,6 +955,10 @@ const readinessRetriedRun = database.prepare(
 ).get(readinessDraft.id) as Record<string, unknown>;
 assert.equal(readinessRetriedRun.validation_attempt, 1);
 assert.equal(queuedJobDelays.at(-1), 120);
+assert.equal(
+  Date.parse(String(readinessRetriedRun.retry_at)) - Date.parse(String(readinessRetriedRun.started_at)),
+  120_000
+);
 database.prepare(`INSERT INTO artifacts
   (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
   VALUES ('artifact_readiness_retry_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/readiness/video.webm', ?)`
@@ -1347,6 +1423,19 @@ try {
     { method: "POST", headers: runnerHeaders, body: timingForm }
   );
   assert.equal(timingResponse.status, 201, await timingResponse.text());
+  const videoForm = new FormData();
+  videoForm.set("kind", "video");
+  videoForm.set("file", new Blob(["video"]), "repro-video.mp4");
+  const videoResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${fixRunnerMessage.jobId}/artifacts`,
+    { method: "POST", headers: runnerHeaders, body: videoForm }
+  );
+  assert.equal(videoResponse.status, 201, await videoResponse.text());
+  const uploadedVideo = database.prepare("SELECT id, mime_type, object_key FROM artifacts WHERE repro_run_id = ? AND kind = 'video'")
+    .get(fixVerification.reproRunId);
+  assert.equal(uploadedVideo?.mime_type, "video/mp4");
+  database.prepare("DELETE FROM artifacts WHERE id = ?").run(uploadedVideo?.id);
+  await artifacts.delete(String(uploadedVideo?.object_key));
   const startedFixRun = database.prepare(
     "SELECT queued_at, runner_started_at, started_at FROM repro_runs WHERE id = ?"
   ).get(fixVerification.reproRunId);
@@ -1845,10 +1934,13 @@ for (const [runId, jobId, createdAt] of [
   ).run(jobId, runId, "token-hash", "2026-01-02T01:00:00.000Z", createdAt);
 }
 assert.deepEqual(await runnerQueueState(bindings.DB, "repro_queue_target"), {
+  runnerStatus: "queued",
   queuePosition: 2,
   activeWorkers: 4,
   workerCapacity: 4
 });
+database.prepare("UPDATE runner_jobs SET status = 'starting' WHERE id = 'job_queue_target'").run();
+assert.equal((await runnerQueueState(bindings.DB, "repro_queue_target")).runnerStatus, "starting");
 database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id IN ('job_queue_ahead', 'job_queue_target')").run();
 database.prepare("UPDATE repro_runs SET runner_status = 'finished' WHERE id IN ('repro_queue_ahead', 'repro_queue_target')").run();
 assert.equal(runnerTokenExpiration(Date.parse("2026-01-02T00:00:00.000Z")), "2026-01-02T00:15:00.000Z");
@@ -2034,6 +2126,31 @@ assert.equal(database.prepare("SELECT created_artifacts FROM repro_runs WHERE id
 assert.equal(database.prepare("SELECT repro_media_backfilled_at FROM settings WHERE id = 1")
   .get()?.repro_media_backfilled_at, "2026-01-02T00:00:00.000Z");
 assert.equal(await backfillHistoricalReproMedia(bindings, "2026-01-03T00:00:00.000Z"), null);
+
+addHistoricalRun(
+  "run_historical_logs",
+  "2026-01-01T00:00:06.000Z",
+  "Runner logs.",
+  ["stdout_historical", "stderr_historical", "trace_historical_logs", "stdout_recent"]
+);
+const historicalStdoutKey = addHistoricalArtifact("stdout_historical", "run_historical_logs", "stdout");
+const historicalStderrKey = addHistoricalArtifact("stderr_historical", "run_historical_logs", "stderr");
+const historicalTraceKey = addHistoricalArtifact("trace_historical_logs", "run_historical_logs", "trace");
+const recentStdoutKey = addHistoricalArtifact("stdout_recent", "run_historical_logs", "stdout");
+database.prepare("UPDATE artifacts SET created_at = ? WHERE id = ?")
+  .run("2026-01-15T00:00:00.000Z", "stdout_recent");
+addHistoricalRun("run_active_logs", "2026-01-01T00:00:07.000Z", "Active runner logs.", ["stdout_active"]);
+database.prepare("UPDATE repro_runs SET finished_at = NULL, runner_status = 'running' WHERE id = ?")
+  .run("run_active_logs");
+const activeStdoutKey = addHistoricalArtifact("stdout_active", "run_active_logs", "stdout");
+assert.equal(await pruneExpiredReproLogs(bindings, new Date("2026-02-01T00:00:00.000Z")), 2);
+assert.equal(objects.has(historicalStdoutKey), false);
+assert.equal(objects.has(historicalStderrKey), false);
+assert.equal(objects.has(historicalTraceKey), true);
+assert.equal(objects.has(recentStdoutKey), true);
+assert.equal(objects.has(activeStdoutKey), true);
+assert.equal(database.prepare("SELECT created_artifacts FROM repro_runs WHERE id = ?")
+  .get("run_historical_logs")?.created_artifacts, '["trace_historical_logs","stdout_recent"]');
 
 const previewStateKey = "auth/profile_preview/state.json.enc";
 const previewStorageState = {

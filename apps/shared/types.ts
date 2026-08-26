@@ -296,6 +296,7 @@ export type ReproRun = {
   finishedAt: string | null;
   outcome: ReproOutcome | null;
   runnerStatus?: ReproRunStatus;
+  retryAt?: string | null;
   queuePosition: number | null;
   activeWorkers: number | null;
   workerCapacity: number | null;
@@ -358,6 +359,7 @@ export type FindingDetail = Finding & {
 
 export type Settings = {
   appBaseUrl: string;
+  reportMissingFeatures: boolean;
   mcpActivityAvailable: boolean;
   reproExecutionAvailable: boolean;
   localAuthBrowserAvailable: boolean;

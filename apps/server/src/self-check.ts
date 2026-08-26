@@ -10,7 +10,7 @@ import {
   shouldRetainReproVideo,
   videoShortcut
 } from "../../shared/video.js";
-import { escapeLikePattern, findingSearchPattern } from "./utils.js";
+import { escapeLikePattern, findingSearchPattern, findingSearchPatterns } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
 assert.equal(escapeLikePattern("100%_done\\ok"), "100\\%\\_done\\\\ok");
@@ -18,6 +18,21 @@ assert.ok(findingSearchPattern("a".repeat(48)));
 assert.equal(findingSearchPattern("a".repeat(49)), null);
 assert.ok(findingSearchPattern("%".repeat(24)));
 assert.equal(findingSearchPattern("%".repeat(25)), null);
+assert.deepEqual(findingSearchPatterns("unassociated Emails Account"), {
+  exact: "%unassociated Emails Account%",
+  tokens: ["%unassociated%", "%Emails%", "%Account%"]
+});
+assert.deepEqual(findingSearchPatterns("Account  account emails"), {
+  exact: "%Account account emails%",
+  tokens: ["%account%", "%emails%"]
+});
+assert.deepEqual(new Set(findingSearchPatterns("Ä ä Ä")?.tokens), new Set(["%Ä%", "%ä%"]));
+assert.deepEqual(new Set(findingSearchPatterns("ä Ä ä")?.tokens), new Set(["%Ä%", "%ä%"]));
+assert.deepEqual(findingSearchPatterns("one two three four five six seven eight nine"), {
+  exact: "%one two three four five six seven eight nine%",
+  tokens: []
+});
+assert.equal(findingSearchPatterns("a".repeat(49)), null);
 assert.equal(issueDescription({
   description: "Save opens an empty modal",
   reproSteps: ["Click Save"],

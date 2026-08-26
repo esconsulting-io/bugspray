@@ -290,6 +290,16 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
     );
   }
 
+  for (const match of scannable.matchAll(/(["'`])([^"'`\n]*\b[A-Z][A-Z0-9]{2,}(?:_[A-Z0-9]{2,})+\b[^"'`\n]*)\1/g)) {
+    const marker = match[2].match(/\b[A-Z][A-Z0-9]{2,}(?:_[A-Z0-9]{2,})+\b/)?.[0];
+    add(
+      "warning",
+      "synthetic-input-marker",
+      match.index,
+      `Sentinel-style token ${JSON.stringify(marker)} can make recorded product input unrealistic. Use a fixed natural value for user-visible test data; deterministic assertions do not require QA markers. Ignore only when the exact token is the named symptom.`
+    );
+  }
+
   for (const match of scannable.matchAll(/\.getByPlaceholder\s*\(/g)) {
     add(
       "warning",
