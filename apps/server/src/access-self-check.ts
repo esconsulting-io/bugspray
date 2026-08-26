@@ -105,6 +105,8 @@ try {
       "User impact:\nUsers cannot confirm the save.",
       "Evidence:\nThe settled state was inspected."
     ].join("\n\n"),
+    analysis: "The settled modal contradicts the documented save result. The implementation path was not inspected, so the root cause remains unknown.",
+    analysisConfidence: "medium",
     url: "https://app.example.com/settings",
     severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
@@ -293,6 +295,8 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
       "User impact:\nUsers cannot confirm the save.",
       "Evidence:\nThe settled failure was inspected before scripting the repro."
     ].join("\n\n"),
+    analysis: "The settled modal contradicts the documented save result. The implementation path was not inspected, so the root cause remains unknown.",
+    analysisConfidence: "medium",
     url: "https://app.example.com/settings",
     severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],

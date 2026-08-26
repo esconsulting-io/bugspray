@@ -398,7 +398,12 @@ try {
   assert.match(submitTool?.description || "", /Deterministic does not mean synthetic/i);
   assert.match(submitTool?.description || "", /use a fixed natural value/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
+  assert.ok(submitTool?.inputSchema.required?.includes("analysis"));
+  assert.ok(submitTool?.inputSchema.required?.includes("analysisConfidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("duplicateCheck"));
+  assert.match(JSON.stringify(submitTool?.inputSchema.properties?.analysis), /checks performed/i);
+  assert.match(JSON.stringify(submitTool?.inputSchema.properties?.analysis), /unknown/i);
+  assert.match(JSON.stringify(submitTool?.inputSchema.properties?.analysisConfidence), /explanation/i);
   assert.ok(!submitTool?.inputSchema.required?.includes("visualEvidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("automation"));
   assert.ok(submitTool?.inputSchema.required?.includes("authentication"));
@@ -959,6 +964,8 @@ try {
   assert.doesNotMatch(submittedBody, /name="(?:screenshot|video)"/);
   assert.match(submittedBody, /repro\.spec\.ts/);
   assert.match(submittedBody, /MCP self-check finding/);
+  assert.match(submittedBody, /"analysis":"The settled modal contradicts/);
+  assert.match(submittedBody, /"analysisConfidence":"medium"/);
   assert.match(submittedBody, /requiresAuth/);
   assert.match(submittedBody, /reproValidationRequired/);
   assert.match(submittedBody, /"notifySlack":false/);
@@ -1151,6 +1158,8 @@ function validSubmission(overrides: Record<string, unknown> = {}) {
       "User impact:\nUsers cannot confirm the save.",
       "Evidence:\nThe settled failure was inspected before scripting the repro."
     ].join("\n\n"),
+    analysis: "The settled modal contradicts the expected save result. The request and implementation path were not inspected, so an alternative product-intent explanation remains possible.",
+    analysisConfidence: "medium",
     url: "http://localhost:8080/settings",
     severity: 5,
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],

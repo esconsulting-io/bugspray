@@ -1,5 +1,9 @@
 import { missingDescriptionSections } from "../../shared/descriptions.js";
-import type { Finding } from "../../shared/types.js";
+import {
+  FINDING_ANALYSIS_CONFIDENCES,
+  type Finding,
+  type FindingAnalysisConfidence
+} from "../../shared/types.js";
 import { z } from "zod";
 import { reproScriptErrorDetails, validateReproScript } from "./repro-script-preflight.js";
 
@@ -17,6 +21,8 @@ type FindingMetadata = Pick<
   | "authProfileId"
   | "notifySlack"
 > & {
+  analysis: string;
+  analysisConfidence: FindingAnalysisConfidence;
   url: string;
   reproValidationRequired: boolean;
 };
@@ -24,6 +30,8 @@ type FindingMetadata = Pick<
 const findingMetadataKeys = [
   "title",
   "description",
+  "analysis",
+  "analysisConfidence",
   "url",
   "severity",
   "reproSteps",
@@ -159,7 +167,7 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw badRequest("metadata must be a JSON object.", [
-      "Expected fields: title, description, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, notifySlack, reproValidationRequired."
+      "Expected fields: title, description, analysis, analysisConfidence, severity, reproSteps, tags, url, agentName, sourceRunId, appBaseUrl, requiresAuth, authProfileId, notifySlack, reproValidationRequired."
     ]);
   }
 
@@ -179,6 +187,8 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
       details.push(`metadata.description must include the "${section}:" section.`);
     }
   }
+  const analysis = requiredString(metadata, "analysis", details);
+  const analysisConfidence = requiredAnalysisConfidence(metadata, details);
   const url = requiredUrl(metadata, details);
   const severity = requiredSeverity(metadata, details);
   const reproSteps = requiredSteps(metadata, details);
@@ -195,6 +205,8 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
   const normalized = {
     title,
     description,
+    analysis,
+    analysisConfidence,
     url,
     severity,
     reproSteps,
@@ -213,6 +225,15 @@ export function parseFindingMetadata(raw: unknown): FindingMetadata {
   }
 
   return normalized as FindingMetadata;
+}
+
+function requiredAnalysisConfidence(metadata: Record<string, unknown>, details: string[]): FindingAnalysisConfidence {
+  const value = metadata.analysisConfidence;
+  if (typeof value !== "string" || !FINDING_ANALYSIS_CONFIDENCES.includes(value as FindingAnalysisConfidence)) {
+    details.push(`metadata.analysisConfidence must be one of: ${FINDING_ANALYSIS_CONFIDENCES.join(", ")}.`);
+    return "low";
+  }
+  return value as FindingAnalysisConfidence;
 }
 
 function requiredString(metadata: Record<string, unknown>, key: string, details: string[]) {

@@ -66,6 +66,7 @@ import {
   validateDataKey
 } from "./cloudflare-storage.js";
 import {
+  FINDING_LIST_COLUMNS,
   FINDING_SEARCH_EXACT_MATCH_SQL,
   FINDING_SEARCH_MATCH_SQL,
   findingSearchPatterns,
@@ -412,6 +413,10 @@ function asFinding(row: Record<string, unknown>): Finding {
     id: String(row.id),
     title: String(row.title),
     description: String(row.description),
+    analysis: row.analysis ? String(row.analysis) : null,
+    analysisConfidence: row.analysis_confidence
+      ? String(row.analysis_confidence) as Finding["analysisConfidence"]
+      : null,
     url: row.url ? String(row.url) : null,
     severity: Number(row.severity),
     status: String(row.status) as FindingStatus,
@@ -703,6 +708,8 @@ function ingestionGuide() {
     metadataSchema: {
       title: "string, required, non-empty",
       description: `string, required, with sections: ${DESCRIPTION_SECTION_LABELS.map((label) => `${label}:`).join(", ")}`,
+      analysis: "string, required; best-effort internal analysis covering checks performed, likely or unknown explanation, alternatives, product-intent questions, and limitations",
+      analysisConfidence: "low | medium | high, required; confidence in the analysis rather than reproduction",
       url: "string, required, absolute http or https URL",
       severity: "number, required, 1.0 through 10.0",
       reproSteps: 'string[], required; validated repro scripts must contain one sequential await test.step("Repro N", ...) marker per item',
@@ -3640,14 +3647,16 @@ async function createFinding(
     statement(
       env.DB,
       `INSERT INTO findings
-        (id, title, description, url, severity, status, repro_steps, tags, agent_name, source_run_id,
+        (id, title, description, analysis, analysis_confidence, url, severity, status, repro_steps, tags, agent_name, source_run_id,
          app_base_url, requires_auth, auth_profile_id, notify_slack, repro_validation_status, created_at, updated_at,
          last_repro_run_id)
-       VALUES (?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'needs_review', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         findingId,
         metadata.title,
         metadata.description,
+        metadata.analysis,
+        metadata.analysisConfidence,
         metadata.url,
         metadata.severity,
         JSON.stringify(metadata.reproSteps),
@@ -3965,7 +3974,7 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   if (paginated) rowValues.push(FINDINGS_PAGE_SIZE, (page - 1) * FINDINGS_PAGE_SIZE);
   const rows = await all(
     env.DB,
-    `SELECT f.*,
+    `SELECT ${FINDING_LIST_COLUMNS},
       latest.outcome AS latest_outcome,
       latest.runner_status AS latest_runner_status,
       latest.started_at AS latest_repro_at,

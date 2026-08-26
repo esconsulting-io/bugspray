@@ -36,9 +36,10 @@ For each possible bug:
    Before writing a conclusive outcome, scroll the exact bug-or-healthy terminal locator into view and assert `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` alone can pass for evidence outside the recorded viewport.
    Put mandatory teardown in `await test.step("Cleanup", async () => { ... })` inside `finally`; Bugspray excludes that step from the retained video.
 5. Call bugspray.search_findings and inspect likely matches with bugspray.get_finding. Retain the exact search queries and a brief conclusion explaining why no returned finding represents the same bug.
-6. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs. Set duplicateCheck.confirmed to true and include the retained queries and review conclusion in duplicateCheck.
-7. Pass all submitted finding IDs to bugspray.wait_for_findings instead of polling each finding separately.
-8. After validation passes, call bugspray.get_finding_video_download and review the retained repro video. If the exact named symptom is not readable in the viewport, replace and revalidate the script before reporting the submission complete.
+6. Before submission, write the required internal best-effort analysis: separate observations from hypotheses, record checks performed, state the likely explanation or `unknown`, note credible alternatives and unresolved product intent, and choose low, medium, or high confidence in that explanation.
+7. Submit only a verified, non-duplicate finding through bugspray.submit_finding, referencing the staged evidence IDs. Set duplicateCheck.confirmed to true and include the retained queries and review conclusion in duplicateCheck.
+8. Pass all submitted finding IDs to bugspray.wait_for_findings instead of polling each finding separately.
+9. After validation passes, call bugspray.get_finding_video_download and review the retained repro video. If the exact named symptom is not readable in the viewport, replace and revalidate the script before reporting the submission complete.
 
 Do not abandon a candidate solely because a locator is ambiguous. Use snapshots, scoped or CSS locators, normal product controls, and observable URL/content state to find another deterministic repro. Direct routes may set up a repro, but do not report behavior whose only trigger is direct URL navigation.
 
