@@ -63,6 +63,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
+import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
@@ -199,6 +200,11 @@ function App() {
 function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut: (() => void) | null }) {
   const pathname = useLocation().pathname;
   const fullWidthPage = pathname === "/" || pathname.startsWith("/findings/");
+
+  useEffect(() => dismissPopoversOnScroll(
+    window,
+    () => document.querySelectorAll<HTMLElement>("[popover]:popover-open")
+  ), []);
 
   async function signOut() {
     const response = await fetch("/api/session", { method: "DELETE" });
