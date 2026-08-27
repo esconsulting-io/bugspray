@@ -5,11 +5,12 @@ import { createHmac, generateKeyPairSync } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PrRunDetail, PrRunImpact, PrRunReplay } from "../../shared/types.js";
-import { decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
+import { claimRunnerSlot, decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
 import {
   decidePrGateConclusion,
   matchImpactedRoutePath,
   parsePrGateImpact,
+  PR_GATE_MAX_REPLAYS,
   PR_GATE_RUN_TIMEOUT_MS,
   prGateChangeIsUnexercisable,
   replayOutcome,
@@ -22,6 +23,7 @@ import {
   type ChangedFileRule
 } from "./changed-file-taxonomy.js";
 import { classifyUncoveredChange } from "./route-impact.js";
+import { buildPrGateComment } from "./pr-gate-comment.js";
 import { getPrRun } from "./pr-gate.js";
 import { createWorkerApp, startWorkerFixVerification, sweepWorkerPrGateRuns } from "./worker-app.js";
 
@@ -159,7 +161,8 @@ globalThis.fetch = async (input, init) => {
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
 
-const app = createWorkerApp(bindings, async () => {});
+const stoppedRunnerJobs: string[] = [];
+const app = createWorkerApp(bindings, async (jobId) => { stoppedRunnerJobs.push(jobId); });
 const server = app.listen(0, "127.0.0.1");
 await once(server, "listening");
 const address = server.address();
@@ -213,9 +216,11 @@ addFinding({ id: "f_records_noscript", title: "Records filter resets", url: "htt
 addFinding({ id: "f_account_fixed", title: "Account header blank", url: "https://app.example.com/accounts/9f2", status: "fixed", withScript: true });
 addFinding({ id: "f_dismissed", title: "Not worth replaying", url: "https://app.example.com/revenue/forecast", status: "dismissed", withScript: true });
 addFinding({ id: "f_settings_open", title: "Settings toggle flaps", url: "https://app.example.com/settings", status: "open", withScript: true });
-// Selection is ordered by finding id, so these two put the regressing finding last -- the
-// position that exposes a run settled before the selection was finished.
-addFinding({ id: "f_exports_a_open", title: "Export filter forgets", url: "https://app.example.com/exports", status: "open", withScript: true });
+// Both fixed, and ordered by finding id within that tier, so these two put the regressing finding
+// last -- the position that exposes a run settled before the selection was finished. They have to
+// share a tier for that: the cap replays fixed findings first, so an open finding here would sort
+// behind the regression instead of ahead of it and the race would never be reached.
+addFinding({ id: "f_exports_a_fixed", title: "Export filter forgets", url: "https://app.example.com/exports", status: "fixed", withScript: true });
 addFinding({ id: "f_exports_b_fixed", title: "Export totals wrong", url: "https://app.example.com/exports", status: "fixed", withScript: true });
 // Fixed findings whose repro script is mid-validation. The gate cannot trust the script, but it
 // still has to say so: silently dropping them asserts there was nothing on the route to regress.
@@ -244,7 +249,41 @@ addFinding({
   authProfileId: "profile_app"
 });
 
-const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/billing", "/workflows/:uuid", "/:pathMatch(.*)*"];
+// Three routes carrying more findings than one run may replay, for the cap. Each is its own route
+// so a cap test cannot be perturbed by the findings another one added.
+//
+//   /cap-open      3 fixed and 7 open. The cap falls only on findings that could not regress.
+//   /cap-fixed    10 fixed. The cap cuts into the blocking tier itself.
+//   /cap-priority  4 of each replayable status, so the budget has to choose between them.
+for (let index = 1; index <= 10; index += 1) {
+  addFinding({
+    id: `f_cap_open_${index}`,
+    title: `Capped open finding ${index}`,
+    url: "https://app.example.com/cap-open",
+    status: index <= 3 ? "fixed" : "open",
+    withScript: true
+  });
+  addFinding({
+    id: `f_cap_fixed_${index}`,
+    title: `Capped fixed finding ${index}`,
+    url: "https://app.example.com/cap-fixed",
+    status: "fixed",
+    withScript: true
+  });
+}
+for (const [status, slug] of [["fixed", "fixed"], ["open", "open"], ["in_progress", "prog"]]) {
+  for (let index = 1; index <= 4; index += 1) {
+    addFinding({
+      id: `f_prio_${slug}_${index}`,
+      title: `Priority ${slug} finding ${index}`,
+      url: "https://app.example.com/cap-priority",
+      status,
+      withScript: true
+    });
+  }
+}
+
+const routePaths = ["/", "/records", "/revenue", "/revenue/forecast", "/accounts/:uuid", "/settings", "/exports", "/billing", "/workflows/:uuid", "/cap-open", "/cap-fixed", "/cap-priority", "/:pathMatch(.*)*"];
 
 function impact(input: {
   coverage: PrRunImpact["coverage"];
@@ -1058,6 +1097,195 @@ assert.equal(
 const plainBundle = await reproBundle(plainReproRunId);
 assert.equal(plainBundle.verifyUrl, "https://app.example.com/workflows/8f2c");
 assert.equal(plainBundle.appBaseUrl, "https://app.example.com");
+
+// ---------------------------------------------------------------------------
+// The replay cap. Selection used to be unbounded, so a diff that marks every route would start a
+// Playwright job for every finding in the tenant -- one real run selected 14 and took 28 minutes.
+// The budget goes to findings that were `fixed`, because only those can regress, and what the cap
+// leaves out is written down rather than dropped.
+// ---------------------------------------------------------------------------
+
+function skippedReplays(detail: PrRunDetail) {
+  return detail.replays.filter((replay) => replay.outcome === "skipped");
+}
+
+function replayedReplays(detail: PrRunDetail) {
+  return detail.replays.filter((replay) => replay.selection === "replayed");
+}
+
+// 9. The cap falls only on findings that could not have regressed, so a pass is still reachable.
+// Ten findings on the route, three of them fixed: every fixed one is replayed, and the two open
+// findings past the cap are named in the summary rather than quietly dropped from it.
+const capOpenRunId = await trigger(1020, "1a".repeat(20));
+const capOpen = await startReplays(capOpenRunId, {
+  previewUrl: "https://pr-1020.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/cap-open"] })
+});
+assert.equal(capOpen.replays.length, 10, "every candidate is recorded, replayed or not");
+assert.equal(replayedReplays(capOpen).length, PR_GATE_MAX_REPLAYS, "the cap bounds what actually runs");
+assert.equal(skippedReplays(capOpen).length, 10 - PR_GATE_MAX_REPLAYS);
+for (const replay of skippedReplays(capOpen)) {
+  assert.notEqual(replay.selectedStatus, "fixed", `${replay.findingId} could not have regressed`);
+  assert.match(String(replay.reason), /cap/, replay.findingId);
+}
+for (let index = 1; index <= 3; index += 1) {
+  assert.equal(
+    replayFor(capOpen, `f_cap_open_${index}`).selection,
+    "replayed",
+    "a fixed finding is never the one the cap drops"
+  );
+}
+for (const replay of replayedReplays(capOpen)) await finishReplay(replay.reproRunId!, "not_reproduced");
+const capOpenSettled = await readPrRun(capOpenRunId);
+assert.equal(capOpenSettled.status, "completed");
+assert.equal(
+  capOpenSettled.conclusion,
+  "success",
+  "skipping findings that could only have reproduced does not cost the verdict"
+);
+assert.match(String(capOpenSettled.summary), /8 known findings on the impacted routes were replayed/);
+assert.match(
+  String(capOpenSettled.summary),
+  /2 already-open findings on those routes were past the 8-replay cap/,
+  "a pass still says what it left alone"
+);
+const capOpenCheck = lastCheckRun(capOpenSettled.checkRunId);
+assert.equal(capOpenCheck.conclusion, "success");
+assert.match(String(capOpenCheck.output?.text), /past this run's 8-replay cap/);
+
+// 9b. The cap cuts into the fixed findings themselves. The gate did not verify what it was asked
+// to verify, so the run is terminal neutral and says how many it skipped -- never success, because
+// a false pass on a finding that could have regressed is worse than reporting no verdict at all.
+const capFixedRunId = await trigger(1021, "2b".repeat(20));
+const capFixed = await startReplays(capFixedRunId, {
+  previewUrl: "https://pr-1021.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/cap-fixed"] })
+});
+assert.equal(replayedReplays(capFixed).length, PR_GATE_MAX_REPLAYS);
+assert.equal(skippedReplays(capFixed).length, 2);
+for (const replay of skippedReplays(capFixed)) assert.equal(replay.selectedStatus, "fixed");
+for (const replay of replayedReplays(capFixed)) await finishReplay(replay.reproRunId!, "not_reproduced");
+const capFixedSettled = await readPrRun(capFixedRunId);
+assert.equal(capFixedSettled.status, "completed", "the run is terminal, not left in progress");
+assert.equal(
+  capFixedSettled.conclusion,
+  "neutral",
+  "a run that skipped a finding which could have regressed never passes"
+);
+assert.notEqual(capFixedSettled.conclusion, "success");
+const capFixedCheck = lastCheckRun(capFixedSettled.checkRunId);
+assert.equal(capFixedCheck.status, "completed");
+assert.equal(capFixedCheck.conclusion, "neutral");
+assert.equal(capFixedCheck.output?.title, "Replay cap reached");
+assert.match(
+  String(capFixedCheck.output?.summary),
+  /2 previously fixed findings/,
+  "the count it skipped is reported, not merely that something was skipped"
+);
+assert.match(String(capFixedCheck.output?.summary), /cannot report a pass/);
+// The advisory comment carries the same one sentence, and stays four lines.
+const capFixedComment = buildPrGateComment({
+  prRun: capFixedSettled,
+  discovered: [],
+  publicUrl: bindings.QA_SUITE_PUBLIC_URL
+});
+assert.equal(capFixedComment.split("\n").length, 4, capFixedComment);
+assert.match(capFixedComment, /could not verify this pull request: 2 previously fixed findings/);
+
+// 9c. Priority, with all three replayable statuses on one route and room for only some of them.
+// Every fixed finding is replayed; the cap falls entirely on the ones that could not regress.
+const capPriorityRunId = await trigger(1022, "3c".repeat(20));
+const capPriority = await startReplays(capPriorityRunId, {
+  previewUrl: "https://pr-1022.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/cap-priority"] })
+});
+assert.equal(capPriority.replays.length, 12);
+assert.equal(replayedReplays(capPriority).length, PR_GATE_MAX_REPLAYS);
+for (let index = 1; index <= 4; index += 1) {
+  assert.equal(
+    replayFor(capPriority, `f_prio_fixed_${index}`).selection,
+    "replayed",
+    "a fixed finding outranks every open and in_progress finding on the route"
+  );
+}
+assert.deepEqual(
+  skippedReplays(capPriority).map((replay) => replay.selectedStatus).sort(),
+  ["in_progress", "in_progress", "in_progress", "in_progress"],
+  "the budget is spent on fixed first, then in finding-id order, so the same commit always " +
+  "selects the same findings"
+);
+
+// ---------------------------------------------------------------------------
+// Superseding a run takes its queued work with it. Concluding the old run used to leave its
+// replays queued, so three label cycles produced three overlapping runs and 42 queued jobs, all
+// competing for the pool with the only run anybody was reading.
+// ---------------------------------------------------------------------------
+
+// 10. A second trigger on a new head cancels the first run's queued replays, leaves the replay
+// already in flight to report, and leaves neither run half-concluded.
+const supersededRunId = await trigger(1030, "4d".repeat(20));
+const superseded = await startReplays(supersededRunId, {
+  previewUrl: "https://pr-1030.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/exports"] })
+});
+const supersededReplays = replayedReplays(superseded);
+assert.equal(supersededReplays.length, 2);
+const startedReplay = supersededReplays[0]!;
+const claimedReplay = supersededReplays[1]!;
+// This one's container has already been handed the job, so it is seconds from reporting.
+database.prepare("UPDATE runner_jobs SET status = 'running' WHERE repro_run_id = ?").run(startedReplay.reproRunId!);
+// This one crossed the queue boundary while supersession was being handled but has not started a
+// container. It still belongs to the obsolete run and must not escape the queued-work cleanup.
+database.prepare("UPDATE runner_jobs SET status = 'starting' WHERE repro_run_id = ?").run(claimedReplay.reproRunId!);
+const claimedJobId = String(
+  (database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(claimedReplay.reproRunId!) as { id: string }).id
+);
+
+const newHeadRunId = await trigger(1030, "5e".repeat(20));
+assert.notEqual(newHeadRunId, supersededRunId, "a new head opens its own run");
+
+const supersededAfter = await readPrRun(supersededRunId);
+assert.equal(supersededAfter.status, "cancelled");
+assert.equal(
+  supersededAfter.conclusion,
+  "cancelled",
+  "the superseded run is concluded, never left half-way between running and cancelled"
+);
+const supersededCheck = lastCheckRun(supersededAfter.checkRunId);
+assert.equal(supersededCheck.status, "completed");
+assert.equal(supersededCheck.conclusion, "cancelled");
+assert.equal(supersededCheck.output?.title, "Superseded");
+
+function reproRow(reproRunId: string) {
+  return database.prepare("SELECT outcome, finished_at FROM repro_runs WHERE id = ?")
+    .get(reproRunId) as { outcome: string | null; finished_at: string | null };
+}
+
+// The replay that had not started is cancelled through the same path a person clicking Stop uses.
+assert.equal(reproRow(claimedReplay.reproRunId!).outcome, "cancelled");
+assert.ok(reproRow(claimedReplay.reproRunId!).finished_at, "the cancelled replay is finished");
+assert.equal(
+  String((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(claimedJobId) as { status: string }).status),
+  "finished"
+);
+assert.ok(stoppedRunnerJobs.includes(claimedJobId), "the claimed container is stopped if it started during cancellation");
+// Which is what the queue consumer reads when the message finally arrives: the job is no longer
+// waiting, so admission drops it instead of starting a container for a run nobody is reading.
+assert.equal(
+  await claimRunnerSlot(bindings.DB, claimedJobId, false),
+  "unavailable",
+  "a cancelled replay's queue message starts nothing"
+);
+
+// The replay already in flight is left alone to finish and report cleanly.
+assert.equal(reproRow(startedReplay.reproRunId!).outcome, null, "a started replay is not stopped mid-flight");
+assert.equal(reproRow(startedReplay.reproRunId!).finished_at, null);
+
+// And the run that superseded it is open and untouched.
+const newHead = await readPrRun(newHeadRunId);
+assert.equal(newHead.status, "running");
+assert.equal(newHead.conclusion, null);
+assert.equal(newHead.headSha, "5e".repeat(20));
 
 const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
 assert.equal(missing.status, 404);

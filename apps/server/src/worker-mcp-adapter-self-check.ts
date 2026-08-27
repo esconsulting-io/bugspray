@@ -3,14 +3,24 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { FindingAnalysisConfidence } from "../../shared/types.js";
+import {
+  RUNNER_ACTIVE_LIMIT,
+  type FindingAnalysisConfidence
+} from "../../shared/types.js";
 import { createArtifactDownloadUrl } from "./access.js";
 import {
+  claimRunnerSlot,
   deferRunnerForCapacity,
+  deferRunnerForClaimRecovery,
   decryptJson,
   encryptJson,
   hashToken,
+  releaseRunnerClaim,
+  resetRunnerClaimForRetry,
+  RUNNER_CLAIM_TTL_SECONDS,
   runnerCapacityAvailable,
+  runnerClaimExpiration,
+  runnerClaimIsCurrent,
   runnerQueueState,
   runnerTokenExpiration,
   type BugsprayBindings,
@@ -249,18 +259,46 @@ await assert.rejects(
   }
 );
 database.prepare("UPDATE discovery_sessions SET status = 'starting' WHERE id = ?").run(discovery.id);
-const expiredStart = await markDiscoverySessionRunning(bindings, discovery.id, Date.parse(discovery.hardExpiresAt));
+const expiredClaimExpiresAt = runnerClaimExpiration(Date.parse(discovery.hardExpiresAt));
+database.prepare("UPDATE discovery_sessions SET claim_expires_at = ? WHERE id = ?")
+  .run(expiredClaimExpiresAt, discovery.id);
+const expiredStart = await markDiscoverySessionRunning(
+  bindings,
+  discovery.id,
+  expiredClaimExpiresAt,
+  Date.parse(discovery.hardExpiresAt)
+);
 assert.equal(Number(expiredStart.meta.changes || 0), 0, "an expired queued session must not become usable");
 const discoveryStartedAt = Date.now();
-await markDiscoverySessionRunning(bindings, discovery.id, discoveryStartedAt);
+const discoveryClaimExpiresAt = runnerClaimExpiration(discoveryStartedAt);
+database.prepare("UPDATE discovery_sessions SET claim_expires_at = ? WHERE id = ?")
+  .run(discoveryClaimExpiresAt, discovery.id);
+const lostDiscoveryClaim = await markDiscoverySessionRunning(
+  bindings,
+  discovery.id,
+  runnerClaimExpiration(discoveryStartedAt + 1),
+  discoveryStartedAt
+);
+assert.equal(Number(lostDiscoveryClaim.meta.changes || 0), 0, "a stale delivery cannot publish another claim");
+await markDiscoverySessionRunning(bindings, discovery.id, discoveryClaimExpiresAt, discoveryStartedAt);
 assert.deepEqual({ ...database.prepare(
-  "SELECT started_at, last_active_at, idle_expires_at, hard_expires_at FROM discovery_sessions WHERE id = ?"
+  `SELECT started_at, last_active_at, idle_expires_at, hard_expires_at, claim_expires_at
+     FROM discovery_sessions WHERE id = ?`
 ).get(discovery.id) }, {
   started_at: new Date(discoveryStartedAt).toISOString(),
   last_active_at: new Date(discoveryStartedAt).toISOString(),
   idle_expires_at: new Date(discoveryStartedAt + 15 * 60_000).toISOString(),
-  hard_expires_at: discovery.hardExpiresAt
+  hard_expires_at: discovery.hardExpiresAt,
+  claim_expires_at: discoveryClaimExpiresAt
 });
+assert.equal(Number((await releaseRunnerClaim(
+  bindings.DB,
+  discovery.id,
+  true,
+  discoveryClaimExpiresAt
+)).meta.changes || 0), 1);
+assert.equal(database.prepare("SELECT claim_expires_at FROM discovery_sessions WHERE id = ?")
+  .get(discovery.id)?.claim_expires_at, null);
 const browserSnapshot = await api(`/discovery-sessions/${discovery.id}/action`, {
   method: "POST",
   body: JSON.stringify({ action: "snapshot" })
@@ -321,9 +359,11 @@ assert.equal(
   "recovery queue time must not consume the idle lifetime"
 );
 discoveryUnavailable = false;
-database.prepare("UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ?")
-  .run(recoveringDiscovery.id);
-await markDiscoverySessionRunning(bindings, recoveringDiscovery.id);
+const recoveryClaimExpiresAt = runnerClaimExpiration();
+database.prepare(
+  "UPDATE discovery_sessions SET status = 'starting', error = NULL, claim_expires_at = ? WHERE id = ?"
+).run(recoveryClaimExpiresAt, recoveringDiscovery.id);
+await markDiscoverySessionRunning(bindings, recoveringDiscovery.id, recoveryClaimExpiresAt);
 const recoveredStatus = await api(`/discovery-sessions/${recoveringDiscovery.id}`) as {
   status: string;
   ready: boolean;
@@ -1982,12 +2022,26 @@ assert.equal(queuedJobs.at(-1)?.jobId, "job_capacity_deferred");
 assert.equal(queuedJobDelays.at(-1), 15);
 assert.equal(database.prepare("SELECT token_expires_at FROM runner_jobs WHERE id = ?")
   .get("job_capacity_deferred")?.token_expires_at, "2026-01-02T00:15:00.000Z");
+database.prepare(
+  "UPDATE runner_jobs SET status = 'starting', claim_expires_at = ? WHERE id = ?"
+).run("2026-01-01T23:59:59.999Z", "job_capacity_deferred");
+assert.equal(await deferRunnerForCapacity(bindings, {
+  jobId: "job_capacity_deferred",
+  tenantId: bindings.BUGSPRAY_TENANT_ID,
+  token: "capacity-token"
+}, false, Date.parse("2026-01-02T00:00:00.000Z")), true);
+assert.deepEqual(
+  { ...database.prepare("SELECT status, token_expires_at, claim_expires_at FROM runner_jobs WHERE id = ?")
+    .get("job_capacity_deferred") },
+  { status: "queued", token_expires_at: "2026-01-02T00:15:00.000Z", claim_expires_at: null },
+  "an abandoned claim returns to queued before its delayed capacity retry"
+);
 database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id = ?").run("job_capacity_deferred");
 assert.equal(await deferRunnerForCapacity(bindings, {
   jobId: "job_capacity_deferred",
   token: "capacity-token"
 }, false), false);
-assert.equal(queuedJobs.length, queuedBeforeDeferral + 1);
+assert.equal(queuedJobs.length, queuedBeforeDeferral + 2);
 database.prepare(`INSERT INTO discovery_sessions
   (id, auth_profile_id, status, token_hash, token_expires_at, created_at, last_active_at, idle_expires_at, hard_expires_at)
   VALUES (?, 'profile_discovery', 'queued', ?, ?, ?, ?, ?, ?)`
@@ -2333,6 +2387,136 @@ try {
   previewWorkerServer.close();
   await once(previewWorkerServer, "close");
 }
+
+// --- admission is a claim, not a poll ------------------------------------------------------
+//
+// The consumer used to ask `runnerCapacityAvailable` and then take the slot in a second
+// statement, which is only safe while `max_concurrency: 1` serialises every batch. Now that the
+// queue runs a batch per pool slot, the last free slot has to go to exactly one of the jobs
+// asking for it, so the test and the claim are one conditional UPDATE. Everything above has
+// finished with the pool, so these quiesce it and drive `claimRunnerSlot` directly.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE status != 'finished'").run();
+database.prepare("UPDATE discovery_sessions SET status = 'finished' WHERE status != 'finished'").run();
+database.prepare(`INSERT INTO findings
+  (id, title, description, url, severity, status, repro_steps, tags, requires_auth, auth_profile_id, created_at, updated_at)
+  VALUES ('finding_claim_open', 'Unauthenticated claim', 'Needs no stored session.',
+    'https://app.example.com/records', 5, 'open', '[]', '[]', 0, NULL, ?, ?)`
+).run(new Date().toISOString(), new Date().toISOString());
+
+function addClaimJob(id: string, findingId: string) {
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, created_artifacts, runner_status)
+    VALUES (?, ?, '2026-01-02T00:00:00.000Z', '[]', 'queued')`
+  ).run(`repro_${id}`, findingId);
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, 'queued', 'token-hash', '2026-01-02T01:00:00.000Z', '2026-01-02T00:00:00.000Z')`
+  ).run(id, `repro_${id}`);
+}
+
+function claimJobStatus(id: string) {
+  return String((database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(id) as { status: string }).status);
+}
+
+for (let index = 0; index <= RUNNER_ACTIVE_LIMIT; index += 1) addClaimJob(`job_claim_${index}`, "finding_claim_open");
+const claimNow = Date.parse("2026-01-02T00:00:00.000Z");
+const claimExpiresAt = runnerClaimExpiration(claimNow);
+
+// The pool admits exactly RUNNER_ACTIVE_LIMIT jobs. The next one waits rather than overrunning
+// the container instances the deployment is sized for.
+for (let index = 0; index < RUNNER_ACTIVE_LIMIT; index += 1) {
+  assert.equal(await claimRunnerSlot(bindings.DB, `job_claim_${index}`, false, claimNow), "claimed");
+  assert.equal(claimJobStatus(`job_claim_${index}`), "starting");
+}
+assert.equal(
+  await claimRunnerSlot(bindings.DB, "job_claim_0", false, claimNow + 1),
+  "claimed_elsewhere",
+  "a live starting claim belongs to its first delivery"
+);
+assert.equal(
+  await runnerClaimIsCurrent(bindings.DB, "job_claim_0", false, claimExpiresAt, claimNow + 1),
+  true,
+  "the delivery owns the live lease it just claimed"
+);
+database.prepare("UPDATE runner_jobs SET status = 'running' WHERE id = 'job_claim_0'").run();
+assert.equal(
+  await runnerClaimIsCurrent(bindings.DB, "job_claim_0", false, claimExpiresAt, claimNow + 1),
+  true,
+  "the claim remains owned until post-start bookkeeping finishes"
+);
+database.prepare("UPDATE runner_jobs SET status = 'starting' WHERE id = 'job_claim_0'").run();
+assert.equal(
+  await runnerClaimIsCurrent(bindings.DB, "job_claim_0", false, claimExpiresAt, Date.parse(claimExpiresAt)),
+  false,
+  "an expired lease no longer authorizes container startup"
+);
+const queuedBeforeClaimRecovery = queuedJobs.length;
+assert.equal(await deferRunnerForClaimRecovery(bindings, {
+  jobId: "job_claim_0",
+  tenantId: bindings.BUGSPRAY_TENANT_ID,
+  token: "capacity-token"
+}, false, claimNow + 1), true);
+assert.equal(queuedJobs.length, queuedBeforeClaimRecovery + 1);
+assert.equal(queuedJobs.at(-1)?.jobId, "job_claim_0");
+assert.equal(queuedJobDelays.at(-1), RUNNER_CLAIM_TTL_SECONDS);
+database.prepare("UPDATE runner_jobs SET claim_expires_at = ? WHERE id = 'job_claim_0'")
+  .run(new Date(claimNow - 1).toISOString());
+assert.equal(
+  await claimRunnerSlot(bindings.DB, "job_claim_0", false, claimNow),
+  "claimed",
+  "an expired starting claim can recover after its consumer disappears"
+);
+assert.equal(
+  await claimRunnerSlot(bindings.DB, `job_claim_${RUNNER_ACTIVE_LIMIT}`, false, claimNow),
+  "no_capacity"
+);
+assert.equal(Number((await resetRunnerClaimForRetry(
+  bindings.DB,
+  "job_claim_0",
+  false,
+  claimExpiresAt,
+  "container allocation failed"
+)).meta.changes || 0), 1);
+assert.equal(claimJobStatus("job_claim_0"), "queued");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_0", false, claimNow), "claimed");
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id = 'job_claim_0'").run();
+assert.equal(Number((await resetRunnerClaimForRetry(
+  bindings.DB,
+  "job_claim_0",
+  false,
+  claimExpiresAt,
+  "late failure after cancellation"
+)).meta.changes || 0), 0, "a cancelled claim cannot be resurrected for retry");
+assert.equal(claimJobStatus("job_claim_0"), "finished");
+assert.equal(
+  claimJobStatus(`job_claim_${RUNNER_ACTIVE_LIMIT}`),
+  "queued",
+  "a refused claim leaves the job queued so redelivery can retry it"
+);
+
+// One slot frees, and two jobs ask for it. Exactly one may have it -- the interleaving that
+// serialising the whole consumer used to be what prevented.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id = 'job_claim_0'").run();
+addClaimJob("job_claim_rival", "finding_claim_open");
+assert.equal(await claimRunnerSlot(bindings.DB, `job_claim_${RUNNER_ACTIVE_LIMIT}`, false, claimNow), "claimed");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_rival", false, claimNow), "no_capacity");
+
+// A job that is no longer waiting is dropped rather than deferred: redelivering it would start
+// work another consumer already owns, and an unknown job id has nothing to wait for.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE id = 'job_claim_rival'").run();
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_rival", false, claimNow), "unavailable");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_missing", false, claimNow), "unavailable");
+
+// Profile exclusivity survives the move into the claim, and is not the numeric limit in disguise:
+// two replays of findings behind one auth profile drive the same stored session, so the second
+// waits with the pool nearly empty, while an unauthenticated replay is not held up by either.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE status != 'finished'").run();
+addClaimJob("job_claim_profile_a", "finding_auth_repro");
+addClaimJob("job_claim_profile_b", "finding_auth_repro");
+addClaimJob("job_claim_noauth", "finding_claim_open");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_profile_a", false, claimNow), "claimed");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_profile_b", false, claimNow), "no_capacity");
+assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_noauth", false, claimNow), "claimed");
 
 database.close();
 console.log("Worker MCP adapter self-check passed");

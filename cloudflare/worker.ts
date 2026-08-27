@@ -37,11 +37,16 @@ import {
 } from "../apps/server/src/mcp-gateway.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
 import {
+  claimRunnerSlot,
   deferRunnerForCapacity,
+  deferRunnerForClaimRecovery,
   first,
   hashToken,
+  releaseRunnerClaim,
+  resetRunnerClaimForRetry,
   RUNNER_CAPACITY_RETRY_DELAY_SECONDS,
-  runnerCapacityAvailable,
+  runnerClaimExpiration,
+  runnerClaimIsCurrent,
   run,
   statement,
   type BugsprayBindings,
@@ -225,8 +230,32 @@ export default {
         continue;
       }
 
-      // max_concurrency: 1 serializes this admission check across queue batches.
-      if (!(await runnerCapacityAvailable(requestBindings.DB, jobId))) {
+      // Admission and the claim are one statement, so concurrent batches cannot each decide there
+      // is room for the same last slot. That is what lets max_concurrency match the pool size.
+      const claimStartedAt = Date.now();
+      const claimExpiresAt = runnerClaimExpiration(claimStartedAt);
+      const admission = await claimRunnerSlot(requestBindings.DB, jobId, discovery, claimStartedAt);
+      const claimIsCurrent = () => runnerClaimIsCurrent(
+        requestBindings.DB,
+        jobId,
+        discovery,
+        claimExpiresAt
+      );
+      if (admission === "unavailable") {
+        message.ack();
+        continue;
+      }
+      if (admission === "claimed_elsewhere") {
+        try {
+          await deferRunnerForClaimRecovery(requestBindings, message.body, discovery);
+          message.ack();
+        } catch (error) {
+          console.error(`Could not preserve recovery delivery for runner job ${jobId}:`, error);
+          message.retry({ delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
+        }
+        continue;
+      }
+      if (admission === "no_capacity") {
         try {
           await deferRunnerForCapacity(requestBindings, message.body, discovery);
           message.ack();
@@ -236,16 +265,13 @@ export default {
         }
         continue;
       }
+      if (!(await claimIsCurrent())) {
+        message.ack();
+        continue;
+      }
 
       const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
       try {
-        const starting = await run(requestBindings.DB, discovery
-          ? "UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')"
-          : "UPDATE runner_jobs SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')", [jobId]);
-        if (!Number(starting.meta.changes || 0)) {
-          message.ack();
-          continue;
-        }
         if (!discovery && job.repro_run_id) {
           await run(
             requestBindings.DB,
@@ -271,11 +297,12 @@ export default {
           await container.startJob(jobId, startOptions, false);
         }
         const running = discovery
-          ? await markDiscoverySessionRunning(requestBindings, jobId)
+          ? await markDiscoverySessionRunning(requestBindings, jobId, claimExpiresAt)
           : await run(
             requestBindings.DB,
-            "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
-            [jobId]
+            `UPDATE runner_jobs SET status = 'running'
+             WHERE id = ? AND status = 'starting' AND claim_expires_at = ?`,
+            [jobId, claimExpiresAt]
           );
         if (!Number(running.meta.changes || 0)) {
           try {
@@ -300,6 +327,7 @@ export default {
             detail: "The container became ready with a fresh runner token."
           });
         }
+        await releaseRunnerClaim(requestBindings.DB, jobId, discovery, claimExpiresAt);
         message.ack();
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -311,9 +339,17 @@ export default {
           });
         }
         if (message.attempts < 3 && !(discovery && detail.includes(AUTOMATIC_REAUTH_ERROR_PREFIX))) {
-          await run(requestBindings.DB, discovery
-            ? "UPDATE discovery_sessions SET status = 'queued', error = ?, idle_expires_at = hard_expires_at WHERE id = ?"
-            : "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
+          const reset = await resetRunnerClaimForRetry(
+            requestBindings.DB,
+            jobId,
+            discovery,
+            claimExpiresAt,
+            detail
+          );
+          if (!Number(reset.meta.changes || 0)) {
+            message.ack();
+            continue;
+          }
           if (!discovery && job.repro_run_id) {
             await run(
               requestBindings.DB,
@@ -322,6 +358,10 @@ export default {
             );
           }
           message.retry({ delaySeconds: Math.min(message.attempts * 5, 30) });
+          continue;
+        }
+        if (!(await claimIsCurrent())) {
+          message.ack();
           continue;
         }
         await finishFailedJob(requestBindings, discovery ? { ...job, kind: "discovery" } : job, detail);
@@ -366,18 +406,14 @@ async function handleMcpRequest(
     : null;
   if ((tokenKind === "gateway" && !gatewayAssertion) ||
     (tokenKind !== "gateway" && tokenKind !== "bootstrap" && !managedToken && !oauthToken)) {
-    return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
-      "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
-    });
+    return mcpUnauthorized(requestBindings);
   }
   const requestBody = await readBoundedRequestBody(request, 40 * 1024 * 1024);
   if (!requestBody) {
     return jsonResponse(413, { error: "MCP requests may not exceed 40 MB." });
   }
   if (gatewayAssertion && !await mcpGatewayRequestMatches(gatewayAssertion.requestHash, requestBody)) {
-    return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
-      "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
-    });
+    return mcpUnauthorized(requestBindings);
   }
   const interactiveIdentity = gatewayAssertion?.identity || oauthToken;
   const boundedRequest = new Request(request, { body: requestBody });
@@ -433,6 +469,12 @@ function discoveryContainerControl(requestBindings: WorkerBindings): DiscoveryCo
       }
     }
   };
+}
+
+function mcpUnauthorized(requestBindings: WorkerBindings) {
+  return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
+    "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
+  });
 }
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
