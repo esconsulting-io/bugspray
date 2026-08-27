@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { defaultMcpAuthentication, mcpClientSetup } from "./components/mcp-setup-card.js";
+import { copyText, defaultMcpAuthentication, mcpClientSetup } from "./components/mcp-setup-card.js";
 import { oauthReturnPath } from "./oauth-return.js";
 
 const endpoint = "https://syncly.bugspray.io/mcp";
@@ -11,6 +11,16 @@ const codexOauth = mcpClientSetup("Codex", endpoint, "oauth");
 assert.match(codexOauth.content, /codex mcp add bugspray --url https:\/\/syncly\.bugspray\.io\/mcp/);
 assert.match(codexOauth.content, /codex mcp login bugspray/);
 assert.doesNotMatch(codexOauth.content, /TOKEN|bearer/i);
+assert.deepEqual(codexOauth.action, {
+  label: "Copy URL & open Codex",
+  url: "codex://settings",
+  copyContent: endpoint
+});
+
+let copiedText = "";
+assert.equal(await copyText(endpoint, { writeText: async (content) => { copiedText = content; } }), "copied");
+assert.equal(copiedText, endpoint);
+assert.equal(await copyText(endpoint, { writeText: async () => { throw new Error("Clipboard unavailable"); } }), "failed");
 
 const codexAutomation = mcpClientSetup("Codex", endpoint, "service_token");
 assert.match(codexAutomation.content, /--bearer-token-env-var BUGSPRAY_MCP_TOKEN/);
