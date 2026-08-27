@@ -50,6 +50,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings as SettingsIcon,
   Square,
   Trash2,
   Volume2,
@@ -379,25 +380,23 @@ export function theaterPanelTransform(from: DOMRect, to: DOMRect) {
   return `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`;
 }
 
-function AppNavigation() {
+export function AppNavigation() {
   const settingsActive = useLocation().pathname === "/settings";
 
   return (
-    <nav className="relative grid grid-cols-2 text-sm">
-      <span
-        aria-hidden="true"
-        className={cn(
-          "pointer-events-none absolute inset-y-0 left-0 w-1/2 rounded-md bg-slate-100 transition-transform duration-200 ease-out motion-reduce:transition-none",
-          settingsActive && "translate-x-full"
-        )}
-      />
-      <Link aria-current={settingsActive ? undefined : "page"} className={navClass} to="/">Findings</Link>
-      <Link aria-current={settingsActive ? "page" : undefined} className={navClass} to="/settings">Settings</Link>
+    <nav aria-label="Application navigation">
+      <Link
+        aria-current={settingsActive ? "page" : undefined}
+        aria-label="Settings"
+        className="flex h-9 w-9 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950"
+        title="Settings"
+        to="/settings"
+      >
+        <SettingsIcon aria-hidden="true" className="h-4 w-4" />
+      </Link>
     </nav>
   );
 }
-
-const navClass = "relative z-10 flex justify-center rounded-md px-3 py-2 text-slate-600 hover:text-slate-950 aria-[current=page]:text-slate-950";
 
 function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
