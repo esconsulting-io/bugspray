@@ -1,13 +1,67 @@
-import { Check, Copy } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Check, Copy, ExternalLink } from "lucide-react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
 const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
 export type McpClient = typeof mcpClients[number];
 export type McpAuthentication = "oauth" | "service_token";
+type CopyStatus = "idle" | "copied" | "failed";
+type ClipboardWriter = Pick<Clipboard, "writeText">;
 
 export function defaultMcpAuthentication(oauthAvailable: boolean): McpAuthentication {
   return oauthAvailable ? "oauth" : "service_token";
+}
+
+export async function copyText(content: string, clipboard: ClipboardWriter = navigator.clipboard): Promise<CopyStatus> {
+  try {
+    await clipboard.writeText(content);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}
+
+function useClipboardStatus() {
+  const [status, setStatus] = useState<CopyStatus>("idle");
+  const copyGeneration = useRef(0);
+  const resetTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      copyGeneration.current += 1;
+      clearResetTimer();
+    };
+  }, []);
+
+  function clearResetTimer() {
+    if (resetTimer.current === undefined) return;
+    window.clearTimeout(resetTimer.current);
+    resetTimer.current = undefined;
+  }
+
+  async function copy(content: string) {
+    const generation = ++copyGeneration.current;
+    const nextStatus = await copyText(content);
+    if (generation !== copyGeneration.current) return false;
+
+    clearResetTimer();
+    setStatus(nextStatus);
+    if (nextStatus === "copied") {
+      resetTimer.current = window.setTimeout(() => {
+        if (generation === copyGeneration.current) setStatus("idle");
+        resetTimer.current = undefined;
+      }, 2000);
+    }
+    return nextStatus === "copied";
+  }
+
+  function reset() {
+    copyGeneration.current += 1;
+    clearResetTimer();
+    setStatus("idle");
+  }
+
+  return { status, copy, reset };
 }
 
 export function McpSetupCard({
@@ -21,23 +75,21 @@ export function McpSetupCard({
 }) {
   const [client, setClient] = useState<McpClient>("Codex");
   const [authentication, setAuthentication] = useState<McpAuthentication>(() => defaultMcpAuthentication(oauthAvailable));
-  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const setupClipboard = useClipboardStatus();
+  const actionClipboard = useClipboardStatus();
   const endpoint = `${window.location.origin}/mcp`;
   const setup = mcpClientSetup(client, endpoint, authentication);
+  const primaryAction = setup.action;
 
-  useEffect(() => {
-    if (copyStatus !== "copied") return;
-    const timer = window.setTimeout(() => setCopyStatus("idle"), 2000);
-    return () => window.clearTimeout(timer);
-  }, [copyStatus]);
+  function resetClipboardStatuses() {
+    setupClipboard.reset();
+    actionClipboard.reset();
+  }
 
-  async function copySetup() {
-    try {
-      await navigator.clipboard.writeText(setup.content);
-      setCopyStatus("copied");
-    } catch {
-      setCopyStatus("failed");
-    }
+  async function openPrimaryAction(event: MouseEvent<HTMLAnchorElement>) {
+    event.preventDefault();
+    if (!primaryAction || !await actionClipboard.copy(primaryAction.copyContent)) return;
+    window.location.assign(primaryAction.url);
   }
 
   return (
@@ -72,7 +124,7 @@ export function McpSetupCard({
               aria-pressed={authentication === "oauth"}
               onClick={() => {
                 setAuthentication("oauth");
-                setCopyStatus("idle");
+                resetClipboardStatuses();
               }}
             >
               Interactive OAuth
@@ -83,7 +135,7 @@ export function McpSetupCard({
               aria-pressed={authentication === "service_token"}
               onClick={() => {
                 setAuthentication("service_token");
-                setCopyStatus("idle");
+                resetClipboardStatuses();
               }}
             >
               Automation token
@@ -100,7 +152,7 @@ export function McpSetupCard({
               aria-pressed={client === candidate}
               onClick={() => {
                 setClient(candidate);
-                setCopyStatus("idle");
+                resetClipboardStatuses();
               }}
             >
               {candidate}
@@ -120,20 +172,32 @@ export function McpSetupCard({
                   Install in Cursor
                 </a>
               )}
+              {primaryAction && (
+                <a
+                  data-testid="mcp-primary-action"
+                  className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-white bg-white px-3 text-sm font-medium leading-none text-slate-950 transition hover:bg-slate-100"
+                  href={primaryAction.url}
+                  onClick={(event) => void openPrimaryAction(event)}
+                >
+                  {actionClipboard.status === "copied" ? <Check className="h-4 w-4" /> : <ExternalLink className="h-4 w-4" />}
+                  {actionClipboard.status === "copied" ? "MCP URL copied" : primaryAction.label}
+                </a>
+              )}
               <Button
                 type="button"
                 variant="secondary"
                 className="w-9 px-0"
-                aria-label={copyStatus === "copied" ? "Copied" : setup.copyLabel}
-                onClick={() => void copySetup()}
+                aria-label={setupClipboard.status === "copied" ? "Copied" : setup.copyLabel}
+                onClick={() => void setupClipboard.copy(setup.content)}
               >
-                {copyStatus === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {setupClipboard.status === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
               </Button>
             </div>
           </div>
           <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs leading-5"><code>{setup.content}</code></pre>
           <p className="text-xs leading-5 text-slate-400">{setup.help}</p>
-          {copyStatus === "failed" && <p role="alert" className="text-xs text-red-300">Could not copy. Select the text above manually.</p>}
+          {actionClipboard.status === "failed" && <p role="alert" className="text-xs text-red-300">Could not copy the MCP URL. Copy it from the Remote endpoint above before adding the server in Codex.</p>}
+          {setupClipboard.status === "failed" && <p role="alert" className="text-xs text-red-300">Could not copy. Select the text above manually.</p>}
         </div>
 
         <p className="text-xs leading-5 text-slate-500">
@@ -165,10 +229,15 @@ export function mcpClientSetup(client: McpClient, endpoint: string, authenticati
   if (client === "Codex") {
     if (authentication === "oauth") {
       return {
-        kind: "Terminal commands",
+        kind: "Terminal fallback",
         copyLabel: "Copy commands",
         content: `codex mcp add bugspray --url ${endpoint}\ncodex mcp login bugspray`,
-        help: "The login command opens Bugspray so you can authorize the connection. Then restart Codex or open /mcp to verify it."
+        help: "Open in Codex copies the MCP URL and takes you to Settings → Connections. Add a Streamable HTTP server named Bugspray, paste the URL, save, restart Codex, and authenticate when prompted. The commands above are a fallback.",
+        action: {
+          label: "Open in Codex",
+          url: "codex://settings/connections",
+          copyContent: endpoint
+        }
       };
     }
     return {
