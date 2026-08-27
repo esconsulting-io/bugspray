@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { CloudflareAccessApi } from "./cloudflare-access.js";
+import {
+  CloudflareAccessApi,
+  mcpPublicAccessApplications,
+  mcpPublicAccessPolicy,
+  verifyMcpPublicAccessClaims
+} from "./cloudflare-access.js";
 
 const calls: Array<{ method: string; path: string; body: unknown; authorization: string | null }> = [];
 const api = new CloudflareAccessApi("account-id", "api-token", async (input, init) => {
@@ -23,6 +28,7 @@ const api = new CloudflareAccessApi("account-id", "api-token", async (input, ini
 assert.equal(await api.organizationAuthDomain(), "team.cloudflareaccess.com");
 assert.deepEqual(await api.listApplications("tenant.bugspray.io"), [{
   id: "app-id",
+  name: "Bugspray Tenant",
   audience: "app-audience",
   domain: "tenant.bugspray.io",
   type: "self_hosted"
@@ -30,6 +36,7 @@ assert.deepEqual(await api.listApplications("tenant.bugspray.io"), [{
 assert.equal(await api.getApplication("missing"), null);
 assert.deepEqual(await api.createApplication("Bugspray Tenant", "tenant.bugspray.io"), {
   id: "app-id",
+  name: "Bugspray Tenant",
   audience: "app-audience",
   domain: "tenant.bugspray.io",
   type: "self_hosted"
@@ -41,7 +48,9 @@ assert.equal((await api.createPolicy("app-id", {
 })).id, "policy-id");
 assert.deepEqual(await api.listPolicies("app-id"), [{
   id: "policy-id",
-  name: "Bugspray tenant people"
+  name: "Bugspray tenant people",
+  decision: "allow",
+  include: [{ email: { email: "owner@example.com" } }]
 }]);
 assert.equal((await api.updatePolicy("app-id", "policy-id", {
   name: "Bugspray tenant people",
@@ -81,6 +90,46 @@ assert.deepEqual(await api.refreshServiceToken("service-token-id"), {
   expiresAt: "2999-07-16T12:00:00Z"
 });
 
+const publicApplications = mcpPublicAccessApplications("abccorp", "abccorp.bugspray.io");
+const publicClaims = Object.fromEntries(publicApplications.map(({ key }, index) => [key, {
+  applicationId: `public-app-${index}`,
+  policyId: `public-policy-${index}`
+}]));
+await verifyMcpPublicAccessClaims({
+  async getApplication(applicationId) {
+    const expected = publicApplications[Number(applicationId.slice(-1))];
+    return expected ? {
+      id: applicationId,
+      name: expected.name,
+      audience: `audience-${expected.key}`,
+      domain: expected.domain,
+      type: "self_hosted"
+    } : null;
+  },
+  async getPolicy(_applicationId, policyId) {
+    const expected = publicApplications[Number(policyId.slice(-1))];
+    return expected ? {
+      id: policyId,
+      ...mcpPublicAccessPolicy("abccorp", expected.key)
+    } : null;
+  }
+}, "abccorp", "abccorp.bugspray.io", publicClaims);
+await assert.rejects(() => verifyMcpPublicAccessClaims({
+  async getApplication(applicationId) {
+    const expected = publicApplications[Number(applicationId.slice(-1))];
+    return expected ? {
+      id: applicationId,
+      name: expected.name,
+      audience: `audience-${expected.key}`,
+      domain: expected.domain,
+      type: "self_hosted"
+    } : null;
+  },
+  async getPolicy(_applicationId, policyId) {
+    return { id: policyId, name: "retargeted", decision: "allow", include: [] };
+  }
+}, "abccorp", "abccorp.bugspray.io", publicClaims), /not the expected Everyone bypass/);
+
 assert.ok(calls.every((call) => call.authorization === "Bearer api-token"));
 assert.deepEqual(
   calls.find((call) => call.method === "POST" && call.path.endsWith("/access/apps"))?.body,
@@ -108,7 +157,7 @@ function responseFor(method: string, pathname: string): { status: number; body: 
   }
   if (pathname.endsWith("/access/apps") && method === "GET") {
     return success([
-      { id: "app-id", aud: "app-audience", domain: "tenant.bugspray.io", type: "self_hosted" },
+      { id: "app-id", name: "Bugspray Tenant", aud: "app-audience", domain: "tenant.bugspray.io", type: "self_hosted" },
       { id: "launcher-id", aud: "launcher-audience", type: "app_launcher" }
     ]);
   }
@@ -116,13 +165,23 @@ function responseFor(method: string, pathname: string): { status: number; body: 
     return { status: 404, body: { success: false, errors: [{ message: "not found" }] } };
   }
   if (pathname.endsWith("/access/apps") || pathname.endsWith("/access/apps/app-id")) {
-    return success({ id: "app-id", aud: "app-audience", domain: "tenant.bugspray.io", type: "self_hosted" });
+    return success({ id: "app-id", name: "Bugspray Tenant", aud: "app-audience", domain: "tenant.bugspray.io", type: "self_hosted" });
   }
   if (pathname.endsWith("/policies") && method === "GET") {
-    return success([{ id: "policy-id", name: "Bugspray tenant people" }]);
+    return success([{
+      id: "policy-id",
+      name: "Bugspray tenant people",
+      decision: "allow",
+      include: [{ email: { email: "owner@example.com" } }]
+    }]);
   }
   if (pathname.includes("/policies")) {
-    return success({ id: "policy-id", name: "Bugspray tenant people" });
+    return success({
+      id: "policy-id",
+      name: "Bugspray tenant people",
+      decision: "allow",
+      include: [{ email: { email: "owner@example.com" } }]
+    });
   }
   if (pathname.endsWith("/access/identity_providers") && method === "GET") {
     return success([{ id: "otp-id", name: "Email code", type: "onetimepin" }]);

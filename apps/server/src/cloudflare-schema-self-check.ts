@@ -82,6 +82,7 @@ const findingAnalysisMigration = await readFile(
   path.join(rootDir, "migrations/0033_finding_analysis.sql"),
   "utf8"
 );
+const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -155,6 +156,7 @@ database.exec(falsePositiveFeedbackSoftDeleteMigration);
 database.exec(reproRetryScheduleMigration);
 database.exec(missingFeatureReportingMigration);
 database.exec(findingAnalysisMigration);
+database.exec(mcpOauthMigration);
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,
@@ -235,6 +237,12 @@ for (const table of [
   "ingestion_events",
   "login_failures",
   "mcp_activity",
+  "mcp_oauth_access_tokens",
+  "mcp_oauth_authorization_codes",
+  "mcp_oauth_authorization_requests",
+  "mcp_oauth_clients",
+  "mcp_oauth_registration_attempts",
+  "mcp_oauth_refresh_tokens",
   "pr_run_findings",
   "pr_run_repro_runs",
   "pr_runs",

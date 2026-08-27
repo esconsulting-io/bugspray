@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   CloudflareAccessApi,
+  mcpPublicAccessApplications,
+  mcpPublicAccessPolicy,
   type AccessApplication,
+  type McpPublicAccessClaim,
+  type McpPublicAccessKey,
+  type TenantAccessResources,
   type ServiceTokenCredentials
 } from "./cloudflare-access.js";
 import {
@@ -62,24 +67,13 @@ type DeployArgs = {
   releaseArgs: string[];
 };
 
-type AccessResources = {
-  applicationId?: string;
-  humanPolicyId?: string;
-  serviceTokenId?: string;
-  servicePolicyId?: string;
-};
-
 type TenantManifest = {
   deploymentTier: "canary" | "production";
   humanAccess: {
     mode: "cloudflare-access" | "password";
     teamDomain?: string;
     audience?: string;
-    applicationId?: string;
-    humanPolicyId?: string;
-    serviceTokenId?: string;
-    servicePolicyId?: string;
-  };
+  } & TenantAccessResources;
 };
 
 export function parseOnboardArgs(processArgs: string[]): PrepareArgs | DeployArgs {
@@ -191,6 +185,14 @@ export function buildServicePolicy(id: string, serviceTokenId: string, brokerSer
   };
 }
 
+export function buildMcpPublicAccessApplications(id: string, hostname: string) {
+  return mcpPublicAccessApplications(id, hostname);
+}
+
+export function buildMcpPublicAccessPolicy(id: string, key: McpPublicAccessKey) {
+  return mcpPublicAccessPolicy(id, key);
+}
+
 async function main() {
   const args = parseOnboardArgs(process.argv.slice(2));
   if (args.mode === "deploy") {
@@ -234,6 +236,47 @@ async function main() {
     applicationId: application.id,
     humanPolicyId
   });
+
+  for (const publicAccess of buildMcpPublicAccessApplications(args.id, args.hostname)) {
+    manifest = readTenantManifest(manifestFile);
+    const currentResources = accessResources(manifest);
+    const currentClaim = currentResources.mcpPublicAccess?.[publicAccess.key] || {};
+    const publicApplication = await ensureAccessApplicationForDomain(
+      accessApi,
+      currentClaim.applicationId,
+      publicAccess.name,
+      publicAccess.domain,
+      currentClaim,
+      () => saveAccess(args.id, teamDomain, application.audience, withMcpPublicAccessClaim(
+        currentResources,
+        publicAccess.key,
+        { pendingName: publicAccess.name, pendingDomain: publicAccess.domain }
+      ))
+    );
+    saveAccess(args.id, teamDomain, application.audience, withMcpPublicAccessClaim(
+      currentResources,
+      publicAccess.key,
+      {
+        applicationId: publicApplication.id,
+        pendingName: undefined,
+        pendingDomain: undefined
+      }
+    ));
+
+    manifest = readTenantManifest(manifestFile);
+    const claimedResources = accessResources(manifest);
+    const publicPolicyId = await upsertPolicy(
+      accessApi,
+      publicApplication.id,
+      claimedResources.mcpPublicAccess?.[publicAccess.key]?.policyId,
+      buildMcpPublicAccessPolicy(args.id, publicAccess.key)
+    );
+    saveAccess(args.id, teamDomain, application.audience, withMcpPublicAccessClaim(
+      claimedResources,
+      publicAccess.key,
+      { applicationId: publicApplication.id, policyId: publicPolicyId }
+    ));
+  }
 
   run("pnpm", ["tenant:broker", "--", args.id, brokerManifestFile]);
   run("pnpm", ["tenant:migrate", "--", args.id]);
@@ -318,6 +361,7 @@ async function main() {
     buildServicePolicy(args.id, serviceToken.credentials.id, broker.accessServiceTokenId)
   );
   saveAccess(args.id, teamDomain, application.audience, {
+    ...accessResources(manifest),
     applicationId: application.id,
     humanPolicyId,
     serviceTokenId: serviceToken.credentials.id,
@@ -372,29 +416,48 @@ async function ensureAccessApplication(
   args: PrepareArgs,
   manifest: TenantManifest
 ): Promise<AccessApplication> {
-  const claimedId = manifest.humanAccess.applicationId;
+  return ensureAccessApplicationForDomain(
+    api,
+    manifest.humanAccess.applicationId,
+    `Bugspray ${args.name}`,
+    args.hostname
+  );
+}
+
+export async function ensureAccessApplicationForDomain(
+  api: Pick<CloudflareAccessApi, "getApplication" | "listApplications" | "createApplication">,
+  claimedId: string | undefined,
+  name: string,
+  domain: string,
+  pendingClaim?: McpPublicAccessClaim,
+  persistPendingClaim?: () => void
+): Promise<AccessApplication> {
   if (claimedId) {
     const application = await api.getApplication(claimedId);
     if (!application) {
       throw new Error(`Claimed Cloudflare Access application ${claimedId} could not be found; refusing to replace it.`);
     }
-    assertAccessApplication(application, args.hostname);
+    assertAccessApplication(application, name, domain);
     return application;
   }
-  const collision = (await api.listApplications(args.hostname)).find((application) => application.domain === args.hostname);
+  const collision = (await api.listApplications(domain)).find((application) => application.domain === domain);
   if (collision) {
+    if (pendingClaim?.pendingName === name && pendingClaim.pendingDomain === domain && collision.name === name) {
+      return collision;
+    }
     throw new Error(
-      `Cloudflare Access application ${collision.id} already protects ${args.hostname} but is not claimed by this tenant manifest.`
+      `Cloudflare Access application ${collision.id} already protects ${domain} but is not claimed by this tenant manifest.`
     );
   }
-  const application = await api.createApplication(`Bugspray ${args.name}`, args.hostname);
-  assertAccessApplication(application, args.hostname);
+  if (pendingClaim?.pendingName !== name || pendingClaim.pendingDomain !== domain) persistPendingClaim?.();
+  const application = await api.createApplication(name, domain);
+  assertAccessApplication(application, name, domain);
   return application;
 }
 
-function assertAccessApplication(application: AccessApplication, hostname: string) {
-  if (application.type !== "self_hosted" || application.domain !== hostname) {
-    throw new Error(`Cloudflare Access application ${application.id} does not exclusively protect ${hostname}.`);
+function assertAccessApplication(application: AccessApplication, name: string, hostname: string) {
+  if (application.type !== "self_hosted" || application.name !== name || application.domain !== hostname) {
+    throw new Error(`Cloudflare Access application ${application.id} does not exclusively protect ${hostname} as ${name}.`);
   }
 }
 
@@ -495,19 +558,35 @@ function saveAccess(id: string, teamDomain: string, audience: string, resources:
     resources.applicationId || "",
     resources.humanPolicyId || "",
     resources.serviceTokenId || "",
-    resources.servicePolicyId || ""
+    resources.servicePolicyId || "",
+    JSON.stringify(resources.mcpPublicAccess || {})
   ]);
 }
 
-function accessResources(manifest: TenantManifest): AccessResources {
+function accessResources(manifest: TenantManifest): TenantAccessResources {
   return manifest.humanAccess.mode === "cloudflare-access"
     ? {
         applicationId: manifest.humanAccess.applicationId,
         humanPolicyId: manifest.humanAccess.humanPolicyId,
         serviceTokenId: manifest.humanAccess.serviceTokenId,
-        servicePolicyId: manifest.humanAccess.servicePolicyId
+        servicePolicyId: manifest.humanAccess.servicePolicyId,
+        mcpPublicAccess: manifest.humanAccess.mcpPublicAccess
       }
     : {};
+}
+
+function withMcpPublicAccessClaim(
+  resources: TenantAccessResources,
+  key: McpPublicAccessKey,
+  claim: McpPublicAccessClaim
+): TenantAccessResources {
+  return {
+    ...resources,
+    mcpPublicAccess: {
+      ...resources.mcpPublicAccess,
+      [key]: { ...resources.mcpPublicAccess?.[key], ...claim }
+    }
+  };
 }
 
 function readTenantManifest(file: string) {

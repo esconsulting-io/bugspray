@@ -45,6 +45,8 @@ import express from "express";
 import multer from "multer";
 import path from "node:path";
 import { createAccessControl, requestHasReadAccess } from "./access.js";
+import { auditStatement } from "./audit-events.js";
+import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
 import {
   createCloudflareAccessVerifier,
   type AccessIdentity,
@@ -832,7 +834,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
     serviceTokenVerifier: (token, method, pathname) => authenticateManagedServiceToken(env, token, method, pathname),
     adminPassword: env.BUGSPRAY_ADMIN_PASSWORD || "",
     apiToken: env.QA_SUITE_TOKEN,
-    publicOrigin: env.QA_SUITE_PUBLIC_URL,
+    publicOrigin: tenant.enforcePublicOrigin ? env.QA_SUITE_PUBLIC_URL : "",
     secureCookie: true,
     loginFailureStore: {
       async recentFailures(clientKey, since) {
@@ -856,6 +858,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   });
 
   registerInternalRunnerRoutes(app, env, upload, getFinding, getAuthProfile, getSettings);
+  registerMcpOAuthRoutes(app, env, accessControl.requireHumanAccess);
 
   app.put(
     "/api/uploads/:id/parts/:partNumber",
@@ -1311,6 +1314,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     appBaseUrl: String(row.app_base_url || ""),
     reportMissingFeatures: Number(row.report_missing_features) === 1,
     mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
+    mcpOauthAvailable: true,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
     automaticReauthAvailable: true,
@@ -2132,11 +2136,19 @@ async function mcpFindingUploads(
   return uploads;
 }
 
-export function createWorkerMcpApiRequest(env: BugsprayBindings, discoveryControl?: DiscoveryContainerControl) {
+export function createWorkerMcpApiRequest(
+  env: BugsprayBindings,
+  discoveryControl?: DiscoveryContainerControl,
+  actorRole?: TenantRole
+) {
   validateBindings(env);
   return async (pathname: string, init?: RequestInit): Promise<unknown> => {
     const url = new URL(`/api${pathname.startsWith("/") ? pathname : `/${pathname}`}`, env.QA_SUITE_PUBLIC_URL);
     const method = (init?.method || "GET").toUpperCase();
+    if (actorRole && url.pathname !== "/api/mcp-activity" &&
+      !tenantRoleAllowsRequest(actorRole, method, url.pathname)) {
+      throw new HttpError(403, `The ${actorRole} bugspray role cannot perform ${method} ${url.pathname}.`);
+    }
 
     if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
     if (method === "GET" && url.pathname === "/api/ingestion-stats") return getWorkerIngestionStats(env);
@@ -2531,8 +2543,17 @@ function registerApplicationRoutes(
     if (current.role === "owner" && await ownerCount(env) === 1) {
       throw new HttpError(409, "A tenant must retain at least one owner.");
     }
+    const revokedAt = nowIso();
     await env.DB.batch([
       statement(env.DB, "DELETE FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]),
+      statement(
+        env.DB,
+        "UPDATE mcp_oauth_access_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE actor_email = ? COLLATE NOCASE",
+        [revokedAt, email]
+      ),
+      statement(env.DB, "DELETE FROM mcp_oauth_refresh_tokens WHERE actor_email = ? COLLATE NOCASE", [email]),
+      statement(env.DB, "DELETE FROM mcp_oauth_authorization_codes WHERE actor_email = ? COLLATE NOCASE", [email]),
+      statement(env.DB, "DELETE FROM mcp_oauth_authorization_requests WHERE actor_email = ? COLLATE NOCASE", [email]),
       auditStatement(env, responseActor(res), "DELETE_MEMBER", `/api/members/${email}`, 200)
     ]);
     res.json({ deleted: true });
@@ -3383,20 +3404,6 @@ async function writeAuditEventBestEffort(
   } catch (error) {
     console.error(`Could not record ${action} audit event:`, error);
   }
-}
-
-function auditStatement(
-  env: BugsprayBindings,
-  actor: string,
-  action: string,
-  target: string,
-  status: number
-) {
-  return statement(
-    env.DB,
-    "INSERT INTO audit_events (id, actor, action, target, status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-    [makeId("audit"), actor.slice(0, 320), action, target.slice(0, 1000), status, nowIso()]
-  );
 }
 
 function validateStorageState(value: unknown): asserts value is { cookies: unknown[]; origins: unknown[] } {
