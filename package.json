@@ -49,6 +49,7 @@
     "qa-submit": "tsx apps/server/src/qa-submit.ts"
   },
   "dependencies": {
+    "@fontsource-variable/open-sans": "5.3.0",
     "@modelcontextprotocol/sdk": "1.29.0",
     "@playwright/test": "1.61.1",
     "@vitejs/plugin-react": "5.2.0",
