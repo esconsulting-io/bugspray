@@ -232,10 +232,10 @@ export function mcpClientSetup(client: McpClient, endpoint: string, authenticati
         kind: "Terminal fallback",
         copyLabel: "Copy commands",
         content: `codex mcp add bugspray --url ${endpoint}\ncodex mcp login bugspray`,
-        help: "Open in Codex copies the MCP URL and takes you to Settings → Connections. Add a Streamable HTTP server named Bugspray, paste the URL, save, restart Codex, and authenticate when prompted. The commands above are a fallback.",
+        help: "Copy URL & open Codex puts the MCP URL on your clipboard and opens Settings; it does not authenticate yet. In Codex, open Plugins → Manage → MCPs, choose Add → Add MCP server, name it Bugspray, select Streamable HTTP, paste the URL, save, then Authenticate. If your build shows MCP servers directly, use that page. The commands above are a fallback.",
         action: {
-          label: "Open in Codex",
-          url: "codex://settings/connections",
+          label: "Copy URL & open Codex",
+          url: "codex://settings",
           copyContent: endpoint
         }
       };

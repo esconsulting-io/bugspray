@@ -12,8 +12,8 @@ assert.match(codexOauth.content, /codex mcp add bugspray --url https:\/\/syncly\
 assert.match(codexOauth.content, /codex mcp login bugspray/);
 assert.doesNotMatch(codexOauth.content, /TOKEN|bearer/i);
 assert.deepEqual(codexOauth.action, {
-  label: "Open in Codex",
-  url: "codex://settings/connections",
+  label: "Copy URL & open Codex",
+  url: "codex://settings",
   copyContent: endpoint
 });
 
