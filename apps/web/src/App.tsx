@@ -223,7 +223,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
       <header className="border-b border-slate-200 bg-white">
         <div className="flex h-14 items-center justify-between px-4">
           <Link viewTransition to="/" className="text-base font-extrabold text-slate-950">
-            bugspray
+            bugspray.io
           </Link>
           <div className="flex items-center gap-2">
             <AppNavigation />
