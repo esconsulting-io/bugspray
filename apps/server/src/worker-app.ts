@@ -892,7 +892,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   );
 
   registerPublicBrokerRoutes(app, env);
-  registerPublicGitHubWebhookRoute(app, env);
+  registerPublicGitHubWebhookRoute(app, env, stopRunnerJob);
   app.use(express.json({ limit: "42mb" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -984,7 +984,11 @@ function registerPublicGitHubRoutes(app: express.Express, env: BugsprayBindings)
  * verification needs the exact bytes GitHub signed, and left outside the Access-protected router
  * because GitHub authenticates with the webhook secret rather than a tenant session.
  */
-function registerPublicGitHubWebhookRoute(app: express.Express, env: BugsprayBindings) {
+function registerPublicGitHubWebhookRoute(
+  app: express.Express,
+  env: BugsprayBindings,
+  stopRunnerJob: (jobId: string) => Promise<void>
+) {
   const parseWebhookBody = express.raw({ type: "application/json", limit: GITHUB_WEBHOOK_BODY_LIMIT });
   app.post(
     GITHUB_WEBHOOK_PATH,
@@ -1001,7 +1005,8 @@ function registerPublicGitHubWebhookRoute(app: express.Express, env: BugsprayBin
           bodyError: typeof res.locals.githubWebhookBodyError === "string" ? res.locals.githubWebhookBodyError : null
         },
         (connection, prRun) => publishWorkerPrGateComment(env, connection, prRun),
-        (connection, prRun) => startWorkerPrGateAnalysis(env, connection, prRun)
+        (connection, prRun) => startWorkerPrGateAnalysis(env, connection, prRun),
+        (prRun) => cancelWorkerPrGateReplays(env, prRun, stopRunnerJob)
       );
       res.setHeader("Cache-Control", "no-store");
       res.status(result.status).json(result.body);
@@ -1507,6 +1512,7 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
 export async function markDiscoverySessionRunning(
   env: Pick<BugsprayBindings, "DB">,
   sessionId: string,
+  claimExpiresAt: string,
   now = Date.now()
 ) {
   const timestamp = new Date(now).toISOString();
@@ -1515,8 +1521,10 @@ export async function markDiscoverySessionRunning(
     `UPDATE discovery_sessions
      SET status = 'running', started_at = COALESCE(started_at, ?), last_active_at = ?,
          idle_expires_at = MIN(?, hard_expires_at)
-     WHERE id = ? AND status = 'starting' AND hard_expires_at > ?`,
-    [timestamp, timestamp, new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString(), sessionId, timestamp]
+     WHERE id = ? AND status = 'starting' AND hard_expires_at > ?
+       AND claim_expires_at = ?`,
+    [timestamp, timestamp, new Date(now + DISCOVERY_IDLE_TTL_MS).toISOString(), sessionId, timestamp,
+      claimExpiresAt]
   );
 }
 
@@ -3298,9 +3306,59 @@ async function publishWorkerPrGateComment(
 }
 
 /**
- * Concludes the gate run a finished replay belongs to. Best effort: the runner has already
- * recorded its result, and a GitHub outage must not turn that into a failed callback.
+ * Drops the replays a concluded gate run had not started yet.
+ *
+ * A superseded run kept its queued repro jobs, so re-labelling a pull request added a run's worth
+ * of work rather than replacing it. Three label cycles left 42 jobs queued, all of them competing
+ * for the same pool as the one run anybody was reading.
+ *
+ * Jobs still `queued` or `starting` are cancelled. Including `starting` closes the claim race: a
+ * consumer may take a queued job while this cleanup is selecting it but before it has started a
+ * container. A replay already `running` is left to finish because it is seconds from reporting,
+ * its result is recorded against a run that simply will not publish it, and stopping it mid-flight
+ * would throw away the work already spent and the artifacts half-written.
+ *
+ * `cancelWorkerRepro` does the work, so a gate replay is cancelled through the same path a person
+ * clicking Stop uses. It marks the repro run cancelled and the runner job finished, which is what
+ * the queue consumer reads when the message is finally delivered -- the job is no longer waiting,
+ * so admission drops it instead of starting a container.
+ *
+ * Best effort throughout. The run is already terminal by the time this is called, and a replay
+ * that finished in the meantime raises rather than cancelling, which is the correct outcome and
+ * not a failure worth failing a webhook over.
  */
+async function cancelWorkerPrGateReplays(
+  env: BugsprayBindings,
+  prRun: PrRun,
+  stopRunnerJob: (jobId: string) => Promise<void>
+) {
+  try {
+    const queuedReplays = await all<{ repro_run_id: string }>(
+      env.DB,
+      `SELECT replays.repro_run_id
+         FROM pr_run_replays AS replays
+         JOIN repro_runs ON repro_runs.id = replays.repro_run_id
+         JOIN runner_jobs ON runner_jobs.repro_run_id = repro_runs.id
+        WHERE replays.pr_run_id = ?
+          AND replays.repro_run_id IS NOT NULL
+          AND repro_runs.finished_at IS NULL
+          AND runner_jobs.status IN ('queued', 'starting')`,
+      [prRun.id]
+    );
+    for (const row of queuedReplays) {
+      try {
+        await cancelWorkerRepro(env, String(row.repro_run_id), stopRunnerJob);
+      } catch (error) {
+        // A replay that finished between the query and here. Nothing to do: its result lands on a
+        // run that has already concluded and will never publish it.
+        console.warn(`Could not cancel queued gate replay ${String(row.repro_run_id)}`, error);
+      }
+    }
+  } catch (error) {
+    console.warn(`Could not cancel queued replays for gate run ${prRun.id}`, error);
+  }
+}
+
 /**
  * Concludes every gate run that stopped moving. Called from the scheduled cleanup, because a
  * required check nothing will ever conclude blocks its pull request until somebody notices.
@@ -3318,6 +3376,10 @@ export async function sweepWorkerPrGateRuns(env: BugsprayBindings, options: { no
   }
 }
 
+/**
+ * Concludes the gate run a finished replay belongs to. Best effort: the runner has already
+ * recorded its result, and a GitHub outage must not turn that into a failed callback.
+ */
 async function settleWorkerPrGateRun(env: BugsprayBindings, reproRunId: string) {
   try {
     const prRun = await prGateRunForReproRun(env, reproRunId);

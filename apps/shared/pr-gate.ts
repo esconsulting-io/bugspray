@@ -12,6 +12,7 @@ export const PR_RUN_REPLAY_OUTCOME_LABELS: Record<PrRunReplayOutcome, string> = 
   inconclusive: "Inconclusive",
   uncovered: "Uncovered (no repro script)",
   blocked: "Not run",
+  skipped: "Skipped (replay cap)",
   pending: "Running"
 };
 
