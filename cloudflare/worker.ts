@@ -25,6 +25,12 @@ import {
 } from "../apps/server/src/worker-app.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
+  authenticateMcpOAuthToken,
+  isMcpOAuthPath,
+  mcpOAuthChallenge,
+  pruneExpiredMcpOAuthGrants
+} from "../apps/server/src/mcp-oauth.js";
+import {
   claimRunnerSlot,
   deferRunnerForCapacity,
   deferRunnerForClaimRecovery,
@@ -153,7 +159,7 @@ export default {
       response = await handleMcpRequest(request, requestBindings);
     } else if (/^\/api\/artifacts\/[^/]+$/.test(pathname) && ["GET", "HEAD"].includes(request.method)) {
       response = await createWorkerArtifactResponse(request, requestBindings);
-    } else if (pathname.startsWith("/api/")) {
+    } else if (pathname.startsWith("/api/") || isMcpOAuthPath(pathname)) {
       response = await apiHandler.fetch!(request, requestBindings, context);
     } else {
       response = await requestBindings.ASSETS.fetch(request);
@@ -370,12 +376,16 @@ async function handleMcpRequest(
 ) {
   const authorization = request.headers.get("authorization") || "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-  const managedToken = token && token !== requestBindings.QA_SUITE_TOKEN
+  const oauthToken = token.startsWith("bs_oauth_access_")
+    ? await authenticateMcpOAuthToken(requestBindings, token)
+    : null;
+  const managedToken = !oauthToken && token && token !== requestBindings.QA_SUITE_TOKEN &&
+    !token.startsWith("bs_oauth_access_")
     ? await authenticateManagedServiceToken(requestBindings, token, request.method, "/mcp")
     : null;
-  if (token !== requestBindings.QA_SUITE_TOKEN && !managedToken) {
-    return jsonResponse(401, { error: "Provide a valid bugspray service token." }, {
-      "WWW-Authenticate": "Bearer"
+  if (token !== requestBindings.QA_SUITE_TOKEN && !managedToken && !oauthToken) {
+    return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
+      "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
     });
   }
   const origin = request.headers.get("origin");
@@ -403,12 +413,16 @@ async function handleMcpRequest(
   const server = createBugsprayMcpServer({
     apiBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
     apiToken: requestBindings.QA_SUITE_TOKEN,
-    apiRequest: createWorkerMcpApiRequest(requestBindings, discoveryContainerControl(requestBindings)),
+    apiRequest: createWorkerMcpApiRequest(
+      requestBindings,
+      discoveryContainerControl(requestBindings),
+      oauthToken?.role
+    ),
     artifactMode: "inline",
     authenticatedDiscovery: true,
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
-    activityActor: managedToken || { name: "Default service token" }
+    activityActor: oauthToken ? { name: oauthToken.name } : managedToken || { name: "Default service token" }
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);
@@ -537,6 +551,13 @@ async function finishFailedJob(
 async function runScheduledCleanup(requestBindings: WorkerBindings) {
   const timestamp = new Date().toISOString();
   await run(requestBindings.DB, "DELETE FROM login_failures WHERE failed_at < ?", [Date.now() - 15 * 60 * 1000]);
+  let oauthCleanupError: unknown = null;
+  try {
+    await pruneExpiredMcpOAuthGrants(requestBindings, timestamp);
+  } catch (error) {
+    oauthCleanupError = error;
+    console.error("Could not prune expired MCP OAuth state:", error);
+  }
   const expiredJobs = await requestBindings.DB.prepare(
     "SELECT * FROM runner_jobs WHERE status != 'finished' AND token_expires_at <= ? ORDER BY created_at LIMIT 100"
   ).bind(timestamp).all<Record<string, unknown>>();
@@ -604,4 +625,5 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
   }
   const deletedLogs = await pruneExpiredReproLogs(requestBindings);
   if (deletedLogs) console.log(`Expired ${deletedLogs} repro log artifacts.`);
+  if (oauthCleanupError) throw oauthCleanupError;
 }

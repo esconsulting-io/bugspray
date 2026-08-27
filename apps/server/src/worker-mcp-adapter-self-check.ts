@@ -185,6 +185,23 @@ assert.equal(
 assert.equal(await authenticateManagedServiceToken(bindings, managedPlaintext, "POST", "/mcp"), null);
 database.prepare("UPDATE service_tokens SET revoked_at = ? WHERE id = ?").run(new Date().toISOString(), "token_managed");
 assert.equal(await authenticateManagedServiceToken(bindings, managedPlaintext, "GET", "/api/findings"), null);
+const managedMcpPlaintext = "bs_mcp_self_check_1234567890123456789012345678901234567890";
+database.prepare(
+  `INSERT INTO service_tokens (id, name, token_hash, scopes, expires_at, created_by, created_at)
+   VALUES (?, ?, ?, ?, ?, ?, ?)`
+).run(
+  "token_mcp",
+  "MCP automation self-check",
+  await hashToken(managedMcpPlaintext),
+  '["mcp"]',
+  new Date(Date.now() + 60_000).toISOString(),
+  "owner@example.com",
+  new Date().toISOString()
+);
+assert.equal(
+  (await authenticateManagedServiceToken(bindings, managedMcpPlaintext, "POST", "/mcp"))?.id,
+  "token_mcp"
+);
 database.prepare(
   "UPDATE settings SET slack_access_token = ?, slack_channel_id = ?, slack_channel_name = ? WHERE id = 1"
 ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, "xoxb-worker-test"), "CWORKER", "worker-bugs");

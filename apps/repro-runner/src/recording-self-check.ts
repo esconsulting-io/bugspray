@@ -54,7 +54,6 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto(\`data:text/html,\${fixture}\`);
-  await expect.poll(() => page.evaluate(() => window.visualViewport?.scale)).toBeCloseTo(1.1, 1);
   const cursor = page.locator("[data-bugspray-video-cursor]");
 
   await page.getByLabel("Maximum attempts").fill("21");

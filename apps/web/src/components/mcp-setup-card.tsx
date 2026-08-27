@@ -3,19 +3,27 @@ import { useEffect, useState } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
 const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
-type McpClient = typeof mcpClients[number];
+export type McpClient = typeof mcpClients[number];
+export type McpAuthentication = "oauth" | "service_token";
+
+export function defaultMcpAuthentication(oauthAvailable: boolean): McpAuthentication {
+  return oauthAvailable ? "oauth" : "service_token";
+}
 
 export function McpSetupCard({
+  oauthAvailable,
   reportMissingFeatures,
   onReportMissingFeaturesChange
 }: {
+  oauthAvailable: boolean;
   reportMissingFeatures: boolean;
   onReportMissingFeaturesChange: (enabled: boolean) => void;
 }) {
   const [client, setClient] = useState<McpClient>("Codex");
+  const [authentication, setAuthentication] = useState<McpAuthentication>(() => defaultMcpAuthentication(oauthAvailable));
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const endpoint = `${window.location.origin}/mcp`;
-  const setup = mcpClientSetup(client, endpoint);
+  const setup = mcpClientSetup(client, endpoint, authentication);
 
   useEffect(() => {
     if (copyStatus !== "copied") return;
@@ -45,7 +53,9 @@ export function McpSetupCard({
               Connect once to give an agent the current bugspray tools, reporting rules, and submission schema.
             </p>
             <p className="text-xs leading-5 text-slate-500">
-              Authentication uses <code className="rounded bg-slate-100 px-1 py-0.5">QA_SUITE_TOKEN</code>, the service token—not your portal password. Make it available to the agent process before connecting.
+              {authentication === "oauth"
+                ? "Your agent opens Bugspray so you can review and authorize the connection. No service token needs to be copied into the client."
+                : <>Headless agents authenticate with a dedicated <code className="rounded bg-slate-100 px-1 py-0.5">BUGSPRAY_MCP_TOKEN</code> service token.</>}
             </p>
           </div>
           <div className="min-w-0 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
@@ -53,6 +63,33 @@ export function McpSetupCard({
             <code className="break-all">{endpoint}</code>
           </div>
         </div>
+
+        {oauthAvailable && (
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Connection authentication">
+            <Button
+              type="button"
+              variant={authentication === "oauth" ? "primary" : "secondary"}
+              aria-pressed={authentication === "oauth"}
+              onClick={() => {
+                setAuthentication("oauth");
+                setCopyStatus("idle");
+              }}
+            >
+              Interactive OAuth
+            </Button>
+            <Button
+              type="button"
+              variant={authentication === "service_token" ? "primary" : "secondary"}
+              aria-pressed={authentication === "service_token"}
+              onClick={() => {
+                setAuthentication("service_token");
+                setCopyStatus("idle");
+              }}
+            >
+              Automation token
+            </Button>
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-2" role="group" aria-label="Agent client">
           {mcpClients.map((candidate) => (
@@ -124,39 +161,59 @@ export function McpSetupCard({
   );
 }
 
-function mcpClientSetup(client: McpClient, endpoint: string) {
+export function mcpClientSetup(client: McpClient, endpoint: string, authentication: McpAuthentication) {
   if (client === "Codex") {
+    if (authentication === "oauth") {
+      return {
+        kind: "Terminal commands",
+        copyLabel: "Copy commands",
+        content: `codex mcp add bugspray --url ${endpoint}\ncodex mcp login bugspray`,
+        help: "The login command opens Bugspray so you can authorize the connection. Then restart Codex or open /mcp to verify it."
+      };
+    }
     return {
       kind: "Terminal command",
       copyLabel: "Copy command",
-      content: `codex mcp add bugspray --url ${endpoint} --bearer-token-env-var QA_SUITE_TOKEN`,
-      help: "Run once, then restart Codex or open /mcp to verify the connection."
+      content: `codex mcp add bugspray --url ${endpoint} --bearer-token-env-var BUGSPRAY_MCP_TOKEN`,
+      help: "Create a dedicated mcp-scoped service token in Tenant access, expose it as BUGSPRAY_MCP_TOKEN, then restart Codex."
     };
   }
   if (client === "Claude Code") {
+    if (authentication === "oauth") {
+      return {
+        kind: "Terminal command",
+        copyLabel: "Copy command",
+        content: `claude mcp add --transport http --scope user bugspray ${endpoint}`,
+        help: "Open /mcp in Claude Code, select Bugspray, and complete OAuth in the browser."
+      };
+    }
     const config = JSON.stringify({
       type: "http",
       url: endpoint,
-      headers: { Authorization: "Bearer ${QA_SUITE_TOKEN}" }
+      headers: { Authorization: "Bearer ${BUGSPRAY_MCP_TOKEN}" }
     });
     return {
       kind: "Terminal command",
       copyLabel: "Copy command",
       content: `claude mcp add-json --scope user bugspray '${config}'`,
-      help: "The single quotes preserve the environment-variable reference in Claude Code's saved configuration."
+      help: "The single quotes preserve the BUGSPRAY_MCP_TOKEN environment-variable reference."
     };
   }
   if (client === "Cursor") {
     const cursorConfig = {
       url: endpoint,
-      headers: { Authorization: "Bearer ${env:QA_SUITE_TOKEN}" }
+      ...(authentication === "service_token"
+        ? { headers: { Authorization: "Bearer ${env:BUGSPRAY_MCP_TOKEN}" } }
+        : {})
     };
     const content = JSON.stringify({ mcpServers: { bugspray: cursorConfig } }, null, 2);
     return {
       kind: "~/.cursor/mcp.json",
       copyLabel: "Copy config",
       content,
-      help: "The install button adds the server. Ensure Cursor can see QA_SUITE_TOKEN, then reconnect it from Tools & Integrations.",
+      help: authentication === "oauth"
+        ? "The install button adds the server. Reconnect it from Tools & Integrations and complete OAuth when prompted."
+        : "Ensure Cursor can see BUGSPRAY_MCP_TOKEN, then reconnect it from Tools & Integrations.",
       installUrl: `https://cursor.com/en/install-mcp?name=bugspray&config=${encodeURIComponent(btoa(JSON.stringify(cursorConfig)))}`
     };
   }
@@ -164,8 +221,12 @@ function mcpClientSetup(client: McpClient, endpoint: string) {
     return {
       kind: "Terminal command",
       copyLabel: "Copy command",
-      content: `gemini mcp add --scope user --transport http --header "Authorization: Bearer $QA_SUITE_TOKEN" bugspray ${endpoint}`,
-      help: "Run this from a shell where QA_SUITE_TOKEN is set. Gemini stores the expanded authorization header in its local user configuration."
+      content: authentication === "oauth"
+        ? `gemini mcp add bugspray ${endpoint} --transport http --scope user`
+        : `gemini mcp add bugspray ${endpoint} --transport http --scope user --header 'Authorization: Bearer $BUGSPRAY_MCP_TOKEN'`,
+      help: authentication === "oauth"
+        ? "Run /mcp auth bugspray in Gemini CLI and complete OAuth in the browser."
+        : "The single quotes preserve Gemini CLI's BUGSPRAY_MCP_TOKEN environment-variable reference."
     };
   }
   return {
@@ -177,12 +238,15 @@ function mcpClientSetup(client: McpClient, endpoint: string) {
         bugspray: {
           type: "remote",
           url: endpoint,
-          oauth: false,
           enabled: true,
-          headers: { Authorization: "Bearer {env:QA_SUITE_TOKEN}" }
+          ...(authentication === "service_token"
+            ? { oauth: false, headers: { Authorization: "Bearer {env:BUGSPRAY_MCP_TOKEN}" } }
+            : {})
         }
       }
     }, null, 2),
-    help: "Merge this entry into your OpenCode configuration, then run opencode mcp list to verify it."
+    help: authentication === "oauth"
+      ? "Merge this entry into your OpenCode configuration, then run opencode mcp auth bugspray."
+      : "Merge this entry into your OpenCode configuration, then run opencode mcp list to verify it."
   };
 }

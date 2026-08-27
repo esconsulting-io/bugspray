@@ -372,6 +372,7 @@ export type Settings = {
   appBaseUrl: string;
   reportMissingFeatures: boolean;
   mcpActivityAvailable: boolean;
+  mcpOauthAvailable: boolean;
   reproExecutionAvailable: boolean;
   localAuthBrowserAvailable: boolean;
   automaticReauthAvailable: boolean;
@@ -395,6 +396,15 @@ export type Settings = {
   slackTeamName: string;
   slackChannelId: string | null;
   slackChannelName: string;
+};
+
+export type McpOAuthAuthorizationRequest = {
+  requestId: string;
+  clientName: string;
+  redirectOrigin: string;
+  actorName: string;
+  actorRole: TenantRole;
+  tenantName: string;
 };
 
 export type IngestionOutcome = "success" | "schema_error" | "upload_error" | "server_error";

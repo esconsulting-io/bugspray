@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../apps/shared/types.js";
 import { decryptBackupBytes, encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
+import type { TenantAccessResources } from "./cloudflare-access.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
@@ -12,6 +13,18 @@ const resourcePattern = /^[a-z][a-z0-9-]{1,62}$/;
 const accountPattern = /^[a-f0-9]{32}$/;
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const cloudflareResourceIdPattern = /^[a-z0-9-]{1,64}$/i;
+const mcpPublicAccessClaimSchema = z.object({
+  applicationId: z.string().regex(cloudflareResourceIdPattern).optional(),
+  policyId: z.string().regex(cloudflareResourceIdPattern).optional(),
+  pendingName: z.string().trim().min(1).max(200).optional(),
+  pendingDomain: z.string().trim().min(1).max(512).optional()
+}).strict();
+const mcpPublicAccessSchema = z.object({
+  metadata: mcpPublicAccessClaimSchema.optional(),
+  registration: mcpPublicAccessClaimSchema.optional(),
+  token: mcpPublicAccessClaimSchema.optional(),
+  transport: mcpPublicAccessClaimSchema.optional()
+}).strict();
 
 const manifestSchema = z.object({
   id: z.string().regex(slugPattern),
@@ -54,7 +67,8 @@ const manifestSchema = z.object({
       applicationId: z.string().regex(cloudflareResourceIdPattern).optional(),
       humanPolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
       serviceTokenId: z.string().regex(cloudflareResourceIdPattern).optional(),
-      servicePolicyId: z.string().regex(cloudflareResourceIdPattern).optional()
+      servicePolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
+      mcpPublicAccess: mcpPublicAccessSchema.optional()
     }).strict()
   ])
 }).strict();
@@ -81,7 +95,8 @@ try {
           applicationId: optionalArg(args, 3),
           humanPolicyId: optionalArg(args, 4),
           serviceTokenId: optionalArg(args, 5),
-          servicePolicyId: optionalArg(args, 6)
+          servicePolicyId: optionalArg(args, 6),
+          mcpPublicAccess: parseMcpPublicAccess(optionalArg(args, 7))
         }
       );
       break;
@@ -227,12 +242,7 @@ function configureAccess(
   id: string,
   teamDomain: string,
   audience: string,
-  resources: {
-    applicationId?: string;
-    humanPolicyId?: string;
-    serviceTokenId?: string;
-    servicePolicyId?: string;
-  }
+  resources: TenantAccessResources
 ) {
   const manifest = readManifest(id, false);
   const existing = manifest.humanAccess.mode === "cloudflare-access" ? manifest.humanAccess : undefined;
@@ -243,7 +253,11 @@ function configureAccess(
     applicationId: resources.applicationId || existing?.applicationId,
     humanPolicyId: resources.humanPolicyId || existing?.humanPolicyId,
     serviceTokenId: resources.serviceTokenId || existing?.serviceTokenId,
-    servicePolicyId: resources.servicePolicyId || existing?.servicePolicyId
+    servicePolicyId: resources.servicePolicyId || existing?.servicePolicyId,
+    mcpPublicAccess: {
+      ...existing?.mcpPublicAccess,
+      ...resources.mcpPublicAccess
+    }
   };
   const validated = parseManifest(manifest, false);
   writeJson(manifestPath(id), validated);
@@ -543,7 +557,13 @@ function accessReady(manifest: TenantManifest) {
   try {
     const team = new URL(manifest.humanAccess.teamDomain);
     return team.protocol === "https:" && team.origin === manifest.humanAccess.teamDomain && !team.port &&
-      team.hostname.endsWith(".cloudflareaccess.com") && Boolean(manifest.humanAccess.audience.trim());
+      team.hostname.endsWith(".cloudflareaccess.com") && Boolean(manifest.humanAccess.audience.trim()) &&
+      ["metadata", "registration", "token", "transport"].every((key) => {
+        const claim = manifest.humanAccess.mode === "cloudflare-access"
+          ? manifest.humanAccess.mcpPublicAccess?.[key as keyof typeof manifest.humanAccess.mcpPublicAccess]
+          : undefined;
+        return Boolean(claim?.applicationId && claim.policyId);
+      });
   } catch {
     return false;
   }
@@ -583,6 +603,15 @@ function requiredArg(values: string[], index: number, name: string) {
 
 function optionalArg(values: string[], index: number) {
   return values[index]?.trim() || undefined;
+}
+
+function parseMcpPublicAccess(value: string | undefined) {
+  if (!value) return undefined;
+  try {
+    return mcpPublicAccessSchema.parse(JSON.parse(value));
+  } catch (error) {
+    throw new Error(`MCP public Access claims must be valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 function currentReleaseSha() {

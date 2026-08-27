@@ -82,8 +82,13 @@ const findingAnalysisMigration = await readFile(
   path.join(rootDir, "migrations/0033_finding_analysis.sql"),
   "utf8"
 );
+const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
+const prRunReplaySkippedMigration = await readFile(
+  path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
+  "utf8"
+);
 const runnerClaimLeaseMigration = await readFile(
-  path.join(rootDir, "migrations/0035_runner_claim_lease.sql"),
+  path.join(rootDir, "migrations/0036_runner_claim_lease.sql"),
   "utf8"
 );
 const database = new DatabaseSync(":memory:");
@@ -159,6 +164,8 @@ database.exec(falsePositiveFeedbackSoftDeleteMigration);
 database.exec(reproRetryScheduleMigration);
 database.exec(missingFeatureReportingMigration);
 database.exec(findingAnalysisMigration);
+database.exec(mcpOauthMigration);
+database.exec(prRunReplaySkippedMigration);
 database.prepare(`INSERT INTO runner_jobs
   (id, kind, auth_profile_id, status, token_hash, token_expires_at, created_at)
   VALUES ('job_claim_legacy', 'validate_auth', 'auth_legacy', 'starting', 'hash',
@@ -257,6 +264,12 @@ for (const table of [
   "ingestion_events",
   "login_failures",
   "mcp_activity",
+  "mcp_oauth_access_tokens",
+  "mcp_oauth_authorization_codes",
+  "mcp_oauth_authorization_requests",
+  "mcp_oauth_clients",
+  "mcp_oauth_registration_attempts",
+  "mcp_oauth_refresh_tokens",
   "pr_run_findings",
   "pr_run_repro_runs",
   "pr_runs",

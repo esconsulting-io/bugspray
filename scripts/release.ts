@@ -1,7 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CloudflareAccessApi } from "./cloudflare-access.js";
+import {
+  CloudflareAccessApi,
+  verifyMcpPublicAccessClaims,
+  type McpPublicAccessClaims
+} from "./cloudflare-access.js";
 import { accessVerificationEnvironment } from "./tenant-secret-store.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -149,12 +153,14 @@ function tenantTier(id: string) {
 async function verificationEnvironment(id: string) {
   const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
     accountId?: unknown;
+    publicUrl?: unknown;
     humanAccess?: {
       mode?: unknown;
       applicationId?: unknown;
       humanPolicyId?: unknown;
       serviceTokenId?: unknown;
       servicePolicyId?: unknown;
+      mcpPublicAccess?: McpPublicAccessClaims;
     };
   };
   if (manifest.humanAccess?.mode !== "cloudflare-access") return {};
@@ -164,17 +170,23 @@ async function verificationEnvironment(id: string) {
     manifest.humanAccess.serviceTokenId,
     manifest.humanAccess.servicePolicyId
   ].some((value) => typeof value === "string" && value);
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+  if (!apiToken || typeof manifest.accountId !== "string" || typeof manifest.publicUrl !== "string") {
+    throw new Error(`CLOUDFLARE_API_TOKEN, tenant account id, and public URL are required to verify Access for ${id}.`);
+  }
+  const accessApi = new CloudflareAccessApi(manifest.accountId, apiToken);
+  await verifyMcpPublicAccessClaims(
+    accessApi,
+    id,
+    new URL(manifest.publicUrl).hostname,
+    manifest.humanAccess.mcpPublicAccess
+  );
   if (!managed) return accessVerificationEnvironment(id);
   if (typeof manifest.humanAccess.serviceTokenId !== "string" || !manifest.humanAccess.serviceTokenId) {
     throw new Error(`Managed Cloudflare Access metadata is incomplete for ${id}.`);
   }
   const environment = accessVerificationEnvironment(id, manifest.humanAccess.serviceTokenId);
-  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
-  if (!apiToken || typeof manifest.accountId !== "string") {
-    throw new Error(`CLOUDFLARE_API_TOKEN and the tenant account id are required to renew Access for ${id}.`);
-  }
-  const refreshed = await new CloudflareAccessApi(manifest.accountId, apiToken)
-    .refreshServiceToken(manifest.humanAccess.serviceTokenId);
+  const refreshed = await accessApi.refreshServiceToken(manifest.humanAccess.serviceTokenId);
   if (refreshed.id !== manifest.humanAccess.serviceTokenId || refreshed.name !== `Bugspray ${id} runner`) {
     throw new Error(`Cloudflare refreshed an unexpected Access service token for ${id}.`);
   }
