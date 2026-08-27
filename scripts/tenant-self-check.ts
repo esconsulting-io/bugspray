@@ -48,8 +48,10 @@ assert.equal(
 );
 assert.deepEqual(config.vars, {
   BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1",
+  BUGSPRAY_ACCESS_AUD: "45262dd833af82be3f15e0a1639f25f3916619fa8169a262bbb3b2fec376c758",
+  BUGSPRAY_ACCESS_TEAM_DOMAIN: "https://synclyteam.cloudflareaccess.com",
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
-  BUGSPRAY_HUMAN_AUTH_MODE: "password",
+  BUGSPRAY_HUMAN_AUTH_MODE: "cloudflare-access",
   BUGSPRAY_RELEASE_SHA: releaseSha,
   BUGSPRAY_TENANT_ID: "syncly",
   BUGSPRAY_TENANT_NAME: "Syncly",
