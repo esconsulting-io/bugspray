@@ -3194,10 +3194,10 @@ function SettingsPage({ session }: { session: Session }) {
                   </select>
                 </label>
                 <label className={cn(
-                  "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
+                  "block max-w-xl rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
                   settings.linearAppAvailable && settings.linearTeamId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
                 )}>
-                  <span className="min-w-0">
+                  <span className="block min-w-0">
                     <span className="block text-sm font-medium text-slate-800">Automatically create Linear issues</span>
                     <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
                       Create an issue for every finding after it is published.
@@ -3207,7 +3207,7 @@ function SettingsPage({ session }: { session: Session }) {
                     data-testid="auto-create-linear-issues"
                     type="checkbox"
                     role="switch"
-                    className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                    className="relative mt-3 block h-6 w-11 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
                     checked={settings.autoCreateLinearIssues}
                     disabled={!settings.linearAppAvailable || !settings.linearTeamId}
                     onChange={(event) => setSettings({ ...settings, autoCreateLinearIssues: event.target.checked })}
@@ -3260,10 +3260,10 @@ function SettingsPage({ session }: { session: Session }) {
                       </select>
                     </label>
                     <label className={cn(
-                      "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
+                      "block max-w-xl rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
                       settings.githubRepositoryId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
                     )}>
-                      <span className="min-w-0">
+                      <span className="block min-w-0">
                         <span className="block text-sm font-medium text-slate-800">Automatically create GitHub issues</span>
                         <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
                           Create an issue for every finding after it is published.
@@ -3273,7 +3273,7 @@ function SettingsPage({ session }: { session: Session }) {
                         data-testid="auto-create-github-issues"
                         type="checkbox"
                         role="switch"
-                        className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                        className="relative mt-3 block h-6 w-11 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
                         checked={settings.autoCreateGitHubIssues}
                         disabled={!settings.githubRepositoryId}
                         onChange={(event) => setSettings({ ...settings, autoCreateGitHubIssues: event.target.checked })}
