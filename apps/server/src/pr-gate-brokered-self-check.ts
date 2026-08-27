@@ -104,6 +104,7 @@ const brokerEnv = {
   BUGSPRAY_BROKER_PUBLIC_JWK: brokerPublicJwk,
   BUGSPRAY_BROKER_PUBLIC_URL: brokerUrl,
   BUGSPRAY_BROKER_SIGNING_JWK: brokerSigningJwk,
+  BUGSPRAY_MCP_PUBLIC_URL: "https://mcp.bugspray.io",
   BUGSPRAY_GITHUB_APP_ID: "321",
   BUGSPRAY_GITHUB_APP_SLUG: "bugspray",
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 })

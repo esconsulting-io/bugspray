@@ -96,7 +96,7 @@ Each tenant issues independent, named service credentials. Only a hash is stored
 
 The legacy `QA_SUITE_TOKEN` remains only as a per-deployment bootstrap credential while managed service credentials are rolled out. It must be unique per tenant and rotated after bootstrap.
 
-Interactive MCP clients use the tenant deployment as an OAuth 2.1 authorization server. Dynamic client registrations, short-lived authorization requests and codes, hashed one-hour access tokens, and hashed rotating 30-day refresh tokens live only in that tenant's D1 database. Authorization requires S256 PKCE and explicit consent from a signed-in tenant member. Every MCP request re-resolves the member's current tenant role, applies the same API role matrix to MCP-backed operations, and fails when the membership is removed. Unattended agents use a separate managed service credential with only the `mcp` scope.
+Interactive MCP clients use `mcp.bugspray.io` as a tenant-neutral OAuth 2.1 authorization server and transport front door. Dynamic client registrations, short-lived authorization requests and codes, hashed one-hour access tokens, and hashed rotating 30-day refresh tokens live in the broker control database, and every grant is bound to one registered tenant before tenant sign-in. Authorization requires S256 PKCE plus explicit consent from a signed-in member inside that tenant's deployment. The gateway ignores caller-selected tenant headers, resolves the destination only from the token grant, and sends a short-lived broker-signed assertion to that tenant's exact registered origin. The tenant verifies the assertion audience, tenant, and request hash, then re-resolves the member's current tenant role and applies the same API role matrix. Cross-tenant assertions and removed memberships fail closed. Unattended agents continue to use a tenant-local managed service credential with only the `mcp` scope.
 
 ### Integrations
 
@@ -154,6 +154,7 @@ Before an external tenant launches, automated checks must prove:
 - tenant A's Access JWT and service credentials fail against tenant B;
 - finding, artifact, authentication-state, upload, and repro IDs from A return no data from B;
 - OAuth state cannot be replayed or reassigned to another tenant;
+- a universal MCP token cannot be redirected with a caller-supplied tenant header, and its signed assertion fails at every other tenant;
 - Queue messages and runner callbacks fail on tenant mismatch;
 - Linear and Slack workspaces and GitHub installations cannot be selected across tenants;
 - secrets and provider tokens are absent from APIs, logs, manifests, and artifacts;

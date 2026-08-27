@@ -31,6 +31,12 @@ import {
   pruneExpiredMcpOAuthGrants
 } from "../apps/server/src/mcp-oauth.js";
 import {
+  authenticateMcpGatewayAssertion,
+  isMcpGatewayTenantPath,
+  mcpGatewayRequestMatches
+} from "../apps/server/src/mcp-gateway.js";
+import { readBoundedRequestBody } from "../apps/shared/http-body.js";
+import {
   deferRunnerForCapacity,
   first,
   hashToken,
@@ -154,7 +160,7 @@ export default {
       response = await handleMcpRequest(request, requestBindings);
     } else if (/^\/api\/artifacts\/[^/]+$/.test(pathname) && ["GET", "HEAD"].includes(request.method)) {
       response = await createWorkerArtifactResponse(request, requestBindings);
-    } else if (pathname.startsWith("/api/") || isMcpOAuthPath(pathname)) {
+    } else if (pathname.startsWith("/api/") || isMcpOAuthPath(pathname) || isMcpGatewayTenantPath(pathname)) {
       response = await apiHandler.fetch!(request, requestBindings, context);
     } else {
       response = await requestBindings.ASSETS.fetch(request);
@@ -336,18 +342,6 @@ async function handleMcpRequest(
 ) {
   const authorization = request.headers.get("authorization") || "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-  const oauthToken = token.startsWith("bs_oauth_access_")
-    ? await authenticateMcpOAuthToken(requestBindings, token)
-    : null;
-  const managedToken = !oauthToken && token && token !== requestBindings.QA_SUITE_TOKEN &&
-    !token.startsWith("bs_oauth_access_")
-    ? await authenticateManagedServiceToken(requestBindings, token, request.method, "/mcp")
-    : null;
-  if (token !== requestBindings.QA_SUITE_TOKEN && !managedToken && !oauthToken) {
-    return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
-      "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
-    });
-  }
   const origin = request.headers.get("origin");
   if (origin && origin !== requestBindings.QA_SUITE_PUBLIC_URL) {
     return jsonResponse(403, { error: "The request origin does not match this bugspray deployment." });
@@ -360,14 +354,32 @@ async function handleMcpRequest(
     }, { Allow: "POST" });
   }
 
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(contentLength) && contentLength > 40 * 1024 * 1024) {
+  const tokenKind = mcpTokenKind(token, requestBindings.QA_SUITE_TOKEN);
+  const oauthToken = tokenKind === "oauth"
+    ? await authenticateMcpOAuthToken(requestBindings, token)
+    : null;
+  const managedToken = tokenKind === "managed"
+    ? await authenticateManagedServiceToken(requestBindings, token, request.method, "/mcp")
+    : null;
+  const gatewayAssertion = tokenKind === "gateway"
+    ? await authenticateMcpGatewayAssertion(requestBindings, token)
+    : null;
+  if ((tokenKind === "gateway" && !gatewayAssertion) ||
+    (tokenKind !== "gateway" && tokenKind !== "bootstrap" && !managedToken && !oauthToken)) {
+    return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
+      "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
+    });
+  }
+  const requestBody = await readBoundedRequestBody(request, 40 * 1024 * 1024);
+  if (!requestBody) {
     return jsonResponse(413, { error: "MCP requests may not exceed 40 MB." });
   }
-  const requestBody = await request.arrayBuffer();
-  if (requestBody.byteLength > 40 * 1024 * 1024) {
-    return jsonResponse(413, { error: "MCP requests may not exceed 40 MB." });
+  if (gatewayAssertion && !await mcpGatewayRequestMatches(gatewayAssertion.requestHash, requestBody)) {
+    return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
+      "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
+    });
   }
+  const interactiveIdentity = gatewayAssertion?.identity || oauthToken;
   const boundedRequest = new Request(request, { body: requestBody });
 
   const server = createBugsprayMcpServer({
@@ -376,17 +388,25 @@ async function handleMcpRequest(
     apiRequest: createWorkerMcpApiRequest(
       requestBindings,
       discoveryContainerControl(requestBindings),
-      oauthToken?.role
+      interactiveIdentity?.role
     ),
     artifactMode: "inline",
     authenticatedDiscovery: true,
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
-    activityActor: oauthToken ? { name: oauthToken.name } : managedToken || { name: "Default service token" }
+    activityActor: interactiveIdentity ? { name: interactiveIdentity.name } :
+      managedToken || { name: "Default service token" }
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);
   return withMcpHeaders(await transport.handleRequest(boundedRequest));
+}
+
+function mcpTokenKind(token: string, bootstrapToken: string) {
+  if (token === bootstrapToken) return "bootstrap";
+  if (token.startsWith("bs_oauth_access_")) return "oauth";
+  if (token.split(".").length === 3) return "gateway";
+  return token ? "managed" : "invalid";
 }
 
 function discoveryContainerControl(requestBindings: WorkerBindings): DiscoveryContainerControl {

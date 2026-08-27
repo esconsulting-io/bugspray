@@ -41,7 +41,8 @@ export async function brokerRequest<T>(
   config: IntegrationBrokerConfig,
   pathname: string,
   tenantId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options: { preserveSafeClientErrors?: boolean } = {}
 ): Promise<T> {
   const response = await config.fetcher.fetch(new Request(`${config.publicUrl}${pathname}`, {
     method: "POST",
@@ -53,9 +54,13 @@ export async function brokerRequest<T>(
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(30_000)
   }));
-  const result = await response.json().catch(() => null) as (T & { error?: string }) | null;
+  const result = await response.json().catch(() => null) as
+    (T & { error?: string; error_description?: string }) | null;
   if (!response.ok || !result) {
-    throw Object.assign(new Error(result?.error || `The integration broker returned HTTP ${response.status}.`), { status: 502 });
+    const safeClientStatus = options.preserveSafeClientErrors && [400, 403, 404, 409, 429].includes(response.status);
+    throw Object.assign(new Error(
+      result?.error_description || result?.error || `The integration broker returned HTTP ${response.status}.`
+    ), { status: safeClientStatus ? response.status : 502 });
   }
   return result;
 }

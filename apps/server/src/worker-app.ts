@@ -1,5 +1,6 @@
 import {
   AGENT_FEEDBACK_RECENT_LIMIT,
+  isTenantRole,
   MCP_ACTIVITY_RECENT_LIMIT,
   MCP_SETTABLE_FINDING_STATUSES,
   RUNNER_TOKEN_TTL_SECONDS
@@ -47,6 +48,7 @@ import path from "node:path";
 import { createAccessControl, requestHasReadAccess } from "./access.js";
 import { auditStatement } from "./audit-events.js";
 import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
+import { registerMcpGatewayTenantRoutes } from "./mcp-gateway.js";
 import {
   createCloudflareAccessVerifier,
   type AccessIdentity,
@@ -171,8 +173,6 @@ const LINEAR_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const accessVerifiers = new Map<string, AccessJwtVerifier>();
-const tenantRoles = new Set<TenantRole>(["owner", "admin", "reviewer", "read_only"]);
-
 const statuses = new Set<FindingStatus>(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]);
 const outcomes = new Set<ReproOutcome>(["reproduced", "not_reproduced", "inconclusive", "failed_to_run"]);
 
@@ -858,6 +858,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   });
 
   registerInternalRunnerRoutes(app, env, upload, getFinding, getAuthProfile, getSettings);
+  registerMcpGatewayTenantRoutes(app, env, accessControl.requireHumanAccess);
   registerMcpOAuthRoutes(app, env, accessControl.requireHumanAccess);
 
   app.put(
@@ -1245,8 +1246,8 @@ export async function resolveTenantMember(env: BugsprayBindings, identity: Acces
     ]);
     row = await first(env.DB, "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [identity.email]);
   }
-  const role = String(row?.role || "") as TenantRole;
-  if (!tenantRoles.has(role)) throw new Error("The Cloudflare Access identity is not a member of this bugspray tenant.");
+  const role = String(row?.role || "");
+  if (!isTenantRole(role)) throw new Error("The Cloudflare Access identity is not a member of this bugspray tenant.");
   return { ...identity, role };
 }
 
@@ -3341,9 +3342,8 @@ function requiredEmail(value: unknown) {
 }
 
 function requiredTenantRole(value: unknown): TenantRole {
-  const role = typeof value === "string" ? value : "";
-  if (!tenantRoles.has(role as TenantRole)) throw badRequest("role must be owner, admin, reviewer, or read_only.");
-  return role as TenantRole;
+  if (!isTenantRole(value)) throw badRequest("role must be owner, admin, reviewer, or read_only.");
+  return value;
 }
 
 function requiredServiceTokenScopes(value: unknown): ServiceTokenScope[] {

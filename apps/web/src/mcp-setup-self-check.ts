@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { defaultMcpAuthentication, mcpClientSetup } from "./components/mcp-setup-card.js";
 import { oauthReturnPath } from "./oauth-return.js";
 
-const endpoint = "https://syncly.bugspray.io/mcp";
+const endpoint = "https://mcp.bugspray.io/mcp";
 
 assert.equal(defaultMcpAuthentication(true), "oauth");
 assert.equal(defaultMcpAuthentication(false), "service_token");
 
 const codexOauth = mcpClientSetup("Codex", endpoint, "oauth");
-assert.match(codexOauth.content, /codex mcp add bugspray --url https:\/\/syncly\.bugspray\.io\/mcp/);
+assert.match(codexOauth.content, /codex mcp add bugspray --url https:\/\/mcp\.bugspray\.io\/mcp/);
 assert.match(codexOauth.content, /codex mcp login bugspray/);
 assert.doesNotMatch(codexOauth.content, /TOKEN|bearer/i);
 
@@ -41,7 +41,12 @@ assert.equal(
   oauthReturnPath("?oauth_return=%2Foauth%2Fauthorize%3Fclient_id%3Dclient_1%26state%3Dcodex"),
   "/oauth/authorize?client_id=client_1&state=codex"
 );
+assert.equal(
+  oauthReturnPath("?oauth_return=%2Foauth%2Fgateway%2Fauthorize%3Fstate%3Dbroker-state"),
+  "/oauth/gateway/authorize?state=broker-state"
+);
 assert.equal(oauthReturnPath("?oauth_return=https%3A%2F%2Fattacker.example%2Foauth%2Fauthorize"), null);
+assert.equal(oauthReturnPath("?oauth_return=https%3A%2F%2Fattacker.example%2Foauth%2Fgateway%2Fauthorize"), null);
 assert.equal(oauthReturnPath("?oauth_return=%2Fsettings"), null);
 
 console.log("MCP setup self-check passed");
