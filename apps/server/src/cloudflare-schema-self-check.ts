@@ -83,9 +83,10 @@ const findingAnalysisMigration = await readFile(
   "utf8"
 );
 const findingPublicNumbersMigration = await readFile(
-  path.join(rootDir, "migrations/0034_finding_public_numbers.sql"),
+  path.join(rootDir, "migrations/0035_finding_public_numbers.sql"),
   "utf8"
 );
+const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(initialMigration);
@@ -159,6 +160,7 @@ database.exec(falsePositiveFeedbackSoftDeleteMigration);
 database.exec(reproRetryScheduleMigration);
 database.exec(missingFeatureReportingMigration);
 database.exec(findingAnalysisMigration);
+database.exec(mcpOauthMigration);
 for (const [id, createdAt] of [
   ["finding_legacy_late", "2026-01-03"],
   ["finding_legacy_same_timestamp_z", "2026-01-02"],
@@ -277,6 +279,12 @@ for (const table of [
   "ingestion_events",
   "login_failures",
   "mcp_activity",
+  "mcp_oauth_access_tokens",
+  "mcp_oauth_authorization_codes",
+  "mcp_oauth_authorization_requests",
+  "mcp_oauth_clients",
+  "mcp_oauth_registration_attempts",
+  "mcp_oauth_refresh_tokens",
   "pr_run_findings",
   "pr_run_repro_runs",
   "pr_runs",

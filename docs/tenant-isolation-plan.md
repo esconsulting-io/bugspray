@@ -73,13 +73,13 @@ Every tenant deployment owns:
 - one private R2 bucket containing findings, repro outputs, and encrypted browser authentication state;
 - one Queue and one Container/Durable Object namespace for repro work;
 - a unique data-encryption key, agent/service credentials, and broker credential;
-- tenant-specific Cloudflare Access policy and audience.
+- tenant-specific Cloudflare Access policy and audience, plus narrowly scoped public protocol applications for OAuth metadata, registration, token exchange, and authenticated MCP transport.
 
 No application table has a `tenant_id`. The Worker bindings and immutable `BUGSPRAY_TENANT_ID` define the boundary. This removes an entire class of forgotten-filter bugs.
 
 ### Human identity and authorization
 
-Hosted deployments use Cloudflare Access backed by the customer's or bugspray's OIDC identity provider. The Worker validates the Access JWT issuer, audience, signature, and lifetime before trusting the identity.
+Hosted deployments use Cloudflare Access backed by the customer's or bugspray's OIDC identity provider. The Worker validates the Access JWT issuer, audience, signature, and lifetime before trusting the identity. More-specific Access applications bypass the human login gate only for `/.well-known/*`, `/oauth/register`, `/oauth/token`, and `/mcp`, because an OAuth client must reach those routes before it has a human session. The Worker independently authenticates and authorizes the MCP transport and OAuth grants; authorization and consent routes remain covered by the tenant's human Access policy.
 
 Application roles are:
 
@@ -95,6 +95,8 @@ The initial owner is explicitly bootstrapped during provisioning. Additional mem
 Each tenant issues independent, named service credentials. Only a hash is stored. Credentials are revocable, can expire, and carry the minimum scopes needed by the MCP/API client. A credential is checked only inside its tenant's deployment and cannot select another tenant.
 
 The legacy `QA_SUITE_TOKEN` remains only as a per-deployment bootstrap credential while managed service credentials are rolled out. It must be unique per tenant and rotated after bootstrap.
+
+Interactive MCP clients use the tenant deployment as an OAuth 2.1 authorization server. Dynamic client registrations, short-lived authorization requests and codes, hashed one-hour access tokens, and hashed rotating 30-day refresh tokens live only in that tenant's D1 database. Authorization requires S256 PKCE and explicit consent from a signed-in tenant member. Every MCP request re-resolves the member's current tenant role, applies the same API role matrix to MCP-backed operations, and fails when the membership is removed. Unattended agents use a separate managed service credential with only the `mcp` scope.
 
 ### Integrations
 

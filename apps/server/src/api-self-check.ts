@@ -236,6 +236,7 @@ try {
     appBaseUrl: "http://legacy.local",
     reportMissingFeatures: false,
     mcpActivityAvailable: false,
+    mcpOauthAvailable: false,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: true,
     automaticReauthAvailable: false,

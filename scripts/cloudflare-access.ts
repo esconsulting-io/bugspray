@@ -8,6 +8,7 @@ type CloudflareEnvelope<T> = {
 
 export type AccessApplication = {
   id: string;
+  name: string;
   audience: string;
   domain: string;
   type: string;
@@ -16,7 +17,74 @@ export type AccessApplication = {
 export type AccessPolicy = {
   id: string;
   name: string;
+  decision?: string;
+  include?: unknown[];
 };
+
+export const MCP_PUBLIC_ACCESS_PATHS = {
+  metadata: "/.well-known/*",
+  registration: "/oauth/register",
+  token: "/oauth/token",
+  transport: "/mcp"
+} as const;
+export type McpPublicAccessKey = keyof typeof MCP_PUBLIC_ACCESS_PATHS;
+export type McpPublicAccessClaim = {
+  applicationId?: string;
+  policyId?: string;
+  pendingName?: string;
+  pendingDomain?: string;
+};
+export type McpPublicAccessClaims = Partial<Record<McpPublicAccessKey, McpPublicAccessClaim>>;
+export type TenantAccessResources = {
+  applicationId?: string;
+  humanPolicyId?: string;
+  serviceTokenId?: string;
+  servicePolicyId?: string;
+  mcpPublicAccess?: McpPublicAccessClaims;
+};
+
+export function mcpPublicAccessApplications(id: string, hostname: string) {
+  return Object.entries(MCP_PUBLIC_ACCESS_PATHS).map(([key, pathname]) => ({
+    key: key as McpPublicAccessKey,
+    name: `Bugspray ${id} MCP ${key}`,
+    domain: `${hostname}${pathname}`
+  }));
+}
+
+export function mcpPublicAccessPolicy(id: string, key: McpPublicAccessKey) {
+  return {
+    name: `Bugspray ${id} MCP ${key} public`,
+    decision: "bypass",
+    precedence: 1,
+    include: [{ everyone: {} }]
+  };
+}
+
+export async function verifyMcpPublicAccessClaims(
+  api: Pick<CloudflareAccessApi, "getApplication" | "getPolicy">,
+  id: string,
+  hostname: string,
+  claims: McpPublicAccessClaims | undefined
+) {
+  for (const expected of mcpPublicAccessApplications(id, hostname)) {
+    const claim = claims?.[expected.key];
+    if (!claim?.applicationId || !claim.policyId) {
+      throw new Error(`MCP public Access claim ${expected.key} is incomplete for ${id}.`);
+    }
+    const application = await api.getApplication(claim.applicationId);
+    if (!application || application.type !== "self_hosted" || application.name !== expected.name || application.domain !== expected.domain) {
+      throw new Error(`MCP public Access application ${expected.key} is missing or does not match ${expected.domain}.`);
+    }
+    const policy = await api.getPolicy(claim.applicationId, claim.policyId);
+    const allowsEveryone = policy?.include?.some((rule) =>
+      Boolean(rule && typeof rule === "object" && !Array.isArray(rule) && "everyone" in rule)
+    );
+    if (!policy || policy.name !== mcpPublicAccessPolicy(id, expected.key).name ||
+      policy.decision !== "bypass" || !allowsEveryone) {
+      throw new Error(`MCP public Access policy ${expected.key} is missing or is not the expected Everyone bypass.`);
+    }
+  }
+}
 
 export type AccessIdentityProvider = {
   id: string;
@@ -218,6 +286,7 @@ function parseApplication(value: unknown): AccessApplication {
   const application = record(value, "Access application");
   return {
     id: requiredString(application, "id", "Access application id"),
+    name: requiredString(application, "name", "Access application name"),
     audience: requiredString(application, "aud", "Access application audience"),
     domain: requiredString(application, "domain", "Access application domain"),
     type: requiredString(application, "type", "Access application type")
@@ -228,7 +297,9 @@ function parsePolicy(value: unknown): AccessPolicy {
   const policy = record(value, "Access policy");
   return {
     id: requiredString(policy, "id", "Access policy id"),
-    name: requiredString(policy, "name", "Access policy name")
+    name: requiredString(policy, "name", "Access policy name"),
+    ...(typeof policy.decision === "string" ? { decision: policy.decision } : {}),
+    ...(Array.isArray(policy.include) ? { include: policy.include } : {})
   };
 }
 
