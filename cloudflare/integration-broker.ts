@@ -1,4 +1,4 @@
-import { importJWK, jwtVerify, SignJWT, type JWK } from "jose";
+import { jwtVerify, SignJWT } from "jose";
 import type { GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
 import {
   createGitHubAppIssue,
@@ -32,12 +32,15 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "../apps/server/src/slack.js";
+import {
+  handleMcpGatewayInternalRequest,
+  handleMcpGatewayRequest,
+  pruneExpiredMcpGatewayGrants,
+  type McpGatewayBindings
+} from "./mcp-gateway.js";
+import { importBrokerSigningKeys } from "./broker-signing.js";
 
-type BrokerBindings = {
-  CONTROL_DB: D1Database;
-  BUGSPRAY_BROKER_PUBLIC_JWK: string;
-  BUGSPRAY_BROKER_PUBLIC_URL: string;
-  BUGSPRAY_BROKER_SIGNING_JWK: string;
+type BrokerBindings = McpGatewayBindings & {
   BUGSPRAY_RELEASE_SHA?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
@@ -70,10 +73,13 @@ const CHECK_RUN_CONCLUSIONS: GitHubCheckRunConclusion[] =
 let signingKeys: Promise<{ privateKey: CryptoKey; publicKey: CryptoKey }> | null = null;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     try {
-      await validateBindings(env);
       const url = new URL(request.url);
+      if (url.origin === env.BUGSPRAY_MCP_PUBLIC_URL) {
+        return await handleMcpGatewayRequest(request, env, context);
+      }
+      await validateBindings(env);
       if (url.origin !== env.BUGSPRAY_BROKER_PUBLIC_URL) {
         return json({ error: "The request host does not match the integration broker." }, 421);
       }
@@ -83,6 +89,9 @@ export default {
       if (request.method === "POST" && url.pathname.startsWith("/internal/")) {
         const tenant = await authenticateTenant(request, env);
         const body = await smallJson(request);
+        if (url.pathname.startsWith("/internal/mcp/")) {
+          return await handleMcpGatewayInternalRequest(url.pathname, env, tenant, body);
+        }
         if (url.pathname === "/internal/slack/authorize") return await slackAuthorize(env, tenant, body);
         if (url.pathname === "/internal/linear/authorize") return await linearAuthorize(env, tenant, body);
         if (url.pathname === "/internal/linear/refresh") return await linearRefresh(env, tenant, body);
@@ -114,7 +123,10 @@ export default {
   },
 
   async scheduled(_event, env) {
-    await run(env.CONTROL_DB, "DELETE FROM oauth_transactions WHERE expires_at < ?", [Math.floor(Date.now() / 1000) - 24 * 60 * 60]);
+    await Promise.all([
+      run(env.CONTROL_DB, "DELETE FROM oauth_transactions WHERE expires_at < ?", [Math.floor(Date.now() / 1000) - 24 * 60 * 60]),
+      pruneExpiredMcpGatewayGrants(env)
+    ]);
   }
 } satisfies ExportedHandler<BrokerBindings>;
 
@@ -661,36 +673,19 @@ async function tenantLinearWorkspace(env: BrokerBindings, tenantId: string, valu
 }
 
 async function brokerKeys(env: BrokerBindings) {
-  if (!signingKeys) signingKeys = importBrokerKeys(env);
+  if (!signingKeys) signingKeys = importBrokerSigningKeys(env);
   return signingKeys;
-}
-
-async function importBrokerKeys(env: BrokerBindings) {
-  let privateJwk: JWK;
-  let publicJwk: JWK;
-  try {
-    privateJwk = JSON.parse(env.BUGSPRAY_BROKER_SIGNING_JWK) as JWK;
-    publicJwk = JSON.parse(env.BUGSPRAY_BROKER_PUBLIC_JWK) as JWK;
-  } catch {
-    throw new Error("Broker signing keys must be valid JSON Web Keys.");
-  }
-  if (
-    privateJwk.kty !== "EC" || privateJwk.crv !== "P-256" || typeof privateJwk.d !== "string" ||
-    publicJwk.kty !== "EC" || publicJwk.crv !== "P-256" || publicJwk.d ||
-    privateJwk.x !== publicJwk.x || privateJwk.y !== publicJwk.y
-  ) {
-    throw new Error("Broker public and private signing keys do not match.");
-  }
-  const privateKey = await importJWK(privateJwk, "ES256");
-  const publicKey = await importJWK(publicJwk, "ES256");
-  if (!(privateKey instanceof CryptoKey) || !(publicKey instanceof CryptoKey)) throw new Error("Broker signing keys must use ES256.");
-  return { privateKey, publicKey };
 }
 
 async function validateBindings(env: BrokerBindings) {
   const url = new URL(env.BUGSPRAY_BROKER_PUBLIC_URL);
   if (url.protocol !== "https:" || url.origin !== env.BUGSPRAY_BROKER_PUBLIC_URL || url.port) {
     throw new Error("BUGSPRAY_BROKER_PUBLIC_URL must be an HTTPS origin.");
+  }
+  const mcpUrl = new URL(env.BUGSPRAY_MCP_PUBLIC_URL);
+  if (mcpUrl.protocol !== "https:" || mcpUrl.origin !== env.BUGSPRAY_MCP_PUBLIC_URL || mcpUrl.port ||
+    mcpUrl.origin === url.origin) {
+    throw new Error("BUGSPRAY_MCP_PUBLIC_URL must be a distinct HTTPS origin.");
   }
   if (Boolean(env.CF_ACCESS_CLIENT_ID) !== Boolean(env.CF_ACCESS_CLIENT_SECRET)) {
     throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be configured together.");

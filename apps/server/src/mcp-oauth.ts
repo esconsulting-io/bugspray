@@ -1,5 +1,29 @@
 import express from "express";
 import type { McpOAuthAuthorizationRequest, TenantRole } from "../../shared/types.js";
+import {
+  ACCESS_TOKEN_TTL_MS,
+  AUTHORIZATION_CODE_TTL_MS,
+  AUTHORIZATION_REQUEST_TTL_MS,
+  authorizedRedirectUri,
+  clientSupportsRefresh,
+  clientRegistrationStorageValues,
+  INACTIVE_CLIENT_TTL_MS,
+  MCP_SCOPE,
+  mcpAuthorizationServerMetadata,
+  mcpChallenge,
+  mcpProtectedResourceMetadata,
+  normalizeScope,
+  oauthTokenSet,
+  OAuthError,
+  pkceChallenge,
+  randomSecret,
+  REFRESH_TOKEN_TTL_MS,
+  registrationRateLimitValues,
+  requiredOAuthString,
+  validatedClientRegistration,
+  type OAuthClientRow,
+  type OAuthErrorCode
+} from "../../shared/mcp-oauth.js";
 import type { AccessIdentity } from "./cloudflare-access.js";
 import { auditStatement, conditionalAuditStatement } from "./audit-events.js";
 import {
@@ -11,13 +35,6 @@ import {
 } from "./cloudflare-storage.js";
 import { makeId, nowIso } from "./utils.js";
 
-const MCP_SCOPE = "mcp";
-const AUTHORIZATION_REQUEST_TTL_MS = 10 * 60 * 1000;
-const AUTHORIZATION_CODE_TTL_MS = 5 * 60 * 1000;
-const ACCESS_TOKEN_TTL_MS = 60 * 60 * 1000;
-const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const INACTIVE_CLIENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const MAX_REDIRECT_URIS = 10;
 const REGISTRATION_WINDOW_MS = 60 * 60 * 1000;
 const MAX_REGISTRATIONS_PER_WINDOW = 20;
 const MAX_TENANT_REGISTRATIONS_PER_WINDOW = 200;
@@ -27,13 +44,6 @@ type McpOAuthActor = {
   email: string;
   name: string;
   role: TenantRole;
-};
-
-type OAuthClientRow = {
-  client_id: string;
-  client_name: string;
-  redirect_uris: string;
-  grant_types: string;
 };
 
 type OAuthConsentRow = {
@@ -71,29 +81,6 @@ export type McpOAuthIdentity = {
   role: TenantRole;
 };
 
-type OAuthErrorCode =
-  | "access_denied"
-  | "invalid_client"
-  | "invalid_client_metadata"
-  | "invalid_grant"
-  | "invalid_redirect_uri"
-  | "invalid_request"
-  | "invalid_scope"
-  | "server_error"
-  | "too_many_requests"
-  | "unsupported_grant_type"
-  | "unsupported_response_type";
-
-class OAuthError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: OAuthErrorCode,
-    message: string
-  ) {
-    super(message);
-  }
-}
-
 export function isMcpOAuthPath(pathname: string) {
   return pathname === "/.well-known/oauth-protected-resource" ||
     pathname === "/.well-known/oauth-protected-resource/mcp" ||
@@ -106,33 +93,15 @@ export function isMcpOAuthPath(pathname: string) {
 
 export function mcpOAuthProtectedResourceMetadata(env: Pick<BugsprayBindings, "QA_SUITE_PUBLIC_URL">) {
   const origin = publicOrigin(env);
-  return {
-    resource: `${origin}/mcp`,
-    authorization_servers: [origin],
-    scopes_supported: [MCP_SCOPE],
-    resource_documentation: `${origin}/settings`
-  };
+  return mcpProtectedResourceMetadata(origin, `${origin}/settings`);
 }
 
 export function mcpOAuthChallenge(env: Pick<BugsprayBindings, "QA_SUITE_PUBLIC_URL">) {
-  return `Bearer resource_metadata="${publicOrigin(env)}/.well-known/oauth-protected-resource/mcp", scope="${MCP_SCOPE}"`;
+  return mcpChallenge(publicOrigin(env));
 }
 
 export function mcpOAuthAuthorizationServerMetadata(env: Pick<BugsprayBindings, "QA_SUITE_PUBLIC_URL">) {
-  const origin = publicOrigin(env);
-  return {
-    issuer: origin,
-    authorization_endpoint: `${origin}/oauth/authorize`,
-    token_endpoint: `${origin}/oauth/token`,
-    registration_endpoint: `${origin}/oauth/register`,
-    scopes_supported: [MCP_SCOPE],
-    response_types_supported: ["code"],
-    response_modes_supported: ["query"],
-    grant_types_supported: ["authorization_code", "refresh_token"],
-    token_endpoint_auth_methods_supported: ["none"],
-    code_challenge_methods_supported: ["S256"],
-    authorization_response_iss_parameter_supported: true
-  };
+  return mcpAuthorizationServerMetadata(publicOrigin(env));
 }
 
 export function registerMcpOAuthRoutes(
@@ -171,23 +140,8 @@ export function registerMcpOAuthRoutes(
   });
 
   app.post("/oauth/register", jsonBody, oauthRoute(async (req, res) => {
-    const input = objectBody(req.body);
-    const clientName = input.client_name === undefined
-      ? "MCP client"
-      : requiredPrintableString(input.client_name, "client_name", 100);
-    const redirectUris = redirectUriList(input.redirect_uris);
-    const grantTypes = stringSet(input.grant_types ?? ["authorization_code", "refresh_token"], "grant_types");
-    const responseTypes = stringSet(input.response_types ?? ["code"], "response_types");
-    const scope = input.scope === undefined ? MCP_SCOPE : normalizeScope(requiredPrintableString(input.scope, "scope", 100));
-    if (!grantTypes.includes("authorization_code") || grantTypes.some((value) => !["authorization_code", "refresh_token"].includes(value))) {
-      throw new OAuthError(400, "invalid_request", "grant_types must contain authorization_code and may contain refresh_token.");
-    }
-    if (responseTypes.length !== 1 || responseTypes[0] !== "code") {
-      throw new OAuthError(400, "invalid_request", "response_types must contain only code.");
-    }
-    if ((input.token_endpoint_auth_method ?? "none") !== "none") {
-      throw new OAuthError(400, "invalid_client_metadata", "Bugspray supports public PKCE clients with token_endpoint_auth_method none.");
-    }
+    const registration = validatedClientRegistration(req.body);
+    const { clientName, redirectUris, grantTypes, responseTypes, scope } = registration;
     const registeredAt = Date.now();
     const clientKey = await hashToken(req.header("cf-connecting-ip") || req.ip || "unknown");
     const clientId = makeId("client");
@@ -202,16 +156,14 @@ export function registerMcpOAuthRoutes(
                 WHERE client_key = ? AND registered_at >= ?) < ?
            AND (SELECT COUNT(*) FROM mcp_oauth_registration_attempts
                 WHERE registered_at >= ?) < ?`,
-        [
+        registrationRateLimitValues(
           registrationId,
           clientKey,
           registeredAt,
-          clientKey,
-          registeredAt - REGISTRATION_WINDOW_MS,
+          REGISTRATION_WINDOW_MS,
           MAX_REGISTRATIONS_PER_WINDOW,
-          registeredAt - REGISTRATION_WINDOW_MS,
           MAX_TENANT_REGISTRATIONS_PER_WINDOW
-        ]
+        )
       ),
       statement(
         env.DB,
@@ -219,16 +171,7 @@ export function registerMcpOAuthRoutes(
           (client_id, client_name, redirect_uris, grant_types, response_types, last_used_at, created_at)
          SELECT ?, ?, ?, ?, ?, ?, ?
          WHERE EXISTS (SELECT 1 FROM mcp_oauth_registration_attempts WHERE id = ?)`,
-        [
-          clientId,
-          clientName,
-          JSON.stringify(redirectUris),
-          JSON.stringify(grantTypes),
-          JSON.stringify(responseTypes),
-          createdAt,
-          createdAt,
-          registrationId
-        ]
+        clientRegistrationStorageValues(clientId, registration, createdAt, registrationId)
       )
     ]);
     if (!Number(reserved.meta.changes || 0)) {
@@ -250,10 +193,10 @@ export function registerMcpOAuthRoutes(
   app.get("/oauth/authorize", requireHumanAccess, oauthRoute(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Pragma", "no-cache");
-    const client = await registeredClient(env, queryString(req.query.client_id, "client_id"));
-    const redirectUri = authorizedRedirectUri(client, queryString(req.query.redirect_uri, "redirect_uri"));
+    const client = await registeredClient(env, requiredOAuthString(req.query.client_id, "client_id"));
+    const redirectUri = authorizedRedirectUri(client, requiredOAuthString(req.query.redirect_uri, "redirect_uri"));
     const state = optionalQueryString(req.query.state);
-    const responseType = queryString(req.query.response_type, "response_type");
+    const responseType = requiredOAuthString(req.query.response_type, "response_type");
     if (responseType !== "code") {
       return redirectAuthorizationError(req, res, env, redirectUri, state,
         "unsupported_response_type", "Bugspray supports only the authorization code response type.");
@@ -262,9 +205,9 @@ export function registerMcpOAuthRoutes(
     let scope: string;
     let codeChallenge: string;
     try {
-      resource = validatedResource(queryString(req.query.resource, "resource"), env);
-      scope = normalizeScope(queryString(req.query.scope, "scope"));
-      codeChallenge = queryString(req.query.code_challenge, "code_challenge");
+      resource = validatedResource(requiredOAuthString(req.query.resource, "resource"), env);
+      scope = normalizeScope(requiredOAuthString(req.query.scope, "scope"));
+      codeChallenge = requiredOAuthString(req.query.code_challenge, "code_challenge");
       if (!/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge) || req.query.code_challenge_method !== "S256") {
         throw new OAuthError(400, "invalid_request", "Bugspray requires an S256 PKCE code challenge.");
       }
@@ -303,7 +246,7 @@ export function registerMcpOAuthRoutes(
 
   app.get("/oauth/authorization-request", requireHumanAccess, oauthRoute(async (req, res) => {
     const actor = await responseActor(res, env);
-    const requestId = queryString(req.query.request_id, "request_id");
+    const requestId = requiredOAuthString(req.query.request_id, "request_id");
     const pending = await first<OAuthConsentRow>(
       env.DB,
       `SELECT clients.client_name, requests.redirect_uri
@@ -328,7 +271,7 @@ export function registerMcpOAuthRoutes(
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Pragma", "no-cache");
     const actor = await responseActor(res, env);
-    const requestId = requiredFormString(req.body?.request_id, "request_id");
+    const requestId = requiredOAuthString(req.body?.request_id, "request_id");
     const pending = await first<OAuthGrantRow>(
       env.DB,
       `SELECT client_id, actor_id, actor_email, actor_name, redirect_uri, state, resource, scope, code_challenge
@@ -389,13 +332,13 @@ export function registerMcpOAuthRoutes(
   }));
 
   app.post("/oauth/token", formBody, oauthRoute(async (req, res) => {
-    const client = await registeredClient(env, requiredFormString(req.body?.client_id, "client_id"));
-    const resource = validatedResource(requiredFormString(req.body?.resource, "resource"), env);
-    const grantType = requiredFormString(req.body?.grant_type, "grant_type");
+    const client = await registeredClient(env, requiredOAuthString(req.body?.client_id, "client_id"));
+    const resource = validatedResource(requiredOAuthString(req.body?.resource, "resource"), env);
+    const grantType = requiredOAuthString(req.body?.grant_type, "grant_type");
     if (grantType === "authorization_code") {
-      const redirectUri = authorizedRedirectUri(client, requiredFormString(req.body?.redirect_uri, "redirect_uri"));
-      const code = requiredFormString(req.body?.code, "code");
-      const codeVerifier = requiredFormString(req.body?.code_verifier, "code_verifier");
+      const redirectUri = authorizedRedirectUri(client, requiredOAuthString(req.body?.redirect_uri, "redirect_uri"));
+      const code = requiredOAuthString(req.body?.code, "code");
+      const codeVerifier = requiredOAuthString(req.body?.code_verifier, "code_verifier");
       if (!/^[A-Za-z0-9._~-]{43,128}$/.test(codeVerifier)) {
         throw new OAuthError(400, "invalid_grant", "The PKCE code verifier is invalid.");
       }
@@ -422,8 +365,8 @@ export function registerMcpOAuthRoutes(
       if (!clientSupportsRefresh(client)) {
         throw new OAuthError(400, "unsupported_grant_type", "This MCP client is not registered for refresh tokens.");
       }
-      normalizeScope(req.body?.scope === undefined ? MCP_SCOPE : requiredFormString(req.body.scope, "scope"));
-      const refreshToken = requiredFormString(req.body?.refresh_token, "refresh_token");
+      normalizeScope(req.body?.scope === undefined ? MCP_SCOPE : requiredOAuthString(req.body.scope, "scope"));
+      const refreshToken = requiredOAuthString(req.body?.refresh_token, "refresh_token");
       const refreshTokenHash = await hashToken(refreshToken);
       const grant = await first<OAuthRefreshRow>(
         env.DB,
@@ -602,13 +545,7 @@ async function issueTokenSet(
     }
     throw error;
   }
-  return {
-    access_token: accessToken,
-    token_type: "Bearer",
-    expires_in: ACCESS_TOKEN_TTL_MS / 1000,
-    ...(refreshToken ? { refresh_token: refreshToken } : {}),
-    scope: grant.scope
-  };
+  return oauthTokenSet(accessToken, refreshToken, grant.scope);
 }
 
 async function registeredClient(env: BugsprayBindings, clientId: string) {
@@ -622,100 +559,8 @@ async function registeredClient(env: BugsprayBindings, clientId: string) {
   return client;
 }
 
-function clientSupportsRefresh(client: OAuthClientRow) {
-  return parseJsonStrings(client.grant_types).includes("refresh_token");
-}
-
-function authorizedRedirectUri(client: OAuthClientRow, value: string) {
-  const normalized = redirectUri(value);
-  const allowed = parseJsonStrings(client.redirect_uris);
-  if (!allowed.some((candidate) => redirectUrisMatch(normalized, candidate))) {
-    throw new OAuthError(400, "invalid_redirect_uri", "redirect_uri is not registered for this client.");
-  }
-  return normalized;
-}
-
-function redirectUriList(value: unknown) {
-  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_REDIRECT_URIS) {
-    throw new OAuthError(400, "invalid_redirect_uri", `redirect_uris must contain between 1 and ${MAX_REDIRECT_URIS} entries.`);
-  }
-  const values = [...new Set(value.map((candidate) => redirectUri(candidate)))];
-  if (values.length !== value.length) throw new OAuthError(400, "invalid_redirect_uri", "redirect_uris must not contain duplicates.");
-  return values;
-}
-
-function redirectUri(value: unknown) {
-  if (typeof value !== "string" || value.length < 1 || value.length > 2_048) {
-    throw new OAuthError(400, "invalid_redirect_uri", "Each redirect URI must be a bounded absolute URL.");
-  }
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new OAuthError(400, "invalid_redirect_uri", "Each redirect URI must be a valid absolute URL.");
-  }
-  const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
-  if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) ||
-    url.username || url.password || url.hash) {
-    throw new OAuthError(400, "invalid_redirect_uri", "Redirect URIs must use HTTPS or loopback HTTP and cannot contain credentials or fragments.");
-  }
-  return url.href;
-}
-
-function redirectUrisMatch(requested: string, registered: string) {
-  if (requested === registered) return true;
-  const requestedUrl = new URL(requested);
-  const registeredUrl = new URL(registered);
-  const loopbackHosts = new Set(["127.0.0.1", "[::1]", "localhost"]);
-  return loopbackHosts.has(requestedUrl.hostname) &&
-    requestedUrl.hostname === registeredUrl.hostname &&
-    requestedUrl.protocol === registeredUrl.protocol &&
-    requestedUrl.pathname === registeredUrl.pathname &&
-    requestedUrl.search === registeredUrl.search;
-}
-
-function normalizeScope(value: string) {
-  const scopes = [...new Set(value.trim().split(/\s+/).filter(Boolean))];
-  if (scopes.length !== 1 || scopes[0] !== MCP_SCOPE) {
-    throw new OAuthError(400, "invalid_scope", "Bugspray MCP connections require the mcp scope.");
-  }
-  return MCP_SCOPE;
-}
-
 function publicOrigin(env: Pick<BugsprayBindings, "QA_SUITE_PUBLIC_URL">) {
   return new URL(env.QA_SUITE_PUBLIC_URL).origin;
-}
-
-function objectBody(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new OAuthError(400, "invalid_request", "The OAuth request body must be a JSON object.");
-  }
-  return value as Record<string, unknown>;
-}
-
-function stringSet(value: unknown, field: string) {
-  if (!Array.isArray(value) || !value.length || value.some((candidate) => typeof candidate !== "string" || !candidate)) {
-    throw new OAuthError(400, "invalid_request", `${field} must be a non-empty string array.`);
-  }
-  const values = [...new Set(value as string[])];
-  if (values.length !== value.length) throw new OAuthError(400, "invalid_request", `${field} must not contain duplicates.`);
-  return values;
-}
-
-function requiredPrintableString(value: unknown, field: string, maxLength: number) {
-  if (typeof value !== "string") throw new OAuthError(400, "invalid_request", `${field} is required.`);
-  const normalized = value.trim();
-  if (!normalized || normalized.length > maxLength || /[\u0000-\u001f\u007f]/.test(normalized)) {
-    throw new OAuthError(400, "invalid_request", `${field} must contain printable text no longer than ${maxLength} characters.`);
-  }
-  return normalized;
-}
-
-function queryString(value: unknown, field: string) {
-  if (typeof value !== "string" || !value || value.length > 2_048) {
-    throw new OAuthError(400, "invalid_request", `${field} is required and must be a bounded string.`);
-  }
-  return value;
 }
 
 function validatedResource(resource: string, env: Pick<BugsprayBindings, "QA_SUITE_PUBLIC_URL">) {
@@ -727,20 +572,7 @@ function validatedResource(resource: string, env: Pick<BugsprayBindings, "QA_SUI
 
 function optionalQueryString(value: unknown) {
   if (value === undefined) return null;
-  return queryString(value, "state");
-}
-
-function requiredFormString(value: unknown, field: string) {
-  return queryString(value, field);
-}
-
-function parseJsonStrings(value: string) {
-  try {
-    const parsed = JSON.parse(value);
-    return Array.isArray(parsed) && parsed.every((candidate) => typeof candidate === "string") ? parsed : [];
-  } catch {
-    return [];
-  }
+  return requiredOAuthString(value, "state");
 }
 
 function grantTokenValues(
@@ -749,7 +581,7 @@ function grantTokenValues(
   return [grant.client_id, grant.actor_id, grant.actor_email, grant.actor_name, grant.resource, grant.scope];
 }
 
-async function responseActor(res: express.Response, env: BugsprayBindings): Promise<McpOAuthActor> {
+export async function responseActor(res: express.Response, env: BugsprayBindings): Promise<McpOAuthActor> {
   const identity = res.locals.bugsprayIdentity as AccessIdentity | undefined;
   if (!identity) throw new OAuthError(401, "access_denied", "Sign in to Bugspray before authorizing this connection.");
   const id = identity.email || await passwordActorId(env);
@@ -767,7 +599,7 @@ async function requireActiveActor(env: BugsprayBindings, email: string, actorId:
   }
 }
 
-async function activeActorRole(env: BugsprayBindings, email: string, actorId: string): Promise<TenantRole | null> {
+export async function activeActorRole(env: BugsprayBindings, email: string, actorId: string): Promise<TenantRole | null> {
   if (!email) return actorId === await passwordActorId(env) ? "owner" : null;
   const membership = await first<{ role: TenantRole }>(
     env.DB,
@@ -779,14 +611,6 @@ async function activeActorRole(env: BugsprayBindings, email: string, actorId: st
 
 async function passwordActorId(env: BugsprayBindings) {
   return `password-admin:${await hashToken(`${env.QA_SUITE_TOKEN}\0${env.BUGSPRAY_ADMIN_PASSWORD || ""}`)}`;
-}
-
-async function pkceChallenge(verifier: string) {
-  return hashToken(verifier);
-}
-
-function randomSecret(prefix: string) {
-  return `${prefix}${crypto.randomUUID().replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "")}`;
 }
 
 function redirectAuthorizationError(

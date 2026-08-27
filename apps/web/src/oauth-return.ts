@@ -8,6 +8,8 @@ export function oauthReturnPath(search: string) {
   } catch {
     return null;
   }
-  if (target.origin !== base.origin || target.pathname !== "/oauth/authorize") return null;
+  if (target.origin !== base.origin || !["/oauth/authorize", "/oauth/gateway/authorize"].includes(target.pathname)) {
+    return null;
+  }
   return `${target.pathname}${target.search}`;
 }

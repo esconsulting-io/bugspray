@@ -264,7 +264,12 @@ export type SlackChannel = {
   name: string;
 };
 
-export type TenantRole = "owner" | "admin" | "reviewer" | "read_only";
+export const TENANT_ROLES = ["owner", "admin", "reviewer", "read_only"] as const;
+export type TenantRole = (typeof TENANT_ROLES)[number];
+
+export function isTenantRole(value: unknown): value is TenantRole {
+  return typeof value === "string" && TENANT_ROLES.some((role) => role === value);
+}
 
 export type TenantMember = {
   email: string;

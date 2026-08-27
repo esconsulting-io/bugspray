@@ -1,5 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 
+import { base64Url, sha256TextBase64Url } from "../../shared/crypto.js";
 import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
 
 export const RUNNER_CAPACITY_RETRY_DELAY_SECONDS = 15;
@@ -376,14 +377,7 @@ export async function decryptJson<T>(secret: string, value: string): Promise<T> 
 }
 
 export async function hashToken(token: string) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  return base64Url(new Uint8Array(digest));
-}
-
-function base64Url(value: Uint8Array) {
-  let binary = "";
-  for (const byte of value) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return sha256TextBase64Url(token);
 }
 
 function fromBase64Url(value: string) {

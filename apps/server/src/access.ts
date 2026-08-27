@@ -188,7 +188,8 @@ export function createAccessControl(options: AccessOptions) {
     }
     if (identity) return res.status(403).json({ error: "The request origin does not match this bugspray deployment." });
     res.setHeader("Cache-Control", "no-store");
-    if (req.method === "GET" && req.path === "/oauth/authorize" && req.originalUrl.length <= 8_192) {
+    if (req.method === "GET" && ["/oauth/authorize", "/oauth/gateway/authorize"].includes(req.path) &&
+      req.originalUrl.length <= 8_192) {
       return res.redirect(302, `/?oauth_return=${encodeURIComponent(req.originalUrl)}`);
     }
     return res.status(401).json({ error: "Sign in to bugspray before authorizing this connection." });

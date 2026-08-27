@@ -24,10 +24,10 @@ import {
   runnerQueueState,
   runnerTokenExpiration,
   type BugsprayBindings,
-  type RunnerQueueMessage,
-  type SqlValue
+  type RunnerQueueMessage
 } from "./cloudflare-storage.js";
 import { authenticateManagedServiceToken } from "./service-tokens.js";
+import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { isPlaywrightReadinessTimeout } from "./repro-retry.js";
 import {
   backfillHistoricalReproMedia,
@@ -59,40 +59,7 @@ for (const file of (await readdir(path.join(rootDir, "migrations"))).filter((nam
   database.exec(await readFile(path.join(rootDir, "migrations", file), "utf8"));
 }
 
-function boundStatement(sql: string, values: SqlValue[]) {
-  const prepared = database.prepare(sql);
-  return {
-    first: async () => (prepared.get(...values) as Record<string, unknown> | undefined) || null,
-    all: async () => ({ results: prepared.all(...values) as Record<string, unknown>[], success: true }),
-    run: async () => {
-      const result = prepared.run(...values);
-      return { success: true, meta: { changes: Number(result.changes) }, results: [] };
-    }
-  };
-}
-
-const db = {
-  prepare(sql: string) {
-    return {
-      bind(...values: SqlValue[]) {
-        assert.ok(values.length <= 100, `D1 statement exceeded 100 bind parameters (${values.length})`);
-        return boundStatement(sql, values);
-      }
-    };
-  },
-  async batch(statements: Array<ReturnType<typeof boundStatement>>) {
-    database.exec("BEGIN");
-    try {
-      const results = [];
-      for (const statement of statements) results.push(await statement.run());
-      database.exec("COMMIT");
-      return results;
-    } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
-    }
-  }
-};
+const db = createSqliteD1(database, { maxBindParameters: 100 });
 
 const objects = new Map<string, Uint8Array>();
 const artifacts = {
