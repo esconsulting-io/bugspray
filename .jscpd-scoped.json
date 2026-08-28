@@ -7,5 +7,6 @@
     "migrations",
     "plugins",
     "scripts"
-  ]
+  ],
+  "testPathRegex": "(^|/)(__tests__|tests|test|spec)(/|$)|(^|[._-])(test|spec|self-check)([._-]|$)|\\btest_|_test\\b"
 }
