@@ -13,6 +13,7 @@ import type {
   Settings
 } from "../../shared/types.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
+import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { postFindingToSlack } from "./slack.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -896,6 +897,7 @@ test("wait for cancellation", async () => {
   sortDb.prepare(`INSERT INTO findings
     (id, title, description, severity, status, repro_steps, created_at, updated_at)
     VALUES ('finding_updated_newer', 'Updated sort sample', '', 5, 'open', '[]', '2026-01-03', '2026-03-01')`).run();
+  seedSeverityFilterFindings(sortDb);
   sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
     VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01', 'running')`).run();
   sortDb.prepare(`INSERT INTO repro_runs (id, finding_id, started_at, runner_status)
@@ -933,6 +935,7 @@ test("wait for cancellation", async () => {
   );
   assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
   assert.equal(filteredPage.pagination.total, 1);
+  await assertSeverityFilters((params) => json(`${baseUrl}/api/findings?${params}`));
 
   const missingUrlForm = new FormData();
   missingUrlForm.append("metadata", JSON.stringify({

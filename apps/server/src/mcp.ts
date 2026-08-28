@@ -15,6 +15,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
+import { FINDING_SEVERITY_BUCKETS, type FindingSeverityLevel } from "../../shared/severity.js";
 import {
   FINDING_ANALYSIS_CONFIDENCES,
   MCP_SETTABLE_FINDING_STATUSES,
@@ -89,13 +90,15 @@ ${missingFeaturePolicy(reportMissingFeatures)}
 - Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
 const remediationLifecycleGuidance =
   "Reading or triaging a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, then call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready. A conclusive canonical repro updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress, which preserves active ownership. Inconclusive, failed_to_run, and cancelled runs leave status unchanged. Submitting the fix without a target URL links the PR as not verified without requiring a deployment and leaves status unchanged.";
+const severityImpact: Record<FindingSeverityLevel, string> = {
+  Negligible: "cosmetic or minor usability problem; the task still succeeds.",
+  Low: "non-core behavior is broken or causes significant friction; an easy workaround exists.",
+  Medium: "an important feature or workflow is partially or fully broken, but impact is limited or a reasonable workaround exists.",
+  High: "a core workflow is blocked, produces a critically wrong result, or corrupts recoverable data; there is no practical workaround or impact is broad.",
+  Critical: "the app or a major area is broadly unusable, data loss is irreversible, or there is serious security or privacy exposure. Reserve 10.0 for catastrophic system-wide loss or compromise affecting most users."
+};
 const severityRubric = `Severity rubric:
-- 1.0-2.9: cosmetic or minor usability problem; the task still succeeds.
-- 3.0-4.9: non-core behavior is broken or causes significant friction; an easy workaround exists.
-- 5.0-6.9: an important feature or workflow is partially or fully broken, but impact is limited or a reasonable workaround exists.
-- 7.0-8.9: a core workflow is blocked, produces a critically wrong result, or corrupts recoverable data; there is no practical workaround or impact is broad.
-- 9.0-9.9: the app or a major area is broadly unusable, data loss is irreversible, or there is serious security or privacy exposure.
-- 10.0: catastrophic system-wide loss or compromise affecting most users; reserve this score for the worst credible incidents.
+${FINDING_SEVERITY_BUCKETS.map(({ level, rangeLabel }) => `- ${level} (${rangeLabel}): ${severityImpact[level]}`).join("\n")}
 
 Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
 const sharedFixtureGuidance =
@@ -345,9 +348,7 @@ const submitBaseSchema = z.object({
     "Confidence in the analysis and likely explanation, not confidence that the visible behavior reproduced. Use low when product intent or root cause remains unverified."
   ),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
-  severity: z.number().min(1).max(10).describe(
-    "Choose 1.0-10.0 from observed user impact: 1-2 cosmetic or minor usability problem; 3-4 significant friction with an easy workaround; 5-6 important workflow broken with limited impact or a reasonable workaround; 7-8 core workflow blocked, critically wrong, or recoverably corrupt with no practical workaround; 9 serious broad unavailability, irreversible loss, or security/privacy exposure; 10 catastrophic system-wide loss or compromise. Use the lowest supported score when impact is uncertain."
-  ),
+  severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: reproStepsSchema.describe(
     "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to one sequential Repro N block; count and order must match, and every marker must execute before a conclusive outcome."
   ),

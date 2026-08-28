@@ -31,6 +31,12 @@ import { descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
+  FINDING_SEVERITY_BUCKETS,
+  findingSeverityBucket,
+  findingSeverityLevel,
+  type FindingSeverityLevel
+} from "@shared/severity";
+import {
   ArrowUpDown,
   BugOff,
   Check,
@@ -115,7 +121,7 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
   const requestedStatus = searchParams.get("status");
   const status = statuses.includes(requestedStatus as FindingStatus) ? requestedStatus! : "";
   const requestedSeverity = searchParams.get("severity");
-  const severityFilter = ["Low", "Medium", "High", "Critical"].includes(requestedSeverity || "") ? requestedSeverity! : "";
+  const severityFilter = findingSeverityBucket(requestedSeverity || "")?.level || "";
   const q = searchParams.get("q") || "";
   const includedTags = readUrlTags(searchParams, "includeTag");
   const excludedTags = readUrlTags(searchParams, "excludeTag");
@@ -1629,39 +1635,7 @@ function FindingPage() {
               {visibleReproRuns.length === 0 ? (
                 <EmptyState>No repro runs yet.</EmptyState>
               ) : (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <thead>
-                      <tr>
-                        <Th>Started</Th>
-                        <Th>Outcome</Th>
-                        {showFixVerifications && <Th>Fix</Th>}
-                        <Th>Summary</Th>
-                        <Th>Duration</Th>
-                        <Th>Exit code</Th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleReproRuns.map((run) => {
-                        const timestamp = run.startedAt || run.queuedAt;
-                        return <tr key={run.id}>
-                          <Td className="whitespace-nowrap">
-                            {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={durationNow} />
-                          </Td>
-                          <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
-                          {showFixVerifications && <Td className="whitespace-nowrap">
-                            {run.verificationPullRequestUrl ? (
-                              <PullRequestLink run={run} />
-                            ) : "—"}
-                          </Td>}
-                          <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
-                          <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
-                          <Td>{run.exitCode ?? "N/A"}</Td>
-                        </tr>;
-                      })}
-                    </tbody>
-                  </Table>
-                </div>
+                <ReproHistoryTable runs={visibleReproRuns} showFixVerifications={showFixVerifications} now={durationNow} />
               )}
             </CardContent>
           </Card>
@@ -2453,10 +2427,46 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
   );
 }
 
-function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
+export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: ReproRun[]; showFixVerifications: boolean; now: number }) {
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <thead>
+          <tr>
+            <Th>Started</Th>
+            <Th>Outcome</Th>
+            {showFixVerifications && <Th>Fix</Th>}
+            <Th>Summary</Th>
+            <Th>Duration</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => {
+            const timestamp = run.startedAt || run.queuedAt;
+            return <tr key={run.id}>
+              <Td className="whitespace-nowrap">
+                {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={now} />
+              </Td>
+              <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
+              {showFixVerifications && <Td className="whitespace-nowrap">
+                {run.verificationPullRequestUrl ? (
+                  <PullRequestLink run={run} />
+                ) : "—"}
+              </Td>}
+              <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
+              <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, now)}</Td>
+            </tr>;
+          })}
+        </tbody>
+      </Table>
+    </div>
+  );
+}
+
+export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
   const run = group.run;
   return (
-    <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-5">
+    <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
       {run?.verificationPullRequestUrl && (
         <EvidenceDetail label="Fix verification">
           <a
@@ -2476,7 +2486,6 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
       <EvidenceDetail label="Summary"><InlineCodeText>{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</InlineCodeText></EvidenceDetail>
       {run?.summary && run.error && <EvidenceDetail label="Error"><InlineCodeText>{run.error}</InlineCodeText></EvidenceDetail>}
       <EvidenceDetail label="Duration">{run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
-      <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
     </dl>
   );
 }
@@ -4109,19 +4118,26 @@ function McpValidationSummary({ event }: { event: McpActivity }) {
   );
 }
 
-const severityOptions = [
-  { value: "Low", label: "Low", score: 2.5, className: "!border-emerald-200 !bg-emerald-50 !text-emerald-800" },
-  { value: "Medium", label: "Medium", score: 5.5, className: "!border-amber-200 !bg-amber-50 !text-amber-800" },
-  { value: "High", label: "High", score: 8, className: "!border-orange-200 !bg-orange-50 !text-orange-800" },
-  { value: "Critical", label: "Critical", score: 9.5, className: "!border-red-200 !bg-red-50 !text-red-800" }
-] as const;
+const severityClasses: Record<FindingSeverityLevel, string> = {
+  Negligible: "!border-slate-200 !bg-slate-50 !text-slate-700",
+  Low: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
+  Medium: "!border-amber-200 !bg-amber-50 !text-amber-800",
+  High: "!border-orange-200 !bg-orange-50 !text-orange-800",
+  Critical: "!border-red-200 !bg-red-50 !text-red-800"
+};
+const severityOptions = FINDING_SEVERITY_BUCKETS.map(({ level, score }) => ({
+  value: level,
+  label: level,
+  score,
+  className: severityClasses[level]
+}));
 const severityFilterOptions = [{ value: "", label: "All severities" }, ...severityOptions];
 
-type SeverityLevel = typeof severityOptions[number]["value"];
+type SeverityLevel = FindingSeverityLevel;
 
 function severityPresentation(severity: number) {
-  const level: SeverityLevel = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
-  return { level, classes: severityOptions.find((option) => option.value === level)!.className };
+  const level = findingSeverityLevel(severity);
+  return { level, classes: severityClasses[level] };
 }
 
 function SeverityBadge({ severity }: { severity: number }) {

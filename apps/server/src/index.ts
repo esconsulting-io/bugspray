@@ -42,6 +42,7 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
+import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail as buildFindingStatusDetail } from "./finding-row.js";
 import { createBugsprayMcpServer } from "./mcp.js";
@@ -2380,14 +2381,10 @@ app.get("/api/findings", (req, res, next) => {
     }
     if (req.query.severityLevel !== undefined) {
       if (typeof req.query.severityLevel !== "string") throw badRequest("Unsupported severity level.");
-      const range = {
-        Low: "f.severity < 4",
-        Medium: "f.severity >= 4 AND f.severity < 7",
-        High: "f.severity >= 7 AND f.severity < 9",
-        Critical: "f.severity >= 9"
-      }[req.query.severityLevel];
-      if (!range) throw badRequest("Unsupported severity level.");
-      where.push(`(${range})`);
+      const filter = findingSeveritySqlFilter(req.query.severityLevel);
+      if (!filter) throw badRequest("Unsupported severity level.");
+      where.push(...filter.clauses);
+      params.push(...filter.parameters);
     }
     const tagFilterDetails: string[] = [];
     const includedTags = validateTags(queryValues(req.query.includeTag), tagFilterDetails, "includeTag", 50);

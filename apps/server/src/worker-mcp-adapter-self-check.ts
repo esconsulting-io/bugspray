@@ -28,6 +28,7 @@ import {
 } from "./cloudflare-storage.js";
 import { authenticateManagedServiceToken } from "./service-tokens.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
+import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { isPlaywrightReadinessTimeout } from "./repro-retry.js";
 import {
   backfillHistoricalReproMedia,
@@ -751,6 +752,7 @@ database.prepare(`INSERT INTO findings
 database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
   VALUES ('finding_updated_newer', 'Updated sort sample', '', 5, 'open', '[]', '2026-01-04', '2026-03-01')`).run();
+seedSeverityFilterFindings(database);
 database.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
   VALUES ('repro_sort_older', 'finding_sort_older', '2026-02-01')`).run();
 database.prepare(`INSERT INTO repro_runs (id, finding_id, started_at)
@@ -774,6 +776,7 @@ const filteredPage = await api("/findings?page=1&severityLevel=Medium&includeTag
 };
 assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
 assert.equal(filteredPage.pagination.total, 1);
+await assertSeverityFilters((params) => api(`/findings?${params}`) as Promise<{ findings: Array<{ id: string }> }>);
 const stats = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: stats.successes, errors: stats.errors }, { successes: 1, errors: 1 });
 

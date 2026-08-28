@@ -1,4 +1,5 @@
 import type { Finding, SlackChannel } from "../../shared/types.js";
+import { findingSeverityScoreLabel } from "../../shared/severity.js";
 
 export const DEFAULT_SLACK_API_URL = "https://slack.com/api";
 const SLACK_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize";
@@ -109,7 +110,7 @@ export async function postFindingToSlack(
   const text = [
     ":beetle: *New Bugspray finding*",
     `*${escapeSlack(finding.title)}*`,
-    `Severity: *${finding.severity.toFixed(1)}/10*${finding.agentName ? `  •  Agent: ${escapeSlack(finding.agentName)}` : ""}`,
+    `Severity: *${findingSeverityScoreLabel(finding.severity)}/10*${finding.agentName ? `  •  Agent: ${escapeSlack(finding.agentName)}` : ""}`,
     `<${bugsprayUrl}|Open finding>`,
     finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null,
     reproSummary ? `Repro summary: ${escapeSlack(reproSummary)}` : null
