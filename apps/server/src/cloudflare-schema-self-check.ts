@@ -82,6 +82,10 @@ const findingAnalysisMigration = await readFile(
   path.join(rootDir, "migrations/0033_finding_analysis.sql"),
   "utf8"
 );
+const findingPublicNumbersMigration = await readFile(
+  path.join(rootDir, "migrations/0037_finding_public_numbers.sql"),
+  "utf8"
+);
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -184,6 +188,44 @@ assert.equal(
   "2026-01-02",
   "an in-flight discovery session keeps its existing token deadline as the migration claim lease"
 );
+for (const [id, createdAt] of [
+  ["finding_legacy_late", "2026-01-03"],
+  ["finding_legacy_same_timestamp_z", "2026-01-02"],
+  ["finding_legacy_same_timestamp_a", "2026-01-02"]
+] as const) {
+  database.prepare(`INSERT INTO findings
+    (id, title, description, severity, status, repro_steps, created_at, updated_at)
+    VALUES (?, 'Legacy finding', '', 5, 'open', '[]', ?, ?)`).run(id, createdAt, createdAt);
+}
+database.exec(findingPublicNumbersMigration);
+assert.deepEqual(
+  database.prepare("SELECT id, public_number FROM findings ORDER BY created_at, id").all()
+    .map((row) => ({ ...row })),
+  [
+    { id: "finding_addressed", public_number: 1 },
+    { id: "finding_legacy_same_timestamp_a", public_number: 2 },
+    { id: "finding_legacy_same_timestamp_z", public_number: 3 },
+    { id: "finding_legacy_late", public_number: 4 }
+  ],
+  "the migration backfills existing findings deterministically by created_at and id"
+);
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_numbered_first', 'First numbered finding', '', 5, 'open', '[]', '2026-01-04', '2026-01-04')`).run();
+assert.equal(
+  database.prepare("SELECT public_number FROM findings WHERE id = 'finding_numbered_first'").get()?.public_number,
+  5
+);
+database.prepare("DELETE FROM findings WHERE id = 'finding_numbered_first'").run();
+database.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_numbered_second', 'Second numbered finding', '', 5, 'open', '[]', '2026-01-05', '2026-01-05')`).run();
+assert.equal(
+  database.prepare("SELECT public_number FROM findings WHERE id = 'finding_numbered_second'").get()?.public_number,
+  6,
+  "public numbers are never reused after deletion"
+);
+database.prepare("DELETE FROM findings WHERE id = 'finding_numbered_second'").run();
 assert.equal(
   database.prepare("SELECT preview_origin_patterns FROM auth_profiles WHERE id = 'auth_legacy'")
     .get()?.preview_origin_patterns,

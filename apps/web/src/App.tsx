@@ -28,6 +28,7 @@ import type {
   TenantRole
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
+import { canonicalFindingPath, findingPath } from "@shared/findings";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   ArrowUpDown,
@@ -204,7 +205,7 @@ function App() {
 
 function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut: (() => void) | null }) {
   const pathname = useLocation().pathname;
-  const fullWidthPage = pathname === "/" || pathname.startsWith("/findings/");
+  const fullWidthPage = pathname === "/" || pathname === "/findings" || pathname.startsWith("/findings/");
 
   useEffect(() => dismissPopoversOnScroll(
     window,
@@ -251,6 +252,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
       <main className={cn("mx-auto px-4 py-6", fullWidthPage ? "max-w-none" : "max-w-[1800px]")}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/findings" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
@@ -664,7 +666,7 @@ function Dashboard() {
 
   function openFinding(finding: Finding) {
     prepareFindingTransition(finding.id);
-    navigate(`/findings/${finding.id}`, { viewTransition: true, state: { findingTitle: finding.title } });
+    navigate(findingPath(finding.publicNumber), { viewTransition: true, state: { findingTitle: finding.title } });
   }
 
   function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, finding: Finding) {
@@ -934,7 +936,7 @@ function Dashboard() {
                             viewTransition
                             id={`finding-title-${finding.id}`}
                             className="font-medium text-slate-950 hover:underline"
-                            to={`/findings/${finding.id}`}
+                            to={findingPath(finding.publicNumber)}
                             state={{ findingTitle: finding.title }}
                             onClick={(event) => {
                               event.stopPropagation();
@@ -1042,6 +1044,7 @@ function Dashboard() {
 function FindingPage() {
   const { id } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const transitionTitle = (location.state as { findingTitle?: string } | null)?.findingTitle;
   const [detail, setDetail] = useState<FindingDetail | null>(null);
   const [findings, setFindings] = useState<Finding[]>([]);
@@ -1095,6 +1098,13 @@ function FindingPage() {
         });
       } else {
         setDetail(nextDetail);
+      }
+      const canonicalPath = canonicalFindingPath(location.pathname, nextDetail.publicNumber);
+      if (canonicalPath) {
+        navigate(canonicalPath, {
+          replace: true,
+          state: { findingTitle: nextDetail.title }
+        });
       }
       setError("");
       setActionError("");
@@ -1240,7 +1250,7 @@ function FindingPage() {
   ];
   const authenticationLabel = authenticationOptions.find(({ value }) => value === authenticationValue)?.label || authenticationValue;
   const agentHandoff = buildAgentHandoff({
-    findingId: detail.id,
+    findingNumber: detail.publicNumber,
     findingTitle: detail.title,
     bugsprayOrigin: window.location.origin,
     repository: integrationSettings?.githubRepository
@@ -2371,7 +2381,7 @@ function FindingsSideNav({
           {visibleFindings.map((finding) => (
             <Link
               key={finding.id}
-              to={`/findings/${finding.id}`}
+              to={findingPath(finding.publicNumber)}
               state={{ findingTitle: finding.title, preserveScroll: true }}
               onClick={(event) => {
                 if (finding.id === currentFinding.id) event.preventDefault();
@@ -3708,7 +3718,7 @@ function PrRunPage() {
                   {prRun.replays.map((replay) => (
                     <tr key={replay.findingId}>
                       <Td>
-                        <Link viewTransition to={`/findings/${replay.findingId}`} className="text-blue-700 hover:underline">
+                        <Link viewTransition to={findingPath(replay.findingNumber)} className="text-blue-700 hover:underline">
                           <InlineCodeText>{replay.findingTitle}</InlineCodeText>
                         </Link>
                       </Td>
@@ -4045,6 +4055,14 @@ export function hasMatchingPriorValidation(activity: McpActivity[], event: McpAc
   );
 }
 
+export function mcpActivityFindingPath(event: Pick<McpActivity, "findingId" | "findingPublicNumber">) {
+  const publicNumber = event.findingPublicNumber;
+  if (typeof publicNumber === "number" && Number.isSafeInteger(publicNumber) && publicNumber > 0) {
+    return findingPath(publicNumber);
+  }
+  return event.findingId ? `/findings/${event.findingId}` : null;
+}
+
 function McpActivityStatusBadge({ status }: { status: McpActivity["status"] }) {
   return status === "success"
     ? <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">Success</Badge>
@@ -4053,9 +4071,10 @@ function McpActivityStatusBadge({ status }: { status: McpActivity["status"] }) {
 
 function McpActivityContext({ event, validationMatched }: { event: McpActivity; validationMatched: boolean }) {
   const submitsScript = ["submit_finding", "retry_repro_validation", "replace_repro_script"].includes(event.toolName);
+  const findingUrl = mcpActivityFindingPath(event);
   return (
     <div className="space-y-1 text-xs">
-      {event.findingId && <Link className="block text-slate-800 hover:underline" to={`/findings/${event.findingId}`}>{event.findingId}</Link>}
+      {event.findingId && findingUrl && <Link className="block text-slate-800 hover:underline" to={findingUrl}>{event.findingId}</Link>}
       {event.reproRunId && <div className="text-slate-500">Run {event.reproRunId}</div>}
       {event.discoverySessionId && <div className="text-slate-500">Discovery {event.discoverySessionId}</div>}
       {event.sourceRunId && <div className="text-slate-500">Agent run {event.sourceRunId}</div>}

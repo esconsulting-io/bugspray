@@ -23,6 +23,7 @@
 // line of replay counts, and any regression by name. Nothing here is the only record of anything.
 
 import type { Finding, PrRun, PrRunDetail, PrRunImpact, PrRunReplay, PrRunReplayOutcome } from "../../shared/types.js";
+import { findingPath } from "../../shared/findings.js";
 import { PR_RUN_REPLAY_OUTCOME_LABELS } from "../../shared/pr-gate.js";
 import { all, run, type BugsprayBindings } from "./cloudflare-storage.js";
 import type { GitHubRepositoryRef } from "./github-app.js";
@@ -46,7 +47,7 @@ const MAX_REGRESSIONS_NAMED = 5;
 /** New findings are advisory, but the run page does not list them, so the comment still does. */
 const MAX_DISCOVERED_SHOWN = 5;
 
-export type PrGateDiscoveredFinding = Pick<Finding, "id" | "title" | "url" | "severity" | "status">;
+export type PrGateDiscoveredFinding = Pick<Finding, "publicNumber" | "title" | "severity">;
 
 export type PrGateCommentInput = {
   prRun: PrRunDetail;
@@ -78,7 +79,7 @@ function verdictSentence(prRun: PrRunDetail, discovered: PrGateDiscoveredFinding
   if (regressions.length) {
     // The one result that blocks a merge, so it is named here and never merely counted.
     const first = regressions[0]!;
-    const named = `[${inline(first.findingTitle)}](${base}/findings/${first.findingId}) is back on \`${inline(first.routePath)}\``;
+    const named = `[${inline(first.findingTitle)}](${base}${findingPath(first.findingNumber)}) is back on \`${inline(first.routePath)}\``;
     const more = regressions.length > 1 ? `, and ${regressions.length - 1} more` : "";
     return `**Bugspray** found a regression: ${named}${more}.${advisorySuffix(discovered, base)}`;
   }
@@ -105,7 +106,7 @@ function verdictSentence(prRun: PrRunDetail, discovered: PrGateDiscoveredFinding
 function advisorySuffix(discovered: PrGateDiscoveredFinding[], base: string) {
   if (!discovered.length) return "";
   const first = discovered[0]!;
-  const named = `[${inline(first.title)}](${base}/findings/${first.id})`;
+  const named = `[${inline(first.title)}](${base}${findingPath(first.publicNumber)})`;
   return discovered.length === 1
     ? ` The sweep also filed ${named}.`
     : ` The sweep also filed ${discovered.length} new findings, including ${named}.`;
@@ -183,7 +184,7 @@ function regressionLines(replays: PrRunReplay[], base: string) {
   const regressions = replays.filter((replay) => replay.outcome === "regressed");
   if (!regressions.length) return [];
   const lines = regressions.slice(0, MAX_REGRESSIONS_NAMED).map((replay) =>
-    `**Regressed:** [${inline(replay.findingTitle)}](${base}/findings/${replay.findingId}) on \`${inline(replay.routePath)}\``
+    `**Regressed:** [${inline(replay.findingTitle)}](${base}${findingPath(replay.findingNumber)}) on \`${inline(replay.routePath)}\``
   );
   if (regressions.length > MAX_REGRESSIONS_NAMED) {
     lines.push(`**Regressed:** and ${regressions.length - MAX_REGRESSIONS_NAMED} more.`);
@@ -209,7 +210,7 @@ function unresolvedLine(impact: PrRunImpact | null) {
 function discoveredLines(discovered: PrGateDiscoveredFinding[], base: string) {
   if (!discovered.length) return [];
   const shown = discovered.slice(0, MAX_DISCOVERED_SHOWN)
-    .map((finding) => `[${inline(finding.title)}](${base}/findings/${finding.id}) (severity ${finding.severity})`)
+    .map((finding) => `[${inline(finding.title)}](${base}${findingPath(finding.publicNumber)}) (severity ${finding.severity})`)
     .join(", ");
   const rest = discovered.length > MAX_DISCOVERED_SHOWN
     ? `, and ${discovered.length - MAX_DISCOVERED_SHOWN} more`
@@ -224,9 +225,9 @@ export async function listPrGateDiscoveredFindings(
   env: BugsprayBindings,
   prRunId: string
 ): Promise<PrGateDiscoveredFinding[]> {
-  const rows = await all<{ id: string; title: string; url: string | null; severity: number; status: string }>(
+  const rows = await all<{ public_number: number; title: string; severity: number }>(
     env.DB,
-    `SELECT findings.id, findings.title, findings.url, findings.severity, findings.status
+    `SELECT findings.public_number, findings.title, findings.severity
        FROM pr_run_findings
        JOIN findings ON findings.id = pr_run_findings.finding_id
       WHERE pr_run_findings.pr_run_id = ? AND pr_run_findings.relationship = 'discovered'
@@ -235,11 +236,9 @@ export async function listPrGateDiscoveredFindings(
     [prRunId]
   );
   return rows.map((row) => ({
-    id: String(row.id),
+    publicNumber: Number(row.public_number),
     title: String(row.title),
-    url: (row.url as string | null) ?? null,
-    severity: Number(row.severity),
-    status: String(row.status) as Finding["status"]
+    severity: Number(row.severity)
   }));
 }
 

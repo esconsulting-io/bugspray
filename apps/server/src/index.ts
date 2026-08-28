@@ -1,6 +1,5 @@
 import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT } from "../../shared/types.js";
 import type {
-  AgentFeedback,
   Artifact,
   ArtifactKind,
   AuthProfile,
@@ -10,11 +9,9 @@ import type {
   FindingDetail,
   FindingStatus,
   GitHubIssueLink,
-  IngestionEvent,
   IngestionOutcome,
   IngestionStats,
   LinearIssueLink,
-  McpActivity,
   NetworkLogEntry,
   ReproOutcome,
   ReproRun,
@@ -22,6 +19,7 @@ import type {
   Settings
 } from "../../shared/types.js";
 import { chromium } from "@playwright/test";
+import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import {
@@ -44,12 +42,17 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
+import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
+import { asFinding, findingStatusDetail as buildFindingStatusDetail } from "./finding-row.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import {
   FINDING_LIST_COLUMNS,
   FINDING_SEARCH_EXACT_MATCH_SQL,
   FINDING_SEARCH_MATCH_SQL,
-  findingSearchPatterns
+  findingSearchPatterns,
+  makeId,
+  nowIso,
+  parseJson
 } from "./utils.js";
 import { isMcpActivityDeployment } from "./tenant.js";
 import {
@@ -340,6 +343,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS findings (
     id TEXT PRIMARY KEY,
+    public_number INTEGER,
     title TEXT NOT NULL,
     description TEXT NOT NULL,
     analysis TEXT,
@@ -408,6 +412,7 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
+    next_finding_number INTEGER NOT NULL DEFAULT 1,
     app_base_url TEXT NOT NULL DEFAULT '',
     report_missing_features INTEGER NOT NULL DEFAULT 0,
     trusted_repro_execution INTEGER NOT NULL DEFAULT 0,
@@ -504,6 +509,7 @@ ensureColumn("findings", "auth_profile_id", "TEXT REFERENCES auth_profiles(id)")
 ensureColumn("findings", "notify_slack", "INTEGER CHECK (notify_slack IN (0, 1))");
 ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_required'");
 ensureColumn("findings", "active_repro_script_artifact_id", "TEXT");
+ensureColumn("findings", "public_number", "INTEGER");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
 const hadRunnerStatus = (db.prepare("PRAGMA table_info(repro_runs)").all() as Array<{ name: string }>)
@@ -533,6 +539,7 @@ ensureColumn("repro_runs", "verification_pull_request_url", "TEXT");
 ensureColumn("repro_runs", "verification_commit_sha", "TEXT");
 ensureColumn("repro_runs", "verification_target_url", "TEXT");
 ensureColumn("settings", "linear_api_key", "TEXT");
+ensureColumn("settings", "next_finding_number", "INTEGER NOT NULL DEFAULT 1");
 ensureColumn("settings", "report_missing_features", "INTEGER NOT NULL DEFAULT 0");
 ensureColumn("settings", "linear_team_id", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "linear_oauth_tokens", "TEXT");
@@ -596,6 +603,45 @@ db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS repro_runs_pending_replacement_idx
   ON repro_runs(finding_id)
   WHERE validation_purpose = 'replacement' AND finished_at IS NULL`);
 db.prepare("INSERT OR IGNORE INTO settings (id) VALUES (1)").run();
+const hasUnnumberedFindings = db.prepare(
+  "SELECT 1 FROM findings WHERE public_number IS NULL LIMIT 1"
+).get();
+if (hasUnnumberedFindings) {
+  db.exec(`WITH unnumbered AS (
+      SELECT id,
+        ROW_NUMBER() OVER (ORDER BY created_at, id) +
+          (SELECT COALESCE(MAX(public_number), 0) FROM findings) AS public_number
+      FROM findings
+      WHERE public_number IS NULL
+    )
+    UPDATE findings
+    SET public_number = (
+      SELECT unnumbered.public_number
+      FROM unnumbered
+      WHERE unnumbered.id = findings.id
+    )
+    WHERE public_number IS NULL`);
+}
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS findings_public_number_idx ON findings(public_number)");
+db.prepare(`UPDATE settings
+  SET next_finding_number = MAX(
+    next_finding_number,
+    COALESCE((SELECT MAX(public_number) + 1 FROM findings), 1)
+  )
+  WHERE id = 1
+    AND next_finding_number < COALESCE((SELECT MAX(public_number) + 1 FROM findings), 1)`).run();
+db.exec(`CREATE TRIGGER IF NOT EXISTS findings_assign_public_number
+  AFTER INSERT ON findings
+  WHEN NEW.public_number IS NULL
+  BEGIN
+    UPDATE findings
+    SET public_number = (SELECT next_finding_number FROM settings WHERE id = 1)
+    WHERE id = NEW.id;
+
+    UPDATE settings
+    SET next_finding_number = next_finding_number + 1
+    WHERE id = 1;
+  END`);
 db.prepare("UPDATE settings SET github_token = NULL WHERE github_token IS NOT NULL").run();
 db.prepare(
   `UPDATE auth_profiles
@@ -604,69 +650,6 @@ db.prepare(
 ).run(nowIso());
 for (const filename of [DB_PATH, `${DB_PATH}-shm`, `${DB_PATH}-wal`]) {
   if (fs.existsSync(filename)) fs.chmodSync(filename, 0o600);
-}
-
-function nowIso() {
-  return new Date().toISOString();
-}
-
-function makeId(prefix: string) {
-  return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
-}
-
-function parseJson<T>(value: unknown, fallback: T): T {
-  if (typeof value !== "string" || value.length === 0) return fallback;
-  try {
-    return JSON.parse(value) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function asFinding(row: Record<string, unknown>): Finding {
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    description: String(row.description),
-    analysis: row.analysis ? String(row.analysis) : null,
-    analysisConfidence: row.analysis_confidence
-      ? String(row.analysis_confidence) as Finding["analysisConfidence"]
-      : null,
-    url: row.url ? String(row.url) : null,
-    severity: Number(row.severity),
-    status: String(row.status) as FindingStatus,
-    reproValidationStatus: String(row.repro_validation_status || "not_required") as Finding["reproValidationStatus"],
-    activeReproScriptArtifactId: row.active_repro_script_artifact_id
-      ? String(row.active_repro_script_artifact_id)
-      : null,
-    falsePositiveFeedback: row.false_positive_feedback && !row.false_positive_feedback_deleted_at
-      ? String(row.false_positive_feedback)
-      : null,
-    reproSteps: parseJson<string[]>(row.repro_steps, []),
-    tags: parseJson<string[]>(row.tags, []),
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
-    requiresAuth: Number(row.requires_auth) === 1,
-    authProfileId: row.auth_profile_id ? String(row.auth_profile_id) : null,
-    notifySlack: row.notify_slack === null || row.notify_slack === undefined ? null : Number(row.notify_slack) === 1,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-    archivedAt: row.archived_at ? String(row.archived_at) : null,
-    lastReproRunId: row.last_repro_run_id ? String(row.last_repro_run_id) : null,
-    linearIssueId: row.linear_issue_id ? String(row.linear_issue_id) : null,
-    linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
-    linearIssueUrl: row.linear_issue_url ? String(row.linear_issue_url) : null,
-    githubIssueNumber: row.github_issue_number === null || row.github_issue_number === undefined ? null : Number(row.github_issue_number),
-    githubIssueUrl: row.github_issue_url ? String(row.github_issue_url) : null,
-    latestOutcome: row.latest_outcome ? (String(row.latest_outcome) as ReproOutcome) : null,
-    latestRunnerStatus: row.latest_runner_status === undefined
-      ? undefined
-      : row.latest_runner_status ? String(row.latest_runner_status) as ReproRunStatus : null,
-    latestReproAt: row.latest_repro_at === undefined ? undefined : row.latest_repro_at ? String(row.latest_repro_at) : null,
-    artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
-    hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
-  };
 }
 
 function asAuthProfile(row: Record<string, unknown>): AuthProfile {
@@ -745,58 +728,6 @@ function asReproRun(row: Record<string, unknown>): ReproRun {
   };
 }
 
-function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
-  return {
-    id: String(row.id),
-    createdAt: String(row.created_at),
-    outcome: String(row.outcome) as IngestionOutcome,
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    findingId: row.finding_id ? String(row.finding_id) : null,
-    error: row.error ? String(row.error) : null,
-    details: parseJson<string[]>(row.details, []),
-    metadataTitle: row.metadata_title ? String(row.metadata_title) : null,
-    metadataFields: parseJson<string[]>(row.metadata_fields, []),
-    artifactCount: Number(row.artifact_count || 0)
-  };
-}
-
-function asAgentFeedback(row: Record<string, unknown>): AgentFeedback {
-  return {
-    id: String(row.id),
-    feedback: String(row.feedback),
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    status: String(row.status || "open") as AgentFeedback["status"],
-    resolution: row.resolution ? String(row.resolution) : null,
-    pullRequestUrl: row.pull_request_url ? String(row.pull_request_url) : null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at || row.created_at)
-  };
-}
-
-function asMcpActivity(row: Record<string, unknown>): McpActivity {
-  return {
-    id: String(row.id),
-    toolName: String(row.tool_name),
-    status: String(row.status) as McpActivity["status"],
-    durationMs: Number(row.duration_ms),
-    serviceTokenId: row.service_token_id ? String(row.service_token_id) : null,
-    serviceTokenName: row.service_token_name ? String(row.service_token_name) : null,
-    clientName: row.client_name ? String(row.client_name) : null,
-    clientVersion: row.client_version ? String(row.client_version) : null,
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    findingId: row.finding_id ? String(row.finding_id) : null,
-    reproRunId: row.repro_run_id ? String(row.repro_run_id) : null,
-    discoverySessionId: row.discovery_session_id ? String(row.discovery_session_id) : null,
-    scriptSha256: row.script_sha256 ? String(row.script_sha256) : null,
-    validationErrors: parseJson(row.validation_errors, []),
-    validationWarnings: parseJson(row.validation_warnings, []),
-    createdAt: String(row.created_at)
-  };
-}
-
 function logIngestionEvent(input: {
   outcome: IngestionOutcome;
   agentName?: string | null;
@@ -837,13 +768,16 @@ function tryLogIngestionEvent(input: Parameters<typeof logIngestionEvent>[0]) {
 }
 
 function getFinding(id: string) {
-  const row = db.prepare("SELECT * FROM findings WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  const publicNumber = parseFindingPublicNumber(id);
+  const row = publicNumber === null
+    ? db.prepare("SELECT * FROM findings WHERE id = ?").get(id)
+    : db.prepare("SELECT * FROM findings WHERE public_number = ?").get(publicNumber) as Record<string, unknown> | undefined;
   return row ? asFinding(row) : null;
 }
 
-function findingPublicUrl(req: express.Request, findingId: string) {
+function findingPublicUrl(req: express.Request, publicNumber: number) {
   const base = PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
-  return `${base}/findings/${findingId}`;
+  return `${base}${findingPath(publicNumber)}`;
 }
 
 function slackRedirectUri(req: express.Request) {
@@ -2187,7 +2121,11 @@ app.get("/api/mcp-activity", (_req, res) => {
   if (!isMcpActivityDeployment(PUBLIC_URL)) {
     return res.status(404).json({ error: "API route not found." });
   }
-  const activity = (db.prepare("SELECT * FROM mcp_activity ORDER BY created_at DESC LIMIT ?")
+  const activity = (db.prepare(`SELECT mcp_activity.*, findings.public_number AS finding_public_number
+      FROM mcp_activity
+      LEFT JOIN findings ON findings.id = mcp_activity.finding_id
+      ORDER BY mcp_activity.created_at DESC
+      LIMIT ?`)
     .all(MCP_ACTIVITY_RECENT_LIMIT) as Record<string, unknown>[])
     .map(asMcpActivity);
   res.json({ activity });
@@ -2342,6 +2280,7 @@ app.post(
         artifactCount
       });
       let reproRunId: string | null = null;
+      let publicNumber: number;
       if (metadata.reproValidationRequired && scriptArtifactId) {
         reproRunId = queueLocalValidationRun(
           findingId,
@@ -2351,22 +2290,28 @@ app.post(
           "reproduced",
           0
         );
+        const row = db.prepare("SELECT public_number FROM findings WHERE id = ?").get(findingId) as
+          | { public_number: number }
+          | undefined;
+        if (!row) throw new Error("The created finding could not be loaded.");
+        publicNumber = Number(row.public_number);
       } else {
         if (scriptArtifactId) {
           db.prepare("UPDATE findings SET active_repro_script_artifact_id = ?, updated_at = ? WHERE id = ?")
             .run(scriptArtifactId, nowIso(), findingId);
         }
         const finding = getFinding(findingId);
-        if (finding) {
-          const bugsprayUrl = findingPublicUrl(req, findingId);
-          await Promise.all([
-            tryNotifySlackFinding(findingId, finding, bugsprayUrl),
-            tryCreateAutomaticIssues(finding, bugsprayUrl)
-          ]);
-        }
+        if (!finding) throw new Error("The created finding could not be loaded.");
+        publicNumber = finding.publicNumber;
+        const bugsprayUrl = findingPublicUrl(req, publicNumber);
+        await Promise.all([
+          tryNotifySlackFinding(findingId, finding, bugsprayUrl),
+          tryCreateAutomaticIssues(finding, bugsprayUrl)
+        ]);
       }
       res.status(201).json({
         id: findingId,
+        publicNumber,
         status: "needs_review",
         reproValidationStatus: metadata.reproValidationRequired ? "pending" : "not_required",
         reproRunId,
@@ -2588,18 +2533,12 @@ function findingStatusDetail(finding: Finding) {
   ).get(finding.id) as Record<string, unknown> | undefined;
   const latestReproRun = latestRow ? asReproRun(latestRow) : null;
   const latestReproReplacementRun = replacementRow ? asReproRun(replacementRow) : null;
-  return {
-    id: finding.id,
-    status: finding.status,
-    reproValidationStatus: finding.reproValidationStatus,
-    activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
-    lastReproRunId: finding.lastReproRunId,
+  return buildFindingStatusDetail(
+    finding,
     latestReproRun,
-    reproReplacementStatus: replacementStatus(finding, latestReproReplacementRun),
-    latestReproReplacementRun,
-    archivedAt: finding.archivedAt,
-    updatedAt: finding.updatedAt
-  };
+    replacementStatus(finding, latestReproReplacementRun),
+    latestReproReplacementRun
+  );
 }
 
 function replacementStatus(
@@ -2702,9 +2641,9 @@ app.patch("/api/findings/:id", (req, res, next) => {
     }
     if (updates.length === 0) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
-    params.push(nowIso(), req.params.id);
+    params.push(nowIso(), finding.id);
     db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?`).run(...params);
-    res.json(getFinding(req.params.id));
+    res.json(getFinding(finding.id));
   } catch (error) {
     next(error);
   }
@@ -2712,10 +2651,12 @@ app.patch("/api/findings/:id", (req, res, next) => {
 
 app.delete("/api/findings/:id", (req, res, next) => {
   try {
+    const finding = getFinding(req.params.id);
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
     const timestamp = nowIso();
     const result = db.prepare(
       "UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL"
-    ).run(timestamp, timestamp, req.params.id);
+    ).run(timestamp, timestamp, finding.id);
     if (result.changes === 0) return res.status(404).json({ error: "Finding not found." });
     res.json({ archived: true });
   } catch (error) {
@@ -2725,17 +2666,15 @@ app.delete("/api/findings/:id", (req, res, next) => {
 
 app.delete("/api/findings/:id/validation-draft", (req, res, next) => {
   try {
-    const finding = db.prepare(
-      "SELECT repro_validation_status FROM findings WHERE id = ? AND archived_at IS NULL"
-    ).get(req.params.id) as { repro_validation_status?: string } | undefined;
-    if (!finding) return res.status(404).json({ error: "Finding not found." });
-    if (!["action_required", "platform_error"].includes(String(finding.repro_validation_status))) {
+    const finding = getFinding(req.params.id);
+    if (!finding || finding.archivedAt) return res.status(404).json({ error: "Finding not found." });
+    if (!["action_required", "platform_error"].includes(finding.reproValidationStatus)) {
       return res.status(409).json({ error: "Only an action_required or platform_error validation draft can be withdrawn." });
     }
     const timestamp = nowIso();
     db.prepare("UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ?")
-      .run(timestamp, timestamp, req.params.id);
-    res.json({ id: req.params.id, withdrawn: true });
+      .run(timestamp, timestamp, finding.id);
+    res.json({ id: finding.id, withdrawn: true });
   } catch (error) {
     next(error);
   }
@@ -2755,7 +2694,11 @@ app.post("/api/findings/:id/linear", async (req, res, next) => {
         }
       });
     }
-    const issue = await createAndLinkLinearIssue(finding, findingPublicUrl(req, finding.id), responseAttribution(res));
+    const issue = await createAndLinkLinearIssue(
+      finding,
+      findingPublicUrl(req, finding.publicNumber),
+      responseAttribution(res)
+    );
     res.status(201).json({ created: true, issue });
   } catch (error) {
     next(error);
@@ -2772,7 +2715,7 @@ app.post("/api/findings/:id/github", async (req, res, next) => {
         issue: { number: finding.githubIssueNumber || 0, url: finding.githubIssueUrl }
       });
     }
-    const issue = await createAndLinkGitHubIssue(finding, findingPublicUrl(req, finding.id));
+    const issue = await createAndLinkGitHubIssue(finding, findingPublicUrl(req, finding.publicNumber));
     res.status(201).json({ created: true, issue });
   } catch (error) {
     next(error);
@@ -3843,7 +3786,7 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
     if (Number(published.changes)) {
       const finding = getFinding(findingId);
       if (finding) {
-        const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}/findings/${findingId}`;
+        const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}${findingPath(finding.publicNumber)}`;
         void Promise.all([
           tryNotifySlackFinding(findingId, finding, bugsprayUrl),
           tryCreateAutomaticIssues(finding, bugsprayUrl)

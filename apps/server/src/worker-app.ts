@@ -6,7 +6,6 @@ import {
   RUNNER_TOKEN_TTL_SECONDS
 } from "../../shared/types.js";
 import type {
-  AgentFeedback,
   Artifact,
   ArtifactKind,
   AuthProfile,
@@ -14,15 +13,14 @@ import type {
   ConsoleLogEntry,
   Finding,
   FindingDetail,
+  FindingStatusDetail,
   FindingStatus,
   GitHubIssueLink,
   GitHubPullRequestStatus,
   GitHubRepository,
-  IngestionEvent,
   IngestionOutcome,
   IngestionStats,
   LinearIssueLink,
-  McpActivity,
   NetworkLogEntry,
   PrRun,
   ReproOutcome,
@@ -35,6 +33,7 @@ import type {
   TenantRole
 } from "../../shared/types.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
+import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
 import {
   parseReproStepTimingArtifact,
@@ -46,6 +45,8 @@ import express from "express";
 import multer from "multer";
 import path from "node:path";
 import { createAccessControl, requestHasReadAccess } from "./access.js";
+import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
+import { asFinding, findingStatusDetail } from "./finding-row.js";
 import { auditStatement } from "./audit-events.js";
 import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
 import { registerMcpGatewayTenantRoutes } from "./mcp-gateway.js";
@@ -75,7 +76,8 @@ import {
   FINDING_SEARCH_MATCH_SQL,
   findingSearchPatterns,
   makeId,
-  nowIso
+  nowIso,
+  parseJson
 } from "./utils.js";
 import {
   badRequest,
@@ -252,15 +254,6 @@ function routeParam(value: string | string[]) {
   return value;
 }
 
-function parseJson<T>(value: unknown, fallback: T): T {
-  if (typeof value !== "string" || !value) return fallback;
-  try {
-    return JSON.parse(value) as T;
-  } catch {
-    return fallback;
-  }
-}
-
 function sanitizeFilename(filename: string) {
   const base = path.basename(filename).replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
   return base || "artifact";
@@ -408,54 +401,6 @@ function parseAutomaticReauthCredentials(value: unknown) {
     throw badRequest("password must be a non-empty string of 2048 characters or fewer without line breaks.");
   }
   return { username, password };
-}
-
-function asFinding(row: Record<string, unknown>): Finding {
-  return {
-    id: String(row.id),
-    title: String(row.title),
-    description: String(row.description),
-    analysis: row.analysis ? String(row.analysis) : null,
-    analysisConfidence: row.analysis_confidence
-      ? String(row.analysis_confidence) as Finding["analysisConfidence"]
-      : null,
-    url: row.url ? String(row.url) : null,
-    severity: Number(row.severity),
-    status: String(row.status) as FindingStatus,
-    reproValidationStatus: String(row.repro_validation_status || "not_required") as Finding["reproValidationStatus"],
-    activeReproScriptArtifactId: row.active_repro_script_artifact_id
-      ? String(row.active_repro_script_artifact_id)
-      : null,
-    falsePositiveFeedback: row.false_positive_feedback && !row.false_positive_feedback_deleted_at
-      ? String(row.false_positive_feedback)
-      : null,
-    reproSteps: parseJson<string[]>(row.repro_steps, []),
-    tags: parseJson<string[]>(row.tags, []),
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    appBaseUrl: row.app_base_url ? String(row.app_base_url) : null,
-    requiresAuth: Number(row.requires_auth) === 1,
-    authProfileId: row.auth_profile_id ? String(row.auth_profile_id) : null,
-    notifySlack: row.notify_slack === null || row.notify_slack === undefined ? null : Number(row.notify_slack) === 1,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-    archivedAt: row.archived_at ? String(row.archived_at) : null,
-    lastReproRunId: row.last_repro_run_id ? String(row.last_repro_run_id) : null,
-    linearIssueId: row.linear_issue_id ? String(row.linear_issue_id) : null,
-    linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
-    linearIssueUrl: row.linear_issue_url ? String(row.linear_issue_url) : null,
-    githubIssueNumber: row.github_issue_number === null || row.github_issue_number === undefined
-      ? null
-      : Number(row.github_issue_number),
-    githubIssueUrl: row.github_issue_url ? String(row.github_issue_url) : null,
-    latestOutcome: row.latest_outcome ? String(row.latest_outcome) as ReproOutcome : null,
-    latestRunnerStatus: row.latest_runner_status === undefined
-      ? undefined
-      : row.latest_runner_status ? String(row.latest_runner_status) as ReproRunStatus : null,
-    latestReproAt: row.latest_repro_at === undefined ? undefined : row.latest_repro_at ? String(row.latest_repro_at) : null,
-    artifactCount: row.artifact_count === undefined ? undefined : Number(row.artifact_count),
-    hasReproScript: row.has_repro_script === undefined ? undefined : Number(row.has_repro_script) === 1
-  };
 }
 
 function asAuthProfile(row: Record<string, unknown>): AuthProfile {
@@ -620,58 +565,6 @@ export async function pruneExpiredReproLogs(
   }
 
   return deleted;
-}
-
-function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
-  return {
-    id: String(row.id),
-    createdAt: String(row.created_at),
-    outcome: String(row.outcome) as IngestionOutcome,
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    findingId: row.finding_id ? String(row.finding_id) : null,
-    error: row.error ? String(row.error) : null,
-    details: parseJson<string[]>(row.details, []),
-    metadataTitle: row.metadata_title ? String(row.metadata_title) : null,
-    metadataFields: parseJson<string[]>(row.metadata_fields, []),
-    artifactCount: Number(row.artifact_count || 0)
-  };
-}
-
-function asAgentFeedback(row: Record<string, unknown>): AgentFeedback {
-  return {
-    id: String(row.id),
-    feedback: String(row.feedback),
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    status: String(row.status || "open") as AgentFeedback["status"],
-    resolution: row.resolution ? String(row.resolution) : null,
-    pullRequestUrl: row.pull_request_url ? String(row.pull_request_url) : null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at || row.created_at)
-  };
-}
-
-function asMcpActivity(row: Record<string, unknown>): McpActivity {
-  return {
-    id: String(row.id),
-    toolName: String(row.tool_name),
-    status: String(row.status) as McpActivity["status"],
-    durationMs: Number(row.duration_ms),
-    serviceTokenId: row.service_token_id ? String(row.service_token_id) : null,
-    serviceTokenName: row.service_token_name ? String(row.service_token_name) : null,
-    clientName: row.client_name ? String(row.client_name) : null,
-    clientVersion: row.client_version ? String(row.client_version) : null,
-    agentName: row.agent_name ? String(row.agent_name) : null,
-    sourceRunId: row.source_run_id ? String(row.source_run_id) : null,
-    findingId: row.finding_id ? String(row.finding_id) : null,
-    reproRunId: row.repro_run_id ? String(row.repro_run_id) : null,
-    discoverySessionId: row.discovery_session_id ? String(row.discovery_session_id) : null,
-    scriptSha256: row.script_sha256 ? String(row.script_sha256) : null,
-    validationErrors: parseJson(row.validation_errors, []),
-    validationWarnings: parseJson(row.validation_warnings, []),
-    createdAt: String(row.created_at)
-  };
 }
 
 function asTenantMember(row: Record<string, unknown>): TenantMember {
@@ -1288,7 +1181,10 @@ function linearApiUrl(env: BugsprayBindings) {
 }
 
 async function getWorkerFinding(env: BugsprayBindings, id: string) {
-  const row = await first(env.DB, "SELECT * FROM findings WHERE id = ?", [id]);
+  const publicNumber = parseFindingPublicNumber(id);
+  const row = publicNumber === null
+    ? await first(env.DB, "SELECT * FROM findings WHERE id = ?", [id])
+    : await first(env.DB, "SELECT * FROM findings WHERE public_number = ?", [publicNumber]);
   return row ? asFinding(row) : null;
 }
 
@@ -2275,7 +2171,9 @@ export function createWorkerMcpApiRequest(
           (status === "dismissed" && typeof falsePositiveFeedback !== "string")) {
         throw badRequest("MCP agents may set status to open, in_progress, fixed, duplicate, or dismissed with non-empty falsePositiveFeedback; pass null with a non-dismissed status to withdraw feedback.");
       }
-      const findingId = decodeRouteSegment(findingUpdateMatch[1]);
+      const findingIdentifier = decodeRouteSegment(findingUpdateMatch[1]);
+      const finding = await getWorkerFinding(env, findingIdentifier);
+      if (!finding) throw new HttpError(404, "Finding not found.");
       const updates = ["status = ?"];
       const values: SqlValue[] = [status];
       if (typeof falsePositiveFeedback === "string") {
@@ -2286,20 +2184,20 @@ export function createWorkerMcpApiRequest(
         values.push(nowIso());
       }
       updates.push("updated_at = ?");
-      values.push(nowIso(), findingId);
+      values.push(nowIso(), finding.id);
       const result = await run(
         env.DB,
         `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`,
         values
       );
       if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
-      return getWorkerFinding(env, findingId);
+      return getWorkerFinding(env, finding.id);
     }
     const draftWithdrawalMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/validation-draft$/);
     if (method === "DELETE" && draftWithdrawalMatch) {
       const findingId = decodeRouteSegment(draftWithdrawalMatch[1]);
       const result = await withdrawWorkerValidationDraft(env, findingId);
-      await writeAuditEvent(env, "mcp-agent", "WITHDRAW_VALIDATION_DRAFT", `/api/findings/${findingId}`, 200);
+      await writeAuditEvent(env, "mcp-agent", "WITHDRAW_VALIDATION_DRAFT", `/api/findings/${result.id}`, 200);
       return result;
     }
     if (method === "POST" && url.pathname === "/api/findings") {
@@ -2333,7 +2231,7 @@ export function createWorkerMcpApiRequest(
       const findingId = decodeRouteSegment(replacementMatch[1]);
       const body = parseMcpJsonBody(init?.body);
       const result = await replaceWorkerReproScript(env, findingId, body.reproScript);
-      await writeAuditEvent(env, "mcp-agent", "REPLACE_REPRO_SCRIPT", `/api/findings/${findingId}`, 202);
+      await writeAuditEvent(env, "mcp-agent", "REPLACE_REPRO_SCRIPT", `/api/findings/${result.id}`, 202);
       return result;
     }
     const validationMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/repro-validation$/);
@@ -3087,7 +2985,11 @@ function registerApplicationRoutes(
     }
     const activity = (await all(
       env.DB,
-      "SELECT * FROM mcp_activity ORDER BY created_at DESC LIMIT ?",
+      `SELECT mcp_activity.*, findings.public_number AS finding_public_number
+       FROM mcp_activity
+       LEFT JOIN findings ON findings.id = mcp_activity.finding_id
+       ORDER BY mcp_activity.created_at DESC
+       LIMIT ?`,
       [MCP_ACTIVITY_RECENT_LIMIT]
     ))
       .map(asMcpActivity);
@@ -3816,6 +3718,21 @@ async function createFinding(
     ]
   ));
   await env.DB.batch(statements);
+  let publicNumber: number;
+  let finding: Finding | null = null;
+  if (runnerJob) {
+    const row = await first<{ public_number: number }>(
+      env.DB,
+      "SELECT public_number FROM findings WHERE id = ?",
+      [findingId]
+    );
+    if (!row) throw new Error("The created finding could not be loaded.");
+    publicNumber = Number(row.public_number);
+  } else {
+    finding = await getWorkerFinding(env, findingId);
+    if (!finding) throw new Error("The created finding could not be loaded.");
+    publicNumber = finding.publicNumber;
+  }
   let validationStatus = runnerJob ? "pending" : "not_required";
   if (runnerJob && reproRunId) {
     try {
@@ -3832,16 +3749,15 @@ async function createFinding(
       validationStatus = "platform_error";
     }
   } else {
-    const finding = await getWorkerFinding(env, findingId);
-    if (finding) {
-      await Promise.all([
-        tryNotifyWorkerSlackFinding(env, findingId, finding),
-        tryCreateWorkerAutomaticIssues(env, finding)
-      ]);
-    }
+    if (!finding) throw new Error("The created finding could not be loaded.");
+    await Promise.all([
+      tryNotifyWorkerSlackFinding(env, findingId, finding),
+      tryCreateWorkerAutomaticIssues(env, finding)
+    ]);
   }
   return {
     id: findingId,
+    publicNumber,
     status: "needs_review",
     reproValidationStatus: validationStatus,
     reproRunId,
@@ -3852,7 +3768,7 @@ async function createFinding(
 async function tryNotifyWorkerSlackFinding(
   env: BugsprayBindings,
   findingId: string,
-  finding: Pick<Finding, "title" | "severity" | "agentName" | "url" | "notifySlack">
+  finding: Pick<Finding, "publicNumber" | "title" | "severity" | "agentName" | "url" | "notifySlack">
 ) {
   if (finding.notifySlack === false) return;
   try {
@@ -3877,7 +3793,7 @@ async function tryNotifyWorkerSlackFinding(
       accessToken,
       channelId,
       finding,
-      `${env.QA_SUITE_PUBLIC_URL}/findings/${findingId}`,
+      `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
       videoRow?.object_key
         ? {
             filename: String(videoRow.filename),
@@ -4105,7 +4021,7 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
   };
 }
 
-async function getWorkerFindingStatus(env: BugsprayBindings, id: string) {
+async function getWorkerFindingStatus(env: BugsprayBindings, id: string): Promise<FindingStatusDetail | null> {
   const finding = await getWorkerFinding(env, id);
   if (!finding) return null;
   const [latestRow, replacementRow] = await Promise.all([
@@ -4124,18 +4040,12 @@ async function getWorkerFindingStatus(env: BugsprayBindings, id: string) {
   const latestReproRun = latestRow ? asReproRun(latestRow) : null;
   const latestReproReplacementRun = replacementRow ? asReproRun(replacementRow) : null;
   await enrichQueuedRuns(env, [latestReproRun, latestReproReplacementRun]);
-  return {
-    id: finding.id,
-    status: finding.status,
-    reproValidationStatus: finding.reproValidationStatus,
-    activeReproScriptArtifactId: finding.activeReproScriptArtifactId,
-    lastReproRunId: finding.lastReproRunId,
+  return findingStatusDetail(
+    finding,
     latestReproRun,
-    reproReplacementStatus: workerReplacementStatus(finding, latestReproReplacementRun),
-    latestReproReplacementRun,
-    archivedAt: finding.archivedAt,
-    updatedAt: finding.updatedAt
-  };
+    workerReplacementStatus(finding, latestReproReplacementRun),
+    latestReproReplacementRun
+  );
 }
 
 async function enrichQueuedRuns(env: BugsprayBindings, runs: Array<ReproRun | null>) {
@@ -4215,7 +4125,13 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
   }));
 
   app.get("/api/findings/:id", asyncRoute(async (req, res) => {
-    const detail = await getWorkerFindingDetail(env, routeParam(req.params.id));
+    const view = req.query.view;
+    if (view !== undefined && view !== "full" && view !== "status") {
+      throw badRequest('view must be "full" or "status".');
+    }
+    const detail = view === "status"
+      ? await getWorkerFindingStatus(env, routeParam(req.params.id))
+      : await getWorkerFindingDetail(env, routeParam(req.params.id));
     if (!detail) return res.status(404).json({ error: "Finding not found." });
     res.json(detail);
   }));
@@ -4303,19 +4219,15 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     }
     if (!updates.length) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
-    values.push(nowIso(), findingId);
+    values.push(nowIso(), finding.id);
     await run(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`, values);
-    res.json(await getFinding(findingId));
+    res.json(await getFinding(finding.id));
   }));
 
   app.delete("/api/findings/:id", asyncRoute(async (req, res) => {
-    const findingId = routeParam(req.params.id);
-    const timestamp = nowIso();
-    const result = await run(
-      env.DB,
-      "UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
-      [timestamp, timestamp, findingId]
-    );
+    const finding = await getFinding(routeParam(req.params.id));
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const result = await archiveWorkerFinding(env, finding.id);
     if (!result.meta.changes) return res.status(404).json({ error: "Finding not found." });
     res.json({ archived: true });
   }));
@@ -4336,7 +4248,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const created = await createAndLinkWorkerLinearIssue(
       env,
       finding,
-      `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`,
+      `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
       responseAttribution(res)
     );
     await writeAuditEvent(env, actor, "CREATE_LINEAR_ISSUE", `${finding.id}:${created.identifier}`, 201);
@@ -4353,7 +4265,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const created = await createAndLinkWorkerGitHubIssue(
       env,
       finding,
-      `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`
+      `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`
     );
     res.status(201).json({ created: true, issue: created });
   }));
@@ -4369,7 +4281,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
   app.post("/api/findings/:id/repro-script", asyncRoute(async (req, res) => {
     const findingId = routeParam(req.params.id);
     const result = await replaceWorkerReproScript(env, findingId, req.body.reproScript);
-    await writeAuditEvent(env, responseActor(res), "REPLACE_REPRO_SCRIPT", `/api/findings/${findingId}`, 202);
+    await writeAuditEvent(env, responseActor(res), "REPLACE_REPRO_SCRIPT", `/api/findings/${result.id}`, 202);
     res.status(202).json(result);
   }));
 
@@ -4400,6 +4312,15 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     if (!row) return res.status(404).json({ error: "Repro run not found." });
     res.json({ status: await workerGitHubPullRequestStatus(env, String(row.verification_pull_request_url || "")) });
   }));
+}
+
+async function archiveWorkerFinding(env: BugsprayBindings, findingId: string) {
+  const timestamp = nowIso();
+  return run(
+    env.DB,
+    "UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
+    [timestamp, timestamp, findingId]
+  );
 }
 
 async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestUrl: string) {
@@ -4659,9 +4580,8 @@ export async function startWorkerFixVerification(
 }
 
 async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string, reproScript: unknown) {
-  const findingRow = await first(env.DB, "SELECT * FROM findings WHERE id = ? AND archived_at IS NULL", [findingId]);
-  if (!findingRow) throw new HttpError(404, "Finding not found.");
-  const finding = asFinding(findingRow);
+  const finding = await getWorkerFinding(env, findingId);
+  if (!finding || finding.archivedAt) throw new HttpError(404, "Finding not found.");
   if (!finding.activeReproScriptArtifactId || !["not_required", "passed"].includes(finding.reproValidationStatus)) {
     throw new HttpError(409, "Only a published finding with an active repro script can replace that script.");
   }
@@ -4761,18 +4681,13 @@ async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string
 }
 
 async function withdrawWorkerValidationDraft(env: BugsprayBindings, findingId: string) {
-  const finding = await first(env.DB, "SELECT repro_validation_status FROM findings WHERE id = ? AND archived_at IS NULL", [findingId]);
-  if (!finding) throw new HttpError(404, "Finding not found.");
-  if (!["action_required", "platform_error"].includes(String(finding.repro_validation_status))) {
+  const finding = await getWorkerFinding(env, findingId);
+  if (!finding || finding.archivedAt) throw new HttpError(404, "Finding not found.");
+  if (!["action_required", "platform_error"].includes(finding.reproValidationStatus)) {
     throw new HttpError(409, "Only an action_required or platform_error validation draft can be withdrawn.");
   }
-  const timestamp = nowIso();
-  await run(
-    env.DB,
-    "UPDATE findings SET archived_at = ?, updated_at = ? WHERE id = ? AND archived_at IS NULL",
-    [timestamp, timestamp, findingId]
-  );
-  return { id: findingId, withdrawn: true };
+  await archiveWorkerFinding(env, finding.id);
+  return { id: finding.id, withdrawn: true };
 }
 
 async function retryWorkerReproValidation(env: BugsprayBindings, findingId: string, reproScript: unknown) {
@@ -5056,7 +4971,7 @@ async function tryCreateWorkerAutomaticIssues(env: BugsprayBindings, finding: Fi
     console.error(`Could not load automatic issue settings for finding ${finding.id}:`, error instanceof Error ? error.message : error);
     return;
   }
-  const bugsprayUrl = `${env.QA_SUITE_PUBLIC_URL}/findings/${finding.id}`;
+  const bugsprayUrl = `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`;
   await Promise.all([
     settings.autoCreateLinearIssues
       ? createAndLinkWorkerLinearIssue(env, finding, bugsprayUrl).catch((error) => {

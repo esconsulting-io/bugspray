@@ -123,6 +123,7 @@ const apiServer = createServer((request, response) => {
     findingViews.push(url.searchParams.get("view"));
     response.end(JSON.stringify({
       id: "finding_1",
+      publicNumber: 247,
       title: "Existing modal bug",
       status: "open",
       reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
@@ -177,6 +178,7 @@ const apiServer = createServer((request, response) => {
   if (request.method === "GET" && url.pathname === "/api/findings/finding_withdrawn") {
     response.end(JSON.stringify({
       id: "finding_withdrawn",
+      publicNumber: 248,
       status: "needs_review",
       reproValidationStatus: "action_required",
       archivedAt: "2026-08-04T18:01:50.784Z"
@@ -577,6 +579,7 @@ try {
   });
   const withdrawnContent = withdrawnFinding.structuredContent as Record<string, unknown>;
   assert.equal(withdrawnContent.id, "finding_withdrawn");
+  assert.equal(withdrawnContent.publicNumber, 248);
   assert.equal(withdrawnContent.publicationStatus, "withdrawn");
   assert.equal(withdrawnContent.archivedAt, "2026-08-04T18:01:50.784Z");
   assert.equal(withdrawnContent.requiredAction, undefined);
@@ -644,8 +647,10 @@ try {
     /Existing modal bug|artifacts|reproRuns|remediationGuidance|requiredAction|queuedAt|startedAt|finishedAt/
   );
   const statusContent = findingStatus.structuredContent as {
+    publicNumber?: number;
     latestReproRun?: { error?: unknown; queuePosition?: unknown; platformRetry?: unknown; retryAt?: unknown };
   };
+  assert.equal(statusContent.publicNumber, 247);
   assert.equal(String(statusContent.latestReproRun?.error).length, 500);
   assert.deepEqual(statusContent.latestReproRun, {
     id: "repro_1",

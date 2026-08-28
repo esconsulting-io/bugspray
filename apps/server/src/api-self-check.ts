@@ -528,6 +528,7 @@ try {
   // preview to derive, and a blank value it treated as configured would be a preview it cannot use.
   assert.equal(storedSettings.pr_preview_url_template, null);
   const legacyDetail = await json<{
+    publicNumber: number;
     analysis: string | null;
     analysisConfidence: FindingAnalysisConfidence | null;
     artifacts: Array<{ kind: string }>;
@@ -537,6 +538,7 @@ try {
   assert.deepEqual(legacyDetail.artifacts.map((artifact) => artifact.kind), ["video"]);
   const legacyStatus = await json<Record<string, unknown>>(`${baseUrl}/api/findings/finding_legacy?view=status`);
   assert.equal(legacyStatus.id, "finding_legacy");
+  assert.equal(legacyStatus.publicNumber, legacyDetail.publicNumber);
   assert.equal(legacyStatus.reproValidationStatus, "not_required");
   assert.equal("artifacts" in legacyStatus, false);
   assert.equal("reproRuns" in legacyStatus, false);
@@ -565,7 +567,7 @@ try {
   assert.deepEqual(issueRequest?.body, {
     title: "Legacy finding",
     body: [
-      `Created from bugspray: ${baseUrl}/findings/finding_legacy`,
+      `Created from bugspray: ${baseUrl}/findings/${legacyDetail.publicNumber}`,
       "## Description",
       "Created before tags existed.",
       "## Repro steps",
@@ -684,6 +686,7 @@ try {
   const initialList = await json<{
     findings: Array<{
       id: string;
+      publicNumber: number;
       analysis: string | null;
       analysisConfidence: FindingAnalysisConfidence | null;
       tags: string[];
@@ -695,6 +698,7 @@ try {
     }>;
   }>(`${baseUrl}/api/findings`);
   const listedLegacyFinding = initialList.findings.find((finding) => finding.id === "finding_legacy");
+  assert.equal(listedLegacyFinding?.publicNumber, legacyDetail.publicNumber);
   assert.equal(listedLegacyFinding?.analysis, null);
   assert.equal(listedLegacyFinding?.analysisConfidence, null);
   assert.deepEqual(listedLegacyFinding?.tags, []);
@@ -793,7 +797,7 @@ test("wait for cancellation", async () => {
   await new Promise((resolve) => setTimeout(resolve, 60_000));
 });
 `], { type: "text/plain" }), "repro.spec.ts");
-  const created = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
+  const created = await json<{ id: string; publicNumber: number }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
   const rejectedValidationEvidence = new FormData();
   rejectedValidationEvidence.append("metadata", JSON.stringify({
     title: "Rejected agent visual evidence",
@@ -847,8 +851,17 @@ test("wait for cancellation", async () => {
   );
   assert.equal(slackNotification?.authorization, "Bearer xoxb-test-token");
   assert.equal(slackNotification?.body.channel, "CBUGS");
-  assert.ok(String(slackNotification?.body.text).includes(`${baseUrl}/findings/${created.id}`));
-  assert.equal((await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`)).notifySlack, true);
+  assert.ok(Number.isSafeInteger(created.publicNumber) && created.publicNumber > 0);
+  assert.ok(String(slackNotification?.body.text).includes(`${baseUrl}/findings/${created.publicNumber}`));
+  const numberedDetail = await json<FindingDetail>(`${baseUrl}/api/findings/${created.publicNumber}`);
+  assert.equal(numberedDetail.id, created.id);
+  assert.equal(numberedDetail.publicNumber, created.publicNumber);
+  assert.equal(numberedDetail.notifySlack, true);
+  const numberedStatus = await json<{ id: string; publicNumber: number }>(
+    `${baseUrl}/api/findings/${created.publicNumber}?view=status`
+  );
+  assert.equal(numberedStatus.id, created.id);
+  assert.equal(numberedStatus.publicNumber, created.publicNumber);
 
   const slackPostCount = slackRequests.filter(({ pathname }) => pathname === "/chat.postMessage").length;
   const mutedForm = new FormData();
@@ -1341,7 +1354,11 @@ test("verify proposed fix", async ({ page }) => {
     reproSteps: ["Upload a WebM video"]
   }));
   videoForm.append("video", new Blob(["webm source"], { type: "video/webm" }), "capture.webm");
-  const videoFinding = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: videoForm }, 201);
+  const videoFinding = await json<{ id: string; publicNumber: number }>(
+    `${baseUrl}/api/findings`,
+    { method: "POST", body: videoForm },
+    201
+  );
   const uploadTicket = slackRequests.find(({ pathname }) => pathname === "/files.getUploadURLExternal");
   const videoUpload = slackRequests.find(({ pathname }) => pathname === "/upload/v1/video");
   const completedUpload = slackRequests.find(({ pathname }) => pathname === "/files.completeUploadExternal");
@@ -1349,7 +1366,10 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(videoUpload?.body.content, "webm source");
   assert.deepEqual(completedUpload?.body.files, [{ id: "FVIDEO" }]);
   assert.equal(completedUpload?.body.channel_id, "CBUGS");
-  assert.match(String(completedUpload?.body.initial_comment), new RegExp(`${baseUrl}/findings/${videoFinding.id}`));
+  assert.match(
+    String(completedUpload?.body.initial_comment),
+    new RegExp(`${baseUrl}/findings/${videoFinding.publicNumber}`)
+  );
   failSlackUploads = true;
   await postFindingToSlack(
     `http://127.0.0.1:${slackPort}`,
@@ -1408,12 +1428,15 @@ test("verify proposed fix", async ({ page }) => {
   });
   assert.deepEqual(updated.tags, ["updated"]);
 
-  const inProgress = await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "in_progress" })
-  });
+  const inProgress = await json<{ id: string; status: string }>(
+    `${baseUrl}/api/findings/${created.publicNumber}`,
+    jsonRequest("PATCH", { status: "in_progress" })
+  );
+  assert.equal(inProgress.id, created.id);
   assert.equal(inProgress.status, "in_progress");
+  const numericMutationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  assert.equal(numericMutationDb.prepare("SELECT status FROM findings WHERE id = ?").get(created.id)?.status, "in_progress");
+  numericMutationDb.close();
 
   await json(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",
@@ -1479,9 +1502,9 @@ test("verify proposed fix", async ({ page }) => {
   replacementDb.close();
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { authProfileId: replacementProfile.id }));
 
-  await json(`${baseUrl}/api/findings/${created.id}/validation-draft`, { method: "DELETE" }, 409);
+  await json(`${baseUrl}/api/findings/${created.publicNumber}/validation-draft`, { method: "DELETE" }, 409);
 
-  const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" });
+  const archived = await json<{ archived: boolean }>(`${baseUrl}/api/findings/${created.publicNumber}`, { method: "DELETE" });
   assert.equal(archived.archived, true);
   const archivedDetail = await json<{ id: string; archivedAt: string; artifacts: Array<{ id: string }> }>(`${baseUrl}/api/findings/${created.id}`);
   assert.equal(archivedDetail.id, created.id);
@@ -1492,7 +1515,7 @@ test("verify proposed fix", async ({ page }) => {
     jsonRequest("PATCH", { severity: 2 })
   );
   assert.equal(updatedArchived.severity, 2);
-  await json(`${baseUrl}/api/findings/${created.id}`, { method: "DELETE" }, 404);
+  await json(`${baseUrl}/api/findings/${created.publicNumber}`, { method: "DELETE" }, 404);
   await json(`${baseUrl}/api/auth-profiles/${replacementProfile.id}`, { method: "DELETE" });
   const afterArchive = await json<{ findings: Array<{ id: string }> }>(`${baseUrl}/api/findings`);
   assert.equal(afterArchive.findings.some((finding) => finding.id === created.id), false);

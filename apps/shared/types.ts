@@ -55,6 +55,7 @@ export type ArtifactKind =
 
 export type Finding = {
   id: string;
+  publicNumber: number;
   title: string;
   description: string;
   analysis: string | null;
@@ -220,6 +221,7 @@ export type PrRunReplayOutcome =
 
 export type PrRunReplay = {
   findingId: string;
+  findingNumber: number;
   findingTitle: string;
   findingUrl: string | null;
   routePath: string;
@@ -373,6 +375,21 @@ export type FindingDetail = Finding & {
   networkEntries: NetworkLogEntry[];
 };
 
+export type FindingStatusDetail = Pick<Finding,
+  | "id"
+  | "publicNumber"
+  | "status"
+  | "reproValidationStatus"
+  | "activeReproScriptArtifactId"
+  | "lastReproRunId"
+  | "archivedAt"
+  | "updatedAt"
+> & {
+  latestReproRun: ReproRun | null;
+  reproReplacementStatus: ReproScriptReplacementStatus;
+  latestReproReplacementRun: ReproRun | null;
+};
+
 export type Settings = {
   appBaseUrl: string;
   reportMissingFeatures: boolean;
@@ -481,6 +498,7 @@ export type McpActivity = {
   agentName: string | null;
   sourceRunId: string | null;
   findingId: string | null;
+  findingPublicNumber: number | null;
   reproRunId: string | null;
   discoverySessionId: string | null;
   scriptSha256: string | null;

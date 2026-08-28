@@ -6,6 +6,15 @@ export function makeId(prefix: string) {
   return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
 }
 
+export function parseJson<T>(value: unknown, fallback: T): T {
+  if (typeof value !== "string" || value.length === 0) return fallback;
+  try {
+    return JSON.parse(value) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (match) => `\\${match}`);
 }
@@ -30,6 +39,7 @@ export function findingSearchPatterns(value: string): { exact: string; tokens: s
 
 export const FINDING_LIST_COLUMNS = `
   f.id,
+  f.public_number,
   f.title,
   f.description,
   f.url,
