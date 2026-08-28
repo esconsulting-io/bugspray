@@ -39,8 +39,10 @@ import {
   type McpGatewayBindings
 } from "./mcp-gateway.js";
 import { importBrokerSigningKeys } from "./broker-signing.js";
+import { handleWorkspacePortalRequest, isWorkspacePortalRequest } from "./workspace-portal.js";
 
 type BrokerBindings = McpGatewayBindings & {
+  BUGSPRAY_PORTAL_PUBLIC_URL: string;
   BUGSPRAY_RELEASE_SHA?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
@@ -76,6 +78,9 @@ export default {
   async fetch(request, env, context) {
     try {
       const url = new URL(request.url);
+      if (isWorkspacePortalRequest(request, env.BUGSPRAY_PORTAL_PUBLIC_URL)) {
+        return await handleWorkspacePortalRequest(request, env);
+      }
       if (url.origin === env.BUGSPRAY_MCP_PUBLIC_URL) {
         return await handleMcpGatewayRequest(request, env, context);
       }
@@ -686,6 +691,11 @@ async function validateBindings(env: BrokerBindings) {
   if (mcpUrl.protocol !== "https:" || mcpUrl.origin !== env.BUGSPRAY_MCP_PUBLIC_URL || mcpUrl.port ||
     mcpUrl.origin === url.origin) {
     throw new Error("BUGSPRAY_MCP_PUBLIC_URL must be a distinct HTTPS origin.");
+  }
+  const portalUrl = new URL(env.BUGSPRAY_PORTAL_PUBLIC_URL);
+  if (portalUrl.protocol !== "https:" || portalUrl.origin !== env.BUGSPRAY_PORTAL_PUBLIC_URL || portalUrl.port ||
+    [url.origin, mcpUrl.origin].includes(portalUrl.origin)) {
+    throw new Error("BUGSPRAY_PORTAL_PUBLIC_URL must be a distinct HTTPS origin.");
   }
   if (Boolean(env.CF_ACCESS_CLIENT_ID) !== Boolean(env.CF_ACCESS_CLIENT_SECRET)) {
     throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be configured together.");

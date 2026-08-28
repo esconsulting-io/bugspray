@@ -154,11 +154,18 @@ async function startAuthorization(state: string, verifier: string) {
     /form-action 'self' https:/,
     "the workspace selector allows its server-controlled redirect to an HTTPS tenant origin"
   );
-  assert.match(await authorize.text(), /Choose your Bugspray workspace/);
+  const authorizationHtml = await authorize.text();
+  assert.match(authorizationHtml, /Choose your Bugspray workspace/);
+  assert.match(authorizationHtml, /action="\/oauth\/select-tenant"/);
+  assert.match(authorizationHtml, /name="tenant"/);
   const requestId = String(database.prepare(
     "SELECT id FROM mcp_gateway_authorization_requests WHERE state = ?"
   ).get(state)?.id || "");
   assert.ok(requestId);
+  assert.ok(
+    authorizationHtml.includes(`<input type="hidden" name="request_id" value="${requestId}">`),
+    "the workspace selector submits the pending authorization request id"
+  );
   return requestId;
 }
 

@@ -1,7 +1,6 @@
 import { jwtVerify, SignJWT } from "jose";
 import { sha256Base64Url } from "../apps/shared/crypto.js";
 import { isSameOriginFormSubmission } from "../apps/shared/form-submission.js";
-import { escapeHtml } from "../apps/shared/html.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
 import { responseWithHeaders } from "../apps/shared/http-response.js";
 import * as oauth from "../apps/shared/mcp-oauth.js";
@@ -15,6 +14,7 @@ import {
 import { makeId, nowIso } from "../apps/server/src/utils.js";
 import { importBrokerSigningKeys } from "./broker-signing.js";
 import { mcpGatewayPublicPage } from "./mcp-gateway-public-pages.js";
+import { workspaceSelectionPage } from "./workspace-selection-page.js";
 
 export type McpGatewayBindings = {
   CONTROL_DB: D1Database;
@@ -311,7 +311,13 @@ async function beginAuthorization(url: URL, env: McpGatewayBindings) {
   if (!Number(inserted.meta.changes || 0)) {
     throw new oauth.OAuthError(429, "too_many_requests", "Too many MCP authorization requests are pending. Try again later.");
   }
-  return gatewayHtml(200, tenantSelectionPage(requestId), true);
+  return gatewayHtml(200, workspaceSelectionPage({
+    action: "/oauth/select-tenant",
+    description: "You’ll sign in with that workspace next. Your connection will only be able to access the workspace you authorize.",
+    fieldName: "tenant",
+    hiddenFields: { request_id: requestId },
+    title: "Choose your Bugspray workspace"
+  }), true);
 }
 
 async function selectTenant(request: Request, env: McpGatewayBindings) {
@@ -841,45 +847,6 @@ function redirectOAuthError(
       "Cache-Control": "no-store"
     }
   });
-}
-
-function tenantSelectionPage(requestId: string) {
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Choose your Bugspray workspace</title>
-  <style>
-    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f7f7f5; color: #181816; }
-    main { width: min(420px, calc(100vw - 40px)); padding: 32px; border: 1px solid #deded8; border-radius: 18px; background: white; box-shadow: 0 12px 40px #0000000d; }
-    h1 { margin: 0 0 10px; font-size: 24px; }
-    p { margin: 0 0 24px; color: #60605a; line-height: 1.5; }
-    label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 650; }
-    .workspace { display: flex; align-items: center; border: 1px solid #c9c9c1; border-radius: 10px; overflow: hidden; }
-    .workspace:focus-within { border-color: #181816; box-shadow: 0 0 0 3px #d8d8d2; }
-    input { min-width: 0; flex: 1; border: 0; padding: 12px; font: inherit; outline: none; }
-    span { padding-right: 12px; color: #777770; font-size: 14px; }
-    button { width: 100%; margin-top: 16px; border: 0; border-radius: 10px; padding: 12px 16px; background: #181816; color: white; font: inherit; font-weight: 650; cursor: pointer; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Choose your Bugspray workspace</h1>
-    <p>You’ll sign in with that workspace next. Your connection will only be able to access the workspace you authorize.</p>
-    <form method="post" action="/oauth/select-tenant">
-      <input type="hidden" name="request_id" value="${escapeHtml(requestId)}">
-      <label for="tenant">Workspace</label>
-      <div class="workspace">
-        <input id="tenant" name="tenant" placeholder="syncly" pattern="[a-z][a-z0-9-]{1,38}[a-z0-9]" required autocomplete="organization">
-        <span>.bugspray.io</span>
-      </div>
-      <button type="submit">Continue</button>
-    </form>
-  </main>
-</body>
-</html>`;
 }
 
 function openAiAppsChallenge(env: McpGatewayBindings) {
