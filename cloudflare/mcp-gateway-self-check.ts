@@ -66,7 +66,7 @@ assert.doesNotMatch(
   /form-action [^;]*https:/,
   "non-OAuth gateway pages keep same-origin-only form submissions"
 );
-assert.match(await documentationResponse.text(), /Reliable bug reporting for agents/);
+assert.match(await documentationResponse.text(), /Product bugs, reproduced before they are reported/);
 for (const [pathname, heading] of [
   ["/support", "Bugspray support"],
   ["/privacy", "Bugspray privacy notice"],

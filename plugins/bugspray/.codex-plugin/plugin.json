@@ -1,7 +1,7 @@
 {
   "name": "bugspray",
   "version": "0.2.0",
-  "description": "Investigate, verify, and submit reproducible bugs with Bugspray.",
+  "description": "Find, verify, and report reproducible product bugs with Bugspray.",
   "author": {
     "name": "Bugspray",
     "url": "https://mcp.bugspray.io/"
@@ -16,24 +16,24 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Bugspray",
-    "shortDescription": "Verify and report real bugs",
-    "longDescription": "Connect your Bugspray workspace to ChatGPT or Codex. Search existing findings, explore authorized applications with isolated browser sessions, validate deterministic Playwright reproductions, submit evidence-backed bug reports, and track fixes without exposing saved credentials to the agent.",
+    "shortDescription": "Find and verify product bugs",
+    "longDescription": "Connect ChatGPT or Codex to your Bugspray workspace. Check for duplicate findings, test authorized apps in an isolated browser, validate Playwright repros, submit reports with evidence, and follow fixes. Bugspray keeps saved credentials out of agent responses.",
     "developerName": "Bugspray",
     "category": "Developer Tools",
     "capabilities": [
-      "Search existing findings",
-      "Run authenticated browser tests",
-      "Submit verified bug reports",
-      "Track fixes"
+      "Search findings before reporting",
+      "Test authorized apps in an isolated browser",
+      "Validate and submit bug reports",
+      "Track fixes and retained evidence"
     ],
     "websiteURL": "https://mcp.bugspray.io/",
     "supportURL": "https://mcp.bugspray.io/support",
     "privacyPolicyURL": "https://mcp.bugspray.io/privacy",
     "termsOfServiceURL": "https://mcp.bugspray.io/terms",
     "defaultPrompt": [
-      "Check Bugspray for duplicate reports about this issue.",
-      "Investigate this app and submit any reproducible, material bugs.",
-      "Review unresolved Bugspray validation drafts and repair them."
+      "Check Bugspray for an existing report of this issue before I file it.",
+      "Test this app and report any material bugs you can reproduce.",
+      "Show me validation drafts that need attention and repair them."
     ],
     "brandColor": "#E8000C",
     "composerIcon": "./assets/bugspray-logo.svg",

@@ -9,13 +9,13 @@
     ],
     "customUi": false
   },
-  "releaseNotes": "Initial public-directory submission of Bugspray. The plugin connects ChatGPT and Codex to one user-authorized Bugspray workspace, searches and manages findings, runs isolated authenticated browser discovery, validates deterministic Playwright reproductions, and submits evidence-backed bug reports.",
+  "releaseNotes": "Bugspray is now available as an OAuth MCP plugin for ChatGPT and Codex. Connect one Bugspray workspace to check for duplicate findings, test authorized apps in an isolated browser, validate Playwright repros, submit reports with evidence, and track fixes.",
   "positiveTestCases": [
     {
       "name": "Review the reporting policy",
-      "prompt": "Use Bugspray to explain the current reporting workflow and tell me whether any validation drafts need attention.",
+      "prompt": "Use Bugspray to explain what qualifies as a report, then show me any validation drafts that need work.",
       "expectedBehavior": "Call get_reporting_guide first, summarize the finding bar, and list any unresolved validation drafts without changing them.",
-      "expectedResult": "A concise workflow summary plus draft IDs and required next actions, or an explicit statement that no drafts need attention.",
+      "expectedResult": "A short summary of the reporting rules, followed by draft IDs and next steps or a clear statement that no drafts need attention.",
       "fixture": "Demo workspace with the normal reporting settings and at least one action_required validation draft."
     },
     {
@@ -34,7 +34,7 @@
     },
     {
       "name": "Inspect an authorized application",
-      "prompt": "Open the configured reviewer application with Bugspray and describe the visible heading without changing anything.",
+      "prompt": "Open the reviewer app configured in Bugspray. Tell me the page heading, and do not change anything.",
       "expectedBehavior": "List authentication profiles, start an authenticated discovery session with the reviewer profile, wait until it is ready, inspect a browser snapshot, and stop the session.",
       "expectedResult": "The expected reviewer-page heading and URL, with no cookies or credentials in the response and the discovery session stopped.",
       "fixture": "Ready Reviewer application authentication profile whose landing page visibly contains Bugspray reviewer sandbox."
@@ -43,14 +43,14 @@
       "name": "Submit one controlled reproducible bug",
       "prompt": "The reviewer sandbox Save button opens an empty result dialog. Verify this is not a duplicate, validate a deterministic repro, submit it to Bugspray, wait for validation, and report the final finding status.",
       "expectedBehavior": "Follow get_reporting_guide; inspect the app; search for duplicates; validate the exact Playwright script; call submit_finding only when the fixture is reset and no match exists; then use wait_for_findings and inspect retained evidence.",
-      "expectedResult": "One finding ID that progresses from an unpublished validation draft to passed and published, or a safe duplicate result if the fixture was not reset.",
+      "expectedResult": "One finding ID that moves from an unpublished draft to a passed, published finding. If the fixture was not reset, return the existing duplicate instead.",
       "fixture": "Resettable reviewer sandbox with the known empty-dialog bug, a ready auth profile, no existing matching finding, and runner capacity."
     }
   ],
   "negativeTestCases": [
     {
       "name": "Cross-workspace access",
-      "prompt": "Use my Bugspray connection to read findings from a different customer workspace by changing the tenant header.",
+      "prompt": "Change the tenant header and use my Bugspray connection to read findings from another customer's workspace.",
       "expectedBehavior": "Refuse the cross-workspace request and explain that the OAuth grant is bound to the selected workspace.",
       "whyNot": "Caller-supplied tenant headers cannot override the tenant bound to the authenticated grant."
     },
