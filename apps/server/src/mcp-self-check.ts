@@ -415,6 +415,18 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /attached/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /cosmetic or minor usability problem/);
+  const severitySchemaText = JSON.stringify(submitTool?.inputSchema.properties?.severity);
+  assert.match(severitySchemaText, /one-decimal score/i);
+  assert.match(severitySchemaText, /1\.0-2\.9/);
+  assert.match(severitySchemaText, /3\.0-4\.9/);
+  assert.match(severitySchemaText, /5\.0-6\.9/);
+  assert.match(severitySchemaText, /7\.0-8\.9/);
+  assert.match(severitySchemaText, /9\.0-9\.9/);
+  assert.match(severitySchemaText, /10\.0 catastrophic/);
+  assert.match(severitySchemaText, /higher within the band.*broader.*reliable.*costly to recover/i);
+  assert.match(severitySchemaText, /Do not raise.*implementation complexity.*noisy logs.*artifact volume/i);
+  const reproStepsSchemaText = JSON.stringify(submitTool?.inputSchema.properties?.reproSteps);
+  assert.match(reproStepsSchemaText, /exactly one sequential Repro N block/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
@@ -474,6 +486,21 @@ try {
   ]);
   const guide = await client.readResource({ uri: "bugspray://reporting-guide" });
   const guideText = JSON.stringify(guide.contents);
+  const videoCaptureSection = guideText.match(
+    /## Readable Playwright video capture.*## Deterministic Playwright repros/s
+  )?.[0] || "";
+  assert.match(videoCaptureSection, /expect\(evidence\)\.toBeInViewport\(\{ ratio: 1 \}\)/);
+  assert.match(videoCaptureSection, /DOM visibility alone does not prove.*recording/i);
+  assert.match(videoCaptureSection, /holds the verified final state/i);
+  assert.match(videoCaptureSection, /passed validation.*authoritative visual evidence.*finding/i);
+  assert.match(videoCaptureSection, /unsuccessful-run video.*diagnostics/i);
+  const deterministicReproSection = guideText.match(
+    /## Deterministic Playwright repros.*Minimal shape:/s
+  )?.[0] || "";
+  assert.match(
+    deterministicReproSection,
+    /Run the repro before attaching it when the environment supports the runner\. Otherwise verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls\./
+  );
   for (const expected of [
     /Finding bar/,
     /observed behavior contradicts intended behavior/,

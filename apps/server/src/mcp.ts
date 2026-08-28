@@ -143,9 +143,10 @@ When Bugspray runs an attached repro, it automatically records at 2048x1152 with
 
 - Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - Keep each Repro N block limited to its matching action or observation under the mapping contract above.
-- Before a conclusive result, scroll the winning rendered evidence into view and prove the viewer can read it.
-- Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside \`finally\`; Bugspray ends the retained video before running that cleanup.
+- Before a conclusive result, scroll the winning rendered evidence into view and assert \`expect(evidence).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not prove the evidence appears in the recording.
+- Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside \`finally\`; Bugspray holds the verified final state and ends the retained video before running that cleanup.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable. Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only for legibility.
+- A retained video from a passed validation is authoritative visual evidence for the finding; Bugspray may also retain unsuccessful-run video for diagnostics.
 
 ## Deterministic Playwright repros
 
@@ -303,10 +304,10 @@ const submitBaseSchema = z.object({
   ),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(
-    "Choose 1.0-10.0 from observed user impact: 1-2 cosmetic or minor usability problem; 3-4 significant friction with an easy workaround; 5-6 important workflow broken with limited impact or a reasonable workaround; 7-8 core workflow blocked, critically wrong, or recoverably corrupt with no practical workaround; 9 serious broad unavailability, irreversible loss, or security/privacy exposure; 10 catastrophic system-wide loss or compromise. Use the lowest supported score when impact is uncertain."
+    "Choose a one-decimal score from 1.0-10.0 based on observed user impact: 1.0-2.9 cosmetic or minor usability problem; 3.0-4.9 significant friction with an easy workaround; 5.0-6.9 important workflow broken with limited impact or a reasonable workaround; 7.0-8.9 core workflow blocked, critically wrong, or recoverably corrupt with no practical workaround; 9.0-9.9 serious broad unavailability, irreversible loss, or security/privacy exposure; 10.0 catastrophic system-wide loss or compromise. Score higher within the band only for broader, more reliable, or more costly to recover impact; use the lowest supported score when uncertain. Do not raise it for implementation complexity, noisy logs, or artifact volume."
   ),
   reproSteps: reproStepsSchema.describe(
-    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to one sequential Repro N block; count and order must match, and every marker must execute before a conclusive outcome."
+    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to exactly one sequential Repro N block in the attached script; count and order must match, and every marker must execute before a conclusive outcome."
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
