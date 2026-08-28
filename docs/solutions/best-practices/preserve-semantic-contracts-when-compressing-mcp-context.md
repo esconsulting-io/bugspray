@@ -32,11 +32,11 @@ Treat each context reduction as a contract transformation. For every shortened r
 
 Keep exact language when it changes agent behavior:
 
-- Recorded evidence requires the winning rendered locator to be scrolled into view and checked with `expect(evidence).toBeInViewport({ ratio: 1 })`; DOM visibility alone does not prove the evidence appears in the video (`apps/server/src/mcp.ts:98`, `apps/server/src/mcp.ts:146`).
-- Severity guidance needs one-decimal scores, precise bands, within-band calibration by impact breadth, reliability, and recovery cost, plus an explicit ban on inflation from implementation complexity, noisy logs, or artifact volume (`apps/server/src/mcp.ts:304`).
-- Each submitted reproduction step maps to exactly one sequential `Repro N` block. Removing “exactly” weakens a one-to-one contract into a loose association (`apps/server/src/mcp.ts:102`, `apps/server/src/mcp.ts:309`).
+- Recorded evidence requires the winning rendered locator to be scrolled into view and checked with `expect(evidence).toBeInViewport({ ratio: 1 })`; DOM visibility alone does not prove the evidence appears in the video (`apps/server/src/mcp.ts:102`, `apps/server/src/mcp.ts:149`).
+- Severity guidance needs one-decimal scores, precise bands, within-band calibration by impact breadth, reliability, and recovery cost, plus an explicit ban on inflation from implementation complexity, noisy logs, or artifact volume (`apps/server/src/mcp.ts:89`, `apps/server/src/mcp.ts:309`).
+- Each submitted reproduction step maps to exactly one sequential `Repro N` block. Removing “exactly” weakens a one-to-one contract into a loose association (`apps/server/src/mcp.ts:105`, `apps/server/src/mcp.ts:311`).
 
-Do not restore old prose merely because it was more detailed. First compare it with current runtime behavior. For example, Bugspray may retain unsuccessful-run video for diagnostics, so the accurate contract is that passed-validation video is authoritative—not that video exists only after validation succeeds (`apps/shared/video.ts:65`, `apps/server/src/mcp.ts:149`). Similarly, a repeated run can exercise rerunnability without proving cleanup succeeded in every runtime path; unsupported guarantees should stay removed.
+Do not restore old prose merely because it was more detailed. First compare it with current runtime behavior. For example, Bugspray may retain unsuccessful-run video for diagnostics, so the accurate contract is that passed-validation video is authoritative—not that video exists only after validation succeeds (`apps/shared/video.ts:65`, `apps/server/src/mcp.ts:152`). Similarly, a repeated run can exercise rerunnability without proving cleanup succeeded in every runtime path; unsupported guarantees should stay removed.
 
 Protect the surviving contracts at their ownership boundary:
 
@@ -48,7 +48,7 @@ Protect the surviving contracts at their ownership boundary:
 
 Agent-facing guidance is executable intent. A lossy rewrite changes what agents submit, how they score impact, and whether visual evidence proves a claim even though the server still builds and the guide still contains familiar keywords.
 
-Whole-guide phrase checks provide false confidence because a phrase can survive in the wrong section or without its operative condition. The focused checks in `apps/server/src/mcp-self-check.ts:418` and `apps/server/src/mcp-self-check.ts:484` instead pin field-specific and section-specific meaning while still permitting legitimate consolidation.
+Whole-guide phrase checks provide false confidence because a phrase can survive in the wrong section or without its operative condition. The focused checks in `apps/server/src/mcp-self-check.ts:425` and `apps/server/src/mcp-self-check.ts:490` instead pin field-specific and section-specific meaning while still permitting legitimate consolidation.
 
 ## When to Apply
 
