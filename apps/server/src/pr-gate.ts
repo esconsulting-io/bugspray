@@ -64,6 +64,16 @@ export type PrGateRunPublisher = (connection: PrGateConnection, prRun: PrRun) =>
  */
 export type PrGateAnalysisStarter = (connection: PrGateConnection, prRun: PrRun) => Promise<void>;
 
+/**
+ * Stops the replays a concluded run still has waiting in the queue.
+ *
+ * Injected for the same reason the publisher is: cancelling a repro run is repro machinery, and
+ * the run lifecycle has no business depending on it. Concluding a run never depended on this
+ * working, so an implementation reports its own failures and this module treats it as done either
+ * way -- the check run is already terminal by the time it is called.
+ */
+export type PrGateReplayCanceller = (prRun: PrRun) => Promise<void>;
+
 type WebhookAttempt = {
   deliveryId: string;
   event: string;
@@ -104,7 +114,8 @@ export async function receiveGitHubWebhook(
   env: BugsprayBindings,
   request: GitHubWebhookRequest,
   publish?: PrGateRunPublisher,
-  startAnalysis?: PrGateAnalysisStarter
+  startAnalysis?: PrGateAnalysisStarter,
+  cancelReplays?: PrGateReplayCanceller
 ): Promise<GitHubWebhookResult> {
   const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
   const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
@@ -210,7 +221,8 @@ export async function receiveGitHubWebhook(
     if (event.trigger === "pull_request_closed") {
       const cancelled = await cancelPrGateRuns(env, connection, event.repositoryId, event.pullRequestNumber, {
         summary: "The pull request closed before the quality gate finished.",
-        publish
+        publish,
+        cancelReplays
       });
       return logWebhookAttempt(env, attempt, {
         status: 202,
@@ -227,7 +239,8 @@ export async function receiveGitHubWebhook(
       exceptPrRunId: triggered.id,
       title: "Superseded",
       summary: `A newer bugspray gate run started for ${shortSha(triggered.headSha)}.`,
-      publish
+      publish,
+      cancelReplays
     });
     const prRun = await openPrGateCheckRun(env, connection, triggered);
     // The gate now analyses the diff itself, so this is where the work actually starts. Without
@@ -439,6 +452,16 @@ export async function completePrGateRun(
  * The comment is republished for each one. Concluding the check alone leaves the pull request
  * carrying a comment that still reads "Running" against a gate that will never report, which is
  * the state a reviewer is most likely to act on and least likely to doubt.
+ *
+ * Concluding a run used to leave its replays queued, so re-labelling a pull request multiplied the
+ * load instead of replacing it: three label cycles produced three overlapping runs and 42 queued
+ * jobs, and the two older runs' work went on competing for the pool with the only run anybody was
+ * reading. `cancelReplays` drops what they had not started yet.
+ *
+ * Ordered deliberately: conclude first, then cancel. The check run is the thing a merge waits on,
+ * so it reaches a terminal state before any best-effort cleanup can fail and strand it -- a run is
+ * never left half-concluded. A replay callback arriving in between finds a run that is no longer
+ * `running` and leaves it alone.
  */
 export async function cancelPrGateRuns(
   env: BugsprayBindings,
@@ -450,6 +473,7 @@ export async function cancelPrGateRuns(
     title?: string;
     summary?: string;
     publish?: PrGateRunPublisher;
+    cancelReplays?: PrGateReplayCanceller;
   } = {}
 ): Promise<PrRun[]> {
   const cancelled: PrRun[] = [];
@@ -464,6 +488,7 @@ export async function cancelPrGateRuns(
       }
     });
     cancelled.push(completed);
+    if (options.cancelReplays) await options.cancelReplays(completed);
     if (options.publish) await options.publish(connection, completed);
   }
   return cancelled;

@@ -15,6 +15,7 @@ const manifestSchema = z.object({
   accountId: z.string().regex(/^[a-f0-9]{32}$/),
   workerName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   publicUrl: z.string().url(),
+  mcpPublicUrl: z.string().url(),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),
   publicJwk: z.string(),
@@ -225,22 +226,44 @@ function backupBroker(destination: string, config: string) {
 
 async function verifyBroker() {
   const manifest = readManifest(true);
-  const response = await fetch(`${manifest.publicUrl}/health`, {
+  const healthResponse = await fetch(`${manifest.publicUrl}/health`, {
     redirect: "manual",
     signal: AbortSignal.timeout(15_000)
   });
-  const body = await response.json().catch(() => null) as { ok?: unknown; releaseSha?: unknown } | null;
-  if (!response.ok || body?.ok !== true || body.releaseSha !== currentReleaseSha()) {
-    throw new Error(`Integration broker verification failed: ${response.status} ${JSON.stringify(body)}`);
+  const healthBody = await healthResponse.json().catch(() => null) as { ok?: unknown; releaseSha?: unknown } | null;
+  if (!healthResponse.ok || healthBody?.ok !== true || healthBody.releaseSha !== currentReleaseSha()) {
+    throw new Error(`Integration broker verification failed: ${healthResponse.status} ${JSON.stringify(healthBody)}`);
+  }
+  const metadataResponse = await fetch(`${manifest.mcpPublicUrl}/.well-known/oauth-protected-resource/mcp`, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000)
+  });
+  const metadata = await metadataResponse.json().catch(() => null) as {
+    resource?: unknown;
+    authorization_servers?: unknown;
+  } | null;
+  if (
+    !metadataResponse.ok
+    || metadata?.resource !== `${manifest.mcpPublicUrl}/mcp`
+    || !Array.isArray(metadata.authorization_servers)
+    || metadata.authorization_servers.length !== 1
+    || metadata.authorization_servers[0] !== manifest.mcpPublicUrl
+  ) {
+    throw new Error(`Universal MCP verification failed: ${metadataResponse.status} ${JSON.stringify(metadata)}`);
   }
 }
 
 function renderConfig(manifest: BrokerManifest) {
   if (!manifest.databaseId || !manifest.publicJwk) throw new Error("Provision the broker and generate its signing key first.");
-  const url = new URL(manifest.publicUrl);
-  if (url.protocol !== "https:" || url.origin !== manifest.publicUrl || url.port) {
+  const brokerUrl = new URL(manifest.publicUrl);
+  const mcpUrl = new URL(manifest.mcpPublicUrl);
+  if (brokerUrl.protocol !== "https:" || brokerUrl.origin !== manifest.publicUrl || brokerUrl.port) {
     throw new Error("Broker publicUrl must be an HTTPS origin without a custom port.");
   }
+  if (mcpUrl.protocol !== "https:" || mcpUrl.origin !== manifest.mcpPublicUrl || mcpUrl.port) {
+    throw new Error("Broker mcpPublicUrl must be an HTTPS origin without a custom port.");
+  }
+  if (mcpUrl.origin === brokerUrl.origin) throw new Error("Broker publicUrl and mcpPublicUrl must be different origins.");
   const publicJwk = JSON.parse(manifest.publicJwk) as Record<string, unknown>;
   if (publicJwk.kty !== "EC" || publicJwk.crv !== "P-256" || publicJwk.d) throw new Error("Broker publicJwk must be a public P-256 key.");
   writeJson(generatedConfig, {
@@ -252,7 +275,10 @@ function renderConfig(manifest: BrokerManifest) {
     compatibility_flags: ["nodejs_compat"],
     workers_dev: false,
     preview_urls: false,
-    routes: [{ pattern: url.hostname, custom_domain: true }],
+    routes: [
+      { pattern: brokerUrl.hostname, custom_domain: true },
+      { pattern: mcpUrl.hostname, custom_domain: true }
+    ],
     d1_databases: [{
       binding: "CONTROL_DB",
       database_name: manifest.databaseName,
@@ -263,6 +289,7 @@ function renderConfig(manifest: BrokerManifest) {
     vars: {
       BUGSPRAY_BROKER_PUBLIC_JWK: manifest.publicJwk,
       BUGSPRAY_BROKER_PUBLIC_URL: manifest.publicUrl,
+      BUGSPRAY_MCP_PUBLIC_URL: manifest.mcpPublicUrl,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha()
     }
   });

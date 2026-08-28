@@ -1,6 +1,6 @@
 {
   "name": "bugspray",
-  "version": "0.1.0",
+  "version": "0.1.0+codex.20260827181542",
   "description": "Investigate, verify, and submit reproducible bugs with Bugspray.",
   "author": {
     "name": "Bugspray engineering",

@@ -5,31 +5,17 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
 import broker from "./integration-broker.js";
-import { hashToken, type SqlValue } from "../apps/server/src/cloudflare-storage.js";
+import { hashToken } from "../apps/server/src/cloudflare-storage.js";
+import { createSqliteD1 } from "../apps/server/src/sqlite-d1-self-check.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
 database.exec(await readFile(path.join(root, "broker-migrations", "0001_initial.sql"), "utf8"));
 database.exec(await readFile(path.join(root, "broker-migrations", "0002_linear_oauth.sql"), "utf8"));
+database.exec(await readFile(path.join(root, "broker-migrations", "0003_universal_mcp.sql"), "utf8"));
 
-function bound(sql: string, values: SqlValue[]) {
-  const statement = database.prepare(sql);
-  return {
-    first: async () => (statement.get(...values) as Record<string, unknown> | undefined) || null,
-    all: async () => ({ results: statement.all(...values), success: true }),
-    run: async () => {
-      const result = statement.run(...values);
-      return { success: true, meta: { changes: Number(result.changes) }, results: [] };
-    }
-  };
-}
-
-const db = {
-  prepare(sql: string) {
-    return { bind: (...values: SqlValue[]) => bound(sql, values) };
-  }
-};
+const db = createSqliteD1(database);
 const tenantToken = "broker-tenant-token-that-is-at-least-32-characters";
 const now = new Date().toISOString();
 database.prepare(
@@ -45,6 +31,7 @@ const env = {
   BUGSPRAY_BROKER_PUBLIC_JWK: publicJwk,
   BUGSPRAY_BROKER_PUBLIC_URL: "https://integrations.bugspray.io",
   BUGSPRAY_BROKER_SIGNING_JWK: privateJwk,
+  BUGSPRAY_MCP_PUBLIC_URL: "https://mcp.bugspray.io",
   BUGSPRAY_GITHUB_APP_ID: "123",
   BUGSPRAY_GITHUB_APP_SLUG: "bugspray",
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----",

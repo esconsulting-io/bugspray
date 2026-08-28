@@ -481,7 +481,10 @@ function renderConfig(manifest: TenantManifest) {
         max_batch_size: 5,
         max_batch_timeout: 5,
         max_retries: 2,
-        max_concurrency: 1
+        // One consumer invocation per slot the pool can admit. Sized to RUNNER_ACTIVE_LIMIT
+        // rather than to max_instances: the extra instance is rollout headroom, not a work slot,
+        // and an invocation beyond the admission limit could only ever defer its batch.
+        max_concurrency: RUNNER_ACTIVE_LIMIT
       }]
     },
     triggers: { crons: ["*/5 * * * *"] },

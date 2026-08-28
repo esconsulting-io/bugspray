@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
 const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
+const universalMcpEndpoint = "https://mcp.bugspray.io/mcp";
 export type McpClient = typeof mcpClients[number];
 export type McpAuthentication = "oauth" | "service_token";
 
@@ -22,7 +23,7 @@ export function McpSetupCard({
   const [client, setClient] = useState<McpClient>("Codex");
   const [authentication, setAuthentication] = useState<McpAuthentication>(() => defaultMcpAuthentication(oauthAvailable));
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
-  const endpoint = `${window.location.origin}/mcp`;
+  const endpoint = authentication === "oauth" ? universalMcpEndpoint : `${window.location.origin}/mcp`;
   const setup = mcpClientSetup(client, endpoint, authentication);
 
   useEffect(() => {
@@ -54,12 +55,14 @@ export function McpSetupCard({
             </p>
             <p className="text-xs leading-5 text-slate-500">
               {authentication === "oauth"
-                ? "Your agent opens Bugspray so you can review and authorize the connection. No service token needs to be copied into the client."
+                ? "Your agent opens Bugspray so you can choose a workspace, review the connection, and authorize it. No service token needs to be copied into the client."
                 : <>Headless agents authenticate with a dedicated <code className="rounded bg-slate-100 px-1 py-0.5">BUGSPRAY_MCP_TOKEN</code> service token.</>}
             </p>
           </div>
           <div className="min-w-0 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-            <span className="block font-medium text-slate-700">Remote endpoint</span>
+            <span className="block font-medium text-slate-700">
+              {authentication === "oauth" ? "Universal OAuth endpoint" : "Tenant automation endpoint"}
+            </span>
             <code className="break-all">{endpoint}</code>
           </div>
         </div>

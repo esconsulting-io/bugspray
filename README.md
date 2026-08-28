@@ -33,17 +33,15 @@ http://localhost:3737/api
 
 bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates OAuth-first install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.
 
-Connect Codex to the tenant's deployed instance, then authorize it in the browser:
+Connect Codex to Bugspray's universal MCP endpoint, then choose and authorize a workspace in the browser:
 
 ```bash
 codex mcp add bugspray \
-  --url https://TENANT.bugspray.io/mcp
+  --url https://mcp.bugspray.io/mcp
 codex mcp login bugspray
 ```
 
-Use the exact hostname shown by that tenant's Settings page (`https://syncly.bugspray.io/mcp` for the Syncly tenant).
-
-The OAuth flow signs the user into Bugspray, shows the requesting client and permissions, and issues short-lived tenant-bound access tokens plus rotating refresh tokens. Tokens are stored only as hashes, and removing the user from the tenant invalidates their connection. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
+The OAuth flow lets the user choose a registered workspace, signs them into that workspace, shows the requesting client and permissions, and issues short-lived tokens bound to that one tenant. The universal endpoint ignores caller-supplied tenant headers and resolves the destination only from the hashed grant. The tenant re-checks membership and role on every MCP request, so another tenant cannot be selected with the token and removing the user immediately invalidates the connection. Tool and schema changes are served remotely; reconnect or restart the client to discover them.
 
 Unattended sweeps cannot complete an interactive login. Create a dedicated service token with only the `mcp` scope, expose it to that one agent as `BUGSPRAY_MCP_TOKEN`, and configure the explicit automation fallback:
 
@@ -57,7 +55,7 @@ Service tokens are tenant-bound, expiring, revocable, and stored only as hashes.
 
 ### Codex plugin pilot
 
-The repo-local Bugspray plugin packages the same MCP server for installation through Codex's plugin browser. This pre-approval pilot targets the Syncly tenant; direct MCP setup remains available for every tenant and non-plugin client.
+The repo-local Bugspray plugin packages the universal MCP server for installation through Codex's plugin browser. The same plugin supports Syncly and every other registered tenant; the workspace is chosen during OAuth instead of being embedded in the plugin.
 
 ```bash
 codex plugin marketplace add .

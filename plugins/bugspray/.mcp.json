@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "bugspray": {
-      "url": "https://syncly.bugspray.io/mcp"
+      "url": "https://mcp.bugspray.io/mcp"
     }
   }
 }

@@ -34,8 +34,18 @@ assert.equal(
   (rootConfig.containers as Array<Record<string, unknown>>)[0]?.rollout_active_grace_period,
   RUNNER_TOKEN_TTL_SECONDS
 );
-assert.equal(((config.queues as Record<string, Array<Record<string, unknown>>>).consumers)[0]?.max_concurrency, 1);
-assert.equal(((rootConfig.queues as Record<string, Array<Record<string, unknown>>>).consumers)[0]?.max_concurrency, 1);
+// One consumer invocation per admissible slot. Both configs are pinned to the constant because a
+// concurrency above RUNNER_ACTIVE_LIMIT buys nothing -- the extra invocation can only defer its
+// batch -- and one below it leaves provisioned containers idle, which is what made a 14-replay
+// gate run take 28 minutes.
+assert.equal(
+  ((config.queues as Record<string, Array<Record<string, unknown>>>).consumers)[0]?.max_concurrency,
+  RUNNER_ACTIVE_LIMIT
+);
+assert.equal(
+  ((rootConfig.queues as Record<string, Array<Record<string, unknown>>>).consumers)[0]?.max_concurrency,
+  RUNNER_ACTIVE_LIMIT
+);
 assert.deepEqual(config.vars, {
   BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1",
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",

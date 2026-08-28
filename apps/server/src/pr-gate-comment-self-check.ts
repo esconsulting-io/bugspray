@@ -7,6 +7,7 @@ import path from "node:path";
 import type { PrRunDetail, PrRunImpact } from "../../shared/types.js";
 import { hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
 import { PR_GATE_COMMENT_MARKER } from "./pr-gate-comment.js";
+import { PR_GATE_MAX_REPLAYS } from "./pr-gate-replay.js";
 import { createWorkerApp } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -583,13 +584,29 @@ const wideResponse = await fetch(`${origin}/api/pr-runs/${wideRunId}/replays`, {
 const wideBody = await wideResponse.text();
 assert.equal(wideResponse.status, 202, wideBody);
 const wideStarted = JSON.parse(wideBody) as PrRunDetail;
-assert.equal(wideStarted.replays.length, 14);
+assert.equal(wideStarted.replays.length, 14, "every candidate is still recorded");
+
+function replayFor(detail: PrRunDetail, findingId: string) {
+  const replay = detail.replays.find((entry) => entry.findingId === findingId);
+  assert.ok(replay, `${findingId} was selected`);
+  return replay;
+}
+// This is the run that took 28 minutes. All fourteen are still selected and still listed, but only
+// PR_GATE_MAX_REPLAYS of them start a container now, and the one finding that was fixed -- the only
+// one that could regress -- is always among them.
+const wideReplayed = wideStarted.replays.filter((replay) => replay.selection === "replayed");
+assert.equal(wideReplayed.length, PR_GATE_MAX_REPLAYS, "the replay cap bounds the containers this run starts");
+assert.equal(
+  wideStarted.replays.filter((replay) => replay.outcome === "skipped").length,
+  14 - PR_GATE_MAX_REPLAYS
+);
+assert.equal(replayFor(wideStarted, "f_wf_01").selection, "replayed", "the fixed finding is never skipped");
 // The regression reports last, so the comment is written once every replay has a verdict. A run
 // that settles on a regression does not wait for the rest, which is deliberate and unchanged.
-for (const replay of wideStarted.replays.filter((entry) => entry.findingId !== "f_wf_01")) {
+for (const replay of wideReplayed.filter((entry) => entry.findingId !== "f_wf_01")) {
   await finishReplay(replay.reproRunId!, "inconclusive");
 }
-await finishReplay(wideStarted.replays.find((entry) => entry.findingId === "f_wf_01")!.reproRunId!, "reproduced");
+await finishReplay(replayFor(wideStarted, "f_wf_01").reproRunId!, "reproduced");
 
 const wide = gateCommentFor(3137);
 assert.match(wide.body, /found a regression:/);
@@ -620,12 +637,18 @@ assert.equal(
   "only the regression is named; the other thirteen are a count"
 );
 
-// Everything the comment stopped printing is still on the run page in full.
+// Everything the comment stopped printing is still on the run page in full -- including the
+// findings the cap skipped, which are recorded rather than dropped so a reader can see them.
 const widePage = await readPrRun(wideRunId);
 assert.equal(widePage.replays.length, 14, "the run page still lists every replay");
 assert.deepEqual(
   widePage.replays.map((replay) => replay.outcome).filter((outcome) => outcome === "inconclusive").length,
-  13
+  PR_GATE_MAX_REPLAYS - 1
+);
+assert.deepEqual(
+  widePage.replays.map((replay) => replay.outcome).filter((outcome) => outcome === "skipped").length,
+  14 - PR_GATE_MAX_REPLAYS,
+  "a finding past the cap is on the run page, never silently dropped"
 );
 assert.deepEqual(widePage.impact?.impactedRoutes.map((route) => route.path), workflowRoutes);
 assert.deepEqual(

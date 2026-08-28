@@ -31,11 +31,22 @@ import {
   pruneExpiredMcpOAuthGrants
 } from "../apps/server/src/mcp-oauth.js";
 import {
+  authenticateMcpGatewayAssertion,
+  isMcpGatewayTenantPath,
+  mcpGatewayRequestMatches
+} from "../apps/server/src/mcp-gateway.js";
+import { readBoundedRequestBody } from "../apps/shared/http-body.js";
+import {
+  claimRunnerSlot,
   deferRunnerForCapacity,
+  deferRunnerForClaimRecovery,
   first,
   hashToken,
+  releaseRunnerClaim,
+  resetRunnerClaimForRetry,
   RUNNER_CAPACITY_RETRY_DELAY_SECONDS,
-  runnerCapacityAvailable,
+  runnerClaimExpiration,
+  runnerClaimIsCurrent,
   run,
   statement,
   type BugsprayBindings,
@@ -154,7 +165,7 @@ export default {
       response = await handleMcpRequest(request, requestBindings);
     } else if (/^\/api\/artifacts\/[^/]+$/.test(pathname) && ["GET", "HEAD"].includes(request.method)) {
       response = await createWorkerArtifactResponse(request, requestBindings);
-    } else if (pathname.startsWith("/api/") || isMcpOAuthPath(pathname)) {
+    } else if (pathname.startsWith("/api/") || isMcpOAuthPath(pathname) || isMcpGatewayTenantPath(pathname)) {
       response = await apiHandler.fetch!(request, requestBindings, context);
     } else {
       response = await requestBindings.ASSETS.fetch(request);
@@ -219,8 +230,32 @@ export default {
         continue;
       }
 
-      // max_concurrency: 1 serializes this admission check across queue batches.
-      if (!(await runnerCapacityAvailable(requestBindings.DB, jobId))) {
+      // Admission and the claim are one statement, so concurrent batches cannot each decide there
+      // is room for the same last slot. That is what lets max_concurrency match the pool size.
+      const claimStartedAt = Date.now();
+      const claimExpiresAt = runnerClaimExpiration(claimStartedAt);
+      const admission = await claimRunnerSlot(requestBindings.DB, jobId, discovery, claimStartedAt);
+      const claimIsCurrent = () => runnerClaimIsCurrent(
+        requestBindings.DB,
+        jobId,
+        discovery,
+        claimExpiresAt
+      );
+      if (admission === "unavailable") {
+        message.ack();
+        continue;
+      }
+      if (admission === "claimed_elsewhere") {
+        try {
+          await deferRunnerForClaimRecovery(requestBindings, message.body, discovery);
+          message.ack();
+        } catch (error) {
+          console.error(`Could not preserve recovery delivery for runner job ${jobId}:`, error);
+          message.retry({ delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
+        }
+        continue;
+      }
+      if (admission === "no_capacity") {
         try {
           await deferRunnerForCapacity(requestBindings, message.body, discovery);
           message.ack();
@@ -230,16 +265,13 @@ export default {
         }
         continue;
       }
+      if (!(await claimIsCurrent())) {
+        message.ack();
+        continue;
+      }
 
       const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
       try {
-        const starting = await run(requestBindings.DB, discovery
-          ? "UPDATE discovery_sessions SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')"
-          : "UPDATE runner_jobs SET status = 'starting', error = NULL WHERE id = ? AND status IN ('queued', 'starting')", [jobId]);
-        if (!Number(starting.meta.changes || 0)) {
-          message.ack();
-          continue;
-        }
         if (!discovery && job.repro_run_id) {
           await run(
             requestBindings.DB,
@@ -265,11 +297,12 @@ export default {
           await container.startJob(jobId, startOptions, false);
         }
         const running = discovery
-          ? await markDiscoverySessionRunning(requestBindings, jobId)
+          ? await markDiscoverySessionRunning(requestBindings, jobId, claimExpiresAt)
           : await run(
             requestBindings.DB,
-            "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status = 'starting'",
-            [jobId]
+            `UPDATE runner_jobs SET status = 'running'
+             WHERE id = ? AND status = 'starting' AND claim_expires_at = ?`,
+            [jobId, claimExpiresAt]
           );
         if (!Number(running.meta.changes || 0)) {
           try {
@@ -294,6 +327,7 @@ export default {
             detail: "The container became ready with a fresh runner token."
           });
         }
+        await releaseRunnerClaim(requestBindings.DB, jobId, discovery, claimExpiresAt);
         message.ack();
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
@@ -305,9 +339,17 @@ export default {
           });
         }
         if (message.attempts < 3 && !(discovery && detail.includes(AUTOMATIC_REAUTH_ERROR_PREFIX))) {
-          await run(requestBindings.DB, discovery
-            ? "UPDATE discovery_sessions SET status = 'queued', error = ?, idle_expires_at = hard_expires_at WHERE id = ?"
-            : "UPDATE runner_jobs SET status = 'queued', error = ? WHERE id = ?", [detail, jobId]);
+          const reset = await resetRunnerClaimForRetry(
+            requestBindings.DB,
+            jobId,
+            discovery,
+            claimExpiresAt,
+            detail
+          );
+          if (!Number(reset.meta.changes || 0)) {
+            message.ack();
+            continue;
+          }
           if (!discovery && job.repro_run_id) {
             await run(
               requestBindings.DB,
@@ -316,6 +358,10 @@ export default {
             );
           }
           message.retry({ delaySeconds: Math.min(message.attempts * 5, 30) });
+          continue;
+        }
+        if (!(await claimIsCurrent())) {
+          message.ack();
           continue;
         }
         await finishFailedJob(requestBindings, discovery ? { ...job, kind: "discovery" } : job, detail);
@@ -336,18 +382,6 @@ async function handleMcpRequest(
 ) {
   const authorization = request.headers.get("authorization") || "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
-  const oauthToken = token.startsWith("bs_oauth_access_")
-    ? await authenticateMcpOAuthToken(requestBindings, token)
-    : null;
-  const managedToken = !oauthToken && token && token !== requestBindings.QA_SUITE_TOKEN &&
-    !token.startsWith("bs_oauth_access_")
-    ? await authenticateManagedServiceToken(requestBindings, token, request.method, "/mcp")
-    : null;
-  if (token !== requestBindings.QA_SUITE_TOKEN && !managedToken && !oauthToken) {
-    return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
-      "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
-    });
-  }
   const origin = request.headers.get("origin");
   if (origin && origin !== requestBindings.QA_SUITE_PUBLIC_URL) {
     return jsonResponse(403, { error: "The request origin does not match this bugspray deployment." });
@@ -360,14 +394,28 @@ async function handleMcpRequest(
     }, { Allow: "POST" });
   }
 
-  const contentLength = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(contentLength) && contentLength > 40 * 1024 * 1024) {
+  const tokenKind = mcpTokenKind(token, requestBindings.QA_SUITE_TOKEN);
+  const oauthToken = tokenKind === "oauth"
+    ? await authenticateMcpOAuthToken(requestBindings, token)
+    : null;
+  const managedToken = tokenKind === "managed"
+    ? await authenticateManagedServiceToken(requestBindings, token, request.method, "/mcp")
+    : null;
+  const gatewayAssertion = tokenKind === "gateway"
+    ? await authenticateMcpGatewayAssertion(requestBindings, token)
+    : null;
+  if ((tokenKind === "gateway" && !gatewayAssertion) ||
+    (tokenKind !== "gateway" && tokenKind !== "bootstrap" && !managedToken && !oauthToken)) {
+    return mcpUnauthorized(requestBindings);
+  }
+  const requestBody = await readBoundedRequestBody(request, 40 * 1024 * 1024);
+  if (!requestBody) {
     return jsonResponse(413, { error: "MCP requests may not exceed 40 MB." });
   }
-  const requestBody = await request.arrayBuffer();
-  if (requestBody.byteLength > 40 * 1024 * 1024) {
-    return jsonResponse(413, { error: "MCP requests may not exceed 40 MB." });
+  if (gatewayAssertion && !await mcpGatewayRequestMatches(gatewayAssertion.requestHash, requestBody)) {
+    return mcpUnauthorized(requestBindings);
   }
+  const interactiveIdentity = gatewayAssertion?.identity || oauthToken;
   const boundedRequest = new Request(request, { body: requestBody });
 
   const server = createBugsprayMcpServer({
@@ -376,17 +424,25 @@ async function handleMcpRequest(
     apiRequest: createWorkerMcpApiRequest(
       requestBindings,
       discoveryContainerControl(requestBindings),
-      oauthToken?.role
+      interactiveIdentity?.role
     ),
     artifactMode: "inline",
     authenticatedDiscovery: true,
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
-    activityActor: oauthToken ? { name: oauthToken.name } : managedToken || { name: "Default service token" }
+    activityActor: interactiveIdentity ? { name: interactiveIdentity.name } :
+      managedToken || { name: "Default service token" }
   });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);
   return withMcpHeaders(await transport.handleRequest(boundedRequest));
+}
+
+function mcpTokenKind(token: string, bootstrapToken: string) {
+  if (token === bootstrapToken) return "bootstrap";
+  if (token.startsWith("bs_oauth_access_")) return "oauth";
+  if (token.split(".").length === 3) return "gateway";
+  return token ? "managed" : "invalid";
 }
 
 function discoveryContainerControl(requestBindings: WorkerBindings): DiscoveryContainerControl {
@@ -413,6 +469,12 @@ function discoveryContainerControl(requestBindings: WorkerBindings): DiscoveryCo
       }
     }
   };
+}
+
+function mcpUnauthorized(requestBindings: WorkerBindings) {
+  return jsonResponse(401, { error: "Connect to bugspray with OAuth or provide a valid service token." }, {
+    "WWW-Authenticate": mcpOAuthChallenge(requestBindings)
+  });
 }
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {

@@ -197,12 +197,17 @@ export type PrRunFindingLink = {
  * How the gate acted on one selected finding. `pending` is the state every selected finding is
  * written in before any replay starts, so a run is never settled on a half-written selection.
  */
-export type PrRunReplaySelection = "pending" | "replayed" | "uncovered" | "blocked";
+export type PrRunReplaySelection = "pending" | "replayed" | "uncovered" | "blocked" | "skipped";
 
 /**
  * What one selected finding did on the preview. `regressed` is the only blocking outcome:
  * the finding was fixed when the gate selected it and the pull request brought it back.
  * `uncovered` and `blocked` are reported rather than counted as passes.
+ *
+ * `skipped` is a finding the gate chose not to replay because the run reached its replay cap. It
+ * is not a failure to get a verdict but a decision not to ask for one, so it does not on its own
+ * keep the run from a pass -- unless the finding was `fixed`, which is the one status that could
+ * have regressed, and which the conclusion rules turn into a terminal neutral.
  */
 export type PrRunReplayOutcome =
   | "regressed"
@@ -211,6 +216,7 @@ export type PrRunReplayOutcome =
   | "inconclusive"
   | "uncovered"
   | "blocked"
+  | "skipped"
   | "pending";
 
 export type PrRunReplay = {
@@ -260,7 +266,12 @@ export type SlackChannel = {
   name: string;
 };
 
-export type TenantRole = "owner" | "admin" | "reviewer" | "read_only";
+export const TENANT_ROLES = ["owner", "admin", "reviewer", "read_only"] as const;
+export type TenantRole = (typeof TENANT_ROLES)[number];
+
+export function isTenantRole(value: unknown): value is TenantRole {
+  return typeof value === "string" && TENANT_ROLES.some((role) => role === value);
+}
 
 export type TenantMember = {
   email: string;

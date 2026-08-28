@@ -3841,7 +3841,7 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
     server: {
       middlewareMode: true,
       fs: {
-        allow: [path.join(ROOT_DIR, "apps")],
+        allow: [path.join(ROOT_DIR, "apps"), path.join(ROOT_DIR, "node_modules")],
         // Setting deny replaces Vite's defaults, so preserve them before adding SQLite.
         deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "**/qa.sqlite*", "**/auth-profiles/**"]
       }

@@ -8,8 +8,9 @@ The accepted architecture and threat model are in [tenant-isolation-plan.md](ten
 
 Syncly's tenant origin is `https://syncly.bugspray.io`. Until the marketing site launches, a
 Cloudflare zone-level temporary redirect sends browser requests for `bugspray.io` and
-`www.bugspray.io` to the same path and query on that tenant origin. MCP and API clients must use
-the tenant origin directly; the redirect is not an authentication compatibility layer.
+`www.bugspray.io` to the same path and query on that tenant origin. Interactive MCP clients use
+`https://mcp.bugspray.io/mcp`; API clients and tenant service tokens still use the tenant origin
+directly. The marketing redirect is not an authentication compatibility layer.
 
 ## Responsibility split
 
@@ -78,7 +79,7 @@ Load `CLOUDFLARE_API_TOKEN` from the operator secret manager rather than placing
 
 The broker has its own Worker, hostname, D1 database, signing key, provider credentials, and audit log. It stores tenant broker-token hashes and provider-workspace ownership, but no findings, artifacts, Linear or Slack tokens, or tenant encryption keys.
 
-1. Set the account, Worker name, hostname, and D1 name in `broker/manifest.json`. Tenant Workers currently use a Cloudflare service binding, so they must be provisioned in this same account.
+1. Set the account, Worker name, integration-broker hostname, universal MCP hostname, and D1 name in `broker/manifest.json`. Tenant Workers currently use a Cloudflare service binding, so they must be provisioned in this same account. The two hostnames are custom domains on the same reviewed Worker but remain distinct OAuth issuers.
 2. Generate the ES256 signing key and back up the ignored private key in managed secret storage:
 
    ```bash
@@ -118,7 +119,7 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
    pnpm broker:deploy -- /secure/bugspray-backups
    ```
 
-`workers.dev` and version preview URLs are disabled. Only the configured broker hostname is a public route. OAuth state is signed, expires after ten minutes, is bound to the tenant and initiating actor, and is single-use.
+`workers.dev` and version preview URLs are disabled. Only the configured integration-broker and universal MCP hostnames are public routes. Integration OAuth state is signed, expires after ten minutes, is bound to the tenant and initiating actor, and is single-use.
 
 ## Provision a tenant
 
@@ -171,7 +172,7 @@ After deployment, the bootstrap owner visits the tenant hostname and authenticat
 
 The owner opens Settings to add people as `owner`, `admin`, `reviewer`, or `read_only`. The database prevents removal or demotion of the final owner. Membership, credential, and integration mutations are written to the tenant audit log.
 
-Interactive MCP clients connect through tenant-local OAuth by default. Bugspray discovers and registers the client, requires the signed-in member to approve an S256 PKCE authorization request, then issues a one-hour access token and rotating 30-day refresh token. OAuth grants are stored only as hashes in that tenant's D1 database, re-check the member's current role on every MCP request, and stop working when the membership is removed. The member's role also limits the MCP-backed API operations the connection may perform.
+Interactive MCP clients connect to `https://mcp.bugspray.io/mcp`. The universal OAuth server discovers and dynamically registers the client, asks the user to choose a registered tenant, and locks the authorization request to that tenant before sign-in. The tenant then requires the signed-in member to approve an S256 PKCE request. One-hour access tokens and rotating 30-day refresh tokens are stored only as hashes in the broker control database and each token records exactly one tenant. The gateway ignores caller-supplied tenant headers, derives the tenant from the grant, and signs a short-lived assertion for only that tenant's origin. The tenant verifies that assertion and re-checks the member's current role on every MCP request, so removing membership immediately stops access and the member's role still limits all MCP-backed API operations.
 
 Unattended agents cannot complete an interactive OAuth flow. For those agents, the owner should create a named service token with only the `mcp` scope and rotate away from `QA_SUITE_TOKEN`. Managed tokens are shown once, stored only as SHA-256 hashes, expire after 90 days by default, and can be revoked without affecting other tenants. `QA_SUITE_TOKEN` remains a tenant-unique bootstrap and internal bridge credential, not the normal remote MCP credential.
 
