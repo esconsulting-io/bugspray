@@ -2468,10 +2468,10 @@ export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: num
   const isFixVerification = Boolean(run?.verificationPullRequestUrl);
   return (
     <dl className={cn(
-      "grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2",
+      "grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:gap-x-5",
       isFixVerification
-        ? "xl:grid-cols-[minmax(7rem,0.75fr)_max-content_minmax(5rem,auto)_auto_minmax(16rem,2fr)]"
-        : "xl:grid-cols-[minmax(11rem,1.25fr)_auto_minmax(16rem,2fr)_auto]"
+        ? "xl:grid-cols-[max-content_max-content_max-content_max-content_minmax(16rem,1fr)]"
+        : "xl:grid-cols-[max-content_max-content_max-content_minmax(16rem,1fr)]"
     )}>
       {run?.verificationPullRequestUrl && (
         <EvidenceDetail label="Fix verification">

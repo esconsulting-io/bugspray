@@ -86,7 +86,11 @@ const hiddenExitCodeMarkup = [
 assert.equal(hiddenExitCodeRun.exitCode, 97);
 assert.match(
   evidenceDetailsMarkup,
-  /xl:grid-cols-\[minmax\(11rem,1\.25fr\)_auto_minmax\(16rem,2fr\)_auto\]/
+  /xl:grid-cols-\[max-content_max-content_max-content_minmax\(16rem,1fr\)\]/
+);
+assert.match(evidenceDetailsMarkup, /xl:gap-x-5/);
+assert.ok(
+  evidenceDetailsMarkup.indexOf(">Duration</dt>") < evidenceDetailsMarkup.indexOf(">Summary</dt>")
 );
 hiddenExitCodeMarkup.forEach((markup) => {
   assert.doesNotMatch(markup, /Exit code/);
@@ -122,8 +126,9 @@ const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDet
 }));
 assert.match(
   verificationDetailsMarkup,
-  /xl:grid-cols-\[minmax\(7rem,0\.75fr\)_max-content_minmax\(5rem,auto\)_auto_minmax\(16rem,2fr\)\]/
+  /xl:grid-cols-\[max-content_max-content_max-content_max-content_minmax\(16rem,1fr\)\]/
 );
+assert.match(verificationDetailsMarkup, /xl:gap-x-5/);
 assert.match(
   verificationDetailsMarkup,
   /<code class="mt-1 block text-xs" title="0123456789abcdef0123456789abcdef01234567">0123456<\/code>/
@@ -138,6 +143,10 @@ assert.match(
 );
 assert.ok(
   verificationDetailsMarkup.indexOf(">Duration</dt>") < verificationDetailsMarkup.indexOf(">Summary</dt>")
+);
+assert.match(
+  verificationDetailsMarkup,
+  /<div class="sm:col-span-2 xl:col-span-full"><dt[^>]*>Error<\/dt>/
 );
 newerRun.outcome = "not_run";
 assert.equal(isVisibleReproRun(newerRun), false);
