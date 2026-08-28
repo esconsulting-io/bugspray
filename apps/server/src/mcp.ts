@@ -296,15 +296,17 @@ const submitBaseSchema = z.object({
     )
     .describe("Include What happened, Expected behavior, Actual behavior, User impact, and Evidence sections. Use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning."),
   analysis: z.string().trim().min(1).describe(
-    `${findingAnalysisGuidance} This internal field is separate from the user-facing description.`
+    "Best-effort internal analysis, separate from the description: distinguish facts from hypotheses and state checks performed, the likely explanation or `unknown`, credible alternatives, unresolved product-intent questions, and limitations."
   ),
   analysisConfidence: z.enum(FINDING_ANALYSIS_CONFIDENCES).describe(
     "Confidence in the analysis and likely explanation, not confidence that the visible behavior reproduced. Use low when product intent or root cause remains unverified."
   ),
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
-  severity: z.number().min(1).max(10).describe(severityRubric),
+  severity: z.number().min(1).max(10).describe(
+    "Choose 1.0-10.0 from observed user impact: 1-2 cosmetic or minor usability problem; 3-4 significant friction with an easy workaround; 5-6 important workflow broken with limited impact or a reasonable workaround; 7-8 core workflow blocked, critically wrong, or recoverably corrupt with no practical workaround; 9 serious broad unavailability, irreversible loss, or security/privacy exposure; 10 catastrophic system-wide loss or compromise. Use the lowest supported score when impact is uncertain."
+  ),
   reproSteps: reproStepsSchema.describe(
-    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup. Map each item, in order, to exactly one sequential Repro N block in the attached script; count and order must match, and every marker must execute before a conclusive outcome."
+    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to one sequential Repro N block; count and order must match, and every marker must execute before a conclusive outcome."
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
