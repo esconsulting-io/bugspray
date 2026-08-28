@@ -1,5 +1,6 @@
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
+import { buildCodexMcpSetupHandoff } from "../agent-handoff";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
 const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
@@ -115,12 +116,13 @@ export function McpSetupCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium uppercase tracking-wide text-slate-400">{setup.kind}</span>
             <div className="flex flex-wrap gap-2">
-              {setup.installUrl && (
+              {setup.action && (
                 <a
+                  data-testid="mcp-setup-action"
                   className="inline-flex h-9 items-center justify-center rounded-md border border-white bg-white px-3 text-sm font-medium leading-none text-slate-950 transition hover:bg-slate-100"
-                  href={setup.installUrl}
+                  href={setup.action.url}
                 >
-                  Install in Cursor
+                  {setup.action.label}
                 </a>
               )}
               <Button
@@ -167,11 +169,16 @@ export function McpSetupCard({
 export function mcpClientSetup(client: McpClient, endpoint: string, authentication: McpAuthentication) {
   if (client === "Codex") {
     if (authentication === "oauth") {
+      const handoff = buildCodexMcpSetupHandoff(endpoint);
       return {
-        kind: "Terminal commands",
+        kind: "Codex setup",
         copyLabel: "Copy commands",
-        content: `codex mcp add bugspray --url ${endpoint}\ncodex mcp login bugspray`,
-        help: "The login command opens Bugspray so you can authorize the connection. Then restart Codex or open /mcp to verify it."
+        content: `codex mcp add bugspray --url ${endpoint} --oauth-resource ${endpoint}\ncodex mcp login bugspray --scopes mcp`,
+        help: "Let Codex handle the commands for you, then complete OAuth in your browser. The commands remain available as a manual fallback.",
+        action: {
+          label: "Set up for me in Codex",
+          url: handoff.url
+        }
       };
     }
     return {
@@ -217,7 +224,10 @@ export function mcpClientSetup(client: McpClient, endpoint: string, authenticati
       help: authentication === "oauth"
         ? "The install button adds the server. Reconnect it from Tools & Integrations and complete OAuth when prompted."
         : "Ensure Cursor can see BUGSPRAY_MCP_TOKEN, then reconnect it from Tools & Integrations.",
-      installUrl: `https://cursor.com/en/install-mcp?name=bugspray&config=${encodeURIComponent(btoa(JSON.stringify(cursorConfig)))}`
+      action: {
+        label: "Install in Cursor",
+        url: `https://cursor.com/en/install-mcp?name=bugspray&config=${encodeURIComponent(btoa(JSON.stringify(cursorConfig)))}`
+      }
     };
   }
   if (client === "Gemini CLI") {
