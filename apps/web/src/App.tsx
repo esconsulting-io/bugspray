@@ -1629,39 +1629,7 @@ function FindingPage() {
               {visibleReproRuns.length === 0 ? (
                 <EmptyState>No repro runs yet.</EmptyState>
               ) : (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <thead>
-                      <tr>
-                        <Th>Started</Th>
-                        <Th>Outcome</Th>
-                        {showFixVerifications && <Th>Fix</Th>}
-                        <Th>Summary</Th>
-                        <Th>Duration</Th>
-                        <Th>Exit code</Th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {visibleReproRuns.map((run) => {
-                        const timestamp = run.startedAt || run.queuedAt;
-                        return <tr key={run.id}>
-                          <Td className="whitespace-nowrap">
-                            {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={durationNow} />
-                          </Td>
-                          <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
-                          {showFixVerifications && <Td className="whitespace-nowrap">
-                            {run.verificationPullRequestUrl ? (
-                              <PullRequestLink run={run} />
-                            ) : "—"}
-                          </Td>}
-                          <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
-                          <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, durationNow)}</Td>
-                          <Td>{run.exitCode ?? "N/A"}</Td>
-                        </tr>;
-                      })}
-                    </tbody>
-                  </Table>
-                </div>
+                <ReproHistoryTable runs={visibleReproRuns} showFixVerifications={showFixVerifications} now={durationNow} />
               )}
             </CardContent>
           </Card>
@@ -2453,7 +2421,43 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
   );
 }
 
-function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
+export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: ReproRun[]; showFixVerifications: boolean; now: number }) {
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <thead>
+          <tr>
+            <Th>Started</Th>
+            <Th>Outcome</Th>
+            {showFixVerifications && <Th>Fix</Th>}
+            <Th>Summary</Th>
+            <Th>Duration</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => {
+            const timestamp = run.startedAt || run.queuedAt;
+            return <tr key={run.id}>
+              <Td className="whitespace-nowrap">
+                {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={now} />
+              </Td>
+              <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
+              {showFixVerifications && <Td className="whitespace-nowrap">
+                {run.verificationPullRequestUrl ? (
+                  <PullRequestLink run={run} />
+                ) : "—"}
+              </Td>}
+              <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
+              <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, now)}</Td>
+            </tr>;
+          })}
+        </tbody>
+      </Table>
+    </div>
+  );
+}
+
+export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
   const run = group.run;
   return (
     <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-5">
@@ -2476,7 +2480,6 @@ function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) 
       <EvidenceDetail label="Summary"><InlineCodeText>{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</InlineCodeText></EvidenceDetail>
       {run?.summary && run.error && <EvidenceDetail label="Error"><InlineCodeText>{run.error}</InlineCodeText></EvidenceDetail>}
       <EvidenceDetail label="Duration">{run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
-      <EvidenceDetail label="Exit code">{run?.exitCode ?? "N/A"}</EvidenceDetail>
     </dl>
   );
 }

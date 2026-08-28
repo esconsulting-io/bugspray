@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp } from "./App.js";
+import { activeReproScript, EvidenceDetails, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp, ReproHistoryTable } from "./App.js";
 
 assert.equal(
   renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save` on `/settings`." })),
@@ -68,6 +68,24 @@ const olderRun = run("older", "2026-07-14T11:00:00.000Z", olderVideo);
 olderRun.artifacts = [olderVideo, artifact("older-screenshot", "screenshot", "2026-07-14T13:01:00.000Z")];
 const newerRun = run("newer", "2026-07-14T12:00:00.000Z", artifact("newer-video", "video", "2026-07-14T09:00:00.000Z"));
 const newestRun = run("newest", "2026-07-14T14:00:00.000Z", artifact("newest-video", "video", "2026-07-14T14:00:00.000Z"));
+const hiddenExitCodeRun = run("hidden-exit-code", "2026-07-14T15:00:00.000Z", artifact("hidden-exit-code-video", "video", "2026-07-14T15:00:00.000Z"));
+hiddenExitCodeRun.exitCode = 97;
+const [hiddenExitCodeGroup] = evidenceGroups({
+  id: "finding_hidden_exit_code",
+  createdAt: hiddenExitCodeRun.startedAt!,
+  artifacts: [],
+  reproRuns: [hiddenExitCodeRun]
+} as unknown as FindingDetail);
+assert.ok(hiddenExitCodeGroup);
+const hiddenExitCodeMarkup = [
+  renderToStaticMarkup(createElement(ReproHistoryTable, { runs: [hiddenExitCodeRun], showFixVerifications: false, now: Date.parse(hiddenExitCodeRun.startedAt!) })),
+  renderToStaticMarkup(createElement(EvidenceDetails, { group: hiddenExitCodeGroup, now: Date.parse(hiddenExitCodeRun.startedAt!) }))
+];
+assert.equal(hiddenExitCodeRun.exitCode, 97);
+hiddenExitCodeMarkup.forEach((markup) => {
+  assert.doesNotMatch(markup, /Exit code/);
+  assert.equal(markup.includes(">97<"), false);
+});
 olderRun.error = "\u001b[31mrun/runner_old-AbCd/repro.spec.ts:17:1\u001b[39m\nPlaywright repro timed out.\nSignal: SIGKILL";
 newerRun.summary = olderRun.summary;
 newerRun.error = "Locator: getByRole('tab', { name: 'Runs' })\nError: element(s) not found";
