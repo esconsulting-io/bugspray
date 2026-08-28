@@ -8,11 +8,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { FINDING_SEVERITY_BUCKETS } from "../../shared/severity.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
+
+function assertSeverityRubric(text: string) {
+  for (const { level, rangeLabel } of FINDING_SEVERITY_BUCKETS) {
+    assert.ok(text.includes(`${level} (${rangeLabel})`));
+  }
+}
 const reproScriptPath = path.join(tempDir, "repro.spec.ts");
 const validReproScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
@@ -415,6 +422,7 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /attached/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /at most 2 MB/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /cosmetic or minor usability problem/);
+  assertSeverityRubric(JSON.stringify(submitTool?.inputSchema));
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
@@ -545,6 +553,7 @@ try {
     /retry once/,
     /schema_error, upload_error, or server_error/
   ]) assert.match(guideText, expected);
+  assertSeverityRubric(guideText);
   assert.doesNotMatch(guideText, /scroll the exact terminal locator/i);
   const liveSchema = await client.readResource({ uri: "bugspray://ingestion-schema" });
   assert.match(JSON.stringify(liveSchema.contents), /POST \/api\/findings/);

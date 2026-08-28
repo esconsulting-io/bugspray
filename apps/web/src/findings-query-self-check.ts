@@ -52,6 +52,7 @@ assert.equal(readFindingsQuery(new URLSearchParams("sort=severity&direction=desc
 assert.equal(readFindingsQuery(new URLSearchParams("sort=updatedAt&direction=desc&page=1")).canonicalParams.toString(), "sort=updatedAt");
 assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=asc&page=1")).canonicalParams.toString(), "direction=asc");
 assert.equal(readFindingsQuery(new URLSearchParams("sort=createdAt&direction=desc&page=2")).canonicalParams.toString(), "page=2");
+assert.equal(readFindingsQuery(new URLSearchParams("severity=Negligible")).severityFilter, "Negligible");
 
 const invalid = readFindingsQuery(new URLSearchParams(
   "sort=unknown&direction=sideways&status=unknown&severity=Unknown&includeTag=%20ui%20&includeTag=UI&lastRepro=unknown&page=0"
