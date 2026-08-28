@@ -142,7 +142,7 @@ Before submission, satisfy these durability gates:
 
 Record only the final deterministic Playwright repro run, not discovery, debugging, authentication, retries, or exploratory navigation. Begin from a known application state and keep the recording limited to the shortest user-action sequence that reaches the verified symptom.
 
-When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
+When Bugspray runs an attached repro, it records a 2048x1152 browser at native Chrome 110% zoom (about a 1862x1047 CSS-pixel viewport) with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Responsive layouts therefore match Chrome's real 110% browser zoom. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - Keep each Repro N block limited to its matching action or observation under the mapping contract above.
