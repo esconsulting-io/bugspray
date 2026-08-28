@@ -2470,7 +2470,7 @@ export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: num
     <dl className={cn(
       "grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2",
       isFixVerification
-        ? "xl:grid-cols-[minmax(7rem,0.75fr)_minmax(11rem,1.25fr)_auto_minmax(16rem,2fr)_auto]"
+        ? "xl:grid-cols-[minmax(7rem,0.75fr)_minmax(11rem,1.25fr)_minmax(5rem,auto)_minmax(16rem,2fr)_auto]"
         : "xl:grid-cols-[minmax(11rem,1.25fr)_auto_minmax(16rem,2fr)_auto]"
     )}>
       {run?.verificationPullRequestUrl && (
