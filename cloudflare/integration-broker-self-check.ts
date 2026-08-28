@@ -32,6 +32,7 @@ const env = {
   BUGSPRAY_BROKER_PUBLIC_URL: "https://integrations.bugspray.io",
   BUGSPRAY_BROKER_SIGNING_JWK: privateJwk,
   BUGSPRAY_MCP_PUBLIC_URL: "https://mcp.bugspray.io",
+  BUGSPRAY_PORTAL_PUBLIC_URL: "https://bugspray.io",
   BUGSPRAY_GITHUB_APP_ID: "123",
   BUGSPRAY_GITHUB_APP_SLUG: "bugspray",
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----",
@@ -40,6 +41,15 @@ const env = {
   BUGSPRAY_SLACK_CLIENT_ID: "slack-client",
   BUGSPRAY_SLACK_CLIENT_SECRET: "slack-secret"
 };
+
+const portalResponse = await broker.fetch!(
+  new Request("https://bugspray.io/"),
+  env as never,
+  {} as never
+);
+assert.equal(portalResponse.status, 200);
+assert.equal(portalResponse.headers.get("X-Bugspray-Surface"), "workspace-portal");
+assert.match(await portalResponse.text(), /Open your Bugspray workspace/);
 
 const response = await broker.fetch!(new Request("https://integrations.bugspray.io/internal/slack/authorize", {
   method: "POST",

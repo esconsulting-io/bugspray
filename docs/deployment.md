@@ -77,9 +77,9 @@ Load `CLOUDFLARE_API_TOKEN` from the operator secret manager rather than placing
 
 ## One-time integration broker setup
 
-The broker has its own Worker, hostname, D1 database, signing key, provider credentials, and audit log. It stores tenant broker-token hashes and provider-workspace ownership, but no findings, artifacts, Linear or Slack tokens, or tenant encryption keys.
+The broker has its own Worker, D1 database, signing key, provider credentials, audit log, and three public surfaces: the integration hostname, universal MCP hostname, and `bugspray.io` workspace portal. It stores tenant broker-token hashes and provider-workspace ownership, but no findings, artifacts, Linear or Slack tokens, tenant memberships, or tenant encryption keys. The portal uses only the active tenant registry and a browser routing hint; it never decides whether a user may enter a tenant.
 
-1. Set the account, Worker name, integration-broker hostname, universal MCP hostname, and D1 name in `broker/manifest.json`. Tenant Workers currently use a Cloudflare service binding, so they must be provisioned in this same account. The two hostnames are custom domains on the same reviewed Worker but remain distinct OAuth issuers.
+1. Set the account, Worker name, integration-broker hostname, universal MCP hostname, workspace-portal hostname, and D1 name in `broker/manifest.json`. Tenant Workers currently use a Cloudflare service binding, so they must be provisioned in this same account. These hostnames are custom domains on the same reviewed Worker; the broker and MCP surfaces remain distinct OAuth issuers, while the portal exposes no OAuth or integration routes.
 2. Generate the ES256 signing key and back up the ignored private key in managed secret storage:
 
    ```bash
@@ -113,13 +113,23 @@ The broker has its own Worker, hostname, D1 database, signing key, provider cred
    pnpm broker:check
    ```
 
-10. From clean, fetched `main`, load `BUGSPRAY_BACKUP_KEY` and deploy. The command encrypts a broker D1 export before applying migrations and verifies the exact release SHA:
+10. From clean, fetched `main`, load `BUGSPRAY_BACKUP_KEY` and deploy. The command encrypts a broker D1 export before applying migrations and verifies the exact release SHA. It is safe to deploy while the existing apex redirect remains enabled because Cloudflare Single Redirects run before Worker routing:
 
    ```bash
    pnpm broker:deploy -- /secure/bugspray-backups
    ```
 
-`workers.dev` and version preview URLs are disabled. Only the configured integration-broker and universal MCP hostnames are public routes. Integration OAuth state is signed, expires after ten minutes, is bound to the tenant and initiating actor, and is single-use.
+11. After the Worker deployment is healthy, disable the existing Cloudflare Single Redirect that sends `bugspray.io` directly to `syncly.bugspray.io`. Then verify all of the following immediately:
+
+    - a browser without the routing cookie receives the workspace form at `https://bugspray.io/`;
+    - entering `syncly` redirects to `https://syncly.bugspray.io/` and Cloudflare Access still enforces the tenant policy;
+    - after the tenant serves its authenticated application HTML, revisiting `https://bugspray.io/` redirects back to Syncly;
+    - `https://bugspray.io/choose` always shows the chooser, even when a remembered workspace exists;
+    - an unknown or suspended workspace never redirects.
+
+    If cutover validation fails, re-enable the old apex redirect first. The portal Worker route and browser hint can then be rolled back without changing tenant data or authentication.
+
+`workers.dev` and version preview URLs are disabled. Only the configured integration-broker, universal MCP, apex portal, and `www` alias hostnames are public routes. The `www` alias permanently preserves the path and query while redirecting to the apex. Integration OAuth state is signed, expires after ten minutes, is bound to the tenant and initiating actor, and is single-use.
 
 ## Provision a tenant
 
@@ -169,6 +179,8 @@ The deploy phase requires `BUGSPRAY_BACKUP_KEY` and `CLOUDFLARE_API_TOKEN`. It l
 ## First owner and tenant-managed setup
 
 After deployment, the bootstrap owner visits the tenant hostname and authenticates through Cloudflare Access. The application independently validates the Access JWT issuer, audience, signature, and lifetime, then creates the first owner only when the membership table is empty and the email exactly matches the bootstrap value.
+
+Successful tenant HTML responses set a 180-day, HTTP-only browser hint containing only the tenant ID. The apex validates that ID against the active broker registry before redirecting. Clearing browser data, using private browsing, or switching devices removes the convenience but does not change membership; Cloudflare Access and the tenant membership table remain authoritative.
 
 The owner opens Settings to add people as `owner`, `admin`, `reviewer`, or `read_only`. The database prevents removal or demotion of the final owner. Membership, credential, and integration mutations are written to the tenant audit log.
 

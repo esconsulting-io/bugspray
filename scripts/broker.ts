@@ -16,6 +16,7 @@ const manifestSchema = z.object({
   workerName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   publicUrl: z.string().url(),
   mcpPublicUrl: z.string().url(),
+  portalPublicUrl: z.string().url(),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),
   publicJwk: z.string(),
@@ -257,6 +258,7 @@ function renderConfig(manifest: BrokerManifest) {
   if (!manifest.databaseId || !manifest.publicJwk) throw new Error("Provision the broker and generate its signing key first.");
   const brokerUrl = new URL(manifest.publicUrl);
   const mcpUrl = new URL(manifest.mcpPublicUrl);
+  const portalUrl = new URL(manifest.portalPublicUrl);
   if (brokerUrl.protocol !== "https:" || brokerUrl.origin !== manifest.publicUrl || brokerUrl.port) {
     throw new Error("Broker publicUrl must be an HTTPS origin without a custom port.");
   }
@@ -264,6 +266,12 @@ function renderConfig(manifest: BrokerManifest) {
     throw new Error("Broker mcpPublicUrl must be an HTTPS origin without a custom port.");
   }
   if (mcpUrl.origin === brokerUrl.origin) throw new Error("Broker publicUrl and mcpPublicUrl must be different origins.");
+  if (portalUrl.protocol !== "https:" || portalUrl.origin !== manifest.portalPublicUrl || portalUrl.port) {
+    throw new Error("Broker portalPublicUrl must be an HTTPS origin without a custom port.");
+  }
+  if ([brokerUrl.origin, mcpUrl.origin].includes(portalUrl.origin)) {
+    throw new Error("Broker portalPublicUrl must be distinct from the broker and MCP origins.");
+  }
   const publicJwk = JSON.parse(manifest.publicJwk) as Record<string, unknown>;
   if (publicJwk.kty !== "EC" || publicJwk.crv !== "P-256" || publicJwk.d) throw new Error("Broker publicJwk must be a public P-256 key.");
   writeJson(generatedConfig, {
@@ -277,7 +285,9 @@ function renderConfig(manifest: BrokerManifest) {
     preview_urls: false,
     routes: [
       { pattern: brokerUrl.hostname, custom_domain: true },
-      { pattern: mcpUrl.hostname, custom_domain: true }
+      { pattern: mcpUrl.hostname, custom_domain: true },
+      { pattern: portalUrl.hostname, custom_domain: true },
+      { pattern: `www.${portalUrl.hostname}`, custom_domain: true }
     ],
     d1_databases: [{
       binding: "CONTROL_DB",
@@ -290,6 +300,7 @@ function renderConfig(manifest: BrokerManifest) {
       BUGSPRAY_BROKER_PUBLIC_JWK: manifest.publicJwk,
       BUGSPRAY_BROKER_PUBLIC_URL: manifest.publicUrl,
       BUGSPRAY_MCP_PUBLIC_URL: manifest.mcpPublicUrl,
+      BUGSPRAY_PORTAL_PUBLIC_URL: manifest.portalPublicUrl,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha()
     }
   });

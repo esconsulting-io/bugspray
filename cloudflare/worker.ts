@@ -56,6 +56,7 @@ import { readTenantDeployment, requestMatchesTenantOrigin } from "../apps/server
 import { authenticateManagedServiceToken } from "../apps/server/src/service-tokens.js";
 import { responseWithHeaders } from "../apps/shared/http-response.js";
 import { withSecurityHeaders } from "./security-headers.js";
+import { rememberWorkspaceForTenantResponse } from "./workspace-portal.js";
 
 const API_PORT = 3737;
 const bindings = env as BugsprayBindings;
@@ -171,6 +172,7 @@ export default {
       response = await apiHandler.fetch!(request, requestBindings, context);
     } else {
       response = await requestBindings.ASSETS.fetch(request);
+      response = rememberWorkspaceForTenantResponse(response, tenant.id, "https://bugspray.io");
     }
     return withSecurityHeaders(response, tenant.id);
   },
