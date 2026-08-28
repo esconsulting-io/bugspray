@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type express from "express";
+import { isSameOriginFormSubmission } from "../../shared/form-submission.js";
 import type { AccessIdentity, AccessJwtVerifier } from "./cloudflare-access.js";
 
 const COOKIE_NAME = "bugspray_session";
@@ -224,7 +225,7 @@ export function createAccessControl(options: AccessOptions) {
   function mutationOriginAllowed(req: express.Request) {
     if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return true;
     const expected = options.publicOrigin || `${req.protocol}://${req.get("host")}`;
-    return req.header("origin") === expected;
+    return isSameOriginFormSubmission(expected, (name) => req.header(name));
   }
 
   return { login, logout, requireApiAccess, requireHumanAccess, requireServiceToken, sessionStatus };

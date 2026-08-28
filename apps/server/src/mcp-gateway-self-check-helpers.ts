@@ -2,6 +2,14 @@ import { once } from "node:events";
 import type express from "express";
 import { exportJWK, generateKeyPair } from "jose";
 
+export const privacyBrowserNavigationHeaders = {
+  Origin: "null",
+  "Sec-Fetch-Site": "same-origin",
+  "Sec-Fetch-Mode": "navigate",
+  "Sec-Fetch-Dest": "document",
+  "Sec-Fetch-User": "?1"
+};
+
 export async function brokerSigningFixture() {
   const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
   const publicJwkValue = { ...await exportJWK(publicKey), alg: "ES256", use: "sig" };

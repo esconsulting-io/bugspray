@@ -1,6 +1,7 @@
 import express from "express";
 import { jwtVerify } from "jose";
 import { sha256Base64Url } from "../../shared/crypto.js";
+import { isSameOriginFormSubmission } from "../../shared/form-submission.js";
 import { isTenantRole } from "../../shared/types.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import {
@@ -49,7 +50,7 @@ export function registerMcpGatewayTenantRoutes(
   }));
 
   app.post("/oauth/gateway/authorize", requireHumanAccess, formBody, tenantRoute(async (req, res) => {
-    if (req.header("origin") !== new URL(env.QA_SUITE_PUBLIC_URL).origin) {
+    if (!isSameOriginFormSubmission(new URL(env.QA_SUITE_PUBLIC_URL).origin, (name) => req.header(name))) {
       throw Object.assign(new Error("The authorization decision must come from this Bugspray workspace."), { status: 403 });
     }
     const config = await requiredBrokerConfig(env);

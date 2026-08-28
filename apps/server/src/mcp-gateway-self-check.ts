@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import path from "node:path";
 import { SignJWT } from "jose";
+import { isSameOriginFormSubmission } from "../../shared/form-submission.js";
 import { hashToken, type BugsprayBindings } from "./cloudflare-storage.js";
 import {
   authenticateMcpGatewayAssertion,
@@ -12,10 +14,32 @@ import {
 } from "./mcp-gateway.js";
 import { createWorkerApp } from "./worker-app.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
-import { brokerSigningFixture, listenSelfCheckApp } from "./mcp-gateway-self-check-helpers.js";
+import {
+  brokerSigningFixture,
+  listenSelfCheckApp,
+  privacyBrowserNavigationHeaders
+} from "./mcp-gateway-self-check-helpers.js";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
+
+function formSubmissionAllowed(headers: Headers) {
+  return isSameOriginFormSubmission("https://syncly.bugspray.io", (name) => headers.get(name));
+}
+
+assert.equal(formSubmissionAllowed(new Headers({ Origin: "https://syncly.bugspray.io" })), true,
+  "an exact Origin remains sufficient");
+assert.equal(formSubmissionAllowed(new Headers(privacyBrowserNavigationHeaders)), true,
+  "privacy browsers can use the complete same-origin navigation signature");
+for (const headerName of Object.keys(privacyBrowserNavigationHeaders)) {
+  for (const invalidValue of [null, "invalid"] as const) {
+    const headers = new Headers(privacyBrowserNavigationHeaders);
+    if (invalidValue === null) headers.delete(headerName);
+    else headers.set(headerName, invalidValue);
+    assert.equal(formSubmissionAllowed(headers), false,
+      `${headerName} must be present and exact when Origin is null`);
+  }
+}
 database.exec("PRAGMA foreign_keys = ON");
 for (const file of (await readdir(path.join(root, "migrations"))).filter((name) => name.endsWith(".sql")).sort()) {
   database.exec(await readFile(path.join(root, "migrations", file), "utf8"));
@@ -69,6 +93,29 @@ assert.equal(isMcpGatewayTenantPath("/mcp"), false);
 const app = createWorkerApp(bindings, async () => {});
 const { server, baseUrl } = await listenSelfCheckApp(app);
 
+async function postFormWithBrowserHeaders(url: string, headers: Record<string, string>, body: URLSearchParams) {
+  const encodedBody = body.toString();
+  return new Promise<{ body: string; status: number }>((resolve, reject) => {
+    const request = httpRequest(url, {
+      method: "POST",
+      headers: {
+        "Content-Length": Buffer.byteLength(encodedBody),
+        "Content-Type": "application/x-www-form-urlencoded",
+        ...headers
+      }
+    }, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+      response.on("end", () => resolve({
+        body: Buffer.concat(chunks).toString("utf8"),
+        status: response.statusCode || 0
+      }));
+    });
+    request.on("error", reject);
+    request.end(encodedBody);
+  });
+}
+
 try {
   const state = "broker-signed-state";
   const unauthenticated = await fetch(`${baseUrl}/oauth/gateway/authorize?state=${state}`, { redirect: "manual" });
@@ -110,6 +157,17 @@ try {
     body: new URLSearchParams({ state, decision: "approve" })
   });
   assert.equal(crossOriginDecision.status, 403);
+
+  const privacyBrowserDecision = await postFormWithBrowserHeaders(
+    `${baseUrl}/oauth/gateway/authorize`,
+    {
+      Cookie: cookie,
+      ...privacyBrowserNavigationHeaders
+    },
+    new URLSearchParams({ state, decision: "approve" })
+  );
+  assert.equal(privacyBrowserDecision.status, 302,
+    `privacy browsers can approve access when Fetch Metadata proves a same-origin form navigation: ${privacyBrowserDecision.body}`);
 
   const approved = await fetch(`${baseUrl}/oauth/gateway/authorize`, {
     method: "POST",
