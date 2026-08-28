@@ -327,6 +327,15 @@ const destructiveOpenWorldMutationAnnotations = {
   openWorldHint: true
 } as const;
 
+function annotatedTool<T, A extends Record<string, boolean>>(
+  title: string,
+  description: string,
+  inputSchema: T,
+  annotations: A
+) {
+  return { title, description, inputSchema, annotations };
+}
+
 const submitBaseSchema = z.object({
   title: z.string().trim().min(1).describe("Short user-visible symptom, preferably [Area] Symptom."),
   description: z.string().trim().min(1)
@@ -778,13 +787,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
   server.registerTool(
     "submit_fix_verification",
-    {
-      title: "Submit fix PR",
-      description:
-        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed, while reproduced preserves in_progress remediation and otherwise sets it open. An open finding returns a structured recommendation to mark it in progress.",
-      inputSchema: fixVerificationSchema,
-      annotations: destructiveOpenWorldMutationAnnotations
-    },
+    annotatedTool("Submit fix PR", "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed, while reproduced preserves in_progress remediation and otherwise sets it open. An open finding returns a structured recommendation to mark it in progress.", fixVerificationSchema, destructiveOpenWorldMutationAnnotations),
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
       const finding = await api(`/findings/${encodeURIComponent(findingId)}`) as Record<string, unknown>;
@@ -926,12 +929,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
     server.registerTool(
       "browser_snapshot",
-      {
-        title: "Inspect authenticated page",
-        description: "Return the active page URL, title, and accessibility snapshot for an authenticated discovery session.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: openWorldReadOnlyAnnotations
-      },
+      annotatedTool("Inspect authenticated page", "Return the active page URL, title, and accessibility snapshot for an authenticated discovery session.", z.object(sessionSchema).strict(), openWorldReadOnlyAnnotations),
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "snapshot" }))
     );
 
@@ -1038,34 +1036,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
     server.registerTool(
       "browser_console_messages",
-      {
-        title: "Inspect authenticated browser console",
-        description: "Return the most recent console messages from the discovery browser without response bodies or credentials.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: openWorldReadOnlyAnnotations
-      },
+      annotatedTool("Inspect authenticated browser console", "Return the most recent console messages from the discovery browser without response bodies or credentials.", z.object(sessionSchema).strict(), openWorldReadOnlyAnnotations),
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "console" }))
     );
 
     server.registerTool(
       "browser_network_requests",
-      {
-        title: "Inspect authenticated browser network",
-        description: "Return recent request methods, URLs, and status codes without headers, bodies, cookies, or credentials.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: openWorldReadOnlyAnnotations
-      },
+      annotatedTool("Inspect authenticated browser network", "Return recent request methods, URLs, and status codes without headers, bodies, cookies, or credentials.", z.object(sessionSchema).strict(), openWorldReadOnlyAnnotations),
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "network" }))
     );
 
     server.registerTool(
       "browser_take_screenshot",
-      {
-        title: "Capture authenticated discovery screenshot",
-        description: "Capture and inspect a full-page PNG for discovery. Discovery screenshots cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: openWorldMutationAnnotations
-      },
+      annotatedTool("Capture authenticated discovery screenshot", "Capture and inspect a full-page PNG for discovery. Discovery screenshots cannot be attached to submit_finding; Bugspray records the submitted repro instead.", z.object(sessionSchema).strict(), openWorldMutationAnnotations),
       async ({ sessionId }) => imageToolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}/screenshot`,
         { method: "POST" }
@@ -1089,12 +1072,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
     server.registerTool(
       "browser_stop_recording",
-      {
-        title: "Finish authenticated evidence recording",
-        description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: openWorldMutationAnnotations
-      },
+      annotatedTool("Finish authenticated evidence recording", "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.", z.object(sessionSchema).strict(), openWorldMutationAnnotations),
       async ({ sessionId }) => toolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/stop`,
         { method: "POST" }
@@ -1269,13 +1247,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
   server.registerTool(
     "replace_repro_script",
-    {
-      title: "Replace a published finding's repro script",
-      description:
-        'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
-      inputSchema: retrySchema,
-      annotations: destructiveOpenWorldMutationAnnotations
-    },
+    annotatedTool("Replace a published finding's repro script", 'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.', retrySchema, destructiveOpenWorldMutationAnnotations),
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
       const preflight = await preflightMcpReproScript({
@@ -1304,13 +1276,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
   server.registerTool(
     "retry_repro_validation",
-    {
-      title: "Retry a bugspray repro validation",
-      description:
-        'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after running validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
-      inputSchema: validationRetrySchema,
-      annotations: destructiveOpenWorldMutationAnnotations
-    },
+    annotatedTool("Retry a bugspray repro validation", 'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after running validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.', validationRetrySchema, destructiveOpenWorldMutationAnnotations),
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
       const hasScript = input.reproScript !== undefined || input.reproScriptPath !== undefined;

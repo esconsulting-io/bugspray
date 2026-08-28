@@ -85,8 +85,9 @@ try {
       throw new Error("Use broker:keygen, broker:provision, broker:config, broker:secrets, broker:openai-challenge, broker:access, broker:migrate, broker:check, broker:backup, broker:deploy, broker:register-tenant, broker:suspend-tenant, or broker:resume-tenant.");
   }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(message);
 }
 
 async function keygen() {
