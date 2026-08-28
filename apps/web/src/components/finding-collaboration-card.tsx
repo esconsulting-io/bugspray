@@ -1,8 +1,9 @@
 import type { FormEvent, ReactNode } from "react";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import type { FindingActivity, FindingStatus, TenantMember } from "@shared/types";
 import { ArrowRight, ArrowRightLeft, MessageSquareText, UserRoundCheck } from "lucide-react";
 import { statusLabel as findingStatusLabel } from "../finding-status";
+import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "../form-shortcuts";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, cn } from "./ui";
 
 function statusLabel(value: string | null) {
@@ -182,6 +183,7 @@ export function FindingCollaborationCard({
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState<"assign" | "comment" | null>(null);
   const [error, setError] = useState("");
+  const operationInFlightRef = useRef(false);
   const assignableMembers = members.filter(({ role }) => role !== "read_only");
   const unavailableAssignee = assigneeEmail &&
     !assignableMembers.some(({ email }) => email.toLowerCase() === assigneeEmail.toLowerCase())
@@ -189,15 +191,17 @@ export function FindingCollaborationCard({
     : null;
 
   async function perform(action: "assign" | "comment", run: () => Promise<void>) {
-    setBusy(action);
-    setError("");
-    try {
-      await run();
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    } finally {
-      setBusy(null);
-    }
+    await runFormSubmissionOnce(operationInFlightRef, async () => {
+      setBusy(action);
+      setError("");
+      try {
+        await run();
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        setBusy(null);
+      }
+    });
   }
 
   async function assign(value: string) {
@@ -245,11 +249,14 @@ export function FindingCollaborationCard({
               id="finding-comment"
               data-testid="finding-comment-input"
               value={comment}
+              disabled={busy !== null}
               maxLength={10_000}
               rows={3}
               placeholder="Share an update, question, or decision…"
               className="block w-full resize-y rounded-md border border-slate-200 bg-white px-3 py-2 text-sm leading-6 outline-none placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
               onChange={(event) => setComment(event.target.value)}
+              onKeyDown={submitFormOnCommandOrControlEnter}
+              aria-keyshortcuts="Control+Enter Meta+Enter"
             />
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-500">{comment.length.toLocaleString()} / 10,000</span>

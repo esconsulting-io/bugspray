@@ -6,6 +6,54 @@ import {
   findingActivityDescription,
   formatActivityTime
 } from "./components/finding-collaboration-card";
+import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form-shortcuts";
+
+function shortcutEvent({
+  key = "Enter",
+  ctrlKey = false,
+  metaKey = false,
+  shiftKey = false,
+  altKey = false,
+  repeat = false
+} = {}) {
+  let prevented = false;
+  let submitted = false;
+  const event = {
+    key,
+    ctrlKey,
+    metaKey,
+    shiftKey,
+    altKey,
+    repeat,
+    preventDefault: () => { prevented = true; },
+    currentTarget: { form: { requestSubmit: () => { submitted = true; } } }
+  };
+  submitFormOnCommandOrControlEnter(event);
+  return { prevented, submitted };
+}
+
+assert.deepEqual(shortcutEvent({ ctrlKey: true }), { prevented: true, submitted: true });
+assert.deepEqual(shortcutEvent({ metaKey: true }), { prevented: true, submitted: true });
+assert.deepEqual(shortcutEvent(), { prevented: false, submitted: false });
+assert.deepEqual(shortcutEvent({ ctrlKey: true, shiftKey: true }), { prevented: false, submitted: false });
+assert.deepEqual(shortcutEvent({ ctrlKey: true, repeat: true }), { prevented: true, submitted: false });
+
+const submissionLock = { current: false };
+let releaseSubmission = () => {};
+const pendingSubmission = new Promise<void>((resolve) => { releaseSubmission = resolve; });
+let submissionCount = 0;
+const firstSubmission = runFormSubmissionOnce(submissionLock, async () => {
+  submissionCount += 1;
+  await pendingSubmission;
+});
+await runFormSubmissionOnce(submissionLock, async () => { submissionCount += 1; });
+assert.equal(submissionCount, 1);
+releaseSubmission();
+await firstSubmission;
+await runFormSubmissionOnce(submissionLock, async () => { submissionCount += 1; });
+assert.equal(submissionCount, 2);
+await assert.rejects(runFormSubmissionOnce(submissionLock, async () => { throw new Error("expected"); }));
+assert.equal(submissionLock.current, false);
 
 const members: TenantMember[] = [
   { email: "owner@example.com", role: "owner", createdAt: "2026-01-01", updatedAt: "2026-01-01" },
@@ -84,6 +132,7 @@ const interactive = renderToStaticMarkup(<FindingCollaborationCard
 />);
 assert.match(interactive, /data-testid="finding-assignee-select"/);
 assert.match(interactive, /data-testid="finding-comment-input"/);
+assert.match(interactive, /aria-keyshortcuts="Control\+Enter Meta\+Enter"/);
 assert.match(interactive, /Tenant Owner/);
 assert.match(interactive, /href="https:\/\/example\.com\/checkout-total"/);
 assert.match(interactive, /href="https:\/\/en\.wikipedia\.org\/wiki\/Function_\(mathematics\)"/);

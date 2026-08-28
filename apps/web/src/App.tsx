@@ -72,6 +72,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
+import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form-shortcuts";
 import { oauthReturnPath } from "./oauth-return";
 import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
 import { dismissPopoversOnScroll } from "./popover-scroll";
@@ -1719,6 +1720,7 @@ function FalsePositiveDialog({
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const submissionInFlightRef = useRef(false);
 
   useEffect(() => {
     if (!finding) return;
@@ -1739,16 +1741,18 @@ function FalsePositiveDialog({
       setError("Feedback is required.");
       return;
     }
-    setSaving(true);
-    setError("");
-    try {
-      await onSubmit(value);
-      close();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
+    await runFormSubmissionOnce(submissionInFlightRef, async () => {
+      setSaving(true);
+      setError("");
+      try {
+        await onSubmit(value);
+        close();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+    });
   }
 
   return (
@@ -1775,9 +1779,13 @@ function FalsePositiveDialog({
           </label>
           <textarea
             id="false-positive-feedback"
+            data-testid="false-positive-feedback-input"
             className="min-h-32 w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
             value={feedback}
+            disabled={saving}
             onChange={(event) => setFeedback(event.target.value)}
+            onKeyDown={submitFormOnCommandOrControlEnter}
+            aria-keyshortcuts="Control+Enter Meta+Enter"
             placeholder="What made this finding incorrect?"
             autoFocus
             required
@@ -1786,7 +1794,7 @@ function FalsePositiveDialog({
         </div>
         <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
           <Button type="button" variant="secondary" disabled={saving} onClick={close}>Cancel</Button>
-          <Button type="submit" disabled={saving}>{saving ? "Saving" : "Save feedback"}</Button>
+          <Button data-testid="false-positive-feedback-submit" type="submit" disabled={saving}>{saving ? "Saving" : "Save feedback"}</Button>
         </div>
       </form>
     </dialog>
