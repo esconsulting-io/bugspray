@@ -122,7 +122,7 @@ const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDet
 }));
 assert.match(
   verificationDetailsMarkup,
-  /xl:grid-cols-\[minmax\(7rem,0\.75fr\)_minmax\(11rem,1\.25fr\)_minmax\(5rem,auto\)_minmax\(16rem,2fr\)_auto\]/
+  /xl:grid-cols-\[minmax\(7rem,0\.75fr\)_minmax\(11rem,1\.25fr\)_minmax\(5rem,auto\)_auto_minmax\(16rem,2fr\)\]/
 );
 assert.match(
   verificationDetailsMarkup,
@@ -137,7 +137,7 @@ assert.match(
   /<div class="sm:col-start-2 sm:row-start-2 xl:col-start-auto xl:row-start-auto"><dt[^>]*>Duration<\/dt>/
 );
 assert.ok(
-  verificationDetailsMarkup.indexOf(">Duration</dt>") < verificationDetailsMarkup.indexOf(">Error</dt>")
+  verificationDetailsMarkup.indexOf(">Duration</dt>") < verificationDetailsMarkup.indexOf(">Summary</dt>")
 );
 newerRun.outcome = "not_run";
 assert.equal(isVisibleReproRun(newerRun), false);
