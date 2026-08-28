@@ -9,6 +9,8 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_FAILURES = 5;
 const MAX_TRACKED_CLIENTS = 1_000;
 const ARTIFACT_DOWNLOAD_TTL_MS = 5 * 60 * 1000;
+const ARTIFACT_DOWNLOAD_PATH_PREFIXES = ["/api/artifacts", "/mcp/artifacts"] as const;
+type ArtifactDownloadPathPrefix = typeof ARTIFACT_DOWNLOAD_PATH_PREFIXES[number];
 
 type AccessOptions = {
   enabled: boolean;
@@ -289,41 +291,67 @@ function sessionSignature(expiresAt: number, adminPassword: string, apiToken: st
     .digest("base64url");
 }
 
-export function createArtifactDownloadUrl(
+export const createArtifactDownloadUrl = artifactDownloadUrlFor("/api/artifacts");
+export const createMcpArtifactDownloadUrl = artifactDownloadUrlFor("/mcp/artifacts");
+
+function artifactDownloadUrlFor(pathPrefix: ArtifactDownloadPathPrefix) {
+  return (publicBaseUrl: string | URL, artifactId: string, apiToken: string, now = Date.now()) =>
+    createSignedArtifactDownloadUrl(publicBaseUrl, artifactId, apiToken, pathPrefix, now);
+}
+
+export function isMcpArtifactDownloadPath(pathname: string) {
+  return pathname === "/mcp/artifacts" || pathname.startsWith("/mcp/artifacts/");
+}
+
+function createSignedArtifactDownloadUrl(
   publicBaseUrl: string | URL,
   artifactId: string,
   apiToken: string,
-  now = Date.now()
+  pathPrefix: ArtifactDownloadPathPrefix,
+  now: number
 ) {
   if (!apiToken) throw new Error("QA_SUITE_TOKEN is required to create artifact download URLs.");
   const expires = now + ARTIFACT_DOWNLOAD_TTL_MS;
-  const url = new URL(`/api/artifacts/${encodeURIComponent(artifactId)}`, publicBaseUrl);
+  const url = new URL(`${pathPrefix}/${encodeURIComponent(artifactId)}`, publicBaseUrl);
   url.searchParams.set("download", "1");
   url.searchParams.set("expires", String(expires));
-  url.searchParams.set("signature", artifactDownloadSignature(artifactId, expires, apiToken));
+  url.searchParams.set("signature", artifactDownloadSignature(pathPrefix, artifactId, expires, apiToken));
   return { downloadUrl: url.href, expiresAt: new Date(expires).toISOString() };
+}
+
+export function artifactDownloadTarget(pathname: string) {
+  const pathPrefix = ARTIFACT_DOWNLOAD_PATH_PREFIXES.find((candidate) => pathname.startsWith(`${candidate}/`));
+  if (!pathPrefix) return null;
+  try {
+    const artifactId = decodeURIComponent(pathname.slice(pathPrefix.length + 1));
+    return artifactId && !artifactId.includes("/") ? { artifactId, pathPrefix } : null;
+  } catch {
+    return null;
+  }
 }
 
 export function hasArtifactDownloadAccess(requestUrl: string | URL, apiToken: string, now = Date.now()) {
   if (!apiToken) return false;
   const url = new URL(requestUrl, "http://bugspray.local");
-  const match = url.pathname.match(/^\/api\/artifacts\/([^/]+)$/);
+  const target = artifactDownloadTarget(url.pathname);
   const expires = Number(url.searchParams.get("expires"));
   const signature = url.searchParams.get("signature") || "";
-  if (!match || !Number.isSafeInteger(expires) || expires <= now || expires - now > ARTIFACT_DOWNLOAD_TTL_MS) {
+  if (!target || !Number.isSafeInteger(expires) || expires <= now || expires - now > ARTIFACT_DOWNLOAD_TTL_MS) {
     return false;
   }
-  try {
-    const artifactId = decodeURIComponent(match[1]);
-    if (!artifactId || artifactId.includes("/")) return false;
-    return safeEqual(signature, artifactDownloadSignature(artifactId, expires, apiToken));
-  } catch {
-    return false;
-  }
+  return safeEqual(signature, artifactDownloadSignature(target.pathPrefix, target.artifactId, expires, apiToken));
 }
 
-function artifactDownloadSignature(artifactId: string, expires: number, apiToken: string) {
-  return crypto.createHmac("sha256", apiToken).update(`${artifactId}:${expires}`).digest("base64url");
+function artifactDownloadSignature(
+  pathPrefix: ArtifactDownloadPathPrefix,
+  artifactId: string,
+  expires: number,
+  apiToken: string
+) {
+  const payload = pathPrefix === "/api/artifacts"
+    ? `${artifactId}:${expires}`
+    : `${pathPrefix}:${artifactId}:${expires}`;
+  return crypto.createHmac("sha256", apiToken).update(payload).digest("base64url");
 }
 
 function readCookie(cookieHeader: string, name: string) {
