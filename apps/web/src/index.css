@@ -1,3 +1,7 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+@config "../../../tailwind.config.ts";
+
 @font-face {
   font-family: "Open Sans Variable";
   font-style: normal;
@@ -6,10 +10,6 @@
   src: url("@fontsource-variable/open-sans/files/open-sans-latin-wght-normal.woff2")
     format("woff2-variations");
 }
-
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
 
 html {
   scrollbar-gutter: stable;

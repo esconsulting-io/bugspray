@@ -30,6 +30,7 @@ import type {
 import { descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
+import { Chip as HeroChip, Pagination as HeroPagination, Table as HeroTable } from "@heroui/react";
 import {
   ArrowUpDown,
   BugOff,
@@ -60,7 +61,7 @@ import {
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { flushSync } from "react-dom";
-import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { buildAgentHandoff } from "./agent-handoff";
@@ -669,12 +670,6 @@ function Dashboard() {
     navigate(findingPath(finding.publicNumber), { viewTransition: true, state: { findingTitle: finding.title } });
   }
 
-  function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, finding: Finding) {
-    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-    event.preventDefault();
-    selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding);
-  }
-
   function changeSort(field: FindingSortField) {
     const direction = field === sortField
       ? sortDirection === "asc" ? "desc" : "asc"
@@ -695,10 +690,15 @@ function Dashboard() {
   function sortHeader(field: FindingSortField, label: string) {
     const active = field === sortField;
     return (
-      <Th className={field === "lastResult" ? "whitespace-nowrap" : undefined} aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
+      <HeroTable.Column
+        id={field}
+        isRowHeader={field === "title"}
+        className={field === "lastResult" ? "whitespace-nowrap" : undefined}
+        aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}
+      >
         <button
           type="button"
-          className="group -mx-2 inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+          className="group -mx-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-default/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           onClick={() => changeSort(field)}
         >
           {label}
@@ -706,7 +706,7 @@ function Dashboard() {
             ? <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none", sortDirection === "asc" && "rotate-180")} aria-hidden="true" />
             : <ArrowUpDown className="h-3.5 w-3.5 opacity-30 group-hover:opacity-60" aria-hidden="true" />}
         </button>
-      </Th>
+      </HeroTable.Column>
     );
   }
 
@@ -849,13 +849,24 @@ function Dashboard() {
           )}
         </div>
       )}
-      <Card id="findings-table">
-          <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr className="bg-slate-50">
+      <section id="findings-table" className="overflow-hidden rounded-2xl border border-default bg-surface shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-default px-5 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">Finding queue</h2>
+            <p className="mt-0.5 text-sm text-muted">Review, reproduce, and resolve reported product issues.</p>
+          </div>
+          <HeroChip color="accent" size="sm" variant="soft">{pagination.total} findings</HeroChip>
+        </div>
+        <HeroTable className="rounded-none border-0 shadow-none" variant="secondary">
+          <HeroTable.ScrollContainer>
+            <HeroTable.Content
+              aria-label="Findings"
+              aria-busy={loading}
+              className="min-w-[1320px]"
+            >
+              <HeroTable.Header>
                   {selectionMode && (
-                    <Th className="w-10">
+                    <HeroTable.Column className="w-10">
                       <input
                         ref={(input) => {
                           if (input) input.indeterminate = somePageFindingsSelected;
@@ -869,7 +880,7 @@ function Dashboard() {
                           : new Set(findings.map((finding) => finding.id)))}
                         aria-label="Select all findings on this page"
                       />
-                    </Th>
+                    </HeroTable.Column>
                   )}
                   {sortHeader("status", "Status")}
                   {sortHeader("severity", "Severity")}
@@ -879,26 +890,23 @@ function Dashboard() {
                   {sortHeader("updatedAt", "Updated")}
                   {sortHeader("lastResult", "Last repro result")}
                   {sortHeader("lastRepro", "Last repro run")}
-                  <Th aria-label="Finding actions" />
-                </tr>
-              </thead>
-              <tbody aria-busy={loading}>
+                  <HeroTable.Column aria-label="Finding actions" />
+              </HeroTable.Header>
+              <HeroTable.Body>
                 {findings.map((finding) => (
-                  <tr
+                  <HeroTable.Row
                     key={finding.id}
+                    id={finding.id}
                     className={cn(
-                      "cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300",
-                      selectionMode && selectedFindingIds.has(finding.id) && "bg-sky-50 hover:bg-sky-50"
+                      "cursor-pointer",
+                      selectionMode && selectedFindingIds.has(finding.id) && "bg-accent-soft"
                     )}
-                    role={selectionMode ? undefined : "link"}
-                    tabIndex={0}
                     aria-selected={selectionMode ? selectedFindingIds.has(finding.id) : undefined}
-                    aria-label={selectionMode ? `Select ${finding.title}` : `Open finding ${finding.title}`}
-                    onClick={() => selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding)}
-                    onKeyDown={(event) => openFindingFromKeyboard(event, finding)}
+                    textValue={finding.title}
+                    onAction={() => selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding)}
                   >
                     {selectionMode && (
-                      <Td className="w-10">
+                      <HeroTable.Cell className="w-10">
                         <input
                           type="checkbox"
                           className="h-4 w-4 rounded border-slate-300"
@@ -908,9 +916,9 @@ function Dashboard() {
                           onChange={() => toggleFindingSelection(finding.id)}
                           aria-label={`Select ${finding.title}`}
                         />
-                      </Td>
+                      </HeroTable.Cell>
                     )}
-                    <Td className="whitespace-nowrap">
+                    <HeroTable.Cell className="whitespace-nowrap">
                       {selectionMode
                         ? <StatusBadge status={finding.status} />
                         : <StatusSelect
@@ -918,8 +926,8 @@ function Dashboard() {
                             onChange={(status) => void updateStatus(finding, status)}
                             aria-label={`Update ${finding.title} status`}
                           />}
-                    </Td>
-                    <Td className="whitespace-nowrap">
+                    </HeroTable.Cell>
+                    <HeroTable.Cell className="whitespace-nowrap">
                       {selectionMode
                         ? <SeverityBadge severity={finding.severity} />
                         : <SeveritySelect
@@ -928,8 +936,8 @@ function Dashboard() {
                             onError={(err) => setError(err instanceof Error ? err.message : String(err))}
                             aria-label={`Update ${finding.title} severity`}
                           />}
-                    </Td>
-                    <Td className="min-w-[320px]">
+                    </HeroTable.Cell>
+                    <HeroTable.Cell className="min-w-[320px]">
                       {selectionMode
                         ? <span className="font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></span>
                         : <Link
@@ -948,8 +956,8 @@ function Dashboard() {
                             <InlineCodeText>{finding.title}</InlineCodeText>
                           </Link>}
                       <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
-                    </Td>
-                    <Td className="min-w-[136px] max-w-xs">
+                    </HeroTable.Cell>
+                    <HeroTable.Cell className="min-w-[136px] max-w-xs">
                       {finding.url && selectionMode ? (
                         <span className="block w-[clamp(112px,16vw,296px)] truncate text-slate-600" title={finding.url}>
                           {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
@@ -966,17 +974,17 @@ function Dashboard() {
                           {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
                         </a>
                       ) : "No URL"}
-                    </Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.updatedAt)}</Td>
-                    <Td>
+                    </HeroTable.Cell>
+                    <HeroTable.Cell className="whitespace-nowrap">{formatDate(finding.createdAt)}</HeroTable.Cell>
+                    <HeroTable.Cell className="whitespace-nowrap">{formatDate(finding.updatedAt)}</HeroTable.Cell>
+                    <HeroTable.Cell>
                       <OutcomeBadge
                         outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
                         className="whitespace-nowrap !text-sm"
                       />
-                    </Td>
-                    <Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</Td>
-                    <Td>
+                    </HeroTable.Cell>
+                    <HeroTable.Cell className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</HeroTable.Cell>
+                    <HeroTable.Cell>
                       {!selectionMode && (
                         <FindingActionsMenu
                           finding={finding}
@@ -993,38 +1001,49 @@ function Dashboard() {
                           onLinear={() => void openIssue(finding, "linear")}
                         />
                       )}
-                    </Td>
-                  </tr>
+                    </HeroTable.Cell>
+                  </HeroTable.Row>
                 ))}
-              </tbody>
-            </Table>
-          </div>
+              </HeroTable.Body>
+            </HeroTable.Content>
+          </HeroTable.ScrollContainer>
           {!loading && findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
           {pagination.total > 0 && (
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
-              <span>
-                {(pagination.page - 1) * pagination.pageSize + 1}–{Math.min(pagination.page * pagination.pageSize, pagination.total)} of {pagination.total}
-              </span>
-              <div className="flex items-center gap-3">
-                <Button
-                  variant="secondary"
-                  disabled={loading || pagination.page === 1}
-                  onClick={() => changePage(pagination.page - 1)}
-                >
-                  Previous
-                </Button>
-                <span aria-live="polite">Page {pagination.page} of {pagination.totalPages}</span>
-                <Button
-                  variant="secondary"
-                  disabled={loading || pagination.page === pagination.totalPages}
-                  onClick={() => changePage(pagination.page + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </CardContent>
+            <HeroTable.Footer>
+              <HeroPagination className="w-full" size="sm">
+                <HeroPagination.Summary>
+                  {(pagination.page - 1) * pagination.pageSize + 1}–{Math.min(pagination.page * pagination.pageSize, pagination.total)} of {pagination.total}
+                </HeroPagination.Summary>
+                <HeroPagination.Content>
+                  <HeroPagination.Item>
+                    <HeroPagination.Previous
+                      isDisabled={loading || pagination.page === 1}
+                      onPress={() => changePage(pagination.page - 1)}
+                    >
+                      <HeroPagination.PreviousIcon />
+                      Previous
+                    </HeroPagination.Previous>
+                  </HeroPagination.Item>
+                  <HeroPagination.Item>
+                    <HeroPagination.Link isActive aria-label={`Page ${pagination.page}`}>
+                      {pagination.page}
+                    </HeroPagination.Link>
+                  </HeroPagination.Item>
+                  <HeroPagination.Item>
+                    <HeroPagination.Next
+                      isDisabled={loading || pagination.page === pagination.totalPages}
+                      onPress={() => changePage(pagination.page + 1)}
+                    >
+                      Next
+                      <HeroPagination.NextIcon />
+                    </HeroPagination.Next>
+                  </HeroPagination.Item>
+                </HeroPagination.Content>
+              </HeroPagination>
+            </HeroTable.Footer>
           )}
-      </Card>
+        </HeroTable>
+      </section>
       <FalsePositiveDialog
         finding={falsePositiveFinding}
         onClose={() => setFalsePositiveFinding(null)}
