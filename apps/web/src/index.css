@@ -1,3 +1,9 @@
+@import "tailwindcss";
+@config "../../../tailwind.config.ts";
+@plugin "daisyui" {
+  themes: corporate --default;
+}
+
 @font-face {
   font-family: "Open Sans Variable";
   font-style: normal;
@@ -6,10 +12,6 @@
   src: url("@fontsource-variable/open-sans/files/open-sans-latin-wght-normal.woff2")
     format("woff2-variations");
 }
-
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
 
 html {
   scrollbar-gutter: stable;

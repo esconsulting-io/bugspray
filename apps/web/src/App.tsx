@@ -849,11 +849,22 @@ function Dashboard() {
           )}
         </div>
       )}
-      <Card id="findings-table">
+      <section
+        id="findings-table"
+        className="overflow-hidden rounded-box border border-base-300 bg-base-100 shadow-sm"
+        data-theme="corporate"
+      >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-base-300 px-5 py-4">
+            <div>
+              <h2 className="text-base font-semibold text-base-content">Finding queue</h2>
+              <p className="mt-0.5 text-sm text-base-content/60">Review, reproduce, and resolve reported product issues.</p>
+            </div>
+            <span className="badge badge-primary badge-soft">{pagination.total} findings</span>
+          </div>
           <div className="overflow-x-auto">
-            <Table>
+            <Table className="table table-zebra">
               <thead>
-                <tr className="bg-slate-50">
+                <tr className="bg-base-200/70 text-base-content/65">
                   {selectionMode && (
                     <Th className="w-10">
                       <input
@@ -887,8 +898,8 @@ function Dashboard() {
                   <tr
                     key={finding.id}
                     className={cn(
-                      "cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300",
-                      selectionMode && selectedFindingIds.has(finding.id) && "bg-sky-50 hover:bg-sky-50"
+                      "cursor-pointer transition-colors hover:!bg-primary/5 focus:!bg-primary/5 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-primary/30",
+                      selectionMode && selectedFindingIds.has(finding.id) && "!bg-info/10 hover:!bg-info/15"
                     )}
                     role={selectionMode ? undefined : "link"}
                     tabIndex={0}
@@ -1001,30 +1012,34 @@ function Dashboard() {
           </div>
           {!loading && findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
           {pagination.total > 0 && (
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-base-300 bg-base-200/35 px-5 py-3 text-sm text-base-content/60">
               <span>
                 {(pagination.page - 1) * pagination.pageSize + 1}–{Math.min(pagination.page * pagination.pageSize, pagination.total)} of {pagination.total}
               </span>
-              <div className="flex items-center gap-3">
-                <Button
-                  variant="secondary"
+              <div className="join items-center">
+                <button
+                  type="button"
+                  className="btn btn-sm join-item"
                   disabled={loading || pagination.page === 1}
                   onClick={() => changePage(pagination.page - 1)}
                 >
                   Previous
-                </Button>
-                <span aria-live="polite">Page {pagination.page} of {pagination.totalPages}</span>
-                <Button
-                  variant="secondary"
+                </button>
+                <span className="join-item flex h-8 items-center border-y border-base-300 bg-base-100 px-3" aria-live="polite">
+                  Page {pagination.page} of {pagination.totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm join-item"
                   disabled={loading || pagination.page === pagination.totalPages}
                   onClick={() => changePage(pagination.page + 1)}
                 >
                   Next
-                </Button>
+                </button>
               </div>
-            </CardContent>
+            </div>
           )}
-      </Card>
+      </section>
       <FalsePositiveDialog
         finding={falsePositiveFinding}
         onClose={() => setFalsePositiveFinding(null)}
