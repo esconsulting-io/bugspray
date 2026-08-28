@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 
 assert.equal(tenantRoleAllowsRequest("read_only", "GET", "/api/findings"), true);
+assert.equal(tenantRoleAllowsRequest("read_only", "GET", "/api/members"), true);
 assert.equal(tenantRoleAllowsRequest("read_only", "PATCH", "/api/findings/finding_1"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "PATCH", "/api/findings/finding_1"), true);
+assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/comments"), true);
+assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/findings/finding_1/comments"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "PATCH", "/api/agent-feedback/feedback_1"), true);
 assert.equal(tenantRoleAllowsRequest("read_only", "PATCH", "/api/agent-feedback/feedback_1"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/github"), true);

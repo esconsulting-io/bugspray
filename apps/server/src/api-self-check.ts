@@ -858,6 +858,51 @@ test("wait for cancellation", async () => {
   assert.equal(numberedDetail.id, created.id);
   assert.equal(numberedDetail.publicNumber, created.publicNumber);
   assert.equal(numberedDetail.notifySlack, true);
+  assert.equal(numberedDetail.assigneeEmail, null);
+  assert.deepEqual(numberedDetail.activity, []);
+  const collaborationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const memberTimestamp = new Date().toISOString();
+  collaborationDb.prepare(
+    "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)"
+  ).run("reviewer@example.com", "reviewer", memberTimestamp, memberTimestamp);
+  collaborationDb.prepare(
+    "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)"
+  ).run("reader@example.com", "read_only", memberTimestamp, memberTimestamp);
+  collaborationDb.close();
+  const memberResponse = await json<{ members: Array<{ email: string; role: string }> }>(`${baseUrl}/api/members`);
+  assert.deepEqual(memberResponse.members.map(({ email, role }) => ({ email, role })), [
+    { email: "reader@example.com", role: "read_only" },
+    { email: "reviewer@example.com", role: "reviewer" }
+  ]);
+  const assigned = await json<{ assigneeEmail: string }>(`${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { assigneeEmail: "REVIEWER@example.com" })
+  );
+  assert.equal(assigned.assigneeEmail, "reviewer@example.com");
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { assigneeEmail: "reader@example.com" }), 400);
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { assigneeEmail: "missing@example.com" }), 400);
+  await json(`${baseUrl}/api/findings/${created.id}/comments`, jsonRequest("POST", {}), 400);
+  await json(`${baseUrl}/api/findings/${created.id}/comments`, jsonRequest("POST", { body: "   " }), 400);
+  await json(`${baseUrl}/api/findings/${created.id}/comments`, jsonRequest("POST", { body: "x".repeat(10_001) }), 400);
+  const comment = await json<{ kind: string; body: string; actorName: string }>(
+    `${baseUrl}/api/findings/${created.id}/comments`,
+    jsonRequest("POST", { body: "  I am investigating this now.  " }),
+    201
+  );
+  assert.equal(comment.kind, "comment");
+  assert.equal(comment.body, "I am investigating this now.");
+  assert.equal(comment.actorName, "Local user");
+  const collaborationDetail = await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`);
+  assert.equal(collaborationDetail.activity[0].body, "I am investigating this now.");
+  assert.deepEqual(collaborationDetail.activity[1], {
+    ...collaborationDetail.activity[1],
+    kind: "assignee_changed",
+    actorType: "user",
+    actorId: "local-user",
+    actorName: "Local user",
+    fromValue: null,
+    toValue: "reviewer@example.com",
+    body: null
+  });
   const numberedStatus = await json<{ id: string; publicNumber: number }>(
     `${baseUrl}/api/findings/${created.publicNumber}?view=status`
   );
@@ -1431,12 +1476,27 @@ test("verify proposed fix", async ({ page }) => {
   });
   assert.deepEqual(updated.tags, ["updated"]);
 
+  const statusActivityCount = (await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`)).activity
+    .filter(({ kind }) => kind === "status_changed").length;
   const inProgress = await json<{ id: string; status: string }>(
     `${baseUrl}/api/findings/${created.publicNumber}`,
     jsonRequest("PATCH", { status: "in_progress" })
   );
   assert.equal(inProgress.id, created.id);
   assert.equal(inProgress.status, "in_progress");
+  const statusActivity = (await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`)).activity
+    .filter(({ kind }) => kind === "status_changed");
+  assert.equal(statusActivity.length, statusActivityCount + 1);
+  assert.equal(statusActivity[0].fromValue, "fixed");
+  assert.equal(statusActivity[0].toValue, "in_progress");
+  assert.equal(statusActivity[0].actorName, "Local user");
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "in_progress" }));
+  assert.equal(
+    (await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`)).activity
+      .filter(({ kind }) => kind === "status_changed").length,
+    statusActivityCount + 1,
+    "a no-op status update does not create duplicate activity"
+  );
   const numericMutationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   assert.equal(numericMutationDb.prepare("SELECT status FROM findings WHERE id = ?").get(created.id)?.status, "in_progress");
   numericMutationDb.close();

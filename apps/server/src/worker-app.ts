@@ -12,6 +12,7 @@ import type {
   AuthProfileStatus,
   ConsoleLogEntry,
   Finding,
+  FindingActivityActor,
   FindingDetail,
   FindingStatusDetail,
   FindingStatus,
@@ -29,7 +30,6 @@ import type {
   ServiceToken,
   ServiceTokenScope,
   Settings,
-  TenantMember,
   TenantRole
 } from "../../shared/types.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
@@ -47,7 +47,21 @@ import path from "node:path";
 import { createAccessControl, requestHasReadAccess } from "./access.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail } from "./finding-row.js";
+import {
+  asFindingActivity,
+  findingActivityActor,
+  findingActivityActorValues,
+  findingActivityValues,
+  identityDisplayName,
+  type FindingActivityInput,
+  parseFindingAssigneeEmail,
+  parseFindingComment,
+  reproActivityActor,
+  requireAssignableMember
+} from "./finding-activity.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
+import { asTenantMember } from "./tenant-row.js";
+import { parseFindingFieldUpdates } from "./finding-update.js";
 import { auditStatement } from "./audit-events.js";
 import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
 import { registerMcpGatewayTenantRoutes } from "./mcp-gateway.js";
@@ -566,15 +580,6 @@ export async function pruneExpiredReproLogs(
   }
 
   return deleted;
-}
-
-function asTenantMember(row: Record<string, unknown>): TenantMember {
-  return {
-    email: String(row.email),
-    role: String(row.role) as TenantRole,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at)
-  };
 }
 
 function asServiceToken(row: Record<string, unknown>): ServiceToken {
@@ -2045,7 +2050,8 @@ async function mcpFindingUploads(
 export function createWorkerMcpApiRequest(
   env: BugsprayBindings,
   discoveryControl?: DiscoveryContainerControl,
-  actorRole?: TenantRole
+  actorRole?: TenantRole,
+  activityActor: FindingActivityActor = { type: "service", id: "mcp-agent", name: "MCP agent" }
 ) {
   validateBindings(env);
   return async (pathname: string, init?: RequestInit): Promise<unknown> => {
@@ -2184,13 +2190,20 @@ export function createWorkerMcpApiRequest(
         updates.push("false_positive_feedback_deleted_at = ?");
         values.push(nowIso());
       }
+      const timestamp = nowIso();
       updates.push("updated_at = ?");
-      values.push(nowIso(), finding.id);
-      const result = await run(
-        env.DB,
-        `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`,
-        values
-      );
+      values.push(timestamp, finding.id);
+      const statements: ReturnType<typeof statement>[] = [];
+      statements.push(findingChangeActivityStatement(env, {
+        findingId: finding.id,
+        kind: "status_changed",
+        actor: activityActor,
+        toValue: status,
+        createdAt: timestamp
+      }));
+      statements.push(statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`, values));
+      const results = await env.DB.batch(statements);
+      const result = results.at(-1)!;
       if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
       return getWorkerFinding(env, finding.id);
     }
@@ -3341,9 +3354,58 @@ function responseActor(res: express.Response) {
   return typeof actor === "string" && actor ? actor : "unknown";
 }
 
+function responseFindingActivityActor(res: express.Response) {
+  return findingActivityActor(res.locals);
+}
+
+function findingActivityStatement(
+  env: BugsprayBindings,
+  input: FindingActivityInput,
+  id?: string
+) {
+  return statement(env.DB, `INSERT INTO finding_activity
+    (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, body, dedupe_key, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, findingActivityValues(input, id));
+}
+
+function findingChangeActivityStatement(
+  env: BugsprayBindings,
+  input: Omit<FindingActivityInput, "body" | "fromValue" | "kind"> & {
+    kind: "status_changed" | "assignee_changed";
+    toValue: string | null;
+  }
+) {
+  const column = input.kind === "status_changed" ? "status" : "assignee_email";
+  return statement(env.DB, `INSERT INTO finding_activity
+    (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
+    SELECT ?, findings.id, ?, ?, ?, ?, findings.${column}, ?, ?, ?
+    FROM findings
+    WHERE findings.id = ? AND findings.${column} IS NOT ?
+    ON CONFLICT(dedupe_key) DO NOTHING`, [
+    makeId("activity"),
+    input.kind,
+    ...findingActivityActorValues(input.actor),
+    input.toValue,
+    input.dedupeKey ?? null,
+    input.createdAt || nowIso(),
+    input.findingId,
+    input.toValue
+  ]);
+}
+
+async function workerAssigneeEmail(env: BugsprayBindings, value: unknown) {
+  const email = parseFindingAssigneeEmail(value);
+  if (!email) return null;
+  const member = await first(env.DB,
+    "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE",
+    [email]
+  );
+  return requireAssignableMember(email, member?.role);
+}
+
 function responseAttribution(res: express.Response) {
   const identity = res.locals.bugsprayIdentity as AccessIdentity | undefined;
-  const value = (identity?.name?.trim() || identity?.email?.trim() || responseActor(res)).replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+  const value = identityDisplayName(identity, responseActor(res)) || "unknown";
   return ["password-admin", "unknown"].includes(value) || value.startsWith("service-token:") ? undefined : value.slice(0, 320);
 }
 
@@ -4006,8 +4068,14 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
     .filter((artifact) => artifact.kind === "network_log")
     .map((artifact) => readJsonArtifact<NetworkLogEntry>(env, artifact)))).flat();
   const latestReproReplacementRun = reproRuns.find((run) => run.validationPurpose === "replacement") || null;
+  const activity = (await all(
+    env.DB,
+    "SELECT * FROM finding_activity WHERE finding_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200",
+    [finding.id]
+  )).map(asFindingActivity);
   return {
     ...finding,
+    activity,
     artifacts,
     reproRuns,
     latestReproRun: reproRuns.find((run) => run.id === finding.lastReproRunId) || null,
@@ -4137,88 +4205,68 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const findingId = routeParam(req.params.id);
     const finding = await getFinding(findingId);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
-    const updates: string[] = [];
-    const values: SqlValue[] = [];
-    let falsePositiveFeedback = finding.falsePositiveFeedback;
-    if (req.body.bulkDismiss !== undefined && (req.body.bulkDismiss !== true || req.body.status !== "dismissed")) {
-      throw badRequest("bulkDismiss is only supported when dismissing findings.");
-    }
-    if (req.body.requiresAuth !== undefined || req.body.authProfileId !== undefined) {
-      let requiresAuth = finding.requiresAuth;
-      let authProfileId = finding.authProfileId;
-      if (req.body.requiresAuth !== undefined) {
-        if (typeof req.body.requiresAuth !== "boolean") throw badRequest("requiresAuth must be a boolean.");
-        requiresAuth = req.body.requiresAuth;
-        if (!requiresAuth) authProfileId = null;
-      }
-      if (req.body.authProfileId !== undefined) {
-        if (req.body.authProfileId !== null &&
-          (typeof req.body.authProfileId !== "string" || !req.body.authProfileId.trim())) {
-          throw badRequest("authProfileId must be a non-empty string or null.");
-        }
-        authProfileId = typeof req.body.authProfileId === "string" ? req.body.authProfileId.trim() : null;
-        if (authProfileId) requiresAuth = true;
-      }
-      await validateAuthSelection(requiresAuth, authProfileId);
-      updates.push("requires_auth = ?", "auth_profile_id = ?");
-      values.push(requiresAuth ? 1 : 0, authProfileId);
+    const actor = responseFindingActivityActor(res);
+    const timestamp = nowIso();
+    const parsedUpdate = parseFindingFieldUpdates(req.body, finding, timestamp);
+    const { updates } = parsedUpdate;
+    const values: SqlValue[] = [...parsedUpdate.values];
+    const activityStatements: ReturnType<typeof statement>[] = [];
+    if (parsedUpdate.authUpdate) {
+      await validateAuthSelection(parsedUpdate.authUpdate.requiresAuth, parsedUpdate.authUpdate.authProfileId);
     }
     if (req.body.status !== undefined) {
-      if (typeof req.body.status !== "string" || !statuses.has(req.body.status as FindingStatus)) {
-        throw badRequest("Unsupported status.");
-      }
-      updates.push("status = ?");
-      values.push(req.body.status);
+      activityStatements.push(findingChangeActivityStatement(env, {
+        findingId: finding.id,
+        kind: "status_changed",
+        actor,
+        toValue: String(req.body.status),
+        createdAt: timestamp
+      }));
     }
-    if (req.body.falsePositiveFeedback !== undefined) {
-      if (req.body.falsePositiveFeedback === null) {
-        if ((req.body.status ?? finding.status) === "dismissed") {
-          throw badRequest("Move the finding out of dismissed status before withdrawing falsePositiveFeedback.");
-        }
-        falsePositiveFeedback = null;
-        updates.push("false_positive_feedback_deleted_at = ?");
-        values.push(nowIso());
-      } else if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
-        throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
-      } else {
-        falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
-        updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
-        values.push(falsePositiveFeedback);
-      }
-    }
-    if (req.body.status === "dismissed" && !falsePositiveFeedback && req.body.bulkDismiss !== true) {
-      throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
-    }
-    if (req.body.severity !== undefined) {
-      const severity = Number(req.body.severity);
-      if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
-        throw badRequest("severity must be between 1.0 and 10.0.");
-      }
-      updates.push("severity = ?");
-      values.push(severity);
-    }
-    if (req.body.title !== undefined) {
-      if (typeof req.body.title !== "string" || !req.body.title.trim()) throw badRequest("title is required.");
-      updates.push("title = ?");
-      values.push(req.body.title.trim());
-    }
-    if (req.body.description !== undefined) {
-      if (typeof req.body.description !== "string" || !req.body.description.trim()) throw badRequest("description is required.");
-      updates.push("description = ?");
-      values.push(req.body.description.trim());
-    }
-    if (req.body.tags !== undefined) {
-      const details: string[] = [];
-      const tags = validateTags(req.body.tags, details, "tags");
-      if (details.length) throw badRequest("tags do not match the finding schema.", details);
-      updates.push("tags = ?");
-      values.push(JSON.stringify(tags));
+    if (req.body.assigneeEmail !== undefined) {
+      const assigneeEmail = await workerAssigneeEmail(env, req.body.assigneeEmail);
+      updates.push("assignee_email = ?");
+      values.push(assigneeEmail);
+      activityStatements.push(findingChangeActivityStatement(env, {
+        findingId: finding.id,
+        kind: "assignee_changed",
+        actor,
+        toValue: assigneeEmail,
+        createdAt: timestamp
+      }));
     }
     if (!updates.length) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
-    values.push(nowIso(), finding.id);
-    await run(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`, values);
+    values.push(timestamp, finding.id);
+    await env.DB.batch([
+      ...activityStatements,
+      statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`, values)
+    ]);
     res.json(await getFinding(finding.id));
+  }));
+
+  app.post("/api/findings/:id/comments", asyncRoute(async (req, res) => {
+    const finding = await getFinding(routeParam(req.params.id));
+    if (!finding) return res.status(404).json({ error: "Finding not found." });
+    const body = parseFindingComment(req.body?.body);
+    const timestamp = nowIso();
+    const activityId = makeId("activity");
+    const actor = responseFindingActivityActor(res);
+    await env.DB.batch([
+      findingActivityStatement(env, {
+        findingId: finding.id,
+        kind: "comment",
+        actor,
+        body,
+        createdAt: timestamp
+      }, activityId),
+      statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])
+    ]);
+    res.status(201).json(asFindingActivity((await first(
+      env.DB,
+      "SELECT * FROM finding_activity WHERE id = ?",
+      [activityId]
+    ))!));
   }));
 
   app.delete("/api/findings/:id", asyncRoute(async (req, res) => {
@@ -5465,6 +5513,36 @@ function registerInternalRunnerRoutes(
         // A pull request gate replay is excluded twice over: it never became the finding's
         // last_repro_run_id, and it is named here explicitly. It asks what a candidate diff
         // would do, and answering that must not rewrite what is true of the product.
+        const nextStatus = completedOutcome === "reproduced" ? "open" : "fixed";
+        const statusTimestamp = nowIso();
+        updates.push(statement(
+          env.DB,
+          `INSERT INTO finding_activity
+            (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
+           SELECT ?, findings.id, 'status_changed', ?, ?, ?, findings.status, ?, ?, ?
+           FROM findings
+           WHERE findings.id = ? AND findings.last_repro_run_id = ?
+             AND findings.status != ?
+             AND NOT (findings.status = 'in_progress' AND ? = 'reproduced')
+             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
+             AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)
+           ON CONFLICT(dedupe_key) DO NOTHING`,
+          [
+            makeId("activity"),
+            reproActivityActor.type,
+            reproActivityActor.id,
+            reproActivityActor.name,
+            nextStatus,
+            `repro-status:${String(job.repro_run_id)}:${nextStatus}`,
+            statusTimestamp,
+            String(runRow.finding_id),
+            String(job.repro_run_id),
+            nextStatus,
+            completedOutcome,
+            job.id,
+            String(job.repro_run_id)
+          ]
+        ));
         updates.push(statement(
           env.DB,
           `UPDATE findings SET status = CASE
@@ -5476,8 +5554,8 @@ function registerInternalRunnerRoutes(
              AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)`,
           [
             completedOutcome,
-            completedOutcome === "reproduced" ? "open" : "fixed",
-            nowIso(),
+            nextStatus,
+            statusTimestamp,
             String(runRow.finding_id),
             String(job.repro_run_id),
             job.id,
@@ -5572,13 +5650,33 @@ export async function completeWorkerReproValidation(
       return;
     }
     if (!(await confirmWorkerReproValidation(env, runRow, outcome))) return;
-    const published = await run(
+    const publishedAt = nowIso();
+    const publicationActivityId = makeId("activity");
+    const publicationStatements = [statement(
+      env.DB,
+      `INSERT INTO finding_activity
+        (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
+       SELECT ?, findings.id, 'status_changed', ?, ?, ?, findings.status, 'open', ?, ?
+       FROM findings
+       WHERE findings.id = ? AND findings.repro_validation_status = 'pending' AND findings.status IS NOT 'open'
+       ON CONFLICT(dedupe_key) DO NOTHING`,
+      [
+        publicationActivityId,
+        reproActivityActor.type,
+        reproActivityActor.id,
+        reproActivityActor.name,
+        `repro-status:${String(runRow.id)}:open`,
+        publishedAt,
+        findingId
+      ]
+    ), statement(
       env.DB,
       `UPDATE findings SET repro_validation_status = 'passed', status = 'open',
        active_repro_script_artifact_id = ?, updated_at = ?
        WHERE id = ? AND repro_validation_status = 'pending'`,
-      [String(runRow.repro_script_artifact_id), nowIso(), findingId]
-    );
+      [String(runRow.repro_script_artifact_id), publishedAt, findingId]
+    )];
+    const [, published] = await env.DB.batch(publicationStatements);
     if (Number(published.meta.changes || 0)) {
       const finding = await getWorkerFinding(env, findingId);
       if (finding) {

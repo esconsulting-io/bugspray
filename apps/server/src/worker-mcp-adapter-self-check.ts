@@ -203,7 +203,7 @@ const api = createWorkerMcpApiRequest(bindings, {
   async stop(sessionId) {
     stoppedDiscoverySession = sessionId;
   }
-});
+}, undefined, { type: "service", id: "mcp-self-check", name: "MCP self-check" });
 database.prepare(
   `INSERT INTO auth_profiles
     (id, name, login_url, verify_url, status, automatic_reauth_credentials,
@@ -573,6 +573,25 @@ const inProgress = await api(`/findings/${created.publicNumber}`, {
 assert.equal(inProgress.id, created.id);
 assert.equal(inProgress.status, "in_progress");
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(created.id)?.status, "in_progress");
+assert.deepEqual({ ...database.prepare(`SELECT kind, actor_type, actor_id, actor_name, from_value, to_value
+  FROM finding_activity WHERE finding_id = ? ORDER BY created_at DESC LIMIT 1`).get(created.id) }, {
+  kind: "status_changed",
+  actor_type: "service",
+  actor_id: "mcp-self-check",
+  actor_name: "MCP self-check",
+  from_value: "needs_review",
+  to_value: "in_progress"
+});
+await api(`/findings/${created.publicNumber}`, {
+  method: "PATCH",
+  body: JSON.stringify({ status: "in_progress" })
+});
+assert.equal(
+  database.prepare("SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = ? AND kind = 'status_changed'")
+    .get(created.id)?.count,
+  1,
+  "a no-op MCP status update does not create duplicate activity"
+);
 await assert.rejects(() => api(`/findings/${created.id}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "dismissed" })
@@ -1673,6 +1692,14 @@ try {
     "not_reproduced"
   );
   assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "fixed");
+  assert.deepEqual({ ...database.prepare(`SELECT kind, actor_type, actor_name, from_value, to_value
+    FROM finding_activity WHERE finding_id = ? ORDER BY created_at DESC LIMIT 1`).get(validationDraft.id) }, {
+    kind: "status_changed",
+    actor_type: "system",
+    actor_name: "Bugspray repro",
+    from_value: "in_progress",
+    to_value: "fixed"
+  });
 
   const loginResponse = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
     method: "POST",
@@ -1717,6 +1744,87 @@ try {
   const feedbackUpdateText = await feedbackUpdateResponse.text();
   assert.equal(feedbackUpdateResponse.status, 200, feedbackUpdateText);
   assert.equal((JSON.parse(feedbackUpdateText) as { status: string }).status, "addressed");
+  const membersResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/members`,
+    { headers: applicationHeaders }
+  );
+  const membersText = await membersResponse.text();
+  assert.equal(membersResponse.status, 200, membersText);
+  assert.ok((JSON.parse(membersText) as { members: Array<{ email: string }> }).members
+    .some(({ email }) => email === "reviewer@example.com"));
+  const assignmentResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}`,
+    {
+      method: "PATCH",
+      headers: { ...applicationHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ assigneeEmail: "reviewer@example.com" })
+    }
+  );
+  const assignmentText = await assignmentResponse.text();
+  assert.equal(assignmentResponse.status, 200, assignmentText);
+  assert.equal((JSON.parse(assignmentText) as { assigneeEmail: string }).assigneeEmail, "reviewer@example.com");
+  const repeatedAssignmentResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}`,
+    {
+      method: "PATCH",
+      headers: { ...applicationHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ assigneeEmail: "reviewer@example.com" })
+    }
+  );
+  assert.equal(repeatedAssignmentResponse.status, 200, await repeatedAssignmentResponse.text());
+  assert.equal(
+    database.prepare("SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = ? AND kind = 'assignee_changed'")
+      .get(validationDraft.id)?.count,
+    1,
+    "a no-op assignment does not create duplicate activity"
+  );
+  const commentResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}/comments`,
+    {
+      method: "POST",
+      headers: { ...applicationHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({ body: "I verified the fix and assigned follow-up review." })
+    }
+  );
+  const commentText = await commentResponse.text();
+  assert.equal(commentResponse.status, 201, commentText);
+  assert.equal((JSON.parse(commentText) as { actorName: string }).actorName, "Local administrator");
+  const missingCommentResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}/comments`,
+    {
+      method: "POST",
+      headers: { ...applicationHeaders, "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    }
+  );
+  assert.equal(missingCommentResponse.status, 400, await missingCommentResponse.text());
+  const collaborationResponse = await fetch(
+    `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.id}`,
+    { headers: applicationHeaders }
+  );
+  const collaborationText = await collaborationResponse.text();
+  assert.equal(collaborationResponse.status, 200, collaborationText);
+  const collaborationDetail = JSON.parse(collaborationText) as {
+    assigneeEmail: string;
+    activity: Array<{ kind: string; actorName: string; body: string | null; toValue: string | null }>;
+  };
+  assert.equal(collaborationDetail.assigneeEmail, "reviewer@example.com");
+  assert.deepEqual(collaborationDetail.activity.slice(0, 2).map(({ kind, actorName, body, toValue }) => ({
+    kind, actorName, body, toValue
+  })), [
+    {
+      kind: "comment",
+      actorName: "Local administrator",
+      body: "I verified the fix and assigned follow-up review.",
+      toValue: null
+    },
+    {
+      kind: "assignee_changed",
+      actorName: "Local administrator",
+      body: null,
+      toValue: "reviewer@example.com"
+    }
+  ]);
   const validationDraftUrl = `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.publicNumber}`;
   const archiveResponse = await fetch(validationDraftUrl, { method: "DELETE", headers: applicationHeaders });
   const archiveText = await archiveResponse.text();

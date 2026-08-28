@@ -366,7 +366,8 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     publicOrigin: "https://syncly.bugspray.io",
     secureCookie: true,
     serviceTokenVerifier: async (token, method, pathname) =>
-      token === "managed-submit-token-that-is-at-least-32-characters" && method === "POST" && pathname === "/api/uploads"
+      token === "managed-submit-token-that-is-at-least-32-characters" && method === "POST" &&
+        ["/api/uploads", "/api/findings/finding_1/comments"].includes(pathname)
         ? { id: "token-managed", name: "Managed submit token" }
         : null
   });
@@ -392,6 +393,10 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.post("/api/findings/finding_1/repro-script", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.delete("/api/findings/finding_1/validation-draft", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.patch("/api/findings/finding_1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.post("/api/findings/finding_1/comments", apiAccess.requireApiAccess, (_req, res) => res.json({
+    actor: res.locals.bugsprayActor,
+    serviceToken: res.locals.bugsprayServiceToken
+  }));
   app.patch("/api/settings", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.get("/access/session", cloudflareAccess.sessionStatus);
   app.post("/access/session", cloudflareAccess.login);
@@ -426,6 +431,13 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
       method: "POST",
       headers: { Authorization: "Bearer managed-submit-token-that-is-at-least-32-characters" }
     })).status, 200);
+    assert.deepEqual(await responseJson(`http://127.0.0.1:${address.port}/api/findings/finding_1/comments`, {
+      method: "POST",
+      headers: { Authorization: "Bearer managed-submit-token-that-is-at-least-32-characters" }
+    }), {
+      actor: "service-token:token-managed",
+      serviceToken: { id: "token-managed", name: "Managed submit token" }
+    });
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/settings`, {
       method: "PATCH",
       headers: { Authorization: `Bearer ${apiToken}` }

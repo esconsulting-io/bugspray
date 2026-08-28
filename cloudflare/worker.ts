@@ -428,7 +428,12 @@ async function handleMcpRequest(
     apiRequest: createWorkerMcpApiRequest(
       requestBindings,
       discoveryContainerControl(requestBindings),
-      interactiveIdentity?.role
+      interactiveIdentity?.role,
+      interactiveIdentity
+        ? { type: "user", id: interactiveIdentity.id, name: interactiveIdentity.name }
+        : managedToken
+          ? { type: "service", id: managedToken.id, name: managedToken.name }
+          : { type: "service", id: "bootstrap-service-token", name: "Default service token" }
     ),
     artifactMode: "inline",
     authenticatedDiscovery: true,

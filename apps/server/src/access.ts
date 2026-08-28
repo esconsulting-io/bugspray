@@ -153,12 +153,17 @@ export function createAccessControl(options: AccessOptions) {
     }
     const managedToken = await managedServiceIdentity(req);
     if (managedToken) {
-      res.locals.bugsprayActor = `service-token:${managedToken.id}`;
+      Object.assign(res.locals, {
+        bugsprayActor: `service-token:${managedToken.id}`,
+        bugsprayServiceToken: managedToken
+      });
       return next();
     }
-    if (identity) return res.status(403).json({ error: "The request origin does not match this bugspray deployment." });
-    res.setHeader("Cache-Control", "no-store");
-    return res.status(401).json({ error: "Sign in to bugspray or provide a valid service token." });
+    if (!identity) {
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(401).json({ error: "Sign in to bugspray or provide a valid service token." });
+    }
+    return res.status(403).json({ error: "The request origin does not match this bugspray deployment." });
   }
 
   async function requireServiceToken(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -244,7 +249,7 @@ function serviceTokenRoute(req: express.Request) {
   const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
   if (req.method === "POST" && pathname === "/api/agent-feedback") return true;
   if (req.method === "POST" && pathname === "/api/findings") return true;
-  if (req.method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro-validation|repro-script)$/.test(pathname)) return true;
+  if (req.method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) return true;
   if (req.method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) return true;
   if (req.method === "PATCH" && /^\/api\/findings\/[^/]+$/.test(pathname)) {
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};

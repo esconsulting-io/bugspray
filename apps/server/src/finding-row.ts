@@ -22,6 +22,7 @@ export function asFinding(row: Record<string, unknown>): Finding {
     url: row.url ? String(row.url) : null,
     severity: Number(row.severity),
     status: String(row.status) as FindingStatus,
+    assigneeEmail: row.assignee_email ? String(row.assignee_email) : null,
     reproValidationStatus: String(row.repro_validation_status || "not_required") as Finding["reproValidationStatus"],
     activeReproScriptArtifactId: row.active_repro_script_artifact_id
       ? String(row.active_repro_script_artifact_id)

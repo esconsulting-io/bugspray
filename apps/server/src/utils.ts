@@ -45,6 +45,7 @@ export const FINDING_LIST_COLUMNS = `
   f.url,
   f.severity,
   f.status,
+  f.assignee_email,
   f.repro_validation_status,
   f.active_repro_script_artifact_id,
   f.false_positive_feedback,
