@@ -2,6 +2,7 @@ import express from "express";
 import { jwtVerify } from "jose";
 import { sha256Base64Url } from "../../shared/crypto.js";
 import { isSameOriginFormSubmission } from "../../shared/form-submission.js";
+import { escapeHtml } from "../../shared/html.js";
 import { isTenantRole } from "../../shared/types.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import {
@@ -44,7 +45,7 @@ export function registerMcpGatewayTenantRoutes(
       { state },
       { preserveSafeClientErrors: true }
     );
-    res.setHeader("Cache-Control", "no-store");
+    preventOAuthResponseCaching(res);
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Content-Security-Policy", consentContentSecurityPolicy(consent.redirectOrigin));
     res.status(200).type("html").send(consentPage(env.BUGSPRAY_TENANT_NAME, state, consent));
@@ -68,7 +69,7 @@ export function registerMcpGatewayTenantRoutes(
       },
       { preserveSafeClientErrors: true }
     );
-    res.setHeader("Cache-Control", "no-store");
+    preventOAuthResponseCaching(res);
     res.redirect(302, validatedOAuthRedirect(result.redirectTo).href);
   }));
 }
@@ -200,8 +201,8 @@ function consentContentSecurityPolicy(redirectOrigin: string) {
   return `default-src 'none'; base-uri 'none'; form-action 'self' ${clientOrigin}; frame-ancestors 'none'; style-src 'unsafe-inline'`;
 }
 
-function escapeHtml(value: string) {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+function preventOAuthResponseCaching(res: express.Response) {
+  res.setHeader("Cache-Control", "no-store");
 }
 
 async function hashRequestBody(value: ArrayBuffer | ArrayBufferView) {
