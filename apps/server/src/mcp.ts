@@ -264,7 +264,7 @@ const reproReplacementContract =
 const fixVerificationReproContract =
   "Fix-verification replacement; follow the full durability contract in get_reporting_guide and prove the same finding claim against the exact target build with conclusive bug-or-healthy evidence. Never hardcode amounts, counts, dates, or timestamps unless the exact value is the symptom; read mutable values at runtime.";
 const reproStepsSchema = z.array(z.string().trim().min(1)).min(1).describe(
-  `The ordered reproduction steps represented by the script. ${generatedContentInvariantGuidance} ${reproStepMarkerContract}`
+  `The exact ordered reproduction steps to validate. Map each item to one sequential literal await test.step("Repro N", async () => { ... }) block with matching count and order; every marker must execute before a conclusive outcome. ${generatedContentInvariantGuidance}`
 );
 const localAutomationSchema = z.object({
   status: z.literal("attached"),
@@ -310,7 +310,7 @@ const submitBaseSchema = z.object({
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: reproStepsSchema.describe(
-    `A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup. ${reproStepMarkerContract}`
+    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Include only required user actions and bug-relevant observations; omit verification mechanics and cleanup. Map each item, in order, to exactly one sequential Repro N block in the attached script; count and order must match, and every marker must execute before a conclusive outcome."
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
