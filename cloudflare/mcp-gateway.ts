@@ -3,6 +3,7 @@ import { sha256Base64Url } from "../apps/shared/crypto.js";
 import { isSameOriginFormSubmission } from "../apps/shared/form-submission.js";
 import { escapeHtml } from "../apps/shared/html.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
+import { responseWithHeaders } from "../apps/shared/http-response.js";
 import * as oauth from "../apps/shared/mcp-oauth.js";
 import { isTenantRole, type TenantRole } from "../apps/shared/types.js";
 import {
@@ -695,11 +696,7 @@ async function proxyMcp(
   if (response.status === 401) responseHeaders.set("WWW-Authenticate", mcpGatewayChallenge(env));
   responseHeaders.set("Cache-Control", "no-store");
   responseHeaders.set("X-Content-Type-Options", "nosniff");
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: responseHeaders
-  });
+  return responseWithHeaders(response, responseHeaders);
 }
 
 async function gatewayAccessGrant(env: McpGatewayBindings, token: string) {
@@ -930,7 +927,7 @@ function gatewayCors(response: Response) {
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set("Access-Control-Allow-Headers", "Content-Type");
   headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  return responseWithHeaders(response, headers);
 }
 
 function withGatewayHeaders(response: Response) {
@@ -941,7 +938,7 @@ function withGatewayHeaders(response: Response) {
   headers.set("X-Frame-Options", "DENY");
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  return responseWithHeaders(response, headers);
 }
 
 function bearerToken(value: string | null) {
