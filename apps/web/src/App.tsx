@@ -31,6 +31,15 @@ import { descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
+  Badge as MantineBadge,
+  Group as MantineGroup,
+  Pagination as MantinePagination,
+  Paper as MantinePaper,
+  Table as MantineTable,
+  Text as MantineText,
+  UnstyledButton as MantineUnstyledButton
+} from "@mantine/core";
+import {
   ArrowUpDown,
   BugOff,
   Check,
@@ -695,18 +704,18 @@ function Dashboard() {
   function sortHeader(field: FindingSortField, label: string) {
     const active = field === sortField;
     return (
-      <Th className={field === "lastResult" ? "whitespace-nowrap" : undefined} aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
-        <button
+      <MantineTable.Th className={field === "lastResult" ? "whitespace-nowrap" : undefined} aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
+        <MantineUnstyledButton
           type="button"
-          className="group -mx-2 inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+          className="group -mx-2 inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-semibold text-slate-600 hover:bg-indigo-50 hover:text-indigo-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300"
           onClick={() => changeSort(field)}
         >
           {label}
           {active
             ? <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none", sortDirection === "asc" && "rotate-180")} aria-hidden="true" />
             : <ArrowUpDown className="h-3.5 w-3.5 opacity-30 group-hover:opacity-60" aria-hidden="true" />}
-        </button>
-      </Th>
+        </MantineUnstyledButton>
+      </MantineTable.Th>
     );
   }
 
@@ -849,13 +858,27 @@ function Dashboard() {
           )}
         </div>
       )}
-      <Card id="findings-table">
-          <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr className="bg-slate-50">
+      <MantinePaper component="section" id="findings-table" radius="lg" shadow="xs" withBorder style={{ overflow: "hidden" }}>
+          <MantineGroup justify="space-between" gap="md" px="lg" py="md" wrap="wrap">
+            <div>
+              <MantineText fw={600}>Finding queue</MantineText>
+              <MantineText c="dimmed" size="sm">Review, reproduce, and resolve reported product issues.</MantineText>
+            </div>
+            <MantineBadge color="indigo" radius="sm" variant="light">{pagination.total} findings</MantineBadge>
+          </MantineGroup>
+          <MantineTable.ScrollContainer minWidth={1320}>
+            <MantineTable
+              highlightOnHover
+              horizontalSpacing="md"
+              striped="even"
+              tabularNums
+              verticalSpacing="sm"
+              withRowBorders
+            >
+              <MantineTable.Thead>
+                <MantineTable.Tr className="bg-indigo-50/70">
                   {selectionMode && (
-                    <Th className="w-10">
+                    <MantineTable.Th className="w-10">
                       <input
                         ref={(input) => {
                           if (input) input.indeterminate = somePageFindingsSelected;
@@ -869,7 +892,7 @@ function Dashboard() {
                           : new Set(findings.map((finding) => finding.id)))}
                         aria-label="Select all findings on this page"
                       />
-                    </Th>
+                    </MantineTable.Th>
                   )}
                   {sortHeader("status", "Status")}
                   {sortHeader("severity", "Severity")}
@@ -879,16 +902,16 @@ function Dashboard() {
                   {sortHeader("updatedAt", "Updated")}
                   {sortHeader("lastResult", "Last repro result")}
                   {sortHeader("lastRepro", "Last repro run")}
-                  <Th aria-label="Finding actions" />
-                </tr>
-              </thead>
-              <tbody aria-busy={loading}>
+                  <MantineTable.Th aria-label="Finding actions" />
+                </MantineTable.Tr>
+              </MantineTable.Thead>
+              <MantineTable.Tbody aria-busy={loading}>
                 {findings.map((finding) => (
-                  <tr
+                  <MantineTable.Tr
                     key={finding.id}
                     className={cn(
-                      "cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300",
-                      selectionMode && selectedFindingIds.has(finding.id) && "bg-sky-50 hover:bg-sky-50"
+                      "cursor-pointer focus:bg-indigo-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-indigo-300",
+                      selectionMode && selectedFindingIds.has(finding.id) && "!bg-indigo-50"
                     )}
                     role={selectionMode ? undefined : "link"}
                     tabIndex={0}
@@ -898,7 +921,7 @@ function Dashboard() {
                     onKeyDown={(event) => openFindingFromKeyboard(event, finding)}
                   >
                     {selectionMode && (
-                      <Td className="w-10">
+                      <MantineTable.Td className="w-10">
                         <input
                           type="checkbox"
                           className="h-4 w-4 rounded border-slate-300"
@@ -908,9 +931,9 @@ function Dashboard() {
                           onChange={() => toggleFindingSelection(finding.id)}
                           aria-label={`Select ${finding.title}`}
                         />
-                      </Td>
+                      </MantineTable.Td>
                     )}
-                    <Td className="whitespace-nowrap">
+                    <MantineTable.Td className="whitespace-nowrap">
                       {selectionMode
                         ? <StatusBadge status={finding.status} />
                         : <StatusSelect
@@ -918,8 +941,8 @@ function Dashboard() {
                             onChange={(status) => void updateStatus(finding, status)}
                             aria-label={`Update ${finding.title} status`}
                           />}
-                    </Td>
-                    <Td className="whitespace-nowrap">
+                    </MantineTable.Td>
+                    <MantineTable.Td className="whitespace-nowrap">
                       {selectionMode
                         ? <SeverityBadge severity={finding.severity} />
                         : <SeveritySelect
@@ -928,8 +951,8 @@ function Dashboard() {
                             onError={(err) => setError(err instanceof Error ? err.message : String(err))}
                             aria-label={`Update ${finding.title} severity`}
                           />}
-                    </Td>
-                    <Td className="min-w-[320px]">
+                    </MantineTable.Td>
+                    <MantineTable.Td className="min-w-[320px]">
                       {selectionMode
                         ? <span className="font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></span>
                         : <Link
@@ -948,8 +971,8 @@ function Dashboard() {
                             <InlineCodeText>{finding.title}</InlineCodeText>
                           </Link>}
                       <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
-                    </Td>
-                    <Td className="min-w-[136px] max-w-xs">
+                    </MantineTable.Td>
+                    <MantineTable.Td className="min-w-[136px] max-w-xs">
                       {finding.url && selectionMode ? (
                         <span className="block w-[clamp(112px,16vw,296px)] truncate text-slate-600" title={finding.url}>
                           {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
@@ -966,17 +989,17 @@ function Dashboard() {
                           {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
                         </a>
                       ) : "No URL"}
-                    </Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.updatedAt)}</Td>
-                    <Td>
+                    </MantineTable.Td>
+                    <MantineTable.Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</MantineTable.Td>
+                    <MantineTable.Td className="whitespace-nowrap">{formatDate(finding.updatedAt)}</MantineTable.Td>
+                    <MantineTable.Td>
                       <OutcomeBadge
                         outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
                         className="whitespace-nowrap !text-sm"
                       />
-                    </Td>
-                    <Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</Td>
-                    <Td>
+                    </MantineTable.Td>
+                    <MantineTable.Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</MantineTable.Td>
+                    <MantineTable.Td>
                       {!selectionMode && (
                         <FindingActionsMenu
                           finding={finding}
@@ -993,38 +1016,29 @@ function Dashboard() {
                           onLinear={() => void openIssue(finding, "linear")}
                         />
                       )}
-                    </Td>
-                  </tr>
+                    </MantineTable.Td>
+                  </MantineTable.Tr>
                 ))}
-              </tbody>
-            </Table>
-          </div>
+              </MantineTable.Tbody>
+            </MantineTable>
+          </MantineTable.ScrollContainer>
           {!loading && findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
           {pagination.total > 0 && (
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
-              <span>
+            <MantineGroup justify="space-between" gap="md" px="lg" py="sm" wrap="wrap" style={{ borderTop: "1px solid var(--mantine-color-gray-3)" }}>
+              <MantineText c="dimmed" size="sm">
                 {(pagination.page - 1) * pagination.pageSize + 1}–{Math.min(pagination.page * pagination.pageSize, pagination.total)} of {pagination.total}
-              </span>
-              <div className="flex items-center gap-3">
-                <Button
-                  variant="secondary"
-                  disabled={loading || pagination.page === 1}
-                  onClick={() => changePage(pagination.page - 1)}
-                >
-                  Previous
-                </Button>
-                <span aria-live="polite">Page {pagination.page} of {pagination.totalPages}</span>
-                <Button
-                  variant="secondary"
-                  disabled={loading || pagination.page === pagination.totalPages}
-                  onClick={() => changePage(pagination.page + 1)}
-                >
-                  Next
-                </Button>
-              </div>
-            </CardContent>
+              </MantineText>
+              <MantinePagination
+                aria-label="Findings pages"
+                disabled={loading}
+                total={pagination.totalPages}
+                value={pagination.page}
+                onChange={changePage}
+                withEdges
+              />
+            </MantineGroup>
           )}
-      </Card>
+      </MantinePaper>
       <FalsePositiveDialog
         finding={falsePositiveFinding}
         onClose={() => setFalsePositiveFinding(null)}
