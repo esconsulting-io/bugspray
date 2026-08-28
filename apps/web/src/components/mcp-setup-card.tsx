@@ -1,6 +1,6 @@
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
-import { buildCodexMcpSetupHandoff } from "../agent-handoff";
+import { buildClaudeCodeMcpSetupHandoff, buildCodexMcpSetupHandoff } from "../agent-handoff";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
 const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
@@ -190,11 +190,16 @@ export function mcpClientSetup(client: McpClient, endpoint: string, authenticati
   }
   if (client === "Claude Code") {
     if (authentication === "oauth") {
+      const handoff = buildClaudeCodeMcpSetupHandoff(endpoint);
       return {
-        kind: "Terminal command",
-        copyLabel: "Copy command",
-        content: `claude mcp add --transport http --scope user bugspray ${endpoint}`,
-        help: "Open /mcp in Claude Code, select Bugspray, and complete OAuth in the browser."
+        kind: "Claude Code setup",
+        copyLabel: "Copy commands",
+        content: `claude mcp add --transport http --scope user bugspray ${endpoint}\nclaude mcp login bugspray`,
+        help: "Claude Code opens with the setup request ready to send. Press Enter there, then complete OAuth in your browser. The commands remain available as a manual fallback.",
+        action: {
+          label: "Set up for me in Claude Code",
+          url: handoff.url
+        }
       };
     }
     const config = JSON.stringify({
