@@ -152,6 +152,13 @@ function getScanBaseRef(repoRoot) {
   return fallbackRefs.find((ref) => getVerifiedRef(repoRoot, ref)) || '';
 }
 
+function getComparisonBase(repoRoot) {
+  const baseRef = getScanBaseRef(repoRoot);
+  return baseRef
+    ? getSuccessfulStdout('git', ['merge-base', 'HEAD', baseRef], repoRoot)
+    : '';
+}
+
 function getEditedFiles(repoRoot) {
   const unstaged = run('git', ['diff', '--name-only', '--diff-filter=ACMR'], repoRoot);
   const staged = run('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], repoRoot);
@@ -161,9 +168,7 @@ function getEditedFiles(repoRoot) {
   }
 
   const baseRef = getScanBaseRef(repoRoot);
-  const mergeBase = baseRef
-    ? getSuccessfulStdout('git', ['merge-base', 'HEAD', baseRef], repoRoot)
-    : '';
+  const mergeBase = getComparisonBase(repoRoot);
   const committed = mergeBase
     ? run('git', ['diff', '--name-only', '--diff-filter=ACMR', mergeBase, 'HEAD'], repoRoot)
     : { status: 0, stdout: '' };
@@ -179,6 +184,62 @@ function getEditedFiles(repoRoot) {
       ...splitLines(untracked.stdout),
     ])
   );
+}
+
+function getChangedLineRanges(repoRoot) {
+  const comparisonBase = getComparisonBase(repoRoot) || getVerifiedRef(repoRoot, 'HEAD');
+  const diff = comparisonBase
+    ? run(
+        'git',
+        [
+          '-c',
+          'core.quotePath=false',
+          'diff',
+          '--unified=0',
+          '--no-color',
+          '--no-ext-diff',
+          '--diff-filter=ACMR',
+          comparisonBase,
+          '--',
+        ],
+        repoRoot
+      )
+    : { status: 0, stdout: '' };
+  const untracked = run('git', ['ls-files', '--others', '--exclude-standard'], repoRoot);
+  if (diff.status !== 0 || untracked.status !== 0) {
+    throw new Error('Unable to read changed line ranges from git state.');
+  }
+
+  const rangesByFile = new Map();
+  let currentFile = '';
+  for (const line of diff.stdout.split('\n')) {
+    if (line.startsWith('+++ ')) {
+      const reportedPath = line.slice(4).trim();
+      currentFile = reportedPath === '/dev/null'
+        ? ''
+        : normalizeRelative(reportedPath.replace(/^b\//, ''), repoRoot);
+      continue;
+    }
+    if (!currentFile || !line.startsWith('@@')) continue;
+    const hunk = line.match(/\+(\d+)(?:,(\d+))?/);
+    if (!hunk) continue;
+    const start = Number(hunk[1]);
+    const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+    if (!rangesByFile.has(currentFile)) rangesByFile.set(currentFile, []);
+    rangesByFile.get(currentFile).push(
+      count === 0
+        ? { start: Math.max(1, start - 1), end: Math.max(1, start) }
+        : { start, end: start + count - 1 }
+    );
+  }
+
+  for (const filePath of splitLines(untracked.stdout)) {
+    const normalized = normalizeRelative(filePath, repoRoot);
+    const absolutePath = path.join(repoRoot, normalized);
+    const lineCount = fs.readFileSync(absolutePath, 'utf8').split(/\r?\n/).length;
+    rangesByFile.set(normalized, [{ start: 1, end: Math.max(1, lineCount) }]);
+  }
+  return rangesByFile;
 }
 
 function loadRepoConfig(repoRoot) {
@@ -447,6 +508,15 @@ function buildEndpoint(repoRoot, rawFile, format) {
     tokenCount: countApproxTokens(rangeText),
     contentHash: hash(rangeText, 24),
   };
+}
+
+function cloneTouchesChangedLines(clone, repoRoot, changedLineRanges) {
+  return [clone.firstFile, clone.secondFile].some((rawFile) => {
+    const endpoint = buildEndpoint(repoRoot, rawFile || {}, clone.format);
+    return (changedLineRanges.get(endpoint.name) || []).some(
+      (range) => endpoint.start <= range.end && endpoint.end >= range.start
+    );
+  });
 }
 
 function isVueHtmlBoundaryArtifact(clone, repoRoot, minLines, minTokens) {
@@ -844,6 +914,7 @@ function handleScan(repoRoot, options, explicitFiles) {
       ? explicitFiles.map((filePath) => normalizeRelative(filePath, repoRoot))
       : getEditedFiles(repoRoot).map((filePath) => normalizeRelative(filePath, repoRoot));
   const editedFiles = candidateFiles;
+  const changedLineRanges = explicitFiles.length > 0 ? null : getChangedLineRanges(repoRoot);
 
   if (editedFiles.length === 0) {
     console.log('[jscpd-scoped-i3] No edited files detected. Nothing to scan.');
@@ -877,6 +948,9 @@ function handleScan(repoRoot, options, explicitFiles) {
       [clone.firstFile, clone.secondFile].some((file) =>
         editedSet.has(normalizeReportedPath(file?.name || '', repoRoot, clone.format))
       )
+    )
+    .filter((clone) =>
+      changedLineRanges === null || cloneTouchesChangedLines(clone, repoRoot, changedLineRanges)
     );
   const detectorArtifacts = new Set(
     relevantClones.filter((clone) => {
