@@ -120,7 +120,7 @@ Use this sequence:
    ${reproStepMarkerContract}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
-9. Call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then call submit_finding with one reproducible, user-impacting finding and the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
+9. Immediately before submit_finding, retry_repro_validation, or replace_repro_script, call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then submit one reproducible, user-impacting finding with the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
@@ -128,9 +128,7 @@ Descriptions must contain these labeled sections: What happened, Expected behavi
 
 ${severityRubric}
 
-Every submission must attach one .ts, .js, or .mjs Playwright repro. Optional Playwright trace and JSON console or network logs may accompany it. Agents cannot attach screenshots or video and cannot submit blocked or not_automatable findings. If a deterministic repro cannot be written, do not submit the finding.
-
-Run validate_repro_script immediately before submit_finding, retry_repro_validation, or replace_repro_script. Static errors block submission and include rule IDs and line numbers. Warnings identify risks that require judgment but do not reject otherwise valid scripts.
+Every submission must attach one .ts, .js, or .mjs Playwright repro. Optional Playwright trace and JSON console or network logs may accompany it. Agents cannot submit blocked or not_automatable findings. If a deterministic repro cannot be written, do not submit the finding. Static preflight errors block submission; warnings require judgment.
 
 Before submission, satisfy these durability gates:
 - ${durableOutcomeGuidance}
@@ -144,12 +142,10 @@ Record only the final deterministic Playwright repro run, not discovery, debuggi
 When Bugspray runs an attached repro, it automatically records at 2048x1152 with a smooth jumbo cursor, click targets, readable action labels, and a 500ms delay between Playwright operations. Do not add sleeps between actions for presentation pacing.
 
 - Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
-- ${reproStepMarkerContract}
-- Before a conclusive result, select and scroll the rendered evidence locator for the winning outcome, then assert \`expect(evidence).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not make the evidence visible in the recording.
-- Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Put teardown in \`await test.step("Cleanup", async () => { ... })\`; Bugspray holds the verified final state, ends the retained video, and then runs that cleanup off-video.
-- Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable.
-- Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only so a viewer can read the already-verified state.
-- Bugspray retains the runner-recorded video only after validation succeeds, making it the authoritative visual evidence for the finding.
+- Keep each Repro N block limited to its matching action or observation under the mapping contract above.
+- Before a conclusive result, scroll the winning rendered evidence into view and prove the viewer can read it.
+- Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside \`finally\`; Bugspray ends the retained video before running that cleanup.
+- Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable. Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only for legibility.
 
 ## Deterministic Playwright repros
 
@@ -157,10 +153,9 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 
 - Use semantic locators or stable data-testid values and Playwright web-first assertions.
 - ${reproReliabilityRequirements}
-- Never use waitForTimeout for readiness, synchronization, or outcome determination. Wait for the real ready state and the specific final-state signal for each action.
 - Give initial readiness and terminal-state assertions an explicit timeout that tolerates cold starts and deployments; 30 seconds is the default example below.
 - Define both terminal states: the specific bug symptom and the expected healthy result. Wait for either one, then report reproduced for the bug state or not_reproduced for the healthy state. Use inconclusive only when neither terminal state can be verified before the timeout. Never wait only for the bug symptom, because a fixed bug would consume the full timeout instead of finishing as not_reproduced.
-- ${durableOutcomeGuidance}
+- Apply the durability gates above to both terminal outcomes.
 - ${generatedContentInvariantGuidance}
 - After the repro action, every assertion that gates outcome selection must be valid in both the bug and healthy states. Put state-specific locators inside one bug-or-healthy terminal race; never first require bug-only, healthy-only, or incidental exact copy and then sample the other branch.
 - Every reproduced branch must prove the exact symptom named by the finding. If only a related invariant or ambiguous fallback state fails, return inconclusive or report it as a separately titled finding; never use reproduced as a catch-all.
@@ -168,11 +163,10 @@ Attach one self-contained .spec.ts, .js, or .mjs file of at most 2 MB. Do not im
 - Locator.count(), isVisible, and isHidden return immediately. Do not use Locator.count() in canonical repro scripts. Do not use zero or dynamic toHaveCount assertions anywhere in canonical repro scripts; they can turn selector drift into false absence evidence. For setup or cleanup absence checks, use locator.waitFor({ state: "detached" }). Use explicit positive bug-or-healthy terminal locators for outcome evidence. Remember that isVisible and isHidden ignore timeout options. Use web-first expect assertions or locator.waitFor for readiness. Never use whole-page body text as outcome evidence; scope feedback and symptoms to their exact field, alert, status, or component.
 - If a temporal result has no deterministic final-state signal and only elapsed time distinguishes the outcome, do not submit it as an agent finding.
 - Do not depend on list order or wall-clock timing. When creating data, prefer isolated records. ${isolatedFixtureGuidance} Existing observed shared data is acceptable when it is the only safe fixture. ${sharedFixtureGuidance}
-- Run the repro before attaching it when the environment supports the runner. Bugspray then runs publication and replacement validation twice sequentially so the second run verifies that setup and cleanup are rerunnable. If it cannot run locally, verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
-- Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside the script's \`finally\` block so cleanup remains mandatory but is excluded from the retained video.
+- Run the repro before attaching it when the environment supports the runner. Otherwise verify that every locator is scoped to the actual symptom and cannot match persistent page copy or unrelated controls.
 - Write screenshots through testInfo.outputPath(...); bugspray collects them automatically.
 - Always write JSON to QA_REPRO_RESULT_PATH with outcome, summary, and error. In summaries, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Allowed script outcomes are reproduced, not_reproduced, and inconclusive. Bugspray reserves failed_to_run for runner and platform failures.
-- ${inconclusiveReasonGuidance}
+- Use one required inconclusive reason category from the durability gates above.
 - Use inconclusive when setup, cleanup, or the settled final state cannot be reached or verified. A readiness timeout is not reproduced unless failure to finish loading is the finding and it repeats after a fresh reload.
 
 Minimal shape:
@@ -228,7 +222,7 @@ Read descriptive tool errors instead of guessing. Schema and upload failures inc
 - If a published finding's canonical script has drifted, call replace_repro_script with a revised script that still proves the exact original claim. Bugspray live-validates the candidate exactly twice while keeping the current script active and its latest result unchanged. Call wait_for_findings until reproReplacementStatus is terminal. The candidate becomes active when both runs produce the same conclusive outcome with non-empty video, whether that outcome is reproduced or not_reproduced. Inconclusive, failed, cancelled, or inconsistent results reject the candidate before attachment and retain its diagnostics. Before declaring the finding unrepairable, verify that no claim-level invariant can still test the original symptom. If the exact claim is then no longer user-reachable, ask a human to Archive the finding in Bugspray instead of changing its claim or marking it fixed or false positive; archiving preserves its evidence.
 - ${remediationLifecycleGuidance}
 - To verify immediately, also provide a Bugspray-reachable target URL. Bugspray reuses the finding's canonical attached script unless you provide a replacement script for that exact build. Bugspray records and styles the run; do not upload your own video.
-- Fix verification does not replace the canonical finding repro. A conclusive result updates the finding status: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress. A conclusive result is retained only when the runner produced a non-empty video.
+- Fix verification does not replace the canonical finding repro; only conclusive results with non-empty runner video are retained.
 `;
 
 const httpUrl = z.string().url().refine(
