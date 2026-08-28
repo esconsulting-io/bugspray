@@ -84,7 +84,10 @@ const hiddenExitCodeMarkup = [
   evidenceDetailsMarkup
 ];
 assert.equal(hiddenExitCodeRun.exitCode, 97);
-assert.match(evidenceDetailsMarkup, /xl:grid-cols-4/);
+assert.match(
+  evidenceDetailsMarkup,
+  /xl:grid-cols-\[minmax\(11rem,1\.25fr\)_auto_minmax\(16rem,2fr\)_auto\]/
+);
 hiddenExitCodeMarkup.forEach((markup) => {
   assert.doesNotMatch(markup, /Exit code/);
   assert.equal(markup.includes(">97<"), false);
@@ -113,6 +116,29 @@ assert.equal(hasFixVerifications(detail.reproRuns), true);
 const verificationGroups = evidenceGroups(detail);
 assert.deepEqual(verificationGroups.map((group) => group.id), ["run:newer", "run:healthy", "run:newest"]);
 assert.equal(evidenceGroupLabel(verificationGroups[0]!), "Fix verification for PR #123");
+const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDetails, {
+  group: verificationGroups[0]!,
+  now: Date.parse(newerRun.startedAt!)
+}));
+assert.match(
+  verificationDetailsMarkup,
+  /xl:grid-cols-\[minmax\(7rem,0\.75fr\)_minmax\(11rem,1\.25fr\)_auto_minmax\(16rem,2fr\)_auto\]/
+);
+assert.match(
+  verificationDetailsMarkup,
+  /<code class="mt-1 block text-xs" title="0123456789abcdef0123456789abcdef01234567">0123456<\/code>/
+);
+assert.match(
+  verificationDetailsMarkup,
+  /<div class="sm:col-span-2 sm:row-start-3 xl:col-span-1 xl:col-start-auto xl:row-start-auto"><dt[^>]*>Summary<\/dt>/
+);
+assert.match(
+  verificationDetailsMarkup,
+  /<div class="sm:col-start-2 sm:row-start-2 xl:col-start-auto xl:row-start-auto"><dt[^>]*>Duration<\/dt>/
+);
+assert.ok(
+  verificationDetailsMarkup.indexOf(">Duration</dt>") < verificationDetailsMarkup.indexOf(">Error</dt>")
+);
 newerRun.outcome = "not_run";
 assert.equal(isVisibleReproRun(newerRun), false);
 
