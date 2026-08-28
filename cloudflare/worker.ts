@@ -54,6 +54,12 @@ import {
 } from "../apps/server/src/cloudflare-storage.js";
 import { readTenantDeployment, requestMatchesTenantOrigin } from "../apps/server/src/tenant.js";
 import { authenticateManagedServiceToken } from "../apps/server/src/service-tokens.js";
+import {
+  emitOperationalHealth,
+  withFetchRequestTelemetry,
+  writeStructuredError,
+  writeStructuredLog
+} from "../apps/server/src/observability.js";
 import { responseWithHeaders } from "../apps/shared/http-response.js";
 import { withSecurityHeaders } from "./security-headers.js";
 import { rememberWorkspaceForTenantResponse } from "./workspace-portal.js";
@@ -167,7 +173,12 @@ export default {
     if (pathname === "/mcp") {
       response = await handleMcpRequest(request, requestBindings);
     } else if (/^\/api\/artifacts\/[^/]+$/.test(pathname) && ["GET", "HEAD"].includes(request.method)) {
-      response = await createWorkerArtifactResponse(request, requestBindings);
+      response = await withFetchRequestTelemetry(
+        request,
+        tenant.id,
+        "/api/artifacts/:id",
+        (correlatedRequest) => createWorkerArtifactResponse(correlatedRequest, requestBindings)
+      );
     } else if (pathname.startsWith("/api/") || isMcpOAuthPath(pathname) || isMcpGatewayTenantPath(pathname)) {
       response = await apiHandler.fetch!(request, requestBindings, context);
     } else {
@@ -207,7 +218,11 @@ export default {
         !tenantId && requestBindings.BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS?.trim() === "1"
       );
       if (!tenantMatches || typeof jobId !== "string" || !jobId || typeof token !== "string" || !token) {
-        console.error(`Rejected a malformed or cross-tenant runner queue message for ${tenant.id}.`);
+        writeStructuredLog("error", "runner_queue_message_rejected", {
+          tenantId: tenant.id,
+          jobId: typeof jobId === "string" ? jobId : null,
+          reason: "malformed_or_cross_tenant"
+        });
         message.ack();
         continue;
       }
@@ -224,7 +239,11 @@ export default {
         continue;
       }
       if (await hashToken(token) !== job.token_hash) {
-        console.error(`Rejected a runner queue token that did not match job ${jobId} for ${tenant.id}.`);
+        writeStructuredLog("error", "runner_queue_message_rejected", {
+          tenantId: tenant.id,
+          jobId,
+          reason: "token_mismatch"
+        });
         message.ack();
         continue;
       }
@@ -254,8 +273,7 @@ export default {
           await deferRunnerForClaimRecovery(requestBindings, message.body, discovery);
           message.ack();
         } catch (error) {
-          console.error(`Could not preserve recovery delivery for runner job ${jobId}:`, error);
-          message.retry({ delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
+          retryRunnerDeferFailure(message, "runner_claim_recovery_defer_failed", error, tenant.id, jobId);
         }
         continue;
       }
@@ -264,8 +282,7 @@ export default {
           await deferRunnerForCapacity(requestBindings, message.body, discovery);
           message.ack();
         } catch (error) {
-          console.error(`Could not defer runner job ${jobId} while capacity was full:`, error);
-          message.retry({ delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
+          retryRunnerDeferFailure(message, "runner_capacity_defer_failed", error, tenant.id, jobId);
         }
         continue;
       }
@@ -312,8 +329,10 @@ export default {
           try {
             await container.stop("SIGTERM");
           } catch (error) {
-            console.error(`Could not stop cancelled runner job ${jobId}:`, error);
-            await container.destroy().catch((destroyError) => console.error(`Could not destroy cancelled runner job ${jobId}:`, destroyError));
+            writeRunnerCleanupFailure(error, tenant.id, jobId, "cancelled_stop");
+            await container.destroy().catch((destroyError) => {
+              writeRunnerCleanupFailure(destroyError, tenant.id, jobId, "cancelled_destroy");
+            });
           }
           message.ack();
           continue;
@@ -339,7 +358,7 @@ export default {
           await container.stop("SIGTERM");
         } catch {
           await container.destroy().catch((destroyError) => {
-            console.error(`Could not destroy failed runner job ${jobId}:`, destroyError);
+            writeRunnerCleanupFailure(destroyError, tenant.id, jobId, "failed_destroy");
           });
         }
         if (message.attempts < 3 && !(discovery && detail.includes(AUTOMATIC_REAUTH_ERROR_PREFIX))) {
@@ -376,9 +395,27 @@ export default {
 
   scheduled(_event, requestBindings, context) {
     if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") return;
-    context.waitUntil(runScheduledCleanup(requestBindings));
+    context.waitUntil(runScheduledMaintenance(requestBindings));
   }
 } satisfies ExportedHandler<WorkerBindings, RunnerQueueMessage>;
+
+async function runScheduledMaintenance(requestBindings: WorkerBindings) {
+  const errors: unknown[] = [];
+  try {
+    await runScheduledCleanup(requestBindings);
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    await emitOperationalHealth(requestBindings);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Scheduled cleanup and operational health checks failed.");
+  }
+}
 
 async function handleMcpRequest(
   request: Request,
@@ -562,11 +599,11 @@ async function finishFailedJob(
 async function runScheduledCleanup(requestBindings: WorkerBindings) {
   const timestamp = new Date().toISOString();
   await run(requestBindings.DB, "DELETE FROM login_failures WHERE failed_at < ?", [Date.now() - 15 * 60 * 1000]);
-  let oauthCleanupError: unknown = null;
+  const cleanupErrors: unknown[] = [];
   try {
     await pruneExpiredMcpOAuthGrants(requestBindings, timestamp);
   } catch (error) {
-    oauthCleanupError = error;
+    cleanupErrors.push(error);
     console.error("Could not prune expired MCP OAuth state:", error);
   }
   const expiredJobs = await requestBindings.DB.prepare(
@@ -587,15 +624,22 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
   ).bind(timestamp, timestamp).all<Record<string, unknown>>();
   const discoveryControl = discoveryContainerControl(requestBindings);
   for (const session of expiredSessions.results) {
-    await run(
-      requestBindings.DB,
-      "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
-      [timestamp, "Discovery session expired.", String(session.id)]
-    );
+    const sessionId = String(session.id);
     try {
-      await discoveryControl.stop(String(session.id));
+      await discoveryControl.stop(sessionId);
+      await run(
+        requestBindings.DB,
+        "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+        [timestamp, "Discovery session expired.", sessionId]
+      );
     } catch (error) {
-      console.error(`Could not stop expired discovery session ${String(session.id)}:`, error);
+      cleanupErrors.push(error);
+      writeRunnerCleanupFailure(
+        error,
+        requestBindings.BUGSPRAY_TENANT_ID,
+        sessionId,
+        "expired_discovery_stop"
+      );
     }
   }
 
@@ -636,5 +680,21 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
   }
   const deletedLogs = await pruneExpiredReproLogs(requestBindings);
   if (deletedLogs) console.log(`Expired ${deletedLogs} repro log artifacts.`);
-  if (oauthCleanupError) throw oauthCleanupError;
+  if (cleanupErrors.length === 1) throw cleanupErrors[0];
+  if (cleanupErrors.length > 1) throw new AggregateError(cleanupErrors, "Scheduled cleanup tasks failed.");
+}
+
+function writeRunnerCleanupFailure(error: unknown, tenantId: string, jobId: string, phase: string) {
+  writeStructuredError("runner_container_cleanup_failed", error, { tenantId, jobId, phase });
+}
+
+function retryRunnerDeferFailure(
+  message: Message<RunnerQueueMessage>,
+  event: "runner_claim_recovery_defer_failed" | "runner_capacity_defer_failed",
+  error: unknown,
+  tenantId: string,
+  jobId: string
+) {
+  writeStructuredError(event, error, { tenantId, jobId });
+  message.retry({ delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
 }

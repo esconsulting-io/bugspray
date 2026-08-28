@@ -634,14 +634,15 @@ assert.equal(rangeResponse.headers.get("Content-Range"), `bytes 4090-8199/${arti
 assert.deepEqual(new Uint8Array(await rangeResponse.arrayBuffer()), artifactBytes.slice(4090, 8200));
 const originalConsoleError = console.error;
 const originalGetArtifact = artifacts.get;
-let loggedArtifactError = "";
-console.error = (message) => { loggedArtifactError = String(message); };
+let loggedArtifactError: Record<string, unknown> | undefined;
+console.error = (message) => { loggedArtifactError = message as Record<string, unknown>; };
 artifacts.get = async () => { throw new Error("R2 unavailable"); };
 try {
   const failedResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
   assert.equal(failedResponse.status, 500);
   assert.deepEqual(await failedResponse.json(), { error: "Bugspray could not load this artifact." });
-  assert.equal(loggedArtifactError, "R2 unavailable");
+  assert.equal(loggedArtifactError?.event, "http_request_failed");
+  assert.equal((loggedArtifactError?.error as { message?: string })?.message, "R2 unavailable");
 } finally {
   artifacts.get = originalGetArtifact;
   console.error = originalConsoleError;

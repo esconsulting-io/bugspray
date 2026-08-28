@@ -254,8 +254,9 @@ function serviceTokenRoute(req: express.Request) {
   if (req.method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) return true;
   if (req.method === "PUT" && /^\/api\/uploads\/[^/]+\/parts\/\d+$/.test(pathname)) return true;
   if (req.method === "PUT" && /^\/api\/auth-profiles\/[^/]+\/storage-state$/.test(pathname)) return true;
-  if (req.method !== "GET") return false;
+  if (req.method !== "GET" && req.method !== "HEAD") return false;
   return pathname === "/api/ingestion-stats" ||
+    pathname === "/api/operational-health" ||
     /^\/api\/agent-feedback\/[^/]+$/.test(pathname) ||
     /^\/api\/findings(?:\/[^/]+)?$/.test(pathname) ||
     /^\/api\/auth-profiles(?:\/[^/]+)?$/.test(pathname) ||
