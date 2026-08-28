@@ -15,7 +15,7 @@
   },
   "migrationExceptions": {
     "directIntegrations": true,
-    "passwordAuth": true
+    "passwordAuth": false
   },
   "acceptLegacyRunnerCallbacks": true,
   "integrationBroker": {
@@ -25,6 +25,26 @@
     "publicJwk": "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}"
   },
   "humanAccess": {
-    "mode": "password"
+    "mode": "cloudflare-access",
+    "teamDomain": "https://synclyteam.cloudflareaccess.com",
+    "audience": "45262dd833af82be3f15e0a1639f25f3916619fa8169a262bbb3b2fec376c758",
+    "mcpPublicAccess": {
+      "metadata": {
+        "applicationId": "69b4bda7-9ae8-473f-97fa-3cad6ae79063",
+        "policyId": "5c1be50b-c7f8-4be9-8d11-89a266195c09"
+      },
+      "registration": {
+        "applicationId": "21a56a3b-ae7e-4ce8-9ea5-9a53d0acca39",
+        "policyId": "b5982a3a-ea46-410d-8f02-129cf22e541a"
+      },
+      "token": {
+        "applicationId": "80572edf-2972-4c1b-9221-86c4b40f5144",
+        "policyId": "bd0e2109-7032-4a7c-8514-056aad4a4d45"
+      },
+      "transport": {
+        "applicationId": "fe34d50b-ed64-4557-aa3d-bee8ca6a41e1",
+        "policyId": "fd89eddf-295a-4d01-b990-65273969a38b"
+      }
+    }
   }
 }
