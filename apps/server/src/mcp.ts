@@ -393,24 +393,18 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }
   const artifactMode = options.artifactMode || "path";
   const submitSchema = artifactMode === "inline" ? inlineSubmitSchema : localSubmitSchema;
-  const replacementSchema = artifactMode === "inline"
-    ? z.object({
-        findingId: z.string().trim().min(1),
-        reproScript: inlineReproScriptSchema.describe(reproReplacementContract)
-      }).strict()
-    : z.object({
-        findingId: z.string().trim().min(1),
-        reproScriptPath: reproScriptPathSchema.describe(reproReplacementContract)
-      }).strict();
-  const validationRetrySchema = artifactMode === "inline"
-    ? z.object({
-        findingId: z.string().trim().min(1),
-        reproScript: inlineReproScriptSchema.optional().describe(reproRetryContract)
-      }).strict()
-    : z.object({
-        findingId: z.string().trim().min(1),
-        reproScriptPath: reproScriptPathSchema.optional().describe(reproRetryContract)
-      }).strict();
+  const reproOperationSchema = (description: string, optional: boolean) => {
+    const scriptSchema = artifactMode === "inline" ? inlineReproScriptSchema : reproScriptPathSchema;
+    const describedSchema = (optional ? scriptSchema.optional() : scriptSchema).describe(description);
+    return z.object({
+      findingId: z.string().trim().min(1),
+      ...(artifactMode === "inline"
+        ? { reproScript: describedSchema }
+        : { reproScriptPath: describedSchema })
+    }).strict();
+  };
+  const replacementSchema = reproOperationSchema(reproReplacementContract, false);
+  const validationRetrySchema = reproOperationSchema(reproRetryContract, true);
   const reproPreflightSchema = artifactMode === "inline"
     ? z.object({
         reproScript: inlineReproScriptSchema.describe(reproPreflightContract),
