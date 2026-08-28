@@ -255,6 +255,14 @@ const duplicateCheckSchema = z.object({
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
   `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} ${durableOutcomeGuidance} ${generatedContentInvariantGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
+const reproPreflightContract =
+  "Validate against the full deterministic-repro and durability contract in get_reporting_guide: exact Repro N mapping, verified readiness and preconditions, rerunnable cleanup, an explicit bug-or-healthy terminal race, rendered positive outcome evidence, and categorized inconclusive results.";
+const reproRetryContract =
+  "Repaired-script retry; follow the full durability contract in get_reporting_guide and preserve the finding's exact claim and Repro N mapping. Readiness and precondition proof (required): verify starting locators, enabled actions, and required preconditions with web-first assertions before Repro 1. Shared-state restoration (required when mutating existing data): restore in finally and assert restoration; otherwise isolate data or do not retry. Never hardcode amounts, counts, dates, or timestamps unless the exact value is the symptom; read mutable values at runtime.";
+const reproReplacementContract =
+  "Canonical-script replacement; follow the full durability contract in get_reporting_guide and prove the finding's exact original claim with matching Repro N steps and conclusive bug-or-healthy evidence. Never hardcode amounts, counts, dates, or timestamps unless the exact value is the symptom; read mutable values at runtime.";
+const fixVerificationReproContract =
+  "Fix-verification replacement; follow the full durability contract in get_reporting_guide and prove the same finding claim against the exact target build with conclusive bug-or-healthy evidence. Never hardcode amounts, counts, dates, or timestamps unless the exact value is the symptom; read mutable values at runtime.";
 const reproStepsSchema = z.array(z.string().trim().min(1)).min(1).describe(
   `The ordered reproduction steps represented by the script. ${generatedContentInvariantGuidance} ${reproStepMarkerContract}`
 );
@@ -385,23 +393,31 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }
   const artifactMode = options.artifactMode || "path";
   const submitSchema = artifactMode === "inline" ? inlineSubmitSchema : localSubmitSchema;
-  const retrySchema = artifactMode === "inline"
+  const replacementSchema = artifactMode === "inline"
     ? z.object({
         findingId: z.string().trim().min(1),
-        reproScript: inlineReproScriptSchema.describe(rerunnableReproContract)
+        reproScript: inlineReproScriptSchema.describe(reproReplacementContract)
       }).strict()
     : z.object({
         findingId: z.string().trim().min(1),
-        reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract)
+        reproScriptPath: reproScriptPathSchema.describe(reproReplacementContract)
       }).strict();
-  const validationRetrySchema = retrySchema.partial().extend({ findingId: z.string().trim().min(1) });
+  const validationRetrySchema = artifactMode === "inline"
+    ? z.object({
+        findingId: z.string().trim().min(1),
+        reproScript: inlineReproScriptSchema.optional().describe(reproRetryContract)
+      }).strict()
+    : z.object({
+        findingId: z.string().trim().min(1),
+        reproScriptPath: reproScriptPathSchema.optional().describe(reproRetryContract)
+      }).strict();
   const reproPreflightSchema = artifactMode === "inline"
     ? z.object({
-        reproScript: inlineReproScriptSchema.describe(rerunnableReproContract),
+        reproScript: inlineReproScriptSchema.describe(reproPreflightContract),
         reproSteps: reproStepsSchema
       }).strict()
     : z.object({
-        reproScriptPath: reproScriptPathSchema.describe(rerunnableReproContract),
+        reproScriptPath: reproScriptPathSchema.describe(reproPreflightContract),
         reproSteps: reproStepsSchema
       }).strict();
   const fixVerificationBaseSchema = {
@@ -416,13 +432,13 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const fixVerificationSchema = artifactMode === "inline"
     ? z.object({
         ...fixVerificationBaseSchema,
-        reproScript: inlineReproScriptSchema.optional().describe(`Optional replacement Playwright script for this fix verification. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${rerunnableReproContract}`)
+        reproScript: inlineReproScriptSchema.optional().describe(`Optional replacement Playwright script for this fix verification. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${fixVerificationReproContract}`)
       }).strict().refine((input) => input.reproScript === undefined || input.targetUrl !== undefined, {
         message: "targetUrl is required when reproScript is provided."
       })
     : z.object({
         ...fixVerificationBaseSchema,
-        reproScriptPath: reproScriptPathSchema.optional().describe(`Optional absolute path to a replacement Playwright script. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${rerunnableReproContract}`)
+        reproScriptPath: reproScriptPathSchema.optional().describe(`Optional absolute path to a replacement Playwright script. When omitted with a target URL, Bugspray reuses the finding's canonical script. ${fixVerificationReproContract}`)
       }).strict().refine((input) => input.reproScriptPath === undefined || input.targetUrl !== undefined, {
         message: "targetUrl is required when reproScriptPath is provided."
       });
@@ -1213,7 +1229,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       title: "Replace a published finding's repro script",
       description:
         'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
-      inputSchema: retrySchema,
+      inputSchema: replacementSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
     async (input: Record<string, unknown>) => {
