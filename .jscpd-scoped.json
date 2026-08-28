@@ -1,0 +1,11 @@
+{
+  "scanTargets": [
+    "apps",
+    "broker",
+    "broker-migrations",
+    "cloudflare",
+    "migrations",
+    "plugins",
+    "scripts"
+  ]
+}

@@ -1,0 +1,70 @@
+name: Duplicate code
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/duplicate-code.yml"
+      - ".jscpd-scoped.json"
+      - "apps/**"
+      - "broker/**"
+      - "broker-migrations/**"
+      - "cloudflare/**"
+      - "migrations/**"
+      - "package.json"
+      - "plugins/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "scripts/**"
+      - "tools/jscpd-scoped-i3/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: duplicate-code-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  jscpd-scoped-i3:
+    name: jscpd scoped i3
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Fetch the pull request base
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+          git remote set-head origin "$BASE_REF"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6.0.10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify the duplicate detector
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git diff --quiet "origin/$BASE_REF...HEAD" -- \
+            tools/jscpd-scoped-i3 package.json pnpm-lock.yaml pnpm-workspace.yaml; then
+            echo "Duplicate detector unchanged; skipping its self-tests."
+            exit 0
+          fi
+          pnpm duplicate:tool-test
+
+      - name: Flag duplicate code introduced by this pull request
+        run: pnpm duplicate:check

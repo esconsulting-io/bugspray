@@ -11,6 +11,8 @@
     "dev": "tsx apps/server/src/index.ts",
     "start": "tsx apps/server/src/index.ts",
     "build": "tsc --noEmit && tsc --noEmit -p cloudflare/tsconfig.json && vite build",
+    "duplicate:check": "jscpd-scoped-i3 --no-suppress",
+    "duplicate:tool-test": "pnpm --filter jscpd-scoped-i3 test",
     "cloudflare:check": "pnpm build && wrangler deploy --dry-run",
     "cloudflare:deploy": "tsx scripts/cloudflare-deploy.ts",
     "cloudflare:dev": "wrangler dev",
@@ -76,6 +78,7 @@
     "@types/node": "24.0.10",
     "@types/react": "19.1.8",
     "@types/react-dom": "19.1.6",
+    "jscpd-scoped-i3": "workspace:*",
     "wrangler": "4.110.0"
   }
 }
