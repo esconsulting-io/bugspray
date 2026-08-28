@@ -54,6 +54,8 @@ import {
 } from "../apps/server/src/cloudflare-storage.js";
 import { readTenantDeployment, requestMatchesTenantOrigin } from "../apps/server/src/tenant.js";
 import { authenticateManagedServiceToken } from "../apps/server/src/service-tokens.js";
+import { responseWithHeaders } from "../apps/shared/http-response.js";
+import { withSecurityHeaders } from "./security-headers.js";
 
 const API_PORT = 3737;
 const bindings = env as BugsprayBindings;
@@ -488,22 +490,7 @@ function withMcpHeaders(response: Response) {
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
-
-function withSecurityHeaders(response: Response, tenantId: string) {
-  const headers = new Headers(response.headers);
-  headers.set("X-Bugspray-Tenant", tenantId);
-  headers.set("X-Content-Type-Options", "nosniff");
-  headers.set("X-Frame-Options", "DENY");
-  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-  headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
-  headers.set(
-    "Content-Security-Policy",
-    "default-src 'self'; base-uri 'self'; connect-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'"
-  );
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  return responseWithHeaders(response, headers);
 }
 
 async function finishFailedJob(
