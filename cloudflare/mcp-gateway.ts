@@ -1,5 +1,6 @@
 import { jwtVerify, SignJWT } from "jose";
 import { sha256Base64Url } from "../apps/shared/crypto.js";
+import { isSameOriginFormSubmission } from "../apps/shared/form-submission.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
 import * as oauth from "../apps/shared/mcp-oauth.js";
 import { isTenantRole, type TenantRole } from "../apps/shared/types.js";
@@ -308,7 +309,7 @@ async function beginAuthorization(url: URL, env: McpGatewayBindings) {
 }
 
 async function selectTenant(request: Request, env: McpGatewayBindings) {
-  if (request.headers.get("origin") !== gatewayOrigin(env)) {
+  if (!isSameOriginFormSubmission(gatewayOrigin(env), (name) => request.headers.get(name))) {
     throw new oauth.OAuthError(403, "access_denied", "The workspace selection must come from the Bugspray MCP gateway.");
   }
   const form = await boundedForm(request);

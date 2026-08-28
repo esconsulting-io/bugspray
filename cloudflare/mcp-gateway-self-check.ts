@@ -5,7 +5,10 @@ import path from "node:path";
 import { importJWK, jwtVerify } from "jose";
 import { hashToken } from "../apps/server/src/cloudflare-storage.js";
 import { createSqliteD1 } from "../apps/server/src/sqlite-d1-self-check.js";
-import { brokerSigningFixture } from "../apps/server/src/mcp-gateway-self-check-helpers.js";
+import {
+  brokerSigningFixture,
+  privacyBrowserNavigationHeaders
+} from "../apps/server/src/mcp-gateway-self-check-helpers.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
 import {
   handleMcpGatewayInternalRequest,
@@ -117,15 +120,22 @@ async function startAuthorization(state: string, verifier: string) {
   return requestId;
 }
 
-async function selectAuthorization(requestId: string) {
-  const selected = await handleMcpGatewayRequest(new Request("https://mcp.bugspray.io/oauth/select-tenant", {
+function tenantSelectionRequest(requestId: string, headers: Record<string, string>) {
+  return handleMcpGatewayRequest(new Request("https://mcp.bugspray.io/oauth/select-tenant", {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
-      Origin: "https://mcp.bugspray.io"
+      ...headers
     },
     body: new URLSearchParams({ request_id: requestId, tenant: "abc-corp" })
   }), env as never);
+}
+
+async function selectAuthorization(
+  requestId: string,
+  headers: Record<string, string> = { Origin: "https://mcp.bugspray.io" }
+) {
+  const selected = await tenantSelectionRequest(requestId, headers);
   assert.equal(selected.status, 302);
   const tenantAuthorizeUrl = new URL(String(selected.headers.get("location")));
   assert.equal(tenantAuthorizeUrl.origin, "https://abc-corp.bugspray.io");
@@ -139,8 +149,14 @@ const verifier = "v".repeat(64);
 const requestId = await startAuthorization("chatgpt-state", verifier);
 database.prepare("UPDATE mcp_gateway_authorization_requests SET expires_at = ? WHERE id = ?")
   .run(new Date(Date.now() + 1_000).toISOString(), requestId);
+const crossSiteSelection = await tenantSelectionRequest(requestId, {
+  ...privacyBrowserNavigationHeaders,
+  "Sec-Fetch-Site": "cross-site"
+});
+assert.equal(crossSiteSelection.status, 403,
+  "a privacy browser cannot submit tenant selection from another site");
 const selectedAt = Date.now();
-const gatewayState = await selectAuthorization(requestId);
+const gatewayState = await selectAuthorization(requestId, privacyBrowserNavigationHeaders);
 const selectedRequest = database.prepare(
   "SELECT expires_at FROM mcp_gateway_authorization_requests WHERE id = ?"
 ).get(requestId) as { expires_at: string };
