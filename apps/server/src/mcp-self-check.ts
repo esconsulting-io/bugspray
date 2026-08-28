@@ -8,11 +8,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { FINDING_SEVERITY_BUCKETS } from "../../shared/severity.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
+
+function assertSeverityRubric(text: string) {
+  for (const { level, rangeLabel } of FINDING_SEVERITY_BUCKETS) {
+    assert.ok(text.includes(`${level} (${rangeLabel})`));
+  }
+}
 const reproScriptPath = path.join(tempDir, "repro.spec.ts");
 const validReproScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
@@ -417,14 +424,9 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /cosmetic or minor usability problem/);
   const severitySchemaText = JSON.stringify(submitTool?.inputSchema.properties?.severity);
   assert.match(severitySchemaText, /one-decimal score/i);
-  assert.match(severitySchemaText, /1\.0-2\.9/);
-  assert.match(severitySchemaText, /3\.0-4\.9/);
-  assert.match(severitySchemaText, /5\.0-6\.9/);
-  assert.match(severitySchemaText, /7\.0-8\.9/);
-  assert.match(severitySchemaText, /9\.0-9\.9/);
-  assert.match(severitySchemaText, /10\.0 catastrophic/);
-  assert.match(severitySchemaText, /higher within the band.*broader.*reliable.*costly to recover/i);
-  assert.match(severitySchemaText, /Do not raise.*implementation complexity.*noisy logs.*artifact volume/i);
+  assertSeverityRubric(severitySchemaText);
+  assert.match(severitySchemaText, /lower end.*isolated.*upper end.*widespread.*reliable.*costly-to-recover/i);
+  assert.match(severitySchemaText, /Do not increase severity.*implementation looks complex.*logs are noisy.*artifacts were captured/i);
   const reproStepsSchemaText = JSON.stringify(submitTool?.inputSchema.properties?.reproSteps);
   assert.match(reproStepsSchemaText, /exactly one sequential Repro N block/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
@@ -572,6 +574,7 @@ try {
     /retry once/,
     /schema_error, upload_error, or server_error/
   ]) assert.match(guideText, expected);
+  assertSeverityRubric(guideText);
   assert.doesNotMatch(guideText, /scroll the exact terminal locator/i);
   const liveSchema = await client.readResource({ uri: "bugspray://ingestion-schema" });
   assert.match(JSON.stringify(liveSchema.contents), /POST \/api\/findings/);

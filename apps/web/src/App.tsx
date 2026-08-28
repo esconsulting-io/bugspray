@@ -31,6 +31,12 @@ import { descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
+  FINDING_SEVERITY_BUCKETS,
+  findingSeverityBucket,
+  findingSeverityLevel,
+  type FindingSeverityLevel
+} from "@shared/severity";
+import {
   ArrowUpDown,
   BugOff,
   Check,
@@ -115,7 +121,7 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
   const requestedStatus = searchParams.get("status");
   const status = statuses.includes(requestedStatus as FindingStatus) ? requestedStatus! : "";
   const requestedSeverity = searchParams.get("severity");
-  const severityFilter = ["Low", "Medium", "High", "Critical"].includes(requestedSeverity || "") ? requestedSeverity! : "";
+  const severityFilter = findingSeverityBucket(requestedSeverity || "")?.level || "";
   const q = searchParams.get("q") || "";
   const includedTags = readUrlTags(searchParams, "includeTag");
   const excludedTags = readUrlTags(searchParams, "excludeTag");
@@ -4109,19 +4115,26 @@ function McpValidationSummary({ event }: { event: McpActivity }) {
   );
 }
 
-const severityOptions = [
-  { value: "Low", label: "Low", score: 2.5, className: "!border-emerald-200 !bg-emerald-50 !text-emerald-800" },
-  { value: "Medium", label: "Medium", score: 5.5, className: "!border-amber-200 !bg-amber-50 !text-amber-800" },
-  { value: "High", label: "High", score: 8, className: "!border-orange-200 !bg-orange-50 !text-orange-800" },
-  { value: "Critical", label: "Critical", score: 9.5, className: "!border-red-200 !bg-red-50 !text-red-800" }
-] as const;
+const severityClasses: Record<FindingSeverityLevel, string> = {
+  Negligible: "!border-slate-200 !bg-slate-50 !text-slate-700",
+  Low: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
+  Medium: "!border-amber-200 !bg-amber-50 !text-amber-800",
+  High: "!border-orange-200 !bg-orange-50 !text-orange-800",
+  Critical: "!border-red-200 !bg-red-50 !text-red-800"
+};
+const severityOptions = FINDING_SEVERITY_BUCKETS.map(({ level, score }) => ({
+  value: level,
+  label: level,
+  score,
+  className: severityClasses[level]
+}));
 const severityFilterOptions = [{ value: "", label: "All severities" }, ...severityOptions];
 
-type SeverityLevel = typeof severityOptions[number]["value"];
+type SeverityLevel = FindingSeverityLevel;
 
 function severityPresentation(severity: number) {
-  const level: SeverityLevel = severity >= 9 ? "Critical" : severity >= 7 ? "High" : severity >= 4 ? "Medium" : "Low";
-  return { level, classes: severityOptions.find((option) => option.value === level)!.className };
+  const level = findingSeverityLevel(severity);
+  return { level, classes: severityClasses[level] };
 }
 
 function SeverityBadge({ severity }: { severity: number }) {

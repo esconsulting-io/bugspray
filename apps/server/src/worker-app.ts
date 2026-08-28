@@ -47,6 +47,7 @@ import path from "node:path";
 import { createAccessControl, requestHasReadAccess } from "./access.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail } from "./finding-row.js";
+import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { auditStatement } from "./audit-events.js";
 import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
 import { registerMcpGatewayTenantRoutes } from "./mcp-gateway.js";
@@ -3894,14 +3895,10 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   }
   const severityLevel = searchParams.get("severityLevel");
   if (severityLevel !== null) {
-    const range = {
-      Low: "f.severity < 4",
-      Medium: "f.severity >= 4 AND f.severity < 7",
-      High: "f.severity >= 7 AND f.severity < 9",
-      Critical: "f.severity >= 9"
-    }[severityLevel];
-    if (!range) throw badRequest("Unsupported severity level.");
-    where.push(`(${range})`);
+    const filter = findingSeveritySqlFilter(severityLevel);
+    if (!filter) throw badRequest("Unsupported severity level.");
+    where.push(...filter.clauses);
+    values.push(...filter.parameters);
   }
   const tagFilterDetails: string[] = [];
   const includedTags = validateTags(searchParams.getAll("includeTag"), tagFilterDetails, "includeTag", 50);
