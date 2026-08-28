@@ -26,7 +26,7 @@
   },
   "humanAccess": {
     "mode": "cloudflare-access",
-    "teamDomain": "https://synclyteam.cloudflareaccess.com",
+    "teamDomain": "https://esconsultingteam.cloudflareaccess.com",
     "audience": "45262dd833af82be3f15e0a1639f25f3916619fa8169a262bbb3b2fec376c758",
     "mcpPublicAccess": {
       "metadata": {
