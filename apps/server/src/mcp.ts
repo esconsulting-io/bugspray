@@ -86,7 +86,7 @@ const severityImpact: Record<FindingSeverityLevel, string> = {
   High: "a core workflow is blocked, produces a critically wrong result, or corrupts recoverable data; there is no practical workaround or impact is broad.",
   Critical: "the app or a major area is broadly unusable, data loss is irreversible, or there is serious security or privacy exposure. Reserve 10.0 for catastrophic system-wide loss or compromise affecting most users."
 };
-const severityRubric = `Severity rubric:
+const severityRubric = `Severity rubric: Choose a one-decimal score from 1.0-10.0 based on observed user impact.
 ${FINDING_SEVERITY_BUCKETS.map(({ level, rangeLabel }) => `- ${level} (${rangeLabel}): ${severityImpact[level]}`).join("\n")}
 
 Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
@@ -146,9 +146,10 @@ When Bugspray runs an attached repro, it automatically records at 2048x1152 with
 
 - Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption for every visible interaction. Do not replace them with page.evaluate, dispatchEvent, or DOM element.click because those bypass Playwright's visible cursor and action annotations.
 - Keep each Repro N block limited to its matching action or observation under the mapping contract above.
-- Before a conclusive result, scroll the winning rendered evidence into view and prove the viewer can read it.
-- Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside \`finally\`; Bugspray ends the retained video before running that cleanup.
+- Before a conclusive result, scroll the winning rendered evidence into view and assert \`expect(evidence).toBeInViewport({ ratio: 1 })\`; DOM visibility alone does not prove the evidence appears in the recording.
+- Keep the viewport stable and avoid unrelated tab changes or diagnostics during capture. Wrap teardown and restoration in \`await test.step("Cleanup", async () => { ... })\` inside \`finally\`; Bugspray holds the verified final state and ends the retained video before running that cleanup.
 - Let Bugspray or Playwright slowMo pace visible actions. Do not add waitForTimeout calls between steps just to make the recording readable. Never use waitForTimeout for readiness, synchronization, or outcome determination. After the final-state assertion and screenshot, one short final pause of at most one second is allowed only for legibility.
+- A retained video from a passed validation is authoritative visual evidence for the finding; Bugspray may also retain unsuccessful-run video for diagnostics.
 
 ## Deterministic Playwright repros
 
@@ -307,7 +308,7 @@ const submitBaseSchema = z.object({
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: reproStepsSchema.describe(
-    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to one sequential Repro N block; count and order must match, and every marker must execute before a conclusive outcome."
+    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to exactly one sequential Repro N block in the attached script; count and order must match, and every marker must execute before a conclusive outcome."
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
