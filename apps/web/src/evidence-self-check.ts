@@ -122,7 +122,7 @@ const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDet
 }));
 assert.match(
   verificationDetailsMarkup,
-  /xl:grid-cols-\[minmax\(7rem,0\.75fr\)_minmax\(11rem,1\.25fr\)_minmax\(5rem,auto\)_auto_minmax\(16rem,2fr\)\]/
+  /xl:grid-cols-\[minmax\(7rem,0\.75fr\)_max-content_minmax\(5rem,auto\)_auto_minmax\(16rem,2fr\)\]/
 );
 assert.match(
   verificationDetailsMarkup,
