@@ -4,12 +4,13 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { MCP_SCOPE } from "../../shared/mcp-oauth.js";
 import { createBugsprayMcpServer } from "./mcp.js";
-import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
+import { expectedHostedMcpToolNames, expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
@@ -1000,7 +1001,8 @@ try {
 }
 
 const inlineApiRequests: Array<{ pathname: string; init?: RequestInit }> = [];
-const [discoveryClientTransport, discoveryServerTransport] = linkedTransports();
+const discoveryServerMessages: JSONRPCMessage[] = [];
+const [discoveryClientTransport, discoveryServerTransport] = linkedTransports(discoveryServerMessages);
 const discoveryServer = createBugsprayMcpServer({
   apiToken: "",
   apiRequest: async (pathname, init) => {
@@ -1027,6 +1029,7 @@ const discoveryServer = createBugsprayMcpServer({
   artifactMode: "inline",
   localAuthentication: false,
   authenticatedDiscovery: true,
+  oauthScopes: [MCP_SCOPE],
   publicBaseUrl: "http://127.0.0.1:3737"
 });
 const discoveryClient = new Client({ name: "bugspray-discovery-self-check", version: "1.0.0" });
@@ -1034,6 +1037,50 @@ await discoveryServer.connect(discoveryServerTransport);
 try {
   await discoveryClient.connect(discoveryClientTransport);
   const discoveryTools = await discoveryClient.listTools();
+  const rawToolsList = requireRawToolsList(
+    discoveryServerMessages,
+    "the raw tools/list response must be observable at the transport boundary"
+  );
+  assert.deepEqual(
+    discoveryTools.tools.map(({ name }) => name).sort(),
+    expectedHostedMcpToolNames,
+    "the hosted OpenAI submission inventory must match the tools the server exposes"
+  );
+  const submissionPacket = JSON.parse(await readFile(
+    path.join(rootDir, "plugins/bugspray/openai-submission.json"),
+    "utf8"
+  )) as {
+    toolAnnotations: Record<string, {
+      readOnlyHint: boolean;
+      openWorldHint: boolean;
+      destructiveHint: boolean;
+      justification: string;
+    }>;
+  };
+  assert.deepEqual(Object.keys(submissionPacket.toolAnnotations).sort(), expectedHostedMcpToolNames,
+    "the reviewer packet must justify every hosted tool and no stale tools");
+  for (const tool of discoveryTools.tools) {
+    const rawTool: Record<string, unknown> | undefined = rawToolsList.result.tools.find(
+      (candidate) => candidate.name === tool.name
+    );
+    assert.ok(rawTool, `${tool.name} must exist in the raw tools/list response`);
+    assert.deepEqual(rawTool.securitySchemes, [{ type: "oauth2", scopes: [MCP_SCOPE] }],
+      `${tool.name} must advertise OAuth in the raw OpenAI tool contract`);
+    assert.deepEqual(tool._meta?.securitySchemes, [{ type: "oauth2", scopes: ["mcp"] }],
+      `${tool.name} must advertise the hosted OAuth requirement`);
+    const expectedAnnotations = submissionPacket.toolAnnotations[tool.name];
+    assert.deepEqual({
+      readOnlyHint: tool.annotations?.readOnlyHint,
+      openWorldHint: tool.annotations?.openWorldHint,
+      destructiveHint: tool.annotations?.destructiveHint
+    }, {
+      readOnlyHint: expectedAnnotations.readOnlyHint,
+      openWorldHint: expectedAnnotations.openWorldHint,
+      destructiveHint: expectedAnnotations.destructiveHint
+    }, `${tool.name} annotations must match the reviewer packet`);
+    assert.ok(expectedAnnotations.justification.trim().length >= 40,
+      `${tool.name} needs a reviewer-ready annotation justification`);
+  }
   for (const tool of [
     "start_authenticated_discovery",
     "get_discovery_session",
@@ -1101,7 +1148,8 @@ try {
   await discoveryServer.close();
 }
 
-const [remoteClientTransport, remoteServerTransport] = linkedTransports();
+const remoteServerMessages: JSONRPCMessage[] = [];
+const [remoteClientTransport, remoteServerTransport] = linkedTransports(remoteServerMessages);
 const remoteTokenlessServer = createBugsprayMcpServer({
   apiToken: "",
   apiRequest: async () => ({
@@ -1126,6 +1174,21 @@ const remoteTokenlessClient = new Client({ name: "bugspray-remote-tokenless-chec
 await remoteTokenlessServer.connect(remoteServerTransport);
 try {
   await remoteTokenlessClient.connect(remoteClientTransport);
+  const remoteTools = await remoteTokenlessClient.listTools();
+  const rawRemoteToolsList = requireRawToolsList(
+    remoteServerMessages,
+    "the non-hosted raw tools/list response must be observable"
+  );
+  for (const tool of remoteTools.tools) {
+    const rawTool: Record<string, unknown> | undefined = rawRemoteToolsList.result.tools.find(
+      (candidate) => candidate.name === tool.name
+    );
+    assert.ok(rawTool, `${tool.name} must exist in the non-hosted raw tools/list response`);
+    assert.equal(rawTool.securitySchemes, undefined,
+      `${tool.name} must not advertise hosted OAuth outside the universal gateway`);
+    assert.equal((rawTool._meta as Record<string, unknown> | undefined)?.securitySchemes, undefined,
+      `${tool.name} must not advertise hosted OAuth metadata outside the universal gateway`);
+  }
   const remoteDownload = await remoteTokenlessClient.callTool({
     name: "get_finding_video_download",
     arguments: { findingId: "finding_remote" }
@@ -1139,7 +1202,16 @@ try {
 
 console.log("mcp self-check passed");
 
-function linkedTransports(): [Transport, Transport] {
+function requireRawToolsList(messages: JSONRPCMessage[], assertionMessage: string) {
+  const toolsList = messages.find((message) => {
+    if (!("result" in message) || typeof message.result !== "object" || message.result === null) return false;
+    return Array.isArray((message.result as { tools?: unknown }).tools);
+  }) as { result: { tools: Array<Record<string, unknown>> } } | undefined;
+  assert.ok(toolsList, assertionMessage);
+  return toolsList;
+}
+
+function linkedTransports(serverMessages?: JSONRPCMessage[]): [Transport, Transport] {
   const first: Transport = {
     async start() {},
     async send(message) { second.onmessage?.(structuredClone(message) as JSONRPCMessage); },
@@ -1147,7 +1219,11 @@ function linkedTransports(): [Transport, Transport] {
   };
   const second: Transport = {
     async start() {},
-    async send(message) { first.onmessage?.(structuredClone(message) as JSONRPCMessage); },
+    async send(message) {
+      const clonedMessage = structuredClone(message) as JSONRPCMessage;
+      serverMessages?.push(clonedMessage);
+      first.onmessage?.(clonedMessage);
+    },
     async close() { second.onclose?.(); }
   };
   return [first, second];

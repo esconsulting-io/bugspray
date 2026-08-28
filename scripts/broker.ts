@@ -40,6 +40,9 @@ try {
     case "secrets":
       configureSecrets();
       break;
+    case "openai-challenge":
+      configureOpenAiChallenge();
+      break;
     case "access":
       if (!argument) throw new Error("The broker Cloudflare Access service-token id is required.");
       configureAccessServiceToken(argument);
@@ -79,7 +82,7 @@ try {
       setTenantActive(argument, command === "resume-tenant");
       break;
     default:
-      throw new Error("Use broker:keygen, broker:provision, broker:config, broker:secrets, broker:access, broker:migrate, broker:check, broker:backup, broker:deploy, broker:register-tenant, broker:suspend-tenant, or broker:resume-tenant.");
+      throw new Error("Use broker:keygen, broker:provision, broker:config, broker:secrets, broker:openai-challenge, broker:access, broker:migrate, broker:check, broker:backup, broker:deploy, broker:register-tenant, broker:suspend-tenant, or broker:resume-tenant.");
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
@@ -141,9 +144,21 @@ function configureSecrets() {
     "CF_ACCESS_CLIENT_ID",
     "CF_ACCESS_CLIENT_SECRET"
   ]) {
-    console.log(`Enter ${name} in Wrangler's secure prompt.`);
-    wrangler(["secret", "put", name, "--config", config]);
+    promptSecret(name, config, `Enter ${name} in Wrangler's secure prompt.`);
   }
+}
+
+function configureOpenAiChallenge() {
+  promptSecret(
+    "BUGSPRAY_OPENAI_APPS_CHALLENGE",
+    renderConfig(readManifest(true)),
+    "Paste the exact token from OpenAI's domain-verification challenge into Wrangler's secure prompt."
+  );
+}
+
+function promptSecret(name: string, config: string, prompt: string) {
+  console.log(prompt);
+  wrangler(["secret", "put", name, "--config", config]);
 }
 
 function configureAccessServiceToken(id: string) {

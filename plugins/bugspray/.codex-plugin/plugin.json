@@ -1,13 +1,12 @@
 {
   "name": "bugspray",
-  "version": "0.1.0+codex.20260827181542",
+  "version": "0.2.0",
   "description": "Investigate, verify, and submit reproducible bugs with Bugspray.",
   "author": {
-    "name": "Bugspray engineering",
-    "url": "https://bugspray.io"
+    "name": "Bugspray",
+    "url": "https://mcp.bugspray.io/"
   },
-  "homepage": "https://bugspray.io",
-  "repository": "https://github.com/SynclyUS/bugspray",
+  "homepage": "https://mcp.bugspray.io/",
   "keywords": [
     "qa",
     "testing",
@@ -17,18 +16,27 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Bugspray",
-    "shortDescription": "Verify and submit reproducible bugs.",
-    "longDescription": "Use Bugspray's hosted tools to explore applications, prevent duplicate reports, validate Playwright repros, and submit findings with recorded evidence.",
-    "developerName": "Bugspray engineering",
+    "shortDescription": "Verify and report real bugs",
+    "longDescription": "Connect your Bugspray workspace to ChatGPT or Codex. Search existing findings, explore authorized applications with isolated browser sessions, validate deterministic Playwright reproductions, submit evidence-backed bug reports, and track fixes without exposing saved credentials to the agent.",
+    "developerName": "Bugspray",
     "category": "Developer Tools",
     "capabilities": [
-      "Interactive",
-      "Write"
+      "Search existing findings",
+      "Run authenticated browser tests",
+      "Submit verified bug reports",
+      "Track fixes"
     ],
+    "websiteURL": "https://mcp.bugspray.io/",
+    "supportURL": "https://mcp.bugspray.io/support",
+    "privacyPolicyURL": "https://mcp.bugspray.io/privacy",
+    "termsOfServiceURL": "https://mcp.bugspray.io/terms",
     "defaultPrompt": [
-      "Use Bugspray to test this app for reproducible bugs.",
-      "Check Bugspray for duplicates before reporting this bug.",
-      "Review unresolved Bugspray validation drafts."
-    ]
+      "Check Bugspray for duplicate reports about this issue.",
+      "Investigate this app and submit any reproducible, material bugs.",
+      "Review unresolved Bugspray validation drafts and repair them."
+    ],
+    "brandColor": "#E8000C",
+    "composerIcon": "./assets/bugspray-logo.svg",
+    "logo": "./assets/bugspray-logo.svg"
   }
 }

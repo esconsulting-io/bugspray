@@ -30,7 +30,8 @@ const env = {
   BUGSPRAY_BROKER_PUBLIC_JWK: publicJwk,
   BUGSPRAY_BROKER_PUBLIC_URL: "https://integrations.bugspray.io",
   BUGSPRAY_BROKER_SIGNING_JWK: privateJwk,
-  BUGSPRAY_MCP_PUBLIC_URL: "https://mcp.bugspray.io"
+  BUGSPRAY_MCP_PUBLIC_URL: "https://mcp.bugspray.io",
+  BUGSPRAY_OPENAI_APPS_CHALLENGE: "openai-apps-challenge_test-token"
 };
 
 const now = new Date().toISOString();
@@ -65,7 +66,38 @@ assert.doesNotMatch(
   /form-action [^;]*https:/,
   "non-OAuth gateway pages keep same-origin-only form submissions"
 );
-assert.match(await documentationResponse.text(), /Connect Bugspray/);
+assert.match(await documentationResponse.text(), /Reliable bug reporting for agents/);
+for (const [pathname, heading] of [
+  ["/support", "Bugspray support"],
+  ["/privacy", "Bugspray privacy notice"],
+  ["/terms", "Bugspray terms of service"]
+]) {
+  const publicPage = await handleMcpGatewayRequest(
+    new Request(`https://mcp.bugspray.io${pathname}`),
+    env as never
+  );
+  assert.equal(publicPage.status, 200);
+  assert.match(await publicPage.text(), new RegExp(heading));
+}
+const challengeResponse = await handleMcpGatewayRequest(
+  new Request("https://mcp.bugspray.io/.well-known/openai-apps-challenge"),
+  env as never
+);
+assert.equal(challengeResponse.status, 200);
+assert.equal(challengeResponse.headers.get("content-type"), "text/plain; charset=utf-8");
+assert.equal(await challengeResponse.text(), env.BUGSPRAY_OPENAI_APPS_CHALLENGE);
+const missingChallengeResponse = await handleMcpGatewayRequest(
+  new Request("https://mcp.bugspray.io/.well-known/openai-apps-challenge"),
+  { ...env, BUGSPRAY_OPENAI_APPS_CHALLENGE: undefined } as never
+);
+assert.equal(missingChallengeResponse.status, 404);
+for (const invalidChallenge of [" challenge-token", "challenge token"]) {
+  const invalidChallengeResponse = await handleMcpGatewayRequest(
+    new Request("https://mcp.bugspray.io/.well-known/openai-apps-challenge"),
+    { ...env, BUGSPRAY_OPENAI_APPS_CHALLENGE: invalidChallenge } as never
+  );
+  assert.equal(invalidChallengeResponse.status, 500);
+}
 
 const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
 const oversizedOAuthBody = new ReadableStream<Uint8Array>({

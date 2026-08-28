@@ -1,6 +1,11 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type CallToolResult,
+  type ListToolsResult
+} from "@modelcontextprotocol/sdk/types.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, openAsBlob } from "node:fs";
@@ -46,6 +51,7 @@ export type BugsprayMcpServerOptions = {
   authenticatedDiscovery?: boolean;
   publicBaseUrl?: string;
   activityActor?: { id?: string; name: string };
+  oauthScopes?: string[];
 };
 
 type ObservableToolRequest = {
@@ -55,6 +61,11 @@ type ObservableToolHandler = (
   request: ObservableToolRequest,
   extra: unknown
 ) => CallToolResult | Promise<CallToolResult>;
+type ObservableListToolsHandler = (
+  request: unknown,
+  extra: unknown
+) => ListToolsResult | Promise<ListToolsResult>;
+type ObservableRequestHandler = ObservableToolHandler | ObservableListToolsHandler;
 const realisticInputGuidance =
   "Deterministic does not mean synthetic: every value visibly entered or created in the product must read like plausible user data. Do not add QA sentinels, run IDs, marker prefixes, or instructions such as 'reply with exactly ...' merely to simplify assertions; use a fixed natural value and assert it exactly instead.";
 const missingFeaturePolicy = (reportMissingFeatures: boolean) => reportMissingFeatures
@@ -291,7 +302,30 @@ const inlineAutomationSchema = z.object({
     `A deterministic, self-contained Playwright .ts, .js, or .mjs file provided as plain source and no larger than 2 MB. ${rerunnableReproContract}`
   )
 }).strict().describe("Required deterministic Playwright repro. Bugspray records its validation run as visual evidence.");
-const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
+const readOnlyAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false
+} as const;
+const openWorldReadOnlyAnnotations = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true
+} as const;
+const openWorldMutationAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true
+} as const;
+const destructiveOpenWorldMutationAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true
+} as const;
 
 const submitBaseSchema = z.object({
   title: z.string().trim().min(1).describe("Short user-visible symptom, preferably [Area] Symptom."),
@@ -440,6 +474,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
   const activityActor = options.activityActor || { name: "Local MCP client" };
+  const oauthSecuritySchemes = options.oauthScopes?.length
+    ? [{ type: "oauth2" as const, scopes: [...new Set(options.oauthScopes)] }]
+    : null;
   const apiToken = options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "";
   const api = options.apiRequest || ((pathname: string, init?: RequestInit) => requestApi({
     bugsprayUrl,
@@ -468,14 +505,27 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   // McpServer installs tools/call on the first registerTool call, so wrap its public setter before registration.
   const setRequestHandler = server.server.setRequestHandler.bind(server.server) as (
     schema: unknown,
-    handler: ObservableToolHandler
+    handler: ObservableRequestHandler
   ) => void;
-  server.server.setRequestHandler = ((schema: unknown, handler: ObservableToolHandler) => {
+  server.server.setRequestHandler = ((schema: unknown, handler: ObservableRequestHandler) => {
+    if (schema === ListToolsRequestSchema && oauthSecuritySchemes) {
+      return setRequestHandler(schema, async (request: unknown, extra: unknown) => {
+        const result = await (handler as ObservableListToolsHandler)(request, extra);
+        return {
+          ...result,
+          tools: result.tools.map((tool) => ({
+            ...tool,
+            securitySchemes: oauthSecuritySchemes,
+            _meta: { ...tool._meta, securitySchemes: oauthSecuritySchemes }
+          }))
+        };
+      });
+    }
     if (schema !== CallToolRequestSchema) return setRequestHandler(schema, handler);
-    return setRequestHandler(schema, async (request, extra) => {
+    return setRequestHandler(schema, async (request: ObservableToolRequest, extra: unknown) => {
       const startedAt = performance.now();
       try {
-        const result = await handler(request, extra);
+        const result = await (handler as ObservableToolHandler)(request as ObservableToolRequest, extra);
         await recordMcpActivity(
           api,
           activityActor,
@@ -719,7 +769,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description:
         'Run the finding\'s existing canonical Playwright repro in Bugspray. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress; other outcomes leave status unchanged.',
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      annotations: destructiveOpenWorldMutationAnnotations
     },
     async ({ findingId }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}/repro`, {
       method: "POST"
@@ -733,7 +783,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description:
         "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed, while reproduced preserves in_progress remediation and otherwise sets it open. An open finding returns a structured recommendation to mark it in progress.",
       inputSchema: fixVerificationSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      annotations: destructiveOpenWorldMutationAnnotations
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
@@ -841,7 +891,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
             "Optional preview host to explore instead of the profile's own application origin, such as https://pr-1234.next.syncly-dev.net. Rejected unless the profile lists a matching preview origin."
           )
         }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        annotations: openWorldMutationAnnotations
       },
       async (input) => toolResult(await api("/discovery-sessions", {
         method: "POST",
@@ -880,7 +930,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Inspect authenticated page",
         description: "Return the active page URL, title, and accessibility snapshot for an authenticated discovery session.",
         inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
+        annotations: openWorldReadOnlyAnnotations
       },
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "snapshot" }))
     );
@@ -891,7 +941,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Navigate authenticated page",
         description: "Navigate within the authentication profile's application origin and return the settled page snapshot.",
         inputSchema: z.object({ ...sessionSchema, url: httpUrl }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        annotations: openWorldMutationAnnotations
       },
       async ({ sessionId, url }) => toolResult(await action(sessionId, { action: "navigate", url }))
     );
@@ -902,7 +952,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Click authenticated page element",
         description: "Click one uniquely matched element and return the resulting page snapshot.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        annotations: destructiveOpenWorldMutationAnnotations
       },
       async ({ sessionId, locator }) => toolResult(await action(sessionId, { action: "click", locator }))
     );
@@ -919,7 +969,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           sourcePosition: discoveryPositionSchema.optional(),
           targetPosition: discoveryPositionSchema.optional()
         }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        annotations: destructiveOpenWorldMutationAnnotations
       },
       async ({ sessionId, source, target, sourcePosition, targetPosition }) => toolResult(await action(sessionId, {
         action: "drag",
@@ -936,7 +986,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Fill authenticated page field",
         description: "Fill one uniquely matched form control and return the resulting page snapshot.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, value: z.string() }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        annotations: destructiveOpenWorldMutationAnnotations
       },
       async ({ sessionId, locator, value }) =>
         toolResult(await action(sessionId, { action: "fill", locator, value }))
@@ -948,7 +998,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Press key on authenticated page",
         description: "Press a Playwright key such as Enter or Escape on one uniquely matched element.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, key: z.string().min(1) }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        annotations: destructiveOpenWorldMutationAnnotations
       },
       async ({ sessionId, locator, key }) =>
         toolResult(await action(sessionId, { action: "press", locator, value: key }))
@@ -964,7 +1014,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           locator: discoveryLocatorSchema,
           values: z.array(z.string()).min(1)
         }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        annotations: destructiveOpenWorldMutationAnnotations
       },
       async ({ sessionId, locator, values }) =>
         toolResult(await action(sessionId, { action: "select", locator, values }))
@@ -980,7 +1030,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           locator: discoveryLocatorSchema,
           checked: z.boolean().default(true)
         }).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true }
       },
       async ({ sessionId, locator, checked }) =>
         toolResult(await action(sessionId, { action: "check", locator, checked }))
@@ -992,7 +1042,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Inspect authenticated browser console",
         description: "Return the most recent console messages from the discovery browser without response bodies or credentials.",
         inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
+        annotations: openWorldReadOnlyAnnotations
       },
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "console" }))
     );
@@ -1003,7 +1053,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Inspect authenticated browser network",
         description: "Return recent request methods, URLs, and status codes without headers, bodies, cookies, or credentials.",
         inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
+        annotations: openWorldReadOnlyAnnotations
       },
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "network" }))
     );
@@ -1014,7 +1064,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Capture authenticated discovery screenshot",
         description: "Capture and inspect a full-page PNG for discovery. Discovery screenshots cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
         inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+        annotations: openWorldMutationAnnotations
       },
       async ({ sessionId }) => imageToolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}/screenshot`,
@@ -1029,7 +1079,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         description:
           "Restart the isolated context from the saved authentication profile and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
         inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+        annotations: destructiveOpenWorldMutationAnnotations
       },
       async ({ sessionId }) => toolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/start`,
@@ -1043,7 +1093,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Finish authenticated evidence recording",
         description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
         inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+        annotations: openWorldMutationAnnotations
       },
       async ({ sessionId }) => toolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/stop`,
@@ -1059,7 +1109,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description:
         "Open visible Chrome on this machine for a configured profile. Use only while the user is present and agrees to complete sign-in. When they close Chrome, the local MCP server uploads the session to bugspray over its protected API.",
       inputSchema: z.object({ profileId: z.string().trim().min(1) }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      annotations: openWorldMutationAnnotations
     },
     async ({ profileId }) => {
       if (localAuthProcesses.has(profileId)) throw new Error("Authentication is already running for this profile.");
@@ -1160,7 +1210,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description:
         `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. ${findingAnalysisGuidance} Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
       inputSchema: submitSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      annotations: destructiveOpenWorldMutationAnnotations
     },
     async (input: LocalSubmission | InlineSubmission) => {
       const preflight = await preflightMcpReproScript(
@@ -1224,7 +1274,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description:
         'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
       inputSchema: retrySchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+      annotations: destructiveOpenWorldMutationAnnotations
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);
@@ -1259,7 +1309,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       description:
         'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after running validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
       inputSchema: validationRetrySchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      annotations: destructiveOpenWorldMutationAnnotations
     },
     async (input: Record<string, unknown>) => {
       const findingId = String(input.findingId);

@@ -17,3 +17,23 @@ export const expectedRemoteMcpToolNames = [
   "wait_for_findings",
   "withdraw_validation_draft"
 ];
+
+export const expectedHostedMcpToolNames = [
+  ...expectedRemoteMcpToolNames,
+  "browser_check",
+  "browser_click",
+  "browser_console_messages",
+  "browser_drag",
+  "browser_fill",
+  "browser_navigate",
+  "browser_network_requests",
+  "browser_press",
+  "browser_select_option",
+  "browser_snapshot",
+  "browser_start_recording",
+  "browser_stop_recording",
+  "browser_take_screenshot",
+  "get_discovery_session",
+  "start_authenticated_discovery",
+  "stop_discovery_session"
+].sort();

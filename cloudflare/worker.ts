@@ -36,6 +36,7 @@ import {
   mcpGatewayRequestMatches
 } from "../apps/server/src/mcp-gateway.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
+import { MCP_SCOPE } from "../apps/shared/mcp-oauth.js";
 import {
   claimRunnerSlot,
   deferRunnerForCapacity,
@@ -431,6 +432,7 @@ async function handleMcpRequest(
     artifactMode: "inline",
     authenticatedDiscovery: true,
     localAuthentication: false,
+    oauthScopes: [MCP_SCOPE],
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
     activityActor: interactiveIdentity ? { name: interactiveIdentity.name } :
       managedToken || { name: "Default service token" }

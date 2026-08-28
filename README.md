@@ -57,6 +57,8 @@ Service tokens are tenant-bound, expiring, revocable, and stored only as hashes.
 
 The repo-local Bugspray plugin packages the universal MCP server for installation through Codex's plugin browser. The same plugin supports Syncly and every other registered tenant; the workspace is chosen during OAuth instead of being embedded in the plugin.
 
+The public-directory metadata, reviewer fixtures, domain-verification command, and publisher checklist are maintained in [docs/openai-plugin-submission.md](docs/openai-plugin-submission.md).
+
 ```bash
 codex plugin marketplace add .
 ```

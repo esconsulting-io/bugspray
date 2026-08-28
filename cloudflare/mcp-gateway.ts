@@ -14,6 +14,7 @@ import {
 } from "../apps/server/src/cloudflare-storage.js";
 import { makeId, nowIso } from "../apps/server/src/utils.js";
 import { importBrokerSigningKeys } from "./broker-signing.js";
+import { mcpGatewayPublicPage } from "./mcp-gateway-public-pages.js";
 
 export type McpGatewayBindings = {
   CONTROL_DB: D1Database;
@@ -21,6 +22,7 @@ export type McpGatewayBindings = {
   BUGSPRAY_BROKER_PUBLIC_URL: string;
   BUGSPRAY_BROKER_SIGNING_JWK: string;
   BUGSPRAY_MCP_PUBLIC_URL: string;
+  BUGSPRAY_OPENAI_APPS_CHALLENGE?: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
 };
@@ -119,9 +121,11 @@ export async function handleMcpGatewayRequest(
     if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
       return gatewayCors(gatewayJson(200, mcpGatewayAuthorizationServerMetadata(env)));
     }
-    if (request.method === "GET" && url.pathname === "/") {
-      return gatewayHtml(200, gatewayDocumentationPage());
+    if (request.method === "GET" && url.pathname === "/.well-known/openai-apps-challenge") {
+      return openAiAppsChallenge(env);
     }
+    const publicPage = request.method === "GET" ? mcpGatewayPublicPage(url.pathname) : undefined;
+    if (publicPage) return gatewayHtml(200, publicPage);
     if (request.method === "POST" && url.pathname === "/oauth/register") {
       return gatewayCors(await registerClient(request, env));
     }
@@ -878,30 +882,16 @@ function tenantSelectionPage(requestId: string) {
 </html>`;
 }
 
-function gatewayDocumentationPage() {
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Connect Bugspray</title>
-  <style>
-    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f7f7f5; color: #181816; }
-    main { width: min(520px, calc(100vw - 40px)); padding: 32px; border: 1px solid #deded8; border-radius: 18px; background: white; box-shadow: 0 12px 40px #0000000d; }
-    h1 { margin: 0 0 10px; font-size: 24px; }
-    p { color: #60605a; line-height: 1.55; }
-    code { display: block; margin-top: 20px; padding: 12px; border-radius: 10px; background: #f3f3ef; color: #353531; overflow-wrap: anywhere; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Connect Bugspray</h1>
-    <p>Add this MCP server in ChatGPT or Codex. OAuth will ask you to choose a Bugspray workspace, sign in, and approve access. Each connection is locked to the workspace you authorize.</p>
-    <code>https://mcp.bugspray.io/mcp</code>
-  </main>
-</body>
-</html>`;
+function openAiAppsChallenge(env: McpGatewayBindings) {
+  const challenge = env.BUGSPRAY_OPENAI_APPS_CHALLENGE || "";
+  if (!challenge.trim()) return gatewayJson(404, { error: "OpenAI domain verification is not configured." });
+  if (challenge !== challenge.trim() || !/^[\x21-\x7e]{8,1024}$/.test(challenge)) {
+    throw new Error("The OpenAI apps challenge must be one printable token without whitespace.");
+  }
+  return withGatewayHeaders(new Response(challenge, {
+    status: 200,
+    headers: { "Content-Type": "text/plain; charset=utf-8" }
+  }));
 }
 
 function gatewayJson(status: number, body: unknown, headers: Record<string, string> = {}) {
