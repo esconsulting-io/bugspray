@@ -73,6 +73,7 @@ const searchedSorts: Array<string | null> = [];
 const findingViews: Array<string | null> = [];
 let waitedFindingReads = 0;
 let reportMissingFeatures = false;
+let failReportingGuideRequests = false;
 let findingReproRuns: Array<Record<string, unknown>> = [
   { id: "repro_1", outcome: "inconclusive", summary: "The expected locator was missing.", artifacts: [] },
   {
@@ -107,6 +108,14 @@ const apiServer = createServer((request, response) => {
     request.headers["cf-access-client-secret"] !== "test-client-secret"
   ) {
     response.writeHead(401).end(JSON.stringify({ error: "bad token" }));
+    return;
+  }
+  if (
+    failReportingGuideRequests &&
+    request.method === "GET" &&
+    ["/api/settings", "/api/findings/schema", "/api/findings"].includes(url.pathname)
+  ) {
+    response.writeHead(503).end(JSON.stringify({ error: "reporting guide unavailable" }));
     return;
   }
   if (request.method === "GET" && url.pathname === "/api/findings/schema") {
@@ -813,6 +822,14 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
+  failReportingGuideRequests = true;
+  const fallbackGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+  const fallbackContent = JSON.stringify(fallbackGuide.content);
+  const fallbackStructured = fallbackGuide.structuredContent as Record<string, unknown>;
+  assert.match(fallbackContent, /Reporting findings with bugspray/);
+  assert.match(String(fallbackStructured.connectionError), /503/);
+  assert.equal(fallbackStructured.validationDrafts, undefined);
+  failReportingGuideRequests = false;
   reportMissingFeatures = true;
   const featureGapGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.equal((featureGapGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, true);
@@ -1035,6 +1052,15 @@ const discoveryServer = createBugsprayMcpServer({
   apiToken: "",
   apiRequest: async (pathname, init) => {
     inlineApiRequests.push({ pathname, init });
+    if (pathname === "/discovery-sessions" && init?.method === "POST") {
+      return { id: "discovery_inline", status: "queued", ready: false };
+    }
+    if (pathname === "/discovery-sessions/discovery_inline" && !init?.method) {
+      return { id: "discovery_inline", status: "running", ready: true };
+    }
+    if (pathname === "/discovery-sessions/discovery_inline" && init?.method === "DELETE") {
+      return { id: "discovery_inline", status: "finished", ready: false };
+    }
     if (pathname === "/findings") return { id: "finding_inline", reproValidationStatus: "pending" };
     if (pathname === "/findings/finding_inline") {
       return {
@@ -1075,10 +1101,25 @@ try {
     "browser_stop_recording",
     "stop_discovery_session"
   ]) assert.ok(discoveryTools.tools.some((candidate) => candidate.name === tool), `${tool} is missing`);
+  const startedDiscovery = await discoveryClient.callTool({
+    name: "start_authenticated_discovery",
+    arguments: {
+      profileId: "auth_member",
+      sourceRunId: "prompt-contract-self-check",
+      applicationUrl: "https://pr-1234.next.syncly-dev.net"
+    }
+  });
+  const discoveryId = String((startedDiscovery.structuredContent as Record<string, unknown>).id);
+  assert.equal(discoveryId, "discovery_inline");
+  const discoveryStatus = await discoveryClient.callTool({
+    name: "get_discovery_session",
+    arguments: { sessionId: discoveryId }
+  });
+  assert.equal((discoveryStatus.structuredContent as Record<string, unknown>).ready, true);
   const drag = await discoveryClient.callTool({
     name: "browser_drag",
     arguments: {
-      sessionId: "discovery_inline",
+      sessionId: discoveryId,
       source: { by: "testId", value: "card" },
       target: { by: "testId", value: "dashboard-grid" },
       sourcePosition: { x: 12, y: 8 },
@@ -1094,6 +1135,11 @@ try {
     sourcePosition: { x: 12, y: 8 },
     targetPosition: { x: 320, y: 180 }
   });
+  const stoppedDiscovery = await discoveryClient.callTool({
+    name: "stop_discovery_session",
+    arguments: { sessionId: discoveryId }
+  });
+  assert.equal((stoppedDiscovery.structuredContent as Record<string, unknown>).status, "finished");
   const localVideoDownload = await discoveryClient.callTool({
     name: "get_finding_video_download",
     arguments: { findingId: "finding_inline" }
