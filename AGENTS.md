@@ -6,6 +6,7 @@
 - bugspray is a local-first TypeScript application: React/Vite in `apps/web`, Express/SQLite in `apps/server`, and shared contracts in `apps/shared`.
 - Executable source, tests, and live API behavior are authoritative when documentation differs.
 - This repository uses `origin` for its remote workflow. Push task branches and open pull requests against `main`; never push implementation commits directly to `main`.
+- `CONCEPTS.md` defines shared domain vocabulary; `docs/solutions/` stores searchable past solutions and practices by category with YAML frontmatter such as `module`, `tags`, and `problem_type`.
 
 ## Cloud QA Automation Instructions
 
