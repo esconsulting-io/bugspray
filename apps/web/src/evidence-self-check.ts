@@ -77,11 +77,14 @@ const [hiddenExitCodeGroup] = evidenceGroups({
   reproRuns: [hiddenExitCodeRun]
 } as unknown as FindingDetail);
 assert.ok(hiddenExitCodeGroup);
+const reproHistoryMarkup = renderToStaticMarkup(createElement(ReproHistoryTable, { runs: [hiddenExitCodeRun], showFixVerifications: false, now: Date.parse(hiddenExitCodeRun.startedAt!) }));
+const evidenceDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDetails, { group: hiddenExitCodeGroup, now: Date.parse(hiddenExitCodeRun.startedAt!) }));
 const hiddenExitCodeMarkup = [
-  renderToStaticMarkup(createElement(ReproHistoryTable, { runs: [hiddenExitCodeRun], showFixVerifications: false, now: Date.parse(hiddenExitCodeRun.startedAt!) })),
-  renderToStaticMarkup(createElement(EvidenceDetails, { group: hiddenExitCodeGroup, now: Date.parse(hiddenExitCodeRun.startedAt!) }))
+  reproHistoryMarkup,
+  evidenceDetailsMarkup
 ];
 assert.equal(hiddenExitCodeRun.exitCode, 97);
+assert.match(evidenceDetailsMarkup, /xl:grid-cols-4/);
 hiddenExitCodeMarkup.forEach((markup) => {
   assert.doesNotMatch(markup, /Exit code/);
   assert.equal(markup.includes(">97<"), false);

@@ -2460,7 +2460,7 @@ export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: R
 export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
   const run = group.run;
   return (
-    <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-5">
+    <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
       {run?.verificationPullRequestUrl && (
         <EvidenceDetail label="Fix verification">
           <a
