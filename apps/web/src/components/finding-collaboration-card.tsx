@@ -1,13 +1,16 @@
 import type { FormEvent } from "react";
 import { useState } from "react";
 import type { FindingActivity, FindingStatus, TenantMember } from "@shared/types";
-import { MessageSquareText } from "lucide-react";
+import { ArrowRight, ArrowRightLeft, MessageSquareText, UserRoundCheck } from "lucide-react";
 import { statusLabel as findingStatusLabel } from "../finding-status";
-import { Button, Card, CardContent, CardHeader, CardTitle, EmptyState } from "./ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, cn } from "./ui";
 
 function statusLabel(value: string | null) {
   return value ? findingStatusLabel(value as FindingStatus) : "Unassigned";
 }
+
+const activityRelativeTimeFormatter = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+const activityExactTimeFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export function findingActivityDescription(activity: FindingActivity) {
   if (activity.kind === "comment") return null;
@@ -17,6 +20,91 @@ export function findingActivityDescription(activity: FindingActivity) {
   if (!activity.toValue) return `unassigned ${activity.fromValue || "the finding"}`;
   if (!activity.fromValue) return `assigned ${activity.toValue}`;
   return `reassigned from ${activity.fromValue} to ${activity.toValue}`;
+}
+
+function formatActivityTimestamp(timestamp: number, now: number) {
+  const elapsed = timestamp - now;
+  const absoluteElapsed = Math.abs(elapsed);
+  if (absoluteElapsed < 60_000) return "just now";
+
+  const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
+    ["day", 86_400_000],
+    ["hour", 3_600_000],
+    ["minute", 60_000]
+  ];
+  const [unit, milliseconds] = units.find(([, size]) => absoluteElapsed >= size) || units.at(-1)!;
+  return activityRelativeTimeFormatter.format(Math.round(elapsed / milliseconds), unit);
+}
+
+export function formatActivityTime(value: string, now = Date.now()) {
+  const timestamp = Date.parse(value);
+  if (Number.isNaN(timestamp)) return value;
+  return formatActivityTimestamp(timestamp, now);
+}
+
+function ActivityMarker({ item }: { item: FindingActivity }) {
+  if (item.kind === "comment") {
+    return (
+      <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-xs font-semibold uppercase text-white shadow-sm" aria-hidden="true">
+        {item.actorName.slice(0, 2)}
+      </span>
+    );
+  }
+
+  const Icon = item.kind === "status_changed" ? ArrowRightLeft : UserRoundCheck;
+  return (
+    <span
+      className={cn(
+        "relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-white shadow-sm",
+        item.kind === "status_changed" ? "bg-blue-50 text-blue-700" : "bg-violet-50 text-violet-700"
+      )}
+      aria-hidden="true"
+    >
+      <Icon className="h-4 w-4" />
+    </span>
+  );
+}
+
+function ActivityAction({ item }: { item: FindingActivity }) {
+  if (item.kind === "status_changed") {
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
+        <span>changed status</span>
+        <Badge className="border-slate-200 bg-slate-50 text-slate-700">{statusLabel(item.fromValue)}</Badge>
+        <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+        <Badge className="border-blue-200 bg-blue-50 text-blue-700">{statusLabel(item.toValue)}</Badge>
+      </span>
+    );
+  }
+
+  if (!item.toValue) {
+    return <span className="text-slate-600">unassigned <span className="font-medium text-slate-800">{item.fromValue || "the finding"}</span></span>;
+  }
+  if (!item.fromValue) {
+    return <span className="text-slate-600">assigned <span className="font-medium text-slate-800">{item.toValue}</span></span>;
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
+      <span>reassigned</span>
+      <span className="font-medium text-slate-800">{item.fromValue}</span>
+      <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+      <span className="font-medium text-slate-800">{item.toValue}</span>
+    </span>
+  );
+}
+
+function ActivityTime({ value }: { value: string }) {
+  const timestamp = Date.parse(value);
+  const validTimestamp = !Number.isNaN(timestamp);
+  return (
+    <time
+      className="shrink-0 text-xs text-slate-500"
+      dateTime={value}
+      title={validTimestamp ? activityExactTimeFormatter.format(timestamp) : value}
+    >
+      {validTimestamp ? formatActivityTimestamp(timestamp, Date.now()) : value}
+    </time>
+  );
 }
 
 export function FindingCollaborationCard({
@@ -115,32 +203,49 @@ export function FindingCollaborationCard({
           </form>
         )}
         {error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p>}
-        {activity.length === 0 ? <EmptyState>No activity yet.</EmptyState> : (
-          <ol className="divide-y divide-slate-100" aria-label="Finding activity">
-            {activity.map((item) => {
-              const description = findingActivityDescription(item);
-              return (
-                <li key={item.id} className="py-4 first:pt-0 last:pb-0">
-                  <div className="flex items-start gap-3">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold uppercase text-slate-600" aria-hidden="true">
-                      {item.actorName.slice(0, 2)}
-                    </span>
-                    <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
+        <section className={cn(canContribute && "border-t border-slate-100 pt-4")} aria-labelledby="finding-activity-history-title">
+          <div className="mb-3">
+            <h3 id="finding-activity-history-title" className="text-sm font-semibold text-slate-900">Activity history</h3>
+          </div>
+          {activity.length === 0 ? <EmptyState>No activity yet.</EmptyState> : (
+            <ol
+              className="relative space-y-1 before:absolute before:bottom-5 before:left-[17px] before:top-5 before:w-px before:bg-slate-200"
+              aria-label="Finding activity"
+              data-testid="finding-activity-timeline"
+            >
+              {activity.map((item) => (
+                <li
+                  key={item.id}
+                  className="relative grid grid-cols-[36px_minmax(0,1fr)] gap-3 py-2"
+                  data-activity-kind={item.kind}
+                >
+                  <ActivityMarker item={item} />
+                  {item.kind === "comment" ? (
+                    <article className="min-w-0 rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-3 shadow-sm [overflow-wrap:anywhere]">
+                      <header className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-sm font-semibold text-slate-950">{item.actorName}</span>
+                        <span className="text-xs font-medium text-slate-500">commented</span>
+                        <span className="ml-auto"><ActivityTime value={item.createdAt} /></span>
+                      </header>
+                      <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-800">{item.body}</p>
+                    </article>
+                  ) : (
+                    <div
+                      className="min-w-0 self-center rounded-md px-1 py-1.5 [overflow-wrap:anywhere]"
+                      aria-label={`${item.actorName} ${findingActivityDescription(item)}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                         <span className="font-semibold text-slate-950">{item.actorName}</span>
-                        {description && <span className="text-slate-600">{description}</span>}
-                        <time className="text-xs text-slate-400" dateTime={item.createdAt} title={item.createdAt}>
-                          {new Date(item.createdAt).toLocaleString()}
-                        </time>
+                        <ActivityAction item={item} />
+                        <span className="sm:ml-auto"><ActivityTime value={item.createdAt} /></span>
                       </div>
-                      {item.body && <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{item.body}</p>}
                     </div>
-                  </div>
+                  )}
                 </li>
-              );
-            })}
-          </ol>
-        )}
+              ))}
+            </ol>
+          )}
+        </section>
       </CardContent>
     </Card>
   );

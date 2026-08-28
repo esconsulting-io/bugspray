@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FindingActivity, TenantMember } from "@shared/types";
-import { FindingCollaborationCard, findingActivityDescription } from "./components/finding-collaboration-card";
+import {
+  FindingCollaborationCard,
+  findingActivityDescription,
+  formatActivityTime
+} from "./components/finding-collaboration-card";
 
 const members: TenantMember[] = [
   { email: "owner@example.com", role: "owner", createdAt: "2026-01-01", updatedAt: "2026-01-01" },
@@ -31,6 +35,42 @@ const activity: FindingActivity[] = [
     toValue: "fixed",
     body: null,
     createdAt: "2026-01-01T11:00:00.000Z"
+  },
+  {
+    id: "activity_assignee",
+    findingId: "finding_1",
+    kind: "assignee_changed",
+    actorType: "user",
+    actorId: "owner@example.com",
+    actorName: "Tenant Owner",
+    fromValue: null,
+    toValue: "owner@example.com",
+    body: null,
+    createdAt: "2026-01-01T10:00:00.000Z"
+  },
+  {
+    id: "activity_unassigned",
+    findingId: "finding_1",
+    kind: "assignee_changed",
+    actorType: "user",
+    actorId: "owner@example.com",
+    actorName: "Tenant Owner",
+    fromValue: "owner@example.com",
+    toValue: null,
+    body: null,
+    createdAt: "2026-01-01T09:00:00.000Z"
+  },
+  {
+    id: "activity_reassigned",
+    findingId: "finding_1",
+    kind: "assignee_changed",
+    actorType: "user",
+    actorId: "owner@example.com",
+    actorName: "Tenant Owner",
+    fromValue: "owner@example.com",
+    toValue: "shane@example.com",
+    body: null,
+    createdAt: "2026-01-01T08:00:00.000Z"
   }
 ];
 
@@ -46,8 +86,26 @@ assert.match(interactive, /data-testid="finding-assignee-select"/);
 assert.match(interactive, /data-testid="finding-comment-input"/);
 assert.match(interactive, /Tenant Owner/);
 assert.match(interactive, /I am investigating this now/);
+assert.match(interactive, /data-testid="finding-activity-timeline"/);
+assert.match(interactive, /data-activity-kind="comment"/);
+assert.match(interactive, /data-activity-kind="status_changed"/);
+assert.match(interactive, /data-activity-kind="assignee_changed"/);
+assert.match(interactive, /<article\b/);
+assert.match(interactive, /commented/);
+assert.match(interactive, /changed status/);
+assert.match(interactive, />In progress</);
+assert.match(interactive, />Fixed</);
+assert.match(interactive, /aria-label="Tenant Owner assigned owner@example.com"/);
+assert.match(interactive, /aria-label="Tenant Owner unassigned owner@example.com"/);
+assert.match(interactive, /aria-label="Tenant Owner reassigned from owner@example.com to shane@example.com"/);
 assert.doesNotMatch(interactive, /reader@example.com/);
 assert.equal(findingActivityDescription(activity[1]), "changed status from In progress to Fixed");
+assert.equal(formatActivityTime("2026-01-01T12:00:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "5 minutes ago");
+assert.equal(formatActivityTime("2026-01-01T12:04:30.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "just now");
+assert.equal(formatActivityTime("2026-01-01T10:05:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "2 hours ago");
+assert.equal(formatActivityTime("2025-12-30T12:05:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "2 days ago");
+assert.equal(formatActivityTime("2026-01-01T12:10:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "in 5 minutes");
+assert.equal(formatActivityTime("not-a-date", Date.parse("2026-01-01T12:05:00.000Z")), "not-a-date");
 
 const readOnly = renderToStaticMarkup(<FindingCollaborationCard
   activity={[]}
