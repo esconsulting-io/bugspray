@@ -158,6 +158,7 @@ import {
   requestTelemetry,
   writeStructuredError
 } from "./observability.js";
+import { apiErrorResponse } from "./validation.js";
 
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const FINDINGS_PAGE_SIZE = 50;
@@ -832,13 +833,13 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
     const status = error instanceof multer.MulterError
       ? error.code === "LIMIT_FILE_SIZE" ? 413 : 400
       : (error as Error & { status?: number }).status || 500;
-    const message = error instanceof Error ? error.message : String(error);
-    const details = (error as Error & { details?: string[] }).details;
-    const ingestionHelp = status === 400 && req.method === "POST" && req.path === "/api/findings"
-      ? { helpUrl: "/api/findings/schema", ingestion: ingestionGuide() }
-      : {};
-    const publicMessage = status >= 500 ? "Bugspray could not complete the request." : message;
-    res.status(status).json({ error: publicMessage, ...(status < 500 && details ? { details } : {}), ...ingestionHelp });
+    res.status(status).json(apiErrorResponse(
+      error,
+      status,
+      req,
+      ingestionGuide,
+      "Bugspray could not complete the request."
+    ));
     if (status >= 500) {
       writeStructuredError("http_request_failed", error, {
         requestId: res.locals.requestId,

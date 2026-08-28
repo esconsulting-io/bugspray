@@ -110,6 +110,26 @@ export class HttpError extends Error {
   }
 }
 
+export function apiErrorResponse(
+  error: unknown,
+  status: number,
+  request: { method: string; path: string },
+  ingestionGuide: () => unknown,
+  publicServerError?: string
+) {
+  const message = error instanceof Error ? error.message : String(error);
+  const details = (error as Error & { details?: string[] }).details;
+  const hideInternalDetails = status >= 500 && Boolean(publicServerError);
+  const ingestionHelp = status === 400 && request.method === "POST" && request.path === "/api/findings"
+    ? { helpUrl: "/api/findings/schema", ingestion: ingestionGuide() }
+    : {};
+  return {
+    error: hideInternalDetails ? publicServerError! : message,
+    ...(!hideInternalDetails && details ? { details } : {}),
+    ...ingestionHelp
+  };
+}
+
 export function badRequest(message: string, details?: string[]) {
   return new HttpError(400, message, details);
 }
