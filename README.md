@@ -6,7 +6,7 @@ bugspray provides both the self-describing MCP server and HTTP API documented be
 
 ## Deploy
 
-Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and path-scoped Cloudflare Access configuration. A shared integration broker enables customer self-service Linear, Slack, and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md) and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
+Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and path-scoped Cloudflare Access configuration. `bugspray.io` is the shared workspace entry point: it validates workspace names against the broker registry and remembers only the last workspace used by that browser. The hint never grants access; the selected tenant's Cloudflare Access policy still authenticates and authorizes every user. A shared integration broker enables this routing plus customer self-service Linear, Slack, and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md) and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
 
 ## Run Locally
 
