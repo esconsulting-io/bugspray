@@ -21,7 +21,7 @@ const activity: FindingActivity[] = [
     actorName: "Tenant Owner",
     fromValue: null,
     toValue: null,
-    body: "I am investigating this now.",
+    body: "Review (https://example.com/checkout-total), https://en.wikipedia.org/wiki/Function_(mathematics), and http://[::1]. javascript:alert(1) https:// <script>alert(1)</script>.",
     createdAt: "2026-01-01T12:00:00.000Z"
   },
   {
@@ -85,7 +85,15 @@ const interactive = renderToStaticMarkup(<FindingCollaborationCard
 assert.match(interactive, /data-testid="finding-assignee-select"/);
 assert.match(interactive, /data-testid="finding-comment-input"/);
 assert.match(interactive, /Tenant Owner/);
-assert.match(interactive, /I am investigating this now/);
+assert.match(interactive, /href="https:\/\/example\.com\/checkout-total"/);
+assert.match(interactive, /href="https:\/\/en\.wikipedia\.org\/wiki\/Function_\(mathematics\)"/);
+assert.match(interactive, /href="http:\/\/\[::1\]"/);
+assert.match(interactive, /target="_blank"/);
+assert.match(interactive, /rel="noreferrer noopener"/);
+assert.doesNotMatch(interactive, /href="javascript:/);
+assert.doesNotMatch(interactive, /href="https:\/\/"/);
+assert.match(interactive, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+assert.doesNotMatch(interactive, /<script>/);
 assert.match(interactive, /data-testid="finding-activity-timeline"/);
 assert.match(interactive, /data-activity-kind="comment"/);
 assert.match(interactive, /data-activity-kind="status_changed"/);

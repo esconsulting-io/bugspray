@@ -1,5 +1,5 @@
-import type { FormEvent } from "react";
-import { useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { memo, useState } from "react";
 import type { FindingActivity, FindingStatus, TenantMember } from "@shared/types";
 import { ArrowRight, ArrowRightLeft, MessageSquareText, UserRoundCheck } from "lucide-react";
 import { statusLabel as findingStatusLabel } from "../finding-status";
@@ -11,6 +11,27 @@ function statusLabel(value: string | null) {
 
 const activityRelativeTimeFormatter = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const activityExactTimeFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const commentUrlPattern = /https?:\/\/[^\s<>"']+/gi;
+const trailingCommentUrlPunctuation = /[,.!?;:]+$/;
+const commentUrlDelimiterPairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+
+function trimTrailingCommentUrlPunctuation(candidate: string) {
+  let href = candidate.replace(trailingCommentUrlPunctuation, "");
+
+  while (true) {
+    const closingDelimiter = href.at(-1);
+    if (!closingDelimiter) return href;
+
+    const openingDelimiter = commentUrlDelimiterPairs[closingDelimiter];
+    if (!openingDelimiter) return href;
+
+    const openingCount = href.split(openingDelimiter).length - 1;
+    const closingCount = href.split(closingDelimiter).length - 1;
+    if (closingCount <= openingCount) return href;
+
+    href = href.slice(0, -1).replace(trailingCommentUrlPunctuation, "");
+  }
+}
 
 export function findingActivityDescription(activity: FindingActivity) {
   if (activity.kind === "comment") return null;
@@ -106,6 +127,42 @@ function ActivityTime({ value }: { value: string }) {
     </time>
   );
 }
+
+const CommentBody = memo(function CommentBody({ body }: { body: string }) {
+  const content: ReactNode[] = [];
+  let cursor = 0;
+
+  for (const match of body.matchAll(commentUrlPattern)) {
+    const candidate = match[0];
+    const href = trimTrailingCommentUrlPunctuation(candidate);
+    let isLink = false;
+    try {
+      const url = new URL(href);
+      isLink = ["http:", "https:"].includes(url.protocol) && Boolean(url.hostname);
+    } catch {
+      // Invalid URL-like text remains an escaped text node below.
+    }
+    if (!isLink) continue;
+
+    if (match.index > cursor) content.push(body.slice(cursor, match.index));
+    content.push(
+      <a
+        key={`${match.index}-${href}`}
+        href={href}
+        target="_blank"
+        rel="noreferrer noopener"
+        className="rounded-sm font-medium text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+      >
+        {href}
+      </a>
+    );
+    content.push(candidate.slice(href.length));
+    cursor = match.index + candidate.length;
+  }
+
+  if (cursor < body.length) content.push(body.slice(cursor));
+  return <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-800">{content}</p>;
+});
 
 export function FindingCollaborationCard({
   activity,
@@ -227,7 +284,7 @@ export function FindingCollaborationCard({
                         <span className="text-xs font-medium text-slate-500">commented</span>
                         <span className="ml-auto"><ActivityTime value={item.createdAt} /></span>
                       </header>
-                      <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-800">{item.body}</p>
+                      <CommentBody body={item.body || ""} />
                     </article>
                   ) : (
                     <div
