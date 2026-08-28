@@ -305,7 +305,7 @@ async function beginAuthorization(url: URL, env: McpGatewayBindings) {
   if (!Number(inserted.meta.changes || 0)) {
     throw new oauth.OAuthError(429, "too_many_requests", "Too many MCP authorization requests are pending. Try again later.");
   }
-  return gatewayHtml(200, tenantSelectionPage(requestId));
+  return gatewayHtml(200, tenantSelectionPage(requestId), true);
 }
 
 async function selectTenant(request: Request, env: McpGatewayBindings) {
@@ -917,12 +917,13 @@ function gatewayJson(status: number, body: unknown, headers: Record<string, stri
   }));
 }
 
-function gatewayHtml(status: number, body: string) {
+function gatewayHtml(status: number, body: string, allowTenantRedirect = false) {
+  const formAction = allowTenantRedirect ? "'self' https:" : "'self'";
   return withGatewayHeaders(new Response(body, {
     status,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline'"
+      "Content-Security-Policy": `default-src 'none'; base-uri 'none'; form-action ${formAction}; frame-ancestors 'none'; style-src 'unsafe-inline'`
     }
   }));
 }

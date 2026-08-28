@@ -60,6 +60,11 @@ const documentationResponse = await handleMcpGatewayRequest(
   env as never
 );
 assert.equal(documentationResponse.status, 200);
+assert.doesNotMatch(
+  String(documentationResponse.headers.get("content-security-policy")),
+  /form-action [^;]*https:/,
+  "non-OAuth gateway pages keep same-origin-only form submissions"
+);
 assert.match(await documentationResponse.text(), /Connect Bugspray/);
 
 const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
@@ -112,6 +117,11 @@ async function authorizationResponse(state: string, verifier: string) {
 async function startAuthorization(state: string, verifier: string) {
   const authorize = await authorizationResponse(state, verifier);
   assert.equal(authorize.status, 200);
+  assert.match(
+    String(authorize.headers.get("content-security-policy")),
+    /form-action 'self' https:/,
+    "the workspace selector allows its server-controlled redirect to an HTTPS tenant origin"
+  );
   assert.match(await authorize.text(), /Choose your Bugspray workspace/);
   const requestId = String(database.prepare(
     "SELECT id FROM mcp_gateway_authorization_requests WHERE state = ?"
