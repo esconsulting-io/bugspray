@@ -1,6 +1,7 @@
 import { jwtVerify, SignJWT } from "jose";
 import { sha256Base64Url } from "../apps/shared/crypto.js";
 import { isSameOriginFormSubmission } from "../apps/shared/form-submission.js";
+import { escapeHtml } from "../apps/shared/html.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
 import * as oauth from "../apps/shared/mcp-oauth.js";
 import { isTenantRole, type TenantRole } from "../apps/shared/types.js";
@@ -904,10 +905,6 @@ function gatewayDocumentationPage() {
   </main>
 </body>
 </html>`;
-}
-
-function escapeHtml(value: string) {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
 function gatewayJson(status: number, body: unknown, headers: Record<string, string> = {}) {

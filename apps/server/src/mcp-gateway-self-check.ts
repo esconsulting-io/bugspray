@@ -137,6 +137,11 @@ try {
     headers: { Cookie: cookie }
   });
   assert.equal(consent.status, 200);
+  assert.match(
+    consent.headers.get("content-security-policy") || "",
+    /form-action 'self' https:\/\/chatgpt\.com;/,
+    "the consent form can follow its approval redirect only to the registered MCP client origin"
+  );
   assert.match(await consent.text(), /Allow ChatGPT to access Syncly/);
   assert.equal(new URL(brokerRequests.at(-1)!.url).pathname, "/internal/mcp/authorization-request");
 
@@ -146,6 +151,11 @@ try {
   assert.equal(expiredConsent.status, 400);
   assert.match(await expiredConsent.text(), /authorization request expired/);
   assert.match(expiredConsent.headers.get("content-type") || "", /text\/html/);
+  assert.doesNotMatch(
+    expiredConsent.headers.get("content-security-policy") || "",
+    /form-action [^;]*https:/,
+    "OAuth error pages keep the default same-origin form policy"
+  );
 
   const crossOriginDecision = await fetch(`${baseUrl}/oauth/gateway/authorize`, {
     method: "POST",
