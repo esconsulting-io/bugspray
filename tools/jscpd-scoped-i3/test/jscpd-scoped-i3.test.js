@@ -200,6 +200,54 @@ test('scans files committed on the current branch', (t) => {
   assert.match(result.stderr, /src\/second\.py/);
 });
 
+test('ignores pre-existing clones outside changed lines', (t) => {
+  const repo = initRepo(t);
+  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
+  writeFile(
+    path.join(repo, 'src/second.ts'),
+    `${duplicatedFunction('second')}\nexport const state = 'before';\n`
+  );
+  commitAll(repo);
+  assert.equal(
+    run('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo }).status,
+    0
+  );
+  assert.equal(run('git', ['switch', '-qc', 'feature'], { cwd: repo }).status, 0);
+  writeFile(
+    path.join(repo, 'src/second.ts'),
+    `${duplicatedFunction('second')}\nexport const state = 'after';\n`
+  );
+  commitAll(repo, 'change unrelated line');
+
+  const result = runTool(repo, ['--no-suppress']);
+  assert.equal(result.status, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stdout, /No unsuppressed duplicates found/);
+});
+
+test('checks adjacent lines when a deletion creates a clone', (t) => {
+  const repo = initRepo(t);
+  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
+  writeFile(
+    path.join(repo, 'src/second.ts'),
+    duplicatedFunction('second').replace(
+      '  const parts',
+      "  console.log('unique separator');\n  const parts"
+    )
+  );
+  commitAll(repo);
+  assert.equal(
+    run('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo }).status,
+    0
+  );
+  assert.equal(run('git', ['switch', '-qc', 'feature'], { cwd: repo }).status, 0);
+  writeFile(path.join(repo, 'src/second.ts'), duplicatedFunction('second'));
+  commitAll(repo, 'remove unique separator');
+
+  const result = runTool(repo, ['--no-suppress']);
+  assert.equal(result.status, 1, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stderr, /src\/second\.ts/);
+});
+
 test('scans large files with 5000-line clones and catches the 4/20 clone', (t) => {
   const repo = initRepo(t);
   const longClone = Array.from(

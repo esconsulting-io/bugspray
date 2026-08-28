@@ -403,7 +403,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         : { reproScriptPath: describedSchema })
     }).strict();
   };
-  const replacementSchema = reproOperationSchema(reproReplacementContract, false);
+  const retrySchema = reproOperationSchema(reproReplacementContract, false);
   const validationRetrySchema = reproOperationSchema(reproRetryContract, true);
   const reproPreflightSchema = artifactMode === "inline"
     ? z.object({
@@ -1223,7 +1223,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       title: "Replace a published finding's repro script",
       description:
         'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
-      inputSchema: replacementSchema,
+      inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
     async (input: Record<string, unknown>) => {
