@@ -42,10 +42,14 @@ request, re-run CI, or open pull requests. The gate owns the PR comment; you own
 
 ## Authentication and the preview origin
 
-1. Call `bugspray.get_reporting_guide`.
-2. Call `bugspray.list_auth_profiles` and select `<AUTH_PROFILE>` if it is ready or
+1. Call Bugspray's `get_reporting_guide` tool and follow its live workflow and policies. If the tool
+   returns `connectionError` or the guide cannot be loaded, treat that as a tooling blocker, submit no
+   finding, and report it in the run summary. Handle validation drafts as the guide directs before new
+   discovery. If a pending draft outlives the practical preflight budget, record its ID as unresolved for
+   the next run instead of waiting indefinitely.
+2. Call `list_auth_profiles` and select `<AUTH_PROFILE>` if it is ready or
    `automaticReauthConfigured` is true.
-3. Call `bugspray.start_authenticated_discovery` with exactly these three arguments:
+3. Call `start_authenticated_discovery` with exactly these three arguments:
 
    - `profileId` — the ID of the profile you selected in step 2.
    - `sourceRunId` — `<BUGSPRAY_RUN_ID>`.
@@ -61,15 +65,18 @@ request, re-run CI, or open pull requests. The gate owns the PR comment; you own
    a blocker. Do not retry without `applicationUrl` — that call succeeds, and succeeds against the wrong
    build.
 
-   Preserve the exact `sessionId` it returns and use it unchanged for every discovery status, browser,
-   evidence, and stop call. Never substitute the authentication profile ID.
-4. Poll `bugspray.get_discovery_session` with that exact `sessionId` until ready.
-5. **Confirm the origin before testing anything.** Call `bugspray.browser_snapshot` and check that the
+   Preserve the exact `id` returned by `start_authenticated_discovery` and pass that value unchanged in
+   the `sessionId` argument to every discovery status, browser, evidence, and stop call. Never substitute
+   the authentication profile ID.
+4. Poll `get_discovery_session` with that exact discovery session ID in the `sessionId` argument for up to
+   60 seconds until ready or finished. If it finishes or remains unready, call `stop_discovery_session`,
+   submit no finding, and report its status and error as a blocker.
+5. **Confirm the origin before testing anything.** Call `browser_snapshot` and check that the
    URL is on `<PREVIEW_URL>`. A discovery session explores exactly one application origin: the one
    `applicationUrl` selected, or — when `applicationUrl` was omitted — the authentication profile's own
    origin, which is the shared tenant host. That fallback is silent, so everything appears to work.
    If the first snapshot is not on `<PREVIEW_URL>`, stop immediately: call
-   `bugspray.stop_discovery_session`, submit no finding, and report the origin mismatch as a blocker.
+   `stop_discovery_session`, submit no finding, and report the origin mismatch as a blocker.
    A sweep of the shared tenant host is a sweep of the wrong build and is worse than no sweep at all.
 6. Wait for pages and requests to reach their settled final state.
 
@@ -106,7 +113,7 @@ opposite: it goes where the diff went, every time.
 - Stay inside the list. If you believe an unlisted route is implicated, name it in the run summary rather
   than spending budget on it. Coverage outside `<ROUTE_TABLE>` is unattributable to this PR and dilutes
   the signal the reviewer is waiting for.
-- Where a weighted route offers click-and-drag behavior, exercise it with `bugspray.browser_drag`. Use
+- Where a weighted route offers click-and-drag behavior, exercise it with `browser_drag`. Use
   source and target locators for reordering and relative positions for dashboard grids, canvases, or
   resize handles. Verify the resulting state and restore it.
 
@@ -162,84 +169,47 @@ sandbox and no reset. Treat every write as a write to someone else's working env
   application.
 - Do not report backend behavior as PR-caused. The backend is shared and is not built from this PR.
 
-## What qualifies as a finding
+## Findings
 
-Only report behavior that materially breaks a real user workflow, produces an incorrect result or state,
-risks data loss, or creates a security or privacy problem. Skip cosmetic issues, wording, minor
-accessibility issues, transient loading states, browser-tool failures, and speculation.
+Only pursue findings that meet the live reporting guide's finding bar. Because this sweep has no
+baseline environment, report what the preview does without claiming that the pull request caused it.
+Establish intended behavior with authoritative product evidence, reproduce from a plausible,
+user-reachable known state, and verify after fresh navigation or reload. A direct route may be setup, but
+direct navigation alone cannot be the reported defect.
 
-## For each possible bug
+For each candidate, follow the live guide through authenticated discovery, duplicate checking,
+deterministic repro validation, submission, validation waiting, and retained-video review. Treat
+discovery screenshots and recordings as inspection aids only. Do not describe a finding as submitted or
+published until Bugspray reports that validation passed. Directed routes often revisit known findings, so
+the guide's duplicate check remains mandatory before every submission.
 
-1. Start from a known state, reproduce the bug, then reload that page and reproduce it once more.
-2. Use Bugspray browser snapshots and actions for authenticated interaction.
-3. Capture staged screenshots for persistent static failures. Use Bugspray recording tools only when
-   timing or sequence is essential.
-4. Create and attach the shortest deterministic Playwright repro possible.
-   Keep every user-visible value realistic: use a fixed natural prompt or name and assert it exactly;
-   never add QA sentinels, run IDs, marker prefixes, or `reply with exactly` scaffolding merely to
-   simplify locators.
-   Keep the initial `page.goto` and readiness checks in setup before `Repro 1`; do not submit that setup
-   navigation as a reproduction step. A direct URL cannot be a `Repro N` action. Only a reload or refresh
-   may be one when the bug concerns refresh or loading behavior.
-   Give each submitted step one matching literal, sequential `await test.step("Repro N", async () => {
-   ... })` block. Each block holds one visible action or one bug-relevant observation. Enter it before the
-   described action, and execute every described navigation, interaction, or observation inside its
-   matching block. Setup may contain only prerequisites omitted from the submitted steps; it cannot hide
-   required repro actions or observations.
-   Choose the conclusive outcome only after the last `Repro N` block. Race one explicit, scoped bug
-   locator against one healthy locator; aggregate text, opaque predicates, and one-sided required states
-   fail preflight.
-   Express generated or volatile results as runtime, value-agnostic invariants in the finding and both
-   outcomes. Quoted generated values are examples unless the exact value is the defect. Before dropping a
-   candidate as unrepairable, verify that no claim-level invariant can test the symptom.
-   Verify every hard-coded workflow fixture's behavioral preconditions before `Repro 1`; return
-   inconclusive `fixture_changed:` when they no longer hold.
-   Scroll the winning bug-or-healthy locator into view before reporting an outcome, then assert
-   `expect(locator).toBeInViewport({ ratio: 1 })`; `toBeVisible()` can pass outside the recorded viewport.
-   Put required teardown in a `finally` block under `await test.step("Cleanup", async () => { ... })`;
-   Bugspray leaves cleanup out of the retained video.
-   **Build every URL in the script from the `APP_BASE_URL` environment variable the repro runner
-   provides. Never hard-code `<PREVIEW_URL>`.** The preview is deleted when the pull request closes, and a
-   script pinned to it becomes unrunnable the moment it is most useful.
-5. Call `bugspray.search_findings` and inspect likely matches with `bugspray.get_finding`. Search before
-   every submission. The route list is derived from finding history, so a directed sweep lands on
-   previously reported bugs more often than a rotating one does — an unchecked duplicate is the fastest
-   way to make this gate ignorable. Retain the exact search queries and a brief conclusion explaining why
-   no returned finding represents the same bug.
-6. Before submission, write the required internal best-effort analysis: separate observations from
-   hypotheses, record checks performed, state the likely explanation or `unknown`, note credible
-   alternatives and unresolved product intent, and choose low, medium, or high confidence in that
-   explanation.
-7. Submit only a verified, non-duplicate finding through `bugspray.submit_finding`, referencing the
-   staged evidence IDs. Set `duplicateCheck.confirmed` to `true` and include the retained queries and
-   review conclusion in `duplicateCheck`. Findings land in the normal inbox alongside every other finding.
-   Additionally:
-   - Include `pr-<PR_NUMBER>` in `tags`.
-   - Set `sourceRunId` to `<BUGSPRAY_RUN_ID>`.
-   - Set `appBaseUrl` to `<PREVIEW_URL>` and `url` to the preview URL where the behavior occurred.
-   - Set `requiresAuth` and `authProfileId` for protected findings.
-   - In the Evidence section, record `<HEAD_SHA>` and the equivalent path on the durable tenant host, so
-     the finding stays actionable after the preview is torn down.
-8. Pass all submitted finding IDs to `bugspray.wait_for_findings` instead of polling each finding
-   separately.
-9. After validation passes, call `bugspray.get_finding_video_download` and review the retained repro
-   video. If the exact named symptom is not readable in the viewport, replace and revalidate the script
-   before reporting the submission complete.
+Build every repro URL from the `APP_BASE_URL` environment variable supplied by the runner. Never hard-code
+`<PREVIEW_URL>`; the preview is deleted when the pull request closes.
+
+Preserve this gate's PR-specific metadata on every submitted finding:
+
+- Include `pr-<PR_NUMBER>` in `tags`.
+- Set `sourceRunId` to `<BUGSPRAY_RUN_ID>`.
+- Set `appBaseUrl` to `<PREVIEW_URL>` and `url` to the exact preview URL where the behavior occurred.
+- Set `authentication` to `{ mode: "profile", profileId: <selected profile ID> }` for protected findings.
+- In the Evidence section, record `<HEAD_SHA>` and the equivalent path on the durable tenant host so the
+  finding remains actionable after preview teardown.
+
+Findings land in the normal inbox alongside every other finding.
 
 Do not abandon a candidate solely because a locator is ambiguous. Within the time box, use snapshots,
-scoped or CSS locators, normal product controls, and observable URL/content state to find another
-deterministic repro. Treat a direct route as setup only; drop any candidate that depends on entering its
-URL directly.
+scoped semantic or CSS locators, normal product controls, and observable URL or rendered-content state to
+find a deterministic interaction path.
 
 ## Session recovery
 
 If a browser or evidence call reports that the discovery browser disconnected, is recovering, or is
-queued or starting, poll `bugspray.get_discovery_session` with the exact original `sessionId` for up to 60
-seconds until it is ready or finished. When it is ready, call `bugspray.browser_snapshot` before
-continuing; the interrupted command may have completed, so continue from the observed state instead of
-automatically replaying it. If any browser, evidence, or stop call says "Discovery session not found,"
-check the exact original `sessionId` once and treat an already-finished session as successful cleanup;
-otherwise follow the same recovery workflow. Call `bugspray.submit_feedback` only when recovery remains
+queued or starting, poll `get_discovery_session` with the exact discovery session ID in the `sessionId`
+argument for up to 60 seconds until it is ready or finished. When it is ready, call `browser_snapshot`
+before continuing. The interrupted command may have completed, so continue from the observed state instead
+of automatically replaying it. If any browser, evidence, or stop call says "Discovery session not found,"
+check that exact discovery session ID once and treat an already-finished session as successful cleanup;
+otherwise follow the same recovery workflow. Call `submit_feedback` only when recovery remains
 unready after 60 seconds, finishes with an error, or the first post-recovery snapshot fails, and include
 the `sessionId`, failed tool, exact error, and final session status.
 
@@ -247,8 +217,8 @@ Recovery time counts against the time box. It does not extend it.
 
 ## Cleanup and run summary
 
-Always call `bugspray.stop_discovery_session` with the exact original `sessionId` when the sweep finishes
-or becomes blocked. If cleanup cannot be confirmed, say so in the run summary.
+Always call `stop_discovery_session` with that same discovery session ID in the `sessionId` argument when
+the sweep finishes or becomes blocked. If cleanup cannot be confirmed, say so in the run summary.
 
 The run summary must state, factually and without a verdict:
 
