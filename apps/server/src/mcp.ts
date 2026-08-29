@@ -110,6 +110,8 @@ const reproStepMarkerContract =
 const reproStepStyle = "interaction";
 const reproStepGuidance =
   "Assigned reproduction-step style: interaction-level. Write reproduction steps as a flat, atomic sequence matching the visible repro from a known starting state. Each step must contain exactly one required visible user action—such as click, drag, fill, select, press, or reload—or exactly one bug-relevant observation. Never combine multiple actions using “and,” “then,” or a comma, even when they are tightly coupled. Split menu opening from item selection, configuration from saving, and reloading from subsequent navigation. Keep observations separate from the actions that cause them. Include only required actions and observations. Omit settling, waiting, diagnostics, evidence capture, optional setup, alternative paths, commentary, and cleanup.";
+const slackNotificationGuidance =
+  "Unless the current user explicitly requests a Slack override, omit suppressSlackNotification and follow Bugspray's configured Slack setting. Never suppress Slack merely because the user did not request a notification.";
 
 const reportingGuide = (reportMissingFeatures = false) => `# Reporting findings with bugspray
 
@@ -127,6 +129,8 @@ Use this sequence:
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding and repair an action_required match instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Immediately before submit_finding, retry_repro_validation, or replace_repro_script, call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then submit one reproducible, user-impacting finding with the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
+
+${slackNotificationGuidance}
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
@@ -324,8 +328,8 @@ const submitBaseSchema = z.object({
   ),
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
-  notifySlack: z.boolean().optional().describe(
-    "Override Slack delivery for this finding. Omit to follow the deployment default."
+  suppressSlackNotification: z.literal(true).optional().describe(
+    "Exceptional override. Set only when the current user explicitly requests that Slack not be notified; otherwise omit it and follow Bugspray's configured Slack setting."
   ),
   authentication: authenticationSchema.describe(
     "Declare whether the finding runs logged out or uses a ready configured profile."
@@ -1170,7 +1174,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. ${runtimeIdentityGuidance} Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. ${findingAnalysisGuidance} Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
+        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. ${runtimeIdentityGuidance} ${slackNotificationGuidance} Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. ${findingAnalysisGuidance} Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1194,7 +1198,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         agentName: formatRuntimeIdentity(input.modelName, input.reasoningEffort),
         sourceRunId: input.sourceRunId || null,
         appBaseUrl: input.appBaseUrl || null,
-        ...(input.notifySlack === undefined ? {} : { notifySlack: input.notifySlack }),
+        ...(input.suppressSlackNotification === true ? { notifySlack: false } : {}),
         requiresAuth: input.authentication.mode !== "none",
         authProfileId: input.authentication.mode === "profile" ? input.authentication.profileId : null,
         reproValidationRequired: true

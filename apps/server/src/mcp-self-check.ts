@@ -20,6 +20,14 @@ function assertSeverityRubric(text: string) {
     assert.ok(text.includes(`${level} (${rangeLabel})`));
   }
 }
+
+function submittedFindingMetadata(body: string) {
+  const metadataPart = body.indexOf('name="metadata"');
+  const jsonStart = body.indexOf("{", metadataPart);
+  const jsonEnd = body.indexOf("\r\n--", jsonStart);
+  assert.ok(metadataPart >= 0 && jsonStart >= 0 && jsonEnd > jsonStart, "Submitted multipart body must contain metadata JSON.");
+  return JSON.parse(body.slice(jsonStart, jsonEnd)) as Record<string, unknown>;
+}
 const reproScriptPath = path.join(tempDir, "repro.spec.ts");
 const validReproScript = `import { expect, test } from "@playwright/test";
 import { writeFileSync } from "node:fs";
@@ -417,6 +425,8 @@ try {
   assert.match(submitTool?.description || "", /use a fixed natural value/i);
   assert.match(submitTool?.description || "", /exact runtime model name and configured reasoning effort/i);
   assert.match(submitTool?.description || "", /inspect.*runtime metadata.*immediately before submission/i);
+  assert.match(submitTool?.description || "", /Unless the current user explicitly requests a Slack override/i);
+  assert.match(submitTool?.description || "", /omit suppressSlackNotification/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(submitTool?.inputSchema.required?.includes("analysis"));
   assert.ok(submitTool?.inputSchema.required?.includes("analysisConfidence"));
@@ -451,6 +461,13 @@ try {
   assert.match(modelNameSchema?.description || "", /Do not use a task, role, client, or invented persona/i);
   const reasoningEffortSchema = submitTool?.inputSchema.properties?.reasoningEffort as { description?: string } | undefined;
   assert.match(reasoningEffortSchema?.description || "", /configured reasoning effort/i);
+  const slackSuppressionSchema = submitTool?.inputSchema.properties?.suppressSlackNotification as {
+    const?: boolean;
+    description?: string;
+  } | undefined;
+  assert.equal(slackSuppressionSchema?.const, true);
+  assert.match(slackSuppressionSchema?.description || "", /only when the current user explicitly requests/i);
+  assert.equal(submitTool?.inputSchema.properties?.notifySlack, undefined);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
@@ -827,6 +844,8 @@ try {
   assert.equal((reportingGuide.structuredContent as { reproStepStyle?: string }).reproStepStyle, "interaction");
   assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
   assert.match(JSON.stringify(reportingGuide.content), /submit_finding\.duplicateCheck/);
+  assert.match(JSON.stringify(reportingGuide.content), /Unless the current user explicitly requests a Slack override/i);
+  assert.match(JSON.stringify(reportingGuide.content), /Never suppress Slack merely because the user did not request a notification/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
@@ -992,9 +1011,29 @@ try {
   });
   assert.equal(blockedSubmission.isError, true);
 
-  const submission = await client.callTool({
+  const legacySlackOverride = await client.callTool({
     name: "submit_finding",
     arguments: validSubmission({ notifySlack: false })
+  });
+  assert.equal(legacySlackOverride.isError, true);
+
+  const invalidSlackSuppression = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ suppressSlackNotification: false })
+  });
+  assert.equal(invalidSlackSuppression.isError, true);
+
+  const defaultSubmission = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ title: "Default Slack policy finding" })
+  });
+  assert.match(JSON.stringify(defaultSubmission.content), /finding_2/);
+  const defaultMetadata = submittedFindingMetadata(submittedBodies[0]);
+  assert.equal(Object.hasOwn(defaultMetadata, "notifySlack"), false);
+
+  const submission = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ suppressSlackNotification: true })
   });
   assert.match(JSON.stringify(submission.content), /finding_2/);
   assert.match(JSON.stringify(submission.content), /Validation draft only/);
@@ -1062,7 +1101,8 @@ try {
   assert.doesNotMatch(submittedBody, /"modelName"|"reasoningEffort"/);
   assert.match(submittedBody, /requiresAuth/);
   assert.match(submittedBody, /reproValidationRequired/);
-  assert.match(submittedBody, /"notifySlack":false/);
+  const suppressedMetadata = submittedFindingMetadata(submittedBodies[1]);
+  assert.equal(suppressedMetadata.notifySlack, false);
   assert.match(submittedBody, /auth_member/);
   assert.doesNotMatch(submittedBody, /finalStateVerified/);
   assert.doesNotMatch(submittedBody, /duplicateCheck/);

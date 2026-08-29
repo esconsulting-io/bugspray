@@ -152,6 +152,9 @@ try {
     const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
     const submitSchema = JSON.stringify(submitTool?.inputSchema);
     assert.match(submitSchema, /source/);
+    assert.match(submitTool?.description || "", /Unless the current user explicitly requests a Slack override/i);
+    assert.match(submitSchema, /suppressSlackNotification/);
+    assert.doesNotMatch(submitSchema, /notifySlack/);
     assert.doesNotMatch(submitSchema, /screenshots|visualEvidence|screenshotPaths|reproScriptPath|not_automatable/);
     const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
     const preflightSchema = JSON.stringify(preflightTool?.inputSchema);
@@ -172,6 +175,7 @@ try {
     assert.match(fixVerificationTool?.description || "", /without requiring a deployment/i);
     const reportingGuide = await mcpClient.callTool({ name: "get_reporting_guide", arguments: {} });
     assert.match(JSON.stringify(reportingGuide.content), /https:\/\/syncly\.bugspray\.io/);
+    assert.match(JSON.stringify(reportingGuide.content), /Never suppress Slack merely because the user did not request a notification/i);
     const feedback = await mcpClient.callTool({
       name: "submit_feedback",
       arguments: {
