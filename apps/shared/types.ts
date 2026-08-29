@@ -63,6 +63,7 @@ export type Finding = {
   url: string | null;
   severity: number;
   status: FindingStatus;
+  assigneeEmail: string | null;
   reproValidationStatus: ReproValidationStatus;
   activeReproScriptArtifactId: string | null;
   falsePositiveFeedback: string | null;
@@ -280,6 +281,28 @@ export type TenantMember = {
   updatedAt: string;
 };
 
+export type FindingActivityActorType = "user" | "service" | "system";
+export type FindingActivityKind = "comment" | "status_changed" | "assignee_changed";
+
+export type FindingActivityActor = {
+  type: FindingActivityActorType;
+  id: string;
+  name: string;
+};
+
+export type FindingActivity = {
+  id: string;
+  findingId: string;
+  kind: FindingActivityKind;
+  actorType: FindingActivityActorType;
+  actorId: string;
+  actorName: string;
+  fromValue: string | null;
+  toValue: string | null;
+  body: string | null;
+  createdAt: string;
+};
+
 export type ServiceTokenScope = "read" | "submit" | "auth_state" | "mcp";
 
 export type ServiceToken = {
@@ -366,6 +389,7 @@ export type NetworkLogEntry = {
 };
 
 export type FindingDetail = Finding & {
+  activity: FindingActivity[];
   artifacts: Artifact[];
   reproRuns: ReproRun[];
   latestReproRun: ReproRun | null;

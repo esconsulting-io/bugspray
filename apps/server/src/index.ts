@@ -45,6 +45,19 @@ import { createAccessControl } from "./access.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail as buildFindingStatusDetail } from "./finding-row.js";
+import {
+  asFindingActivity,
+  findingActivityActor,
+  findingActivityValues,
+  identityDisplayName,
+  type FindingActivityInput,
+  parseFindingAssigneeEmail,
+  parseFindingComment,
+  requireAssignableMember,
+  reproActivityActor
+} from "./finding-activity.js";
+import { asTenantMember } from "./tenant-row.js";
+import { parseFindingFieldUpdates } from "./finding-update.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import {
   FINDING_LIST_COLUMNS,
@@ -353,6 +366,7 @@ db.exec(`
     url TEXT,
     severity REAL NOT NULL CHECK (severity >= 1.0 AND severity <= 10.0),
     status TEXT NOT NULL,
+    assignee_email TEXT,
     repro_validation_status TEXT NOT NULL DEFAULT 'not_required',
     active_repro_script_artifact_id TEXT,
     false_positive_feedback TEXT,
@@ -451,6 +465,33 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS tenant_memberships (
+    email TEXT PRIMARY KEY COLLATE NOCASE,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'reviewer', 'read_only')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS finding_activity (
+    id TEXT PRIMARY KEY,
+    finding_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('comment', 'status_changed', 'assignee_changed')),
+    actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'service', 'system')),
+    actor_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    from_value TEXT,
+    to_value TEXT,
+    body TEXT,
+    dedupe_key TEXT UNIQUE,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (finding_id) REFERENCES findings(id) ON DELETE CASCADE,
+    CHECK (
+      (kind = 'comment' AND body IS NOT NULL AND length(trim(body)) > 0 AND from_value IS NULL AND to_value IS NULL)
+      OR (kind = 'status_changed' AND body IS NULL AND from_value IS NOT NULL AND to_value IS NOT NULL)
+      OR (kind = 'assignee_changed' AND body IS NULL AND (from_value IS NOT NULL OR to_value IS NOT NULL))
+    )
+  );
+
   CREATE TABLE IF NOT EXISTS mcp_activity (
     id TEXT PRIMARY KEY,
     tool_name TEXT NOT NULL,
@@ -480,6 +521,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS ingestion_events_created_at_idx ON ingestion_events(created_at);
   CREATE INDEX IF NOT EXISTS ingestion_events_outcome_idx ON ingestion_events(outcome);
   CREATE INDEX IF NOT EXISTS agent_feedback_created_at_idx ON agent_feedback(created_at);
+  CREATE INDEX IF NOT EXISTS finding_activity_finding_created_idx ON finding_activity(finding_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS mcp_activity_created_at_idx ON mcp_activity(created_at);
   CREATE INDEX IF NOT EXISTS mcp_activity_finding_id_idx ON mcp_activity(finding_id);
   CREATE INDEX IF NOT EXISTS mcp_activity_script_sha256_idx ON mcp_activity(script_sha256);
@@ -512,7 +554,20 @@ ensureColumn("findings", "notify_slack", "INTEGER CHECK (notify_slack IN (0, 1))
 ensureColumn("findings", "repro_validation_status", "TEXT NOT NULL DEFAULT 'not_required'");
 ensureColumn("findings", "active_repro_script_artifact_id", "TEXT");
 ensureColumn("findings", "public_number", "INTEGER");
+ensureColumn("findings", "assignee_email", "TEXT");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
+
+function inImmediateTransaction<T>(operation: () => T) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = operation();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
 const hadRunnerStatus = (db.prepare("PRAGMA table_info(repro_runs)").all() as Array<{ name: string }>)
   .some((row) => row.name === "runner_status");
@@ -777,6 +832,34 @@ function getFinding(id: string) {
   return row ? asFinding(row) : null;
 }
 
+function requireFinding(id: string) {
+  const finding = getFinding(id);
+  if (!finding) throw new HttpError(404, "Finding not found.");
+  return finding;
+}
+
+function getFindingActivity(findingId: string) {
+  return (db.prepare(
+    "SELECT * FROM finding_activity WHERE finding_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200"
+  ).all(findingId) as Record<string, unknown>[]).map(asFindingActivity);
+}
+
+function insertFindingActivity(input: FindingActivityInput) {
+  db.prepare(`INSERT INTO finding_activity
+    (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, body, dedupe_key, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(...findingActivityValues(input));
+}
+
+function validAssigneeEmail(value: unknown) {
+  const email = parseFindingAssigneeEmail(value);
+  if (!email) return null;
+  const member = db.prepare(
+    "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE"
+  ).get(email) as { role?: string } | undefined;
+  return requireAssignableMember(email, member?.role);
+}
+
 function findingPublicUrl(req: express.Request, publicNumber: number) {
   const base = PUBLIC_URL || `${req.protocol}://${req.get("host")}`;
   return `${base}${findingPath(publicNumber)}`;
@@ -796,11 +879,10 @@ function hashSlackState(state: string) {
   return crypto.createHash("sha256").update(state).digest("base64url");
 }
 
-function responseAttribution(res: express.Response) {
+const responseAttribution = (res: express.Response) => {
   const identity = res.locals.bugsprayIdentity as { email?: string; name?: string | null } | undefined;
-  const value = (identity?.name?.trim() || identity?.email?.trim() || "").replace(/[\u0000-\u001f\u007f]/g, " ").trim();
-  return value ? value.slice(0, 320) : undefined;
-}
+  return identityDisplayName(identity);
+};
 
 async function tryNotifySlackFinding(
   findingId: string,
@@ -2340,6 +2422,13 @@ app.post(
   }
 );
 
+app.get("/api/members", (_req, res) => {
+  const members = (db.prepare(
+    "SELECT * FROM tenant_memberships ORDER BY email COLLATE NOCASE"
+  ).all() as Record<string, unknown>[]).map(asTenantMember);
+  res.json({ members });
+});
+
 app.get("/api/findings", (req, res, next) => {
   try {
     const sortMap = {
@@ -2507,6 +2596,7 @@ app.get("/api/findings/:id", (req, res, next) => {
       : reproRuns.find((run) => run.validationPurpose === "replacement") || null;
     const detail: FindingDetail = {
       ...finding,
+      activity: getFindingActivity(finding.id),
       artifacts,
       reproRuns,
       latestReproRun,
@@ -2553,100 +2643,66 @@ function replacementStatus(
   return "rejected";
 }
 
-app.patch("/api/findings/:id", (req, res, next) => {
-  try {
-    const finding = getFinding(req.params.id);
-    if (!finding) return res.status(404).json({ error: "Finding not found." });
-    const updates: string[] = [];
-    const params: SQLInputValue[] = [];
-    let falsePositiveFeedback = finding.falsePositiveFeedback;
-
-    if (req.body.bulkDismiss !== undefined && (req.body.bulkDismiss !== true || req.body.status !== "dismissed")) {
-      throw badRequest("bulkDismiss is only supported when dismissing findings.");
+app.patch("/api/findings/:id", (req, res) => {
+    const finding = requireFinding(req.params.id);
+    const timestamp = nowIso();
+    const { updates, values, authUpdate, statusChange } = parseFindingFieldUpdates(req.body, finding, timestamp);
+    const params: SQLInputValue[] = values;
+    const activity: Array<Parameters<typeof insertFindingActivity>[0]> = [];
+    if (authUpdate) {
+      validateAuthSelection(authUpdate.requiresAuth, authUpdate.authProfileId);
     }
-
-    if (req.body.requiresAuth !== undefined || req.body.authProfileId !== undefined) {
-      let requiresAuth = finding.requiresAuth;
-      let authProfileId = finding.authProfileId;
-      if (req.body.requiresAuth !== undefined) {
-        if (typeof req.body.requiresAuth !== "boolean") throw badRequest("requiresAuth must be a boolean.");
-        requiresAuth = req.body.requiresAuth;
-        if (!requiresAuth) authProfileId = null;
+    const actor = findingActivityActor(res.locals);
+    if (statusChange) {
+      activity.push({
+        findingId: finding.id,
+        kind: "status_changed",
+        actor,
+        fromValue: statusChange.from,
+        toValue: statusChange.to,
+        createdAt: timestamp
+      });
+    }
+    if (req.body.assigneeEmail !== undefined) {
+      const assigneeEmail = validAssigneeEmail(req.body.assigneeEmail);
+      updates.push("assignee_email = ?");
+      params.push(assigneeEmail);
+      if (assigneeEmail !== finding.assigneeEmail) {
+        activity.push({
+          findingId: finding.id,
+          kind: "assignee_changed",
+          actor,
+          fromValue: finding.assigneeEmail,
+          toValue: assigneeEmail,
+          createdAt: timestamp
+        });
       }
-      if (req.body.authProfileId !== undefined) {
-        if (req.body.authProfileId !== null &&
-          (typeof req.body.authProfileId !== "string" || !req.body.authProfileId.trim())) {
-          throw badRequest("authProfileId must be a non-empty string or null.");
-        }
-        authProfileId = typeof req.body.authProfileId === "string" ? req.body.authProfileId.trim() : null;
-        if (authProfileId) requiresAuth = true;
-      }
-      validateAuthSelection(requiresAuth, authProfileId);
-      updates.push("requires_auth = ?", "auth_profile_id = ?");
-      params.push(requiresAuth ? 1 : 0, authProfileId);
-    }
-
-    if (req.body.status !== undefined) {
-      if (typeof req.body.status !== "string" || !statuses.has(req.body.status as FindingStatus)) {
-        throw badRequest("Unsupported status.");
-      }
-      updates.push("status = ?");
-      params.push(req.body.status);
-    }
-    if (req.body.falsePositiveFeedback !== undefined) {
-      if (req.body.falsePositiveFeedback === null) {
-        if ((req.body.status ?? finding.status) === "dismissed") {
-          throw badRequest("Move the finding out of dismissed status before withdrawing falsePositiveFeedback.");
-        }
-        falsePositiveFeedback = null;
-        updates.push("false_positive_feedback_deleted_at = ?");
-        params.push(nowIso());
-      } else if (typeof req.body.falsePositiveFeedback !== "string" || !req.body.falsePositiveFeedback.trim()) {
-        throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
-      } else {
-        falsePositiveFeedback = req.body.falsePositiveFeedback.trim();
-        updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
-        params.push(falsePositiveFeedback);
-      }
-    }
-    if (req.body.status === "dismissed" && !falsePositiveFeedback && req.body.bulkDismiss !== true) {
-      throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
-    }
-    if (req.body.severity !== undefined) {
-      const severity = Number(req.body.severity);
-      if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
-        throw badRequest("severity must be between 1.0 and 10.0.");
-      }
-      updates.push("severity = ?");
-      params.push(severity);
-    }
-    if (req.body.title !== undefined) {
-      if (typeof req.body.title !== "string" || !req.body.title.trim()) throw badRequest("title is required.");
-      updates.push("title = ?");
-      params.push(req.body.title.trim());
-    }
-    if (req.body.description !== undefined) {
-      if (typeof req.body.description !== "string" || !req.body.description.trim()) {
-        throw badRequest("description is required.");
-      }
-      updates.push("description = ?");
-      params.push(req.body.description.trim());
-    }
-    if (req.body.tags !== undefined) {
-      const details: string[] = [];
-      const tags = validateTags(req.body.tags, details, "tags");
-      if (details.length) throw badRequest("tags do not match the finding schema.", details);
-      updates.push("tags = ?");
-      params.push(JSON.stringify(tags));
     }
     if (updates.length === 0) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
-    params.push(nowIso(), finding.id);
-    db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?`).run(...params);
+    params.push(timestamp, finding.id);
+    inImmediateTransaction(() => {
+      db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?`).run(...params);
+      for (const event of activity) insertFindingActivity(event);
+    });
     res.json(getFinding(finding.id));
-  } catch (error) {
-    next(error);
-  }
+});
+
+app.post("/api/findings/:id/comments", (req, res) => {
+  const finding = requireFinding(req.params.id);
+  const body = parseFindingComment(req.body?.body);
+  const timestamp = nowIso();
+  inImmediateTransaction(() => {
+    insertFindingActivity({
+      findingId: finding.id,
+      kind: "comment",
+      actor: findingActivityActor(res.locals),
+      body,
+      createdAt: timestamp
+    });
+    db.prepare("UPDATE findings SET updated_at = ? WHERE id = ?").run(timestamp, finding.id);
+  });
+  res.status(201).json(getFindingActivity(finding.id)[0]);
 });
 
 app.delete("/api/findings/:id", (req, res, next) => {
@@ -3169,7 +3225,9 @@ function sendArtifact(req: express.Request<{ id: string }>, res: express.Respons
     if (req.query.download === "1") {
       res.attachment(artifact.filename);
     }
-    res.sendFile(fullPath);
+    // The path was already constrained to this deployment's data directory above. Allow hidden
+    // ancestor directories so artifact downloads also work from task worktrees such as `.worktrees/`.
+    res.sendFile(fullPath, { dotfiles: "allow" });
   } catch (error) {
     next(error);
   }
@@ -3707,13 +3765,31 @@ function finishRepro(
   const finished = Number(result.changes) > 0;
   if (finished) {
     if (input.outcome === "reproduced" || input.outcome === "not_reproduced") {
-      db.prepare(`UPDATE findings SET status = CASE
-          WHEN status = 'in_progress' AND ? = 'reproduced' THEN status
-          ELSE ?
-        END, updated_at = ?
-        WHERE last_repro_run_id = ?
-          AND id = (SELECT finding_id FROM repro_runs WHERE id = ? AND validation_purpose IS NULL)`)
-        .run(input.outcome, input.outcome === "reproduced" ? "open" : "fixed", nowIso(), reproRunId, reproRunId);
+      const row = db.prepare(`SELECT findings.id, findings.status
+        FROM findings JOIN repro_runs ON repro_runs.finding_id = findings.id
+        WHERE repro_runs.id = ? AND repro_runs.validation_purpose IS NULL
+          AND findings.last_repro_run_id = ?`).get(reproRunId, reproRunId) as { id: string; status: FindingStatus } | undefined;
+      const nextStatus = input.outcome === "reproduced" ? "open" : "fixed";
+      const statusChanges = row && !(row.status === "in_progress" && input.outcome === "reproduced") && row.status !== nextStatus;
+      if (row && statusChanges) {
+        const timestamp = nowIso();
+        inImmediateTransaction(() => {
+          const update = db.prepare(
+            "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND status = ? AND last_repro_run_id = ?"
+          ).run(nextStatus, timestamp, row.id, row.status, reproRunId);
+          if (Number(update.changes)) {
+            insertFindingActivity({
+              findingId: row.id,
+              kind: "status_changed",
+              actor: reproActivityActor,
+              fromValue: row.status,
+              toValue: nextStatus,
+              dedupeKey: `repro-status:${reproRunId}:${nextStatus}`,
+              createdAt: timestamp
+            });
+          }
+        });
+      }
     }
     completeLocalReproValidation(reproRunId, input.outcome, input.videoProduced);
   }
@@ -3779,13 +3855,29 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
         .run(String(run.repro_script_artifact_id), reproRunId, nowIso(), findingId);
       return;
     }
-    const published = db.prepare(`UPDATE findings
-      SET repro_validation_status = 'passed', status = 'open', active_repro_script_artifact_id = ?, updated_at = ?
-      WHERE id = ? AND repro_validation_status = 'pending'`).run(
-        String(run.repro_script_artifact_id),
-        nowIso(),
-        findingId
-      );
+    const previousStatus = getFinding(findingId)?.status;
+    const publishedAt = nowIso();
+    const published = inImmediateTransaction(() => {
+      const result = db.prepare(`UPDATE findings
+        SET repro_validation_status = 'passed', status = 'open', active_repro_script_artifact_id = ?, updated_at = ?
+        WHERE id = ? AND repro_validation_status = 'pending'`).run(
+          String(run.repro_script_artifact_id),
+          publishedAt,
+          findingId
+        );
+      if (Number(result.changes) && previousStatus && previousStatus !== "open") {
+        insertFindingActivity({
+          findingId,
+          kind: "status_changed",
+          actor: reproActivityActor,
+          fromValue: previousStatus,
+          toValue: "open",
+          dedupeKey: `repro-status:${reproRunId}:open`,
+          createdAt: publishedAt
+        });
+      }
+      return result;
+    });
     if (Number(published.changes)) {
       const finding = getFinding(findingId);
       if (finding) {

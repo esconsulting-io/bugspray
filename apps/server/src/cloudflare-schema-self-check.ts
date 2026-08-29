@@ -86,6 +86,10 @@ const findingPublicNumbersMigration = await readFile(
   path.join(rootDir, "migrations/0037_finding_public_numbers.sql"),
   "utf8"
 );
+const findingCollaborationMigration = await readFile(
+  path.join(rootDir, "migrations/0038_finding_collaboration.sql"),
+  "utf8"
+);
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -198,6 +202,7 @@ for (const [id, createdAt] of [
     VALUES (?, 'Legacy finding', '', 5, 'open', '[]', ?, ?)`).run(id, createdAt, createdAt);
 }
 database.exec(findingPublicNumbersMigration);
+database.exec(findingCollaborationMigration);
 assert.deepEqual(
   database.prepare("SELECT id, public_number FROM findings ORDER BY created_at, id").all()
     .map((row) => ({ ...row })),
@@ -302,6 +307,7 @@ for (const table of [
   "discovery_container_events",
   "discovery_sessions",
   "findings",
+  "finding_activity",
   "github_webhook_events",
   "ingestion_events",
   "login_failures",
@@ -362,6 +368,22 @@ const agentFeedbackColumns = database.prepare("PRAGMA table_info(agent_feedback)
 assert.ok(findingColumns.includes("repro_validation_status"));
 assert.ok(findingColumns.includes("active_repro_script_artifact_id"));
 assert.ok(findingColumns.includes("notify_slack"));
+assert.ok(findingColumns.includes("assignee_email"));
+
+database.prepare(`INSERT INTO finding_activity
+  (id, finding_id, kind, actor_type, actor_id, actor_name, body, created_at)
+  VALUES ('activity_comment', 'finding_addressed', 'comment', 'user', 'owner@example.com',
+          'Tenant Owner', 'I am investigating this.', '2026-01-06')`).run();
+assert.throws(() => database.prepare(`INSERT INTO finding_activity
+  (id, finding_id, kind, actor_type, actor_id, actor_name, created_at)
+  VALUES ('activity_invalid_comment', 'finding_addressed', 'comment', 'user', 'owner@example.com',
+          'Tenant Owner', '2026-01-06')`).run(), /CHECK constraint failed/);
+database.prepare("DELETE FROM findings WHERE id = 'finding_addressed'").run();
+assert.equal(
+  database.prepare("SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = 'finding_addressed'").get()?.count,
+  0,
+  "finding activity is removed with its finding"
+);
 assert.ok(reproColumns.includes("repro_script_artifact_id"));
 assert.ok(reproColumns.includes("validation_attempt"));
 assert.ok(reproColumns.includes("platform_retry"));

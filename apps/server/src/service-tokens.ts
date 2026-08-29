@@ -26,7 +26,7 @@ export async function authenticateManagedServiceToken(
 export function requiredServiceTokenScope(method: string, pathname: string): ServiceTokenScope | null {
   if (method === "POST" && pathname === "/mcp") return "mcp";
   if (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(pathname)) return "submit";
-  if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro-validation|repro-script)$/.test(pathname)) return "submit";
+  if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) return "submit";
   if (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) return "submit";
   if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:repro|fix-verifications)$/.test(pathname)) return "submit";
   // The PR gate's blocking tier is started by CI, and it starts fix verifications, which is

@@ -25,6 +25,7 @@ import type {
   ReproStepTiming,
   SlackChannel,
   Settings,
+  TenantMember,
   TenantRole
 } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
@@ -71,14 +72,17 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
+import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form-shortcuts";
 import { oauthReturnPath } from "./oauth-return";
 import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
 import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
+import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
+import { statusLabel } from "./finding-status";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
 const theaterModeStorageKey = "bugspray:theater-mode";
@@ -259,7 +263,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingPage />} />
+          <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/oauth/consent" element={<OAuthConsentPage />} />
@@ -1047,7 +1051,7 @@ function Dashboard() {
   );
 }
 
-function FindingPage() {
+function FindingPage({ canContribute }: { canContribute: boolean }) {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -1068,6 +1072,7 @@ function FindingPage() {
   const [githubBusy, setGithubBusy] = useState(false);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
+  const [members, setMembers] = useState<TenantMember[]>([]);
   const [actionError, setActionError] = useState("");
   const [falsePositiveMode, setFalsePositiveMode] = useState<"mark" | "edit" | null>(null);
   const [reproStarting, setReproStarting] = useState(false);
@@ -1084,12 +1089,14 @@ function FindingPage() {
     if (!id) return;
     const requestVersion = ++detailRequestVersion.current;
     try {
-      const [nextDetail, profiles] = await Promise.all([
+      const [nextDetail, profiles, memberResponse] = await Promise.all([
         api<FindingDetail>(`/api/findings/${id}`),
-        api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
+        api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles"),
+        api<{ members: TenantMember[] }>("/api/members")
       ]);
       if (requestVersion !== detailRequestVersion.current) return;
       setAuthProfiles(profiles.authProfiles);
+      setMembers(memberResponse.members);
 
       if (detail && detail.id !== nextDetail.id && document.startViewTransition) {
         const transitionVersion = ++detailTransitionVersion.current;
@@ -1267,6 +1274,16 @@ function FindingPage() {
     await api<Finding>(`/api/findings/${detail.id}`, {
       method: "PATCH",
       body: JSON.stringify(update)
+    });
+    await load();
+    await loadFindings();
+  }
+
+  async function addComment(body: string) {
+    if (!detail) return;
+    await api(`/api/findings/${detail.id}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body })
     });
     await load();
     await loadFindings();
@@ -1640,6 +1657,14 @@ function FindingPage() {
             </CardContent>
           </Card>
         </div>
+        <FindingCollaborationCard
+          activity={detail.activity}
+          members={members}
+          assigneeEmail={detail.assigneeEmail}
+          canContribute={canContribute}
+          onAssign={(assigneeEmail) => patch({ assigneeEmail })}
+          onComment={addComment}
+        />
       </div>
       <FalsePositiveDialog
         finding={falsePositiveMode ? detail : null}
@@ -1695,6 +1720,7 @@ function FalsePositiveDialog({
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const submissionInFlightRef = useRef(false);
 
   useEffect(() => {
     if (!finding) return;
@@ -1715,16 +1741,18 @@ function FalsePositiveDialog({
       setError("Feedback is required.");
       return;
     }
-    setSaving(true);
-    setError("");
-    try {
-      await onSubmit(value);
-      close();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSaving(false);
-    }
+    await runFormSubmissionOnce(submissionInFlightRef, async () => {
+      setSaving(true);
+      setError("");
+      try {
+        await onSubmit(value);
+        close();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSaving(false);
+      }
+    });
   }
 
   return (
@@ -1751,9 +1779,13 @@ function FalsePositiveDialog({
           </label>
           <textarea
             id="false-positive-feedback"
+            data-testid="false-positive-feedback-input"
             className="min-h-32 w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
             value={feedback}
+            disabled={saving}
             onChange={(event) => setFeedback(event.target.value)}
+            onKeyDown={submitFormOnCommandOrControlEnter}
+            aria-keyshortcuts="Control+Enter Meta+Enter"
             placeholder="What made this finding incorrect?"
             autoFocus
             required
@@ -1762,7 +1794,7 @@ function FalsePositiveDialog({
         </div>
         <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
           <Button type="button" variant="secondary" disabled={saving} onClick={close}>Cancel</Button>
-          <Button type="submit" disabled={saving}>{saving ? "Saving" : "Save feedback"}</Button>
+          <Button data-testid="false-positive-feedback-submit" type="submit" disabled={saving}>{saving ? "Saving" : "Save feedback"}</Button>
         </div>
       </form>
     </dialog>
@@ -4699,17 +4731,6 @@ function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact:
       {!iconOnly && label}
     </a>
   );
-}
-
-function statusLabel(status: FindingStatus) {
-  return {
-    needs_review: "Untriaged",
-    open: "Open",
-    in_progress: "In progress",
-    fixed: "Fixed",
-    dismissed: "False positive",
-    duplicate: "Duplicate"
-  }[status];
 }
 
 function outcomeLabel(outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test") {
