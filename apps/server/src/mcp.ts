@@ -35,6 +35,7 @@ const MAX_INLINE_ARTIFACT_BASE64_LENGTH = Math.ceil(MAX_INLINE_ARTIFACT_BYTES / 
 const API_REQUEST_TIMEOUT_MS = 120_000;
 const MCP_ACTIVITY_REQUEST_TIMEOUT_MS = 2_000;
 const FINDING_WAIT_POLL_INTERVAL_MS = 2_000;
+const RUNTIME_IDENTITY_MAX_LENGTH = 100;
 
 type ArtifactMode = "path" | "inline";
 
@@ -66,6 +67,8 @@ const productIntentPolicy = (reportMissingFeatures: boolean) => reportMissingFea
   : "- Before submitting, establish that the observed behavior contradicts intended behavior using the strongest available authoritative product evidence, such as explicit requirements or UI copy, documented contracts and scope or ownership rules, or expected-behavior tests. Source code may explain the implementation but does not by itself prove product intent. Reproduction proves occurrence, not defect. If intent remains unclear or evidence conflicts, investigate further or do not submit.";
 const findingAnalysisGuidance =
   "Before submission, write a best-effort analysis that separates observed facts from hypotheses. State the checks performed, the likely explanation or `unknown`, credible alternative explanations, any unresolved product-intent question, and investigation limitations. Do not invent a root cause to sound certain.";
+const runtimeIdentityGuidance =
+  `Every submit_finding call must provide the exact runtime model name and configured reasoning effort in modelName and reasoningEffort. Inspect the current runtime metadata or configuration immediately before submission. Preserve the runtime's labels, do not use a task, role, client, or invented persona, and use \`unknown\` for either value that the runtime does not expose. The combined \`modelName, reasoningEffort\` label must be at most ${RUNTIME_IDENTITY_MAX_LENGTH} characters.`;
 const findingBar = (reportMissingFeatures: boolean) => `Finding bar:
 - Pursue findings only when observed behavior breaks or materially impairs a real user workflow, produces an incorrect result or state, risks data loss, or creates a security or privacy failure.
 ${productIntentPolicy(reportMissingFeatures)}
@@ -127,7 +130,7 @@ Use this sequence:
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
-Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. ${findingAnalysisGuidance} Set analysisConfidence to low, medium, or high for the explanation, independently of confidence that the visible behavior reproduced. In descriptions and repro steps, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
+Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. ${findingAnalysisGuidance} Set analysisConfidence to low, medium, or high for the explanation, independently of confidence that the visible behavior reproduced. ${runtimeIdentityGuidance} In descriptions and repro steps, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
 ${severityRubric}
 
@@ -313,9 +316,12 @@ const submitBaseSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")
     .optional(),
-  agentName: z.string().trim().min(1).describe(
-    "The exact model name and configured reasoning effort for this run, preserving the runtime's labels (for example, `GPT-5.6 Sol, xhigh`). Do not use a task, role, or invented persona; if either value is unavailable, say `unknown` rather than guessing."
-  ).optional(),
+  modelName: z.string().trim().min(1).max(100).describe(
+    "The exact runtime model name for this run (for example, `GPT-5.6 Sol`). Do not use a task, role, client, or invented persona. Use `unknown` when the runtime does not expose the model name."
+  ),
+  reasoningEffort: z.string().trim().min(1).max(50).describe(
+    "The exact configured reasoning effort for this run (for example, `xhigh`). Preserve the runtime's label and use `unknown` when it is not exposed."
+  ),
   sourceRunId: z.string().trim().min(1).optional(),
   appBaseUrl: httpUrl.optional(),
   notifySlack: z.boolean().optional().describe(
@@ -336,19 +342,19 @@ const submitBaseSchema = z.object({
   )
 });
 
-const localSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
+const localSubmitSchema = withSubmitValidation(submitBaseSchema.extend({
   automation: localAutomationSchema,
   tracePath: z.string().min(1).optional().describe("Absolute path to a Playwright trace zip."),
   consoleLogPath: z.string().min(1).optional().describe("Absolute path to JSON console entries."),
   networkLogPath: z.string().min(1).optional().describe("Absolute path to JSON network entries.")
-}));
+}).strict());
 
-const inlineSubmitSchema = withFailureToLoadValidation(submitBaseSchema.extend({
+const inlineSubmitSchema = withSubmitValidation(submitBaseSchema.extend({
   automation: inlineAutomationSchema,
   trace: inlineArtifactSchema.optional().describe("An optional Playwright trace zip encoded inline."),
   consoleLog: inlineArtifactSchema.optional().describe("Optional JSON console entries encoded inline."),
   networkLog: inlineArtifactSchema.optional().describe("Optional JSON network entries encoded inline.")
-}));
+}).strict());
 
 const discoveryLocatorSchema = z.discriminatedUnion("by", [
   z.object({
@@ -367,8 +373,16 @@ const discoveryPositionSchema = z.object({
   y: z.number().finite().nonnegative()
 }).strict().describe("A position in CSS pixels relative to the element's top-left padding corner.");
 
-function withFailureToLoadValidation<T extends z.ZodObject>(schema: T) {
+function withSubmitValidation<T extends z.ZodObject>(schema: T) {
   return schema.superRefine((value, context) => {
+    const runtimeIdentity = runtimeIdentityFromInput(value);
+    if (runtimeIdentity && runtimeIdentity.length > RUNTIME_IDENTITY_MAX_LENGTH) {
+      context.addIssue({
+        code: "custom",
+        path: ["modelName"],
+        message: `Combined runtime identity must be ${RUNTIME_IDENTITY_MAX_LENGTH} characters or fewer.`
+      });
+    }
     if (value.failureToLoad && value.freshReloadVerified !== true) {
       context.addIssue({
         code: "custom",
@@ -1156,7 +1170,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit verified bugspray finding",
       description:
-        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. ${findingAnalysisGuidance} Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
+        `Submit one real, non-duplicate finding that meets the finding bar after the application has settled. ${runtimeIdentityGuidance} Follow the current missing-feature policy returned by get_reporting_guide. For claims that shipped behavior is broken, use authoritative product evidence to establish that observed behavior contradicts intended behavior. Source code may explain implementation but does not by itself prove product intent; reproduction proves occurrence, not defect. ${findingAnalysisGuidance} Every scenario must start from a plausible user goal with realistic user-chosen inputs and actions; scenarios built mainly to name or force an internal tool or implementation detail do not qualify. ${realisticInputGuidance} Except for security or privacy findings, every required precondition must be reachable through a supported product surface used by normal users and visible in the repro; hidden fixture, database, DevTools, or raw internal API state does not qualify. Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport; a passing locator assertion does not establish the reporting bar. Run validate_repro_script first; static errors block submission and warnings require review. A deterministic Playwright repro is required and creates an unpublished validation draft; do not call it submitted until wait_for_findings reports passed. Do not attach screenshots or video: Bugspray records the validation run as the authoritative visual evidence. Never submit cosmetic or best-practice-only observations, minor accessibility or keyboard-navigation gaps that do not materially impair a workflow, a spinner, skeleton, intermediate render, pending response, browser-tool state such as about:blank, speculation, unrelated console noise, fabricated artifact, or unverified timeout.`,
       inputSchema: submitSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1177,7 +1191,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         severity: input.severity,
         reproSteps: input.reproSteps,
         tags: input.tags || [],
-        agentName: input.agentName || "bugspray-mcp",
+        agentName: formatRuntimeIdentity(input.modelName, input.reasoningEffort),
         sourceRunId: input.sourceRunId || null,
         appBaseUrl: input.appBaseUrl || null,
         ...(input.notifySlack === undefined ? {} : { notifySlack: input.notifySlack }),
@@ -1354,7 +1368,9 @@ async function recordMcpActivity(
   const reproRunId = stringValue(output.reproRunId);
   const discoverySessionId = stringValue(inputRecord.sessionId)
     || (toolName === "start_authenticated_discovery" ? stringValue(output.id) : undefined);
-  const agentName = stringValue(inputRecord.agentName);
+  const agentName = toolName === "submit_finding"
+    ? runtimeIdentityFromInput(inputRecord)
+    : stringValue(inputRecord.agentName);
   const sourceRunId = stringValue(inputRecord.sourceRunId);
   const scriptSha256 = result?.structuredContent ? await reproScriptSha256(inputRecord) : undefined;
   try {
@@ -1391,6 +1407,16 @@ function objectRecord(value: unknown): Record<string, unknown> {
 
 function stringValue(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function formatRuntimeIdentity(modelName: string, reasoningEffort: string) {
+  return `${modelName}, ${reasoningEffort}`;
+}
+
+function runtimeIdentityFromInput(input: Record<string, unknown>) {
+  const modelName = stringValue(input.modelName);
+  const reasoningEffort = stringValue(input.reasoningEffort);
+  return modelName && reasoningEffort ? formatRuntimeIdentity(modelName, reasoningEffort) : undefined;
 }
 
 function validationIssues(value: unknown) {
