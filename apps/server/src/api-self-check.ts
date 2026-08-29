@@ -211,6 +211,7 @@ seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
 const testServer = startTestServer(rootDir, {
   BUGSPRAY_ADMIN_PASSWORD: "",
+  BUGSPRAY_ENABLE_HOSTED_MCP_SETUP: "1",
   HOST: "127.0.0.1",
   NODE_ENV: "test",
   PORT: String(port),
@@ -243,7 +244,7 @@ try {
     appBaseUrl: "http://legacy.local",
     reportMissingFeatures: false,
     mcpActivityAvailable: false,
-    mcpOauthAvailable: false,
+    mcpOauthAvailable: true,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: true,
     automaticReauthAvailable: false,

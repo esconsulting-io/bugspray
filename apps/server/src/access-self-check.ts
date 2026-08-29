@@ -26,6 +26,7 @@ await verifyServiceTokenMiddleware(apiToken);
 const testServer = startTestServer(rootDir, {
   BUGSPRAY_URL: baseUrl,
   BUGSPRAY_ADMIN_PASSWORD: adminPassword,
+  BUGSPRAY_ENABLE_HOSTED_MCP_SETUP: "1",
   HOST: "127.0.0.1",
   NODE_ENV: "production",
   PORT: String(port),
@@ -77,6 +78,7 @@ try {
     authenticated: true
   });
   const browserSettings = await responseJson<Settings>(`${baseUrl}/api/settings`, { headers: { Cookie: cookie } });
+  assert.equal(browserSettings.mcpOauthAvailable, false);
   assert.equal(browserSettings.reproExecutionAvailable, false);
   assert.equal(browserSettings.localAuthBrowserAvailable, false);
   assert.equal(browserSettings.automaticReauthAvailable, false);

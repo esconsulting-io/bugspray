@@ -142,6 +142,7 @@ const API_TOKEN = process.env.QA_SUITE_TOKEN || "";
 const ACCESS_CONTROL_ENABLED = IS_PRODUCTION || Boolean(ADMIN_PASSWORD);
 const REPRO_EXECUTION_AVAILABLE = envFlag("BUGSPRAY_ENABLE_REPRO_EXECUTION", !IS_PRODUCTION);
 const LOCAL_AUTH_BROWSER_AVAILABLE = envFlag("BUGSPRAY_ENABLE_LOCAL_AUTH_BROWSER", !IS_PRODUCTION);
+const HOSTED_MCP_SETUP_AVAILABLE = envFlag("BUGSPRAY_ENABLE_HOSTED_MCP_SETUP", false) && !IS_PRODUCTION;
 const FORCE_NATIVE_REPRO_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
 const LINEAR_API_URL = process.env.LINEAR_API_URL?.trim() || DEFAULT_LINEAR_API_URL;
 const LINEAR_CONFIG = readLinearOAuthConfig({
@@ -1055,7 +1056,7 @@ function getSettings(): Settings {
     appBaseUrl: String(row.app_base_url || ""),
     reportMissingFeatures: Number(row.report_missing_features) === 1,
     mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
-    mcpOauthAvailable: false,
+    mcpOauthAvailable: HOSTED_MCP_SETUP_AVAILABLE,
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
     automaticReauthAvailable: false,
