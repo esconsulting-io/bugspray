@@ -673,7 +673,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
+        "Move a published finding through remediation: in_progress while actively fixing it; fixed only after verification; open returns it to the backlog; dismissed marks a confirmed false positive with feedback; duplicate closes a duplicate. To reverse a false-positive decision, choose a non-dismissed status and set falsePositiveFeedback to null; the feedback stays in audit history but is no longer returned or displayed.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
         status: z.enum(MCP_SETTABLE_FINDING_STATUSES),
@@ -701,7 +701,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Withdraw an invalid validation draft",
       description:
-        "Archive an action_required or platform_error validation draft after evidence shows it is not a valid bug. Published findings and running validations cannot be withdrawn with this tool; retained evidence remains available by direct link.",
+        "Archive an invalid action_required or platform_error validation draft. Published findings and running validations cannot be withdrawn; direct-link evidence remains.",
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
@@ -715,7 +715,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Run a finding's canonical repro",
       description:
-        'Run the finding\'s existing canonical Playwright repro in Bugspray. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress; other outcomes leave status unchanged.',
+        'Run the canonical Playwright repro. Call wait_for_findings, then fetch the full finding for runner-recorded evidence. Conclusive outcomes automatically update status: not_reproduced sets fixed; reproduced sets open unless in_progress; other outcomes leave status unchanged.',
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -729,7 +729,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit fix PR",
       description:
-        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed, while reproduced preserves in_progress remediation and otherwise sets it open. An open finding returns a structured recommendation to mark it in progress.",
+        "Link a fix PR without requiring a deployment, or verify an exact reachable build. PR URL and commit SHA alone record the fix as not verified and leave status unchanged. With a target URL, Bugspray reuses the canonical repro unless given a replacement; not_reproduced sets fixed, while reproduced preserves in_progress or otherwise sets open. An open finding returns a structured recommendation to mark it in progress.",
       inputSchema: fixVerificationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -1220,7 +1220,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Replace a published finding's repro script",
       description:
-        'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
+        'Live-validate a revised canonical script before attachment. Run validate_repro_script first; the current script and latest canonical result stay unchanged. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -1255,7 +1255,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after running validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
+        'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
       inputSchema: validationRetrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
