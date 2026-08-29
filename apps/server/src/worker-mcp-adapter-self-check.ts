@@ -35,6 +35,7 @@ import {
 import { authenticateManagedServiceToken } from "./service-tokens.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
+import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { isPlaywrightReadinessTimeout } from "./repro-retry.js";
 import {
   backfillHistoricalReproMedia,
@@ -66,7 +67,31 @@ for (const file of (await readdir(path.join(rootDir, "migrations"))).filter((nam
   database.exec(await readFile(path.join(rootDir, "migrations", file), "utf8"));
 }
 
-const db = createSqliteD1(database, { maxBindParameters: 100 });
+const sqliteD1 = createSqliteD1(database, { maxBindParameters: 100 });
+let assigneeLookupGate: { entered: () => void; release: Promise<void> } | null = null;
+const db = {
+  prepare(sql: string) {
+    const prepared = sqliteD1.prepare(sql);
+    return {
+      bind(...values: Parameters<typeof prepared.bind>) {
+        const bound = prepared.bind(...values);
+        if (!sql.includes("SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE")) return bound;
+        return {
+          ...bound,
+          async first() {
+            const gate = assigneeLookupGate;
+            if (gate) {
+              gate.entered();
+              await gate.release;
+            }
+            return bound.first();
+          }
+        };
+      }
+    };
+  },
+  batch: sqliteD1.batch
+};
 
 const objects = new Map<string, Uint8Array>();
 const artifacts = {
@@ -1894,6 +1919,71 @@ try {
     }
   ]);
   const validationDraftUrl = `http://127.0.0.1:${workerAddress.port}/api/findings/${validationDraft.publicNumber}`;
+  const fractionalSeverity = 5.123456789012345;
+  database.prepare("UPDATE findings SET severity = ? WHERE id = ?").run(fractionalSeverity, validationDraft.id);
+  const severityResponse = await fetch(validationDraftUrl, {
+    method: "PATCH",
+    headers: { ...applicationHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ severity: 8 })
+  });
+  const severityText = await severityResponse.text();
+  assert.equal(severityResponse.status, 200, severityText);
+  assert.equal((JSON.parse(severityText) as { severity: number }).severity, 8);
+  assert.deepEqual({ ...database.prepare(`SELECT kind, actor_type, actor_id, actor_name, from_value, to_value
+    FROM finding_activity WHERE finding_id = ? ORDER BY created_at DESC LIMIT 1`).get(validationDraft.id) }, {
+    kind: "severity_changed",
+    actor_type: "user",
+    actor_id: "password-admin",
+    actor_name: "Local administrator",
+    from_value: findingSeverityScoreLabel(fractionalSeverity),
+    to_value: "8.0"
+  });
+  const repeatedSeverityResponse = await fetch(validationDraftUrl, {
+    method: "PATCH",
+    headers: { ...applicationHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ severity: 8 })
+  });
+  assert.equal(repeatedSeverityResponse.status, 200, await repeatedSeverityResponse.text());
+  assert.equal(
+    database.prepare("SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = ? AND kind = 'severity_changed'")
+      .get(validationDraft.id)?.count,
+    1,
+    "a no-op severity update does not create duplicate activity"
+  );
+  let releaseAssigneeLookup = () => {};
+  const assigneeLookupRelease = new Promise<void>((resolve) => {
+    releaseAssigneeLookup = resolve;
+  });
+  let signalAssigneeLookupEntered = () => {};
+  const assigneeLookupEntered = new Promise<void>((resolve) => {
+    signalAssigneeLookupEntered = resolve;
+  });
+  assigneeLookupGate = { entered: signalAssigneeLookupEntered, release: assigneeLookupRelease };
+  const staleSameValuePatch = fetch(validationDraftUrl, {
+    method: "PATCH",
+    headers: { ...applicationHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ severity: 8, assigneeEmail: "reviewer@example.com" })
+  });
+  await assigneeLookupEntered;
+  const concurrentSeverityResponse = await fetch(validationDraftUrl, {
+    method: "PATCH",
+    headers: { ...applicationHeaders, "Content-Type": "application/json" },
+    body: JSON.stringify({ severity: 6 })
+  });
+  const concurrentSeverityText = await concurrentSeverityResponse.text();
+  releaseAssigneeLookup();
+  assert.equal(concurrentSeverityResponse.status, 200, concurrentSeverityText);
+  const staleSameValueResponse = await staleSameValuePatch;
+  assigneeLookupGate = null;
+  const staleSameValueText = await staleSameValueResponse.text();
+  assert.equal(staleSameValueResponse.status, 200, staleSameValueText);
+  assert.equal((JSON.parse(staleSameValueText) as { severity: number }).severity, 8);
+  assert.deepEqual(database.prepare(`SELECT from_value, to_value FROM finding_activity
+    WHERE finding_id = ? AND kind = 'severity_changed' ORDER BY rowid DESC LIMIT 2`)
+    .all(validationDraft.id).map((row) => ({ ...row })), [
+    { from_value: "6.0", to_value: "8.0" },
+    { from_value: "8.0", to_value: "6.0" }
+  ]);
   const archiveResponse = await fetch(validationDraftUrl, { method: "DELETE", headers: applicationHeaders });
   const archiveText = await archiveResponse.text();
   assert.equal(archiveResponse.status, 200, archiveText);

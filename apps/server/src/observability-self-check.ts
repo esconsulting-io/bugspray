@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import type { AdminMetrics } from "../../shared/types.js";
 import { hashToken, type BugsprayBindings } from "./cloudflare-storage.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { createWorkerApp, createWorkerArtifactResponse } from "./worker-app.js";
@@ -69,6 +70,10 @@ for (const [id, token, scopes] of [
     beforeNow(1_000)
   );
 }
+database.prepare(`INSERT INTO service_tokens
+  (id, name, token_hash, scopes, expires_at, created_by, created_at)
+  VALUES ('expired-monitor', 'expired-monitor', 'expired-monitor-hash', '["read"]', ?, 'self-check', ?)`)
+  .run(beforeNow(60 * 60 * 1000), beforeNow(2 * 60 * 60 * 1000));
 let healthySnapshot: Record<string, unknown> | undefined;
 const consoleLogBeforeSnapshot = console.log;
 try {
@@ -88,12 +93,19 @@ const address = server.address();
 assert.ok(address && typeof address === "object");
 const origin = bindings.QA_SUITE_PUBLIC_URL;
 assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/operational-health`)).status, 401);
+assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/admin/metrics`)).status, 401);
 for (const token of [bindings.QA_SUITE_TOKEN, managedReadToken]) {
   const response: Response = await fetch(`http://127.0.0.1:${address.port}/api/operational-health`, {
     headers: { Authorization: `Bearer ${token}` }
   });
   assert.equal(response.status, 200, await response.text());
 }
+assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/admin/metrics`, {
+  headers: { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` }
+})).status, 403);
+assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/admin/metrics`, {
+  headers: { Authorization: `Bearer ${managedReadToken}` }
+})).status, 401);
 assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/operational-health`, {
   headers: { Authorization: `Bearer ${managedSubmitToken}` }
 })).status, 401);
@@ -113,6 +125,87 @@ const operationalText = await operationalResponse.text();
 assert.equal(operationalResponse.status, 200, operationalText);
 assert.equal(operationalResponse.headers.get("x-request-id"), "operational-self-check");
 assert.deepEqual((JSON.parse(operationalText) as { dependencies: unknown }).dependencies, { d1: "ok", r2: "ok" });
+
+const adminMetricsResponse = await fetch(`http://127.0.0.1:${address.port}/api/admin/metrics`, {
+  headers: { Origin: origin, Cookie: cookie, "X-Request-Id": "admin-metrics-self-check" }
+});
+const adminMetricsText = await adminMetricsResponse.text();
+assert.equal(adminMetricsResponse.status, 200, adminMetricsText);
+const adminMetrics = JSON.parse(adminMetricsText) as {
+  health: { dependencies: unknown };
+  inventory: {
+    findings: number;
+    activeFindings: number;
+    artifacts: number;
+    artifactBytes: number;
+    authProfiles: number;
+    members: number;
+    activeServiceTokens: number;
+  };
+  activity: { reproRuns: number; mcpCalls: number };
+  ingestion: { total: number };
+};
+assert.deepEqual(adminMetrics.health.dependencies, { d1: "ok", r2: "ok" });
+assert.deepEqual(adminMetrics.inventory, {
+  findings: 0,
+  activeFindings: 0,
+  artifacts: 0,
+  artifactBytes: 0,
+  authProfiles: 0,
+  members: 0,
+  activeServiceTokens: 2
+});
+assert.equal(adminMetrics.activity.reproRuns, 0);
+assert.equal(adminMetrics.activity.mcpCalls, 0);
+assert.equal(adminMetrics.ingestion.total, 0);
+for (const pathname of ["/api/admin/metrics/", "/API/ADMIN/METRICS"]) {
+  const response: Response = await fetch(`http://127.0.0.1:${address.port}${pathname}`, {
+    headers: { Origin: origin, Cookie: cookie }
+  });
+  assert.equal(response.status, 200, await response.text());
+}
+
+const elevatedMemberResponse = await fetch(`http://127.0.0.1:${address.port}/api/members`, {
+  method: "POST",
+  headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "product-promoted@example.com", role: "admin" })
+});
+assert.equal(elevatedMemberResponse.status, 403, await elevatedMemberResponse.text());
+assert.equal(database.prepare(
+  "SELECT COUNT(*) AS count FROM tenant_memberships WHERE email = 'product-promoted@example.com'"
+).get()?.count, 0);
+
+database.prepare(`INSERT INTO tenant_memberships (email, role, created_at, updated_at)
+  VALUES ('backend-admin@example.com', 'admin', ?, ?)`).run(beforeNow(1_000), beforeNow(1_000));
+for (const init of [
+  { method: "PATCH", body: JSON.stringify({ role: "reviewer" }) },
+  { method: "DELETE" }
+]) {
+  const response: Response = await fetch(`http://127.0.0.1:${address.port}/api/members/backend-admin%40example.com`, {
+    ...init,
+    headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" }
+  });
+  assert.equal(response.status, 403, await response.text());
+}
+assert.equal(database.prepare(
+  "SELECT role FROM tenant_memberships WHERE email = 'backend-admin@example.com'"
+).get()?.role, "admin");
+
+const reviewerResponse = await fetch(`http://127.0.0.1:${address.port}/api/members`, {
+  method: "POST",
+  headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+  body: JSON.stringify({ email: "reviewer-managed@example.com", role: "reviewer" })
+});
+assert.equal(reviewerResponse.status, 201, await reviewerResponse.text());
+const readOnlyResponse = await fetch(`http://127.0.0.1:${address.port}/api/members/reviewer-managed%40example.com`, {
+  method: "PATCH",
+  headers: { Origin: origin, Cookie: cookie, "Content-Type": "application/json" },
+  body: JSON.stringify({ role: "read_only" })
+});
+assert.equal(readOnlyResponse.status, 200, await readOnlyResponse.text());
+assert.equal(database.prepare(
+  "SELECT role FROM tenant_memberships WHERE email = 'reviewer-managed@example.com'"
+).get()?.role, "read_only");
 
 const sampledRay = samplingKey(true);
 let sampledRequestLog: Record<string, unknown> | undefined;
@@ -215,9 +308,52 @@ database.prepare(`INSERT INTO findings
   beforeNow(2 * 60 * 60 * 1000),
   beforeNow(2 * 60 * 60 * 1000)
 );
+for (const [status, archivedAt] of [
+  ["needs_review", null],
+  ["in_progress", null],
+  ["fixed", null],
+  ["dismissed", null],
+  ["duplicate", null],
+  ["open", beforeNow(30_000)]
+] as const) {
+  database.prepare(`INSERT INTO findings
+    (id, title, description, severity, status, repro_steps, created_at, updated_at, archived_at)
+    VALUES (?, ?, '', 5, ?, '[]', ?, ?, ?)`).run(
+    `finding_${status}_${archivedAt ? "archived" : "active"}`,
+    `${status} finding`,
+    status,
+    beforeNow(60_000),
+    beforeNow(60_000),
+    archivedAt
+  );
+}
+database.prepare(
+  "UPDATE findings SET repro_validation_status = 'platform_error' WHERE id = 'finding_dismissed_active'"
+).run();
 database.prepare(`INSERT INTO repro_runs
   (id, finding_id, started_at, runner_status)
   VALUES ('repro_stuck', 'finding_stuck', ?, 'queued')`).run(beforeNow(2 * 60 * 60 * 1000));
+for (const [id, findingId, outcome, attempt, platformRetry] of [
+  ["repro_reproduced", "finding_needs_review_active", "reproduced", 1, 0],
+  ["repro_not_reproduced", "finding_in_progress_active", "not_reproduced", 1, 0],
+  ["repro_inconclusive", "finding_fixed_active", "inconclusive", 1, 0],
+  ["repro_failed", "finding_dismissed_active", "failed_to_run", 2, 0],
+  ["repro_cancelled", "finding_duplicate_active", "cancelled", 1, 0],
+  ["repro_reproduced_second", "finding_in_progress_active", "reproduced", 2, 1]
+] as const) {
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, finished_at, outcome, runner_status,
+     validation_purpose, validation_attempt, platform_retry)
+    VALUES (?, ?, ?, ?, ?, 'finished', 'submission', ?, ?)`).run(
+    id,
+    findingId,
+    beforeNow(60_000),
+    beforeNow(30_000),
+    outcome,
+    attempt,
+    platformRetry
+  );
+}
 database.prepare(`INSERT INTO runner_jobs
   (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
   VALUES ('job_stuck', 'repro', 'repro_stuck', 'queued', 'hash', ?, ?)`).run(
@@ -252,6 +388,74 @@ database.prepare(`INSERT INTO pr_runs
   beforeNow(3 * 60 * 60 * 1000),
   beforeNow(3 * 60 * 60 * 1000)
 );
+database.prepare(`INSERT INTO mcp_activity
+  (id, tool_name, status, duration_ms, created_at)
+  VALUES ('mcp_admin_metric', 'get_findings', 'success', 12, ?)`).run(beforeNow(30_000));
+database.prepare(`INSERT INTO agent_feedback
+  (id, feedback, created_at, updated_at)
+  VALUES ('feedback_admin_metric', 'Add dashboard coverage', ?, ?)`).run(beforeNow(30_000), beforeNow(30_000));
+
+const populatedAdminResponse = await fetch(`http://127.0.0.1:${address.port}/api/admin/metrics`, {
+  headers: { Origin: origin, Cookie: cookie }
+});
+const populatedAdminText = await populatedAdminResponse.text();
+assert.equal(populatedAdminResponse.status, 200, populatedAdminText);
+const populatedAdmin = JSON.parse(populatedAdminText) as AdminMetrics;
+assert.deepEqual(populatedAdmin.inventory, {
+  findings: 7,
+  activeFindings: 6,
+  artifacts: 1,
+  artifactBytes: 1,
+  authProfiles: 1,
+  members: 2,
+  activeServiceTokens: 2
+});
+assert.deepEqual(populatedAdmin.findingStatuses, {
+  needsReview: 1,
+  open: 1,
+  inProgress: 1,
+  fixed: 1,
+  dismissed: 1,
+  duplicate: 1,
+  archived: 1
+});
+assert.deepEqual(populatedAdmin.activity, {
+  reproRuns: 7,
+  activeReproRuns: 1,
+  runnerJobs: 1,
+  activeRunnerJobs: 1,
+  discoverySessions: 1,
+  activeDiscoverySessions: 1,
+  prRuns: 1,
+  activePrRuns: 1,
+  mcpCalls: 1,
+  agentFeedback: 1,
+  openAgentFeedback: 1
+});
+assert.deepEqual(populatedAdmin.reproOutcomes, {
+  reproduced: 2,
+  notReproduced: 1,
+  inconclusive: 1,
+  failedToRun: 1,
+  cancelled: 1,
+  notRun: 0
+});
+assert.equal(populatedAdmin.ingestion.total, 1);
+assert.deepEqual(populatedAdmin.ingestion.byOutcome, {
+  success: 0,
+  schema_error: 0,
+  upload_error: 0,
+  server_error: 1
+});
+assert.deepEqual(populatedAdmin.ingestion.reproValidation, {
+  findings: 5,
+  firstAttemptReproduced: 1,
+  firstAttemptActionRequired: 3,
+  agentRetries: 2,
+  secondAttemptReproduced: 1,
+  platformRetries: 1,
+  platformErrors: 1
+});
 
 const degraded = await readOperationalHealth(env, { now });
 assert.equal(degraded.ok, false);

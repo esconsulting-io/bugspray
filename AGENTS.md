@@ -65,8 +65,11 @@
 - Port `3737` is the default, not a reservation. Check listeners first and use the next available port rather than stopping or replacing another process.
 - Start alternate instances with `PORT=<free-port> pnpm dev`.
 - Never stop a listener unless you started it in the current task or the user explicitly asks.
+- Human-review previews must open in a fresh browser without Bugspray-specific credentials. For ordinary product QA, run `pnpm dev` without `BUGSPRAY_ADMIN_PASSWORD` or other local access-control configuration. Never invent a password, magic phrase, token, or other credential that the reviewer must request and paste merely to reach localhost.
 - Before handing off any implementation pull request as ready to merge, start its exact task-worktree head on a free local QA port and leave it running for user review. Documentation-only pull requests do not require a runtime preview.
 - Seed the preview's isolated database with enough task-relevant representative data to exercise the changed UI or behavior. An empty database is acceptable only for an empty-state change. Use public APIs or focused fixtures; never copy user data.
-- Verify the preview page and `/api/findings`, then report the most relevant review URL, what was seeded, listener PID, process cwd, branch, and head commit. An instance from another checkout does not count as preview proof.
+- Before handoff, make an unauthenticated request to `/api/settings` with no cookie or authorization header and require a `200` response, then verify the preview page and `/api/findings`. An agent-authenticated browser tab alone does not prove that the URL is review-ready.
+- The only credential-gated localhost exception is a pull request whose changed behavior is the login or access-control flow itself. State that exception in the handoff, provide any local-only test credential proactively, and leave the review browser at the exact sign-in state being tested. A Worker-only or hosted-auth feature is not by itself a reason to password-protect an otherwise ordinary visual preview; expose the changed state through a safe local preview path or report the preview blocker.
+- Report the most relevant review URL, what was seeded, listener PID, process cwd, branch, and head commit. An instance from another checkout does not count as preview proof.
 - Keep each preview on that worktree's own SQLite database and artifact directory. If a preview cannot run, report the blocker instead of calling the pull request merge-ready.
 - Leave a requested QA server running after validation.

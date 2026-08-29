@@ -415,10 +415,15 @@ try {
   assert.match(submitTool?.description || "", /name or force an internal tool or implementation detail/i);
   assert.match(submitTool?.description || "", /Deterministic does not mean synthetic/i);
   assert.match(submitTool?.description || "", /use a fixed natural value/i);
+  assert.match(submitTool?.description || "", /exact runtime model name and configured reasoning effort/i);
+  assert.match(submitTool?.description || "", /inspect.*runtime metadata.*immediately before submission/i);
   assert.ok(submitTool?.inputSchema.required?.includes("finalStateVerified"));
   assert.ok(submitTool?.inputSchema.required?.includes("analysis"));
   assert.ok(submitTool?.inputSchema.required?.includes("analysisConfidence"));
   assert.ok(submitTool?.inputSchema.required?.includes("duplicateCheck"));
+  assert.ok(submitTool?.inputSchema.required?.includes("modelName"));
+  assert.ok(submitTool?.inputSchema.required?.includes("reasoningEffort"));
+  assert.ok(!submitTool?.inputSchema.properties?.agentName);
   assert.match(JSON.stringify(submitTool?.inputSchema.properties?.analysis), /checks performed/i);
   assert.match(JSON.stringify(submitTool?.inputSchema.properties?.analysis), /unknown/i);
   assert.match(JSON.stringify(submitTool?.inputSchema.properties?.analysisConfidence), /explanation/i);
@@ -441,10 +446,11 @@ try {
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
-  const agentNameSchema = submitTool?.inputSchema.properties?.agentName as { description?: string } | undefined;
-  const agentNameDescription = agentNameSchema?.description || "";
-  assert.match(agentNameDescription, /exact model name and configured reasoning effort/i);
-  assert.match(agentNameDescription, /Do not use a task, role, or invented persona/i);
+  const modelNameSchema = submitTool?.inputSchema.properties?.modelName as { description?: string } | undefined;
+  assert.match(modelNameSchema?.description || "", /exact runtime model name/i);
+  assert.match(modelNameSchema?.description || "", /Do not use a task, role, client, or invented persona/i);
+  const reasoningEffortSchema = submitTool?.inputSchema.properties?.reasoningEffort as { description?: string } | undefined;
+  assert.match(reasoningEffortSchema?.description || "", /configured reasoning effort/i);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /QA_REPRO_RUN_ID/);
@@ -816,6 +822,8 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /continue when the required preconditions still hold/);
   assert.match(JSON.stringify(reportingGuide.content), /quoted generated values as examples, not stable selectors/);
   assert.match(JSON.stringify(reportingGuide.content), /runs the exact uploaded script twice sequentially/);
+  assert.match(JSON.stringify(reportingGuide.content), /exact runtime model name and configured reasoning effort/);
+  assert.match(JSON.stringify(reportingGuide.content), /inspect.*runtime metadata.*immediately before submission/i);
   assert.equal((reportingGuide.structuredContent as { reproStepStyle?: string }).reproStepStyle, "interaction");
   assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
   assert.match(JSON.stringify(reportingGuide.content), /submit_finding\.duplicateCheck/);
@@ -906,6 +914,38 @@ try {
   });
   assert.equal(missingDuplicateCheck.isError, true);
   assert.match(JSON.stringify(missingDuplicateCheck.content), /duplicateCheck/);
+
+  const missingModelNameArguments: Record<string, unknown> = validSubmission();
+  delete missingModelNameArguments.modelName;
+  const missingModelName = await client.callTool({
+    name: "submit_finding",
+    arguments: missingModelNameArguments
+  });
+  assert.equal(missingModelName.isError, true);
+  assert.match(JSON.stringify(missingModelName.content), /modelName/);
+
+  const missingReasoningEffortArguments: Record<string, unknown> = validSubmission();
+  delete missingReasoningEffortArguments.reasoningEffort;
+  const missingReasoningEffort = await client.callTool({
+    name: "submit_finding",
+    arguments: missingReasoningEffortArguments
+  });
+  assert.equal(missingReasoningEffort.isError, true);
+  assert.match(JSON.stringify(missingReasoningEffort.content), /reasoningEffort/);
+
+  const oversizedRuntimeIdentity = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ modelName: "M".repeat(49), reasoningEffort: "R".repeat(50) })
+  });
+  assert.equal(oversizedRuntimeIdentity.isError, true);
+  assert.match(JSON.stringify(oversizedRuntimeIdentity.content), /Combined runtime identity must be 100 characters or fewer/);
+
+  const legacyAgentName = await client.callTool({
+    name: "submit_finding",
+    arguments: validSubmission({ agentName: "Codex" })
+  });
+  assert.equal(legacyAgentName.isError, true);
+  assert.match(JSON.stringify(legacyAgentName.content), /agentName/);
 
   const unconfirmedDuplicateCheck = await client.callTool({
     name: "submit_finding",
@@ -1018,6 +1058,8 @@ try {
   assert.match(submittedBody, /MCP self-check finding/);
   assert.match(submittedBody, /"analysis":"The settled modal contradicts/);
   assert.match(submittedBody, /"analysisConfidence":"medium"/);
+  assert.match(submittedBody, /"agentName":"GPT-5\.6 Sol, xhigh"/);
+  assert.doesNotMatch(submittedBody, /"modelName"|"reasoningEffort"/);
   assert.match(submittedBody, /requiresAuth/);
   assert.match(submittedBody, /reproValidationRequired/);
   assert.match(submittedBody, /"notifySlack":false/);
@@ -1029,7 +1071,8 @@ try {
   assert.ok(activity.some((event) => event.toolName === "validate_repro_script" &&
     event.status === "success" && event.scriptSha256 === scriptSha256));
   assert.ok(activity.some((event) => event.toolName === "submit_finding" &&
-    event.status === "success" && event.findingId === "finding_2" && event.scriptSha256 === scriptSha256));
+    event.status === "success" && event.findingId === "finding_2" && event.scriptSha256 === scriptSha256 &&
+    event.agentName === "GPT-5.6 Sol, xhigh"));
   assert.ok(activity.some((event) => event.toolName === "validate_repro_script" &&
     event.status === "error" && Array.isArray(event.validationErrors) && event.validationErrors.length > 0));
   assert.ok(activity.some((event) => event.toolName === "submit_feedback" && event.status === "error"));
@@ -1243,6 +1286,8 @@ function validSubmission(overrides: Record<string, unknown> = {}) {
     analysisConfidence: "medium",
     url: "http://localhost:8080/settings",
     severity: 5,
+    modelName: "GPT-5.6 Sol",
+    reasoningEffort: "xhigh",
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
     duplicateCheck: {
       confirmed: true,

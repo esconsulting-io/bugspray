@@ -38,6 +38,8 @@ export function parseFindingFieldUpdates(body: Record<string, unknown>, finding:
   if (body.status === "dismissed" && !falsePositiveFeedback && body.bulkDismiss !== true) {
     throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
   }
+  let severityUpdate: number | null = null;
+  let severityChange: { from: number; to: number } | null = null;
   if (body.severity !== undefined) {
     const severity = Number(body.severity);
     if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
@@ -45,6 +47,8 @@ export function parseFindingFieldUpdates(body: Record<string, unknown>, finding:
     }
     updates.push("severity = ?");
     values.push(severity);
+    severityUpdate = severity;
+    if (severity !== finding.severity) severityChange = { from: finding.severity, to: severity };
   }
   if (body.title !== undefined) {
     if (typeof body.title !== "string" || !body.title.trim()) throw badRequest("title is required.");
@@ -63,7 +67,7 @@ export function parseFindingFieldUpdates(body: Record<string, unknown>, finding:
     updates.push("tags = ?");
     values.push(JSON.stringify(tags));
   }
-  return { updates, values, authUpdate, statusChange };
+  return { updates, values, authUpdate, statusChange, severityUpdate, severityChange };
 }
 
 export function parseFindingAuthUpdate(body: Record<string, unknown>, finding: Finding) {

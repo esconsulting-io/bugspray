@@ -322,6 +322,8 @@ function remoteSubmission(overrides: Record<string, unknown> = {}) {
     analysisConfidence: "medium",
     url: "https://app.example.com/settings",
     severity: 5,
+    modelName: "GPT-5.6 Sol",
+    reasoningEffort: "xhigh",
     reproSteps: ["Open Settings", "Click Save", "Observe the empty modal"],
     duplicateCheck: {
       confirmed: true,

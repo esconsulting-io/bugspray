@@ -73,6 +73,26 @@ export function CardContent({ className, ...props }: ComponentProps<"div">) {
   return <div className={cn("p-4", className)} {...props} />;
 }
 
+export function Metric({
+  label,
+  value,
+  detail,
+  className
+}: {
+  label: string;
+  value: string;
+  detail?: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn("rounded-md border border-slate-200 bg-slate-50 p-3", className)}>
+      <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="mt-1 text-xl font-semibold text-slate-950">{value}</div>
+      {detail && <div className="mt-1 text-xs text-slate-500">{detail}</div>}
+    </div>
+  );
+}
+
 export function Input(props: ComponentProps<"input">) {
   return (
     <input

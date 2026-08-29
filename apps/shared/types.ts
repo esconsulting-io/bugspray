@@ -282,7 +282,7 @@ export type TenantMember = {
 };
 
 export type FindingActivityActorType = "user" | "service" | "system";
-export type FindingActivityKind = "comment" | "status_changed" | "assignee_changed";
+export type FindingActivityKind = "comment" | "status_changed" | "severity_changed" | "assignee_changed";
 
 export type FindingActivityActor = {
   type: FindingActivityActorType;
@@ -486,6 +486,91 @@ export type IngestionStats = {
     platformErrors: number;
   };
   recentEvents: IngestionEvent[];
+};
+
+export type IngestionMetrics = Omit<IngestionStats, "recentEvents">;
+
+export type OperationalHealthReason =
+  | "ingestion_server_errors"
+  | "stuck_repro_runs"
+  | "stuck_runner_jobs"
+  | "expired_discovery_sessions"
+  | "discovery_recovery_failures"
+  | "stuck_pr_runs";
+
+export type OperationalHealth = {
+  ok: boolean;
+  status: "healthy" | "degraded";
+  checkedAt: string;
+  reasons: OperationalHealthReason[];
+  windows: {
+    recentMinutes: number;
+    stuckJobMinutes: number;
+    stuckPrRunMinutes: number;
+  };
+  dependencies: {
+    d1: "ok";
+    r2?: "ok";
+  };
+  signals: {
+    recentIngestions: number;
+    recentIngestionErrors: number;
+    recentIngestionServerErrors: number;
+    recentFailedReproRuns: number;
+    recentInconclusiveReproRuns: number;
+    recentPlatformRetries: number;
+    stuckReproRuns: number;
+    stuckRunnerJobs: number;
+    expiredDiscoverySessions: number;
+    recentDiscoveryTransportErrors: number;
+    recentDiscoveryRecoveryFailures: number;
+    stuckPrRuns: number;
+  };
+};
+
+export type AdminMetrics = {
+  generatedAt: string;
+  health: OperationalHealth;
+  inventory: {
+    findings: number;
+    activeFindings: number;
+    artifacts: number;
+    artifactBytes: number;
+    authProfiles: number;
+    members: number;
+    activeServiceTokens: number;
+  };
+  findingStatuses: {
+    needsReview: number;
+    open: number;
+    inProgress: number;
+    fixed: number;
+    dismissed: number;
+    duplicate: number;
+    archived: number;
+  };
+  activity: {
+    reproRuns: number;
+    activeReproRuns: number;
+    runnerJobs: number;
+    activeRunnerJobs: number;
+    discoverySessions: number;
+    activeDiscoverySessions: number;
+    prRuns: number;
+    activePrRuns: number;
+    mcpCalls: number;
+    agentFeedback: number;
+    openAgentFeedback: number;
+  };
+  reproOutcomes: {
+    reproduced: number;
+    notReproduced: number;
+    inconclusive: number;
+    failedToRun: number;
+    cancelled: number;
+    notRun: number;
+  };
+  ingestion: IngestionMetrics;
 };
 
 export type AgentFeedbackStatus = "open" | "addressed" | "verified";

@@ -21,6 +21,15 @@ assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/findings/finding_1/f
 assert.equal(tenantRoleAllowsRequest("reviewer", "GET", "/api/integrations/slack/install"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/integrations/slack/channels"), true);
 assert.equal(tenantRoleAllowsRequest("admin", "PATCH", "/api/settings"), true);
+assert.equal(tenantRoleAllowsRequest("owner", "GET", "/api/admin/metrics"), true);
+assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/admin/metrics"), true);
+assert.equal(tenantRoleAllowsRequest("reviewer", "GET", "/api/admin/metrics"), false);
+assert.equal(tenantRoleAllowsRequest("read_only", "GET", "/api/admin/metrics"), false);
+for (const pathname of ["/api/admin/metrics/", "/api/Admin/Metrics", "/API/ADMIN/METRICS/"]) {
+  assert.equal(tenantRoleAllowsRequest("reviewer", "GET", pathname), false);
+  assert.equal(tenantRoleAllowsRequest("read_only", "GET", pathname), false);
+  assert.equal(tenantRoleAllowsRequest("admin", "GET", pathname), true);
+}
 assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/members"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/audit-events"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/service-tokens"), false);

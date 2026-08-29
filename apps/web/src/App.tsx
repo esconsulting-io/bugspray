@@ -34,7 +34,6 @@ import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   FINDING_SEVERITY_BUCKETS,
   findingSeverityBucket,
-  findingSeverityLevel,
   type FindingSeverityLevel
 } from "@shared/severity";
 import {
@@ -48,6 +47,7 @@ import {
   Download,
   Ellipsis,
   ExternalLink,
+  Gauge,
   LoaderCircle,
   LogOut,
   Maximize2,
@@ -59,6 +59,7 @@ import {
   RotateCcw,
   Search,
   Settings as SettingsIcon,
+  ShieldCheck,
   Square,
   Trash2,
   Volume2,
@@ -70,21 +71,24 @@ import { flushSync } from "react-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { formatDateTime as formatDate } from "./format";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form-shortcuts";
 import { oauthReturnPath } from "./oauth-return";
 import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
+import { AdminPage } from "./admin-page";
 import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Metric, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
-import { statusLabel } from "./finding-status";
+import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
+import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
 
-const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
+const statuses: readonly FindingStatus[] = findingStatuses;
 const theaterModeStorageKey = "bugspray:theater-mode";
 type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "updatedAt" | "agent" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
@@ -178,6 +182,11 @@ type Session = {
 };
 type EvidenceGroup = { id: string; artifacts: Artifact[]; run: ReproRun | null; timestamp: string };
 
+export function sessionCanViewAdmin(session: Session) {
+  if (session.authMode !== "cloudflare-access") return true;
+  return session.user?.role === "owner" || session.user?.role === "admin";
+}
+
 function App() {
   const [session, setSession] = useState<Session | null>(null);
   const oauthReturn = oauthReturnPath(window.location.search);
@@ -216,6 +225,7 @@ function App() {
 function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut: (() => void) | null }) {
   const pathname = useLocation().pathname;
   const fullWidthPage = pathname === "/" || pathname === "/findings" || pathname.startsWith("/findings/");
+  const showAdmin = sessionCanViewAdmin(session);
 
   useEffect(() => dismissPopoversOnScroll(
     window,
@@ -250,7 +260,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
             bugspray.io
           </Link>
           <div className="flex items-center gap-2">
-            <AppNavigation />
+            <AppNavigation showAdmin={showAdmin} />
             {onSignOut && (
               <Button variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
                 <LogOut className="h-4 w-4" aria-hidden="true" />
@@ -268,6 +278,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/oauth/consent" element={<OAuthConsentPage />} />
           <Route path="/settings" element={<SettingsPage session={session} />} />
+          <Route path="/admin" element={showAdmin ? <AdminPage /> : <AdminAccessDenied />} />
         </Routes>
       </main>
     </div>
@@ -400,11 +411,24 @@ export function theaterPanelTransform(from: DOMRect, to: DOMRect) {
   return `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`;
 }
 
-export function AppNavigation() {
-  const settingsActive = useLocation().pathname === "/settings";
+export function AppNavigation({ showAdmin = false }: { showAdmin?: boolean }) {
+  const pathname = useLocation().pathname;
+  const settingsActive = pathname === "/settings";
+  const adminActive = pathname === "/admin";
 
   return (
-    <nav aria-label="Application navigation">
+    <nav aria-label="Application navigation" className="flex items-center gap-1">
+      {showAdmin && (
+        <Link
+          aria-current={adminActive ? "page" : undefined}
+          aria-label="Admin"
+          className="flex h-9 w-9 items-center justify-center rounded-md text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-950"
+          title="Admin"
+          to="/admin"
+        >
+          <Gauge aria-hidden="true" className="h-4 w-4" />
+        </Link>
+      )}
       <Link
         aria-current={settingsActive ? "page" : undefined}
         aria-label="Settings"
@@ -415,6 +439,18 @@ export function AppNavigation() {
         <SettingsIcon aria-hidden="true" className="h-4 w-4" />
       </Link>
     </nav>
+  );
+}
+
+function AdminAccessDenied() {
+  return (
+    <div className="mx-auto max-w-lg py-16 text-center">
+      <ShieldCheck className="mx-auto h-8 w-8 text-slate-400" aria-hidden="true" />
+      <h1 className="mt-3 text-xl font-semibold text-slate-950">Admin access required</h1>
+      <p className="mt-2 text-sm leading-6 text-slate-600">
+        A Bugspray developer must assign the admin role through the tenant backend before this dashboard is available.
+      </p>
+    </div>
   );
 }
 
@@ -4008,15 +4044,6 @@ function AgentFeedbackEditor({ feedback, onSaved }: { feedback: AgentFeedback; o
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-      <div className="text-xs font-medium uppercase text-slate-500">{label}</div>
-      <div className="mt-1 text-xl font-semibold text-slate-950">{value}</div>
-    </div>
-  );
-}
-
 function IngestionOutcomeBadge({ outcome }: { outcome: IngestionOutcome }) {
   const color =
     outcome === "success"
@@ -4172,30 +4199,18 @@ function McpValidationSummary({ event }: { event: McpActivity }) {
   );
 }
 
-const severityClasses: Record<FindingSeverityLevel, string> = {
-  Negligible: "!border-slate-200 !bg-slate-50 !text-slate-700",
-  Low: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
-  Medium: "!border-amber-200 !bg-amber-50 !text-amber-800",
-  High: "!border-orange-200 !bg-orange-50 !text-orange-800",
-  Critical: "!border-red-200 !bg-red-50 !text-red-800"
-};
 const severityOptions = FINDING_SEVERITY_BUCKETS.map(({ level, score }) => ({
   value: level,
   label: level,
   score,
-  className: severityClasses[level]
+  className: findingSeverityClasses[level]
 }));
 const severityFilterOptions = [{ value: "", label: "All severities" }, ...severityOptions];
 
 type SeverityLevel = FindingSeverityLevel;
 
-function severityPresentation(severity: number) {
-  const level = findingSeverityLevel(severity);
-  return { level, classes: severityClasses[level] };
-}
-
 function SeverityBadge({ severity }: { severity: number }) {
-  const { level, classes } = severityPresentation(severity);
+  const { level, classes } = findingSeverityPresentation(severity);
   return <span className={cn("inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium", classes)}>{level}</span>;
 }
 
@@ -4210,7 +4225,7 @@ function SeveritySelect({
   onError: (error: unknown) => void;
   "aria-label": string;
 }) {
-  const { level, classes } = severityPresentation(severity);
+  const { level, classes } = findingSeverityPresentation(severity);
 
   return (
     <MenuSelect
@@ -4350,14 +4365,7 @@ function FindingActionsMenu({
 }
 
 function statusColor(status: FindingStatus) {
-  return {
-    needs_review: "!border-amber-200 !bg-amber-50 !text-amber-800",
-    open: "!border-red-200 !bg-red-50 !text-red-800",
-    in_progress: "!border-blue-200 !bg-blue-50 !text-blue-800",
-    fixed: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
-    dismissed: "!border-violet-200 !bg-violet-50 !text-violet-800",
-    duplicate: "!border-sky-200 !bg-sky-50 !text-sky-800"
-  }[status];
+  return findingStatusColor(status);
 }
 
 function reproExecutionUnavailableReason(settings: Settings | null) {
@@ -4788,10 +4796,6 @@ function ingestionOutcomeLabel(outcome: IngestionOutcome) {
     upload_error: "Upload error",
     server_error: "Server error"
   }[outcome];
-}
-
-function formatDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
 export function formatRelativeDate(value: string, now = Date.now()) {
