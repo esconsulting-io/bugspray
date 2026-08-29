@@ -73,13 +73,13 @@ Every tenant deployment owns:
 - one private R2 bucket containing findings, repro outputs, and encrypted browser authentication state;
 - one Queue and one Container/Durable Object namespace for repro work;
 - a unique data-encryption key, agent/service credentials, and broker credential;
-- tenant-specific Cloudflare Access policy and audience, plus narrowly scoped public protocol applications for OAuth metadata, registration, token exchange, and authenticated MCP transport.
+- tenant-specific Cloudflare Access policy and audience, plus narrowly scoped public protocol applications for OAuth metadata, registration, token exchange, authenticated MCP transport, and signed artifact redemption within the MCP namespace.
 
 No application table has a `tenant_id`. The Worker bindings and immutable `BUGSPRAY_TENANT_ID` define the boundary. This removes an entire class of forgotten-filter bugs.
 
 ### Human identity and authorization
 
-Hosted deployments use Cloudflare Access backed by the customer's or bugspray's OIDC identity provider. The Worker validates the Access JWT issuer, audience, signature, and lifetime before trusting the identity. More-specific Access applications bypass the human login gate only for `/.well-known/*`, `/oauth/register`, `/oauth/token`, and `/mcp`, because an OAuth client must reach those routes before it has a human session. The Worker independently authenticates and authorizes the MCP transport and OAuth grants; authorization and consent routes remain covered by the tenant's human Access policy.
+Hosted deployments use Cloudflare Access backed by the customer's or bugspray's OIDC identity provider. The Worker validates the Access JWT issuer, audience, signature, and lifetime before trusting the identity. More-specific Access applications bypass the human login gate only for `/.well-known/*`, `/oauth/register`, `/oauth/token`, and `/mcp`, because an OAuth client must reach those routes before it has a human session. The `/mcp` namespace includes `/mcp/artifacts/*`, where MCP clients redeem artifact-bound signatures that expire after five minutes. The Worker independently authenticates and authorizes the MCP transport, OAuth grants, and signed artifact request; authorization and consent routes remain covered by the tenant's human Access policy.
 
 Application roles are:
 

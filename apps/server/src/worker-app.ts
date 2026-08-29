@@ -44,7 +44,7 @@ import {
 import express from "express";
 import multer from "multer";
 import path from "node:path";
-import { createAccessControl, requestHasReadAccess } from "./access.js";
+import { artifactDownloadTarget, createAccessControl, requestHasReadAccess } from "./access.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail } from "./finding-row.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
@@ -2270,15 +2270,8 @@ async function handleWorkerArtifactRequest(request: Request, env: BugsprayBindin
   }
 
   const url = new URL(request.url);
-  const prefix = "/api/artifacts/";
-  const pathname = url.pathname;
-  if (!pathname.startsWith(prefix)) return artifactError(404, "Artifact not found.");
-  let artifactId: string;
-  try {
-    artifactId = decodeRouteSegment(pathname.slice(prefix.length));
-  } catch {
-    return artifactError(400, "The requested ID is invalid.");
-  }
+  const artifactId = artifactDownloadTarget(url.pathname)?.artifactId;
+  if (!artifactId) return artifactError(400, "The requested ID is invalid.");
   const row = await first(env.DB, "SELECT * FROM artifacts WHERE id = ?", [artifactId]);
   if (!row) return artifactError(404, "Artifact not found.");
   if (!row.object_key) return artifactError(410, "This legacy artifact has not been imported into R2.");
