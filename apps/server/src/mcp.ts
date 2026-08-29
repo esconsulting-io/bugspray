@@ -361,11 +361,11 @@ const discoveryLocatorSchema = z.discriminatedUnion("by", [
   z.object({ by: z.literal("testId"), value: z.string().min(1) }).strict(),
   z.object({ by: z.literal("text"), value: z.string().min(1), exact: z.boolean().optional() }).strict(),
   z.object({ by: z.literal("css"), value: z.string().min(1) }).strict()
-]).describe("A locator that must resolve to exactly one element. Prefer role, label, or testId over CSS.");
+]).describe("Must resolve to exactly one element; prefer role, label, or testId to CSS.");
 const discoveryPositionSchema = z.object({
   x: z.number().finite().nonnegative(),
   y: z.number().finite().nonnegative()
-}).strict().describe("A position in CSS pixels relative to the element's top-left padding corner.");
+}).strict().describe("CSS-pixel position relative to the element's top-left padding corner.");
 
 function withFailureToLoadValidation<T extends z.ZodObject>(schema: T) {
   return schema.superRefine((value, context) => {
