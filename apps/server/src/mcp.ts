@@ -798,7 +798,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "List bugspray authentication profiles",
       description:
-        "List safe authentication profile metadata before submitting a protected finding. previewOriginPatterns shows which preview hosts a profile may explore through start_authenticated_discovery's applicationUrl. State files, cookies, credentials, and server paths are never returned.",
+        "List safe profile metadata before protected findings. previewOriginPatterns defines preview hosts allowed by start_authenticated_discovery.applicationUrl. State files, cookies, credentials, and server paths are never returned.",
       inputSchema: z.object({}),
       annotations: readOnlyAnnotations
     },
@@ -831,7 +831,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start authenticated browser discovery",
         description:
-          "Queue an isolated bugspray browser using a ready authentication profile or automatic reauthentication. Poll get_discovery_session until ready before using browser tools. Credentials and cookies remain inside bugspray.",
+          "Queue an isolated browser with a ready profile or automatic reauthentication. Poll get_discovery_session until ready before browser tools; credentials and cookies remain inside Bugspray.",
         inputSchema: z.object({
           profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
           sourceRunId: z.string().trim().min(1).max(200).optional(),
@@ -863,7 +863,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "stop_discovery_session",
       {
         title: "Stop authenticated browser discovery",
-        description: "Save the latest browser authentication state, then destroy the isolated browser. Credentials and cookies are never returned to the agent.",
+        description: "Save current authentication state, then destroy the isolated browser; credentials and cookies are never returned.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
       },
@@ -1010,7 +1010,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_take_screenshot",
       {
         title: "Capture authenticated discovery screenshot",
-        description: "Capture and inspect a full-page PNG for discovery. Discovery screenshots cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
+        description: "Capture and inspect a full-page discovery PNG. It cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
       },
@@ -1025,7 +1025,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start clean authenticated evidence recording",
         description:
-          "Restart the isolated context from the saved authentication profile and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
+          "Restart the isolated context from the saved profile and begin video; reproduce only the final deterministic action sequence afterward.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
       },
@@ -1039,7 +1039,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_stop_recording",
       {
         title: "Finish authenticated evidence recording",
-        description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
+        description: "Finalize the discovery WebM for review. It cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
       },
