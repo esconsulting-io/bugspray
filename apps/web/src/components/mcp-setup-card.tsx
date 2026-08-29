@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { buildClaudeCodeMcpSetupHandoff, buildCodexMcpSetupHandoff } from "../agent-handoff";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
 
-const mcpClients = ["Codex", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
+const mcpClients = ["Codex", "Claude Desktop", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
 const universalMcpEndpoint = "https://mcp.bugspray.io/mcp";
 export type McpClient = typeof mcpClients[number];
 export type McpAuthentication = "oauth" | "service_token";
@@ -85,6 +85,7 @@ export function McpSetupCard({
               type="button"
               variant={authentication === "service_token" ? "primary" : "secondary"}
               aria-pressed={authentication === "service_token"}
+              disabled={client === "Claude Desktop"}
               onClick={() => {
                 setAuthentication("service_token");
                 setCopyStatus("idle");
@@ -96,7 +97,7 @@ export function McpSetupCard({
         )}
 
         <div className="flex flex-wrap gap-2" role="group" aria-label="Agent client">
-          {mcpClients.map((candidate) => (
+          {mcpClients.filter((candidate) => oauthAvailable || candidate !== "Claude Desktop").map((candidate) => (
             <Button
               key={candidate}
               type="button"
@@ -104,6 +105,7 @@ export function McpSetupCard({
               aria-pressed={client === candidate}
               onClick={() => {
                 setClient(candidate);
+                if (candidate === "Claude Desktop") setAuthentication("oauth");
                 setCopyStatus("idle");
               }}
             >
@@ -188,14 +190,34 @@ export function mcpClientSetup(client: McpClient, endpoint: string, authenticati
       help: "Create a dedicated mcp-scoped service token in Tenant access, expose it as BUGSPRAY_MCP_TOKEN, then restart Codex."
     };
   }
+  if (client === "Claude Desktop") {
+    if (authentication !== "oauth") {
+      return {
+        kind: "OAuth required",
+        copyLabel: "Copy guidance",
+        content: "Select Interactive OAuth to connect Claude Desktop.",
+        help: "Claude Desktop custom connectors do not use Bugspray service or QA tokens."
+      };
+    }
+    return {
+      kind: "Claude Desktop connector",
+      copyLabel: "Copy server URL",
+      content: endpoint,
+      help: "In Claude, open Customize → Connectors, click +, choose Add custom connector, paste the server URL above, add it, then connect with OAuth.",
+      action: {
+        label: "Open Claude connectors",
+        url: "https://claude.ai/customize/connectors"
+      }
+    };
+  }
   if (client === "Claude Code") {
     if (authentication === "oauth") {
       const handoff = buildClaudeCodeMcpSetupHandoff(endpoint);
       return {
         kind: "Claude Code setup",
         copyLabel: "Copy commands",
-        content: `claude mcp add --transport http --scope user bugspray ${endpoint}\nclaude mcp login bugspray`,
-        help: "Claude Code opens with the setup request ready to send. Press Enter there, then complete OAuth in your browser. The commands remain available as a manual fallback.",
+        content: `claude mcp add --transport http --scope user bugspray ${endpoint}\n# Then, inside Claude Code:\n/mcp`,
+        help: "Opens the Code workspace inside Claude Desktop with the setup request ready to send. Claude Code access is required; installing Claude Desktop alone is not enough. Press Enter there, then use /mcp to authorize Bugspray in your browser. The steps remain available as a manual fallback.",
         action: {
           label: "Set up for me in Claude Code",
           url: handoff.url
