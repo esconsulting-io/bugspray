@@ -9,12 +9,25 @@ assert.equal(defaultMcpAuthentication(false), "service_token");
 
 const codexOauth = mcpClientSetup("Codex", endpoint, "oauth");
 assert.match(codexOauth.content, /codex mcp add bugspray --url https:\/\/mcp\.bugspray\.io\/mcp/);
-assert.match(codexOauth.content, /codex mcp login bugspray/);
+assert.match(codexOauth.content, /--oauth-resource https:\/\/mcp\.bugspray\.io\/mcp/);
+assert.match(codexOauth.content, /codex mcp login bugspray --scopes mcp/);
 assert.doesNotMatch(codexOauth.content, /TOKEN|bearer/i);
+assert.equal(codexOauth.action?.label, "Set up for me in Codex");
+const codexSetupUrl = new URL(codexOauth.action?.url || "");
+assert.equal(codexSetupUrl.protocol, "codex:");
+assert.equal(codexSetupUrl.hostname, "new");
+const codexSetupPrompt = codexSetupUrl.searchParams.get("prompt") || "";
+assert.match(codexSetupPrompt, /Set up Bugspray .*OAuth-authenticated MCP server/i);
+assert.match(codexSetupPrompt, /codex mcp get bugspray --json/);
+assert.match(codexSetupPrompt, /codex mcp add bugspray --url https:\/\/mcp\.bugspray\.io\/mcp --oauth-resource https:\/\/mcp\.bugspray\.io\/mcp/);
+assert.match(codexSetupPrompt, /codex mcp login bugspray --scopes mcp/);
+assert.match(codexSetupPrompt, /do not overwrite or remove it/i);
+assert.match(codexSetupPrompt, /do not ask me to copy or paste/i);
 
 const codexAutomation = mcpClientSetup("Codex", endpoint, "service_token");
 assert.match(codexAutomation.content, /--bearer-token-env-var BUGSPRAY_MCP_TOKEN/);
 assert.doesNotMatch(codexAutomation.content, /QA_SUITE_TOKEN/);
+assert.equal(codexAutomation.action, undefined);
 
 const claudeOauth = mcpClientSetup("Claude Code", endpoint, "oauth");
 assert.doesNotMatch(claudeOauth.content, /Authorization|TOKEN/);
@@ -23,6 +36,8 @@ assert.match(mcpClientSetup("Claude Code", endpoint, "service_token").content, /
 
 const cursorOauth = mcpClientSetup("Cursor", endpoint, "oauth");
 assert.doesNotMatch(cursorOauth.content, /Authorization|TOKEN/);
+assert.equal(cursorOauth.action?.label, "Install in Cursor");
+assert.match(cursorOauth.action?.url || "", /^https:\/\/cursor\.com\/en\/install-mcp\?name=bugspray&config=/);
 assert.match(mcpClientSetup("Cursor", endpoint, "service_token").content, /BUGSPRAY_MCP_TOKEN/);
 
 const geminiOauth = mcpClientSetup("Gemini CLI", endpoint, "oauth");
