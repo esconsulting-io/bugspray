@@ -1918,8 +1918,6 @@ function FindingVideo({
       } else if (shortcut === "theater") onToggleTheater();
       else if (shortcut === "fullscreen") void toggleFullscreen();
       else if (shortcut === "mute") toggleMute();
-      else if (shortcut === "speed-down") changePlaybackRate(-0.25);
-      else if (shortcut === "speed-up") changePlaybackRate(0.25);
       else seekBy(shortcut);
     };
     document.addEventListener("fullscreenchange", updateFullscreen);
