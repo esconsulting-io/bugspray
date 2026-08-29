@@ -32,7 +32,25 @@ assert.equal(codexAutomation.action, undefined);
 const claudeOauth = mcpClientSetup("Claude Code", endpoint, "oauth");
 assert.doesNotMatch(claudeOauth.content, /Authorization|TOKEN/);
 assert.match(claudeOauth.content, /--transport http --scope user bugspray/);
-assert.match(mcpClientSetup("Claude Code", endpoint, "service_token").content, /BUGSPRAY_MCP_TOKEN/);
+assert.equal(claudeOauth.action?.label, "Set up for me in Claude Code");
+const claudeSetupUrl = new URL(claudeOauth.action?.url || "");
+assert.equal(claudeSetupUrl.protocol, "claude-cli:");
+assert.equal(claudeSetupUrl.hostname, "open");
+const claudeSetupPrompt = claudeSetupUrl.searchParams.get("q") || "";
+assert.match(claudeSetupPrompt, /Set up Bugspray .*OAuth-authenticated MCP server/i);
+assert.match(claudeSetupPrompt, /claude mcp get bugspray/);
+assert.match(claudeSetupPrompt, /claude mcp add --transport http --scope user bugspray https:\/\/mcp\.bugspray\.io\/mcp/);
+assert.match(claudeSetupPrompt, /claude mcp login bugspray/);
+assert.match(claudeSetupPrompt, /claude mcp list/);
+assert.match(claudeSetupPrompt, /do not overwrite or remove it/i);
+assert.match(claudeSetupPrompt, /do not ask me to copy or paste/i);
+assert.doesNotMatch(claudeSetupPrompt, /BUGSPRAY_MCP_TOKEN|QA_SUITE_TOKEN|bearer/i);
+assert.ok(claudeSetupPrompt.length <= 5_000, "Claude Code deep-link prompts must stay within the platform limit");
+assert.match(claudeOauth.help, /Press Enter/);
+
+const claudeAutomation = mcpClientSetup("Claude Code", endpoint, "service_token");
+assert.match(claudeAutomation.content, /BUGSPRAY_MCP_TOKEN/);
+assert.equal(claudeAutomation.action, undefined);
 
 const cursorOauth = mcpClientSetup("Cursor", endpoint, "oauth");
 assert.doesNotMatch(cursorOauth.content, /Authorization|TOKEN/);
