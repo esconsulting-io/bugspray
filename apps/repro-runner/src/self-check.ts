@@ -203,6 +203,8 @@ const recordingReadyIndex = runnerSource.indexOf("const readyAt = Date.now()", r
 assert.ok(recordingReadyIndex > recorderReadyIndex, "recording readiness must be measured after FFmpeg captures its first frame");
 const reproConfigSource = readFileSync(new URL("../../../playwright.repro.config.ts", import.meta.url), "utf8");
 const reproBrowserConfigSource = readFileSync(new URL("../../../repro-browser-config.ts", import.meta.url), "utf8");
+const nativeZoomExtensionSource = readFileSync(new URL("./native-zoom-extension/background.js", import.meta.url), "utf8");
+assert.match(nativeZoomExtensionSource, /const RECORDING_ZOOM_FACTOR = 1\.25;/);
 assert.match(reproBrowserConfigSource, /QA_REPRO_VIDEO_WIDTH/);
 assert.match(reproBrowserConfigSource, /QA_REPRO_VIDEO_HEIGHT/);
 assert.match(reproBrowserConfigSource, /process\.env\.QA_REPRO_USE_NATIVE_VIDEO === "1"/);

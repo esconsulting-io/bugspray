@@ -1,4 +1,4 @@
-const RECORDING_ZOOM_FACTOR = 1.1;
+const RECORDING_ZOOM_FACTOR = 1.25;
 const ZOOM_TOLERANCE = 0.01;
 
 const applyZoomToTab = async (tabId, zoomFactor = RECORDING_ZOOM_FACTOR) => {
