@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chownSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chownSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -14,7 +14,8 @@ import {
 
 const captureRoot = process.env.QA_REPRO_RECORDING_SELF_CHECK_DIR || tmpdir();
 const captureDir = mkdtempSync(path.join(captureRoot, "bugspray-recording-self-check-"));
-const PLAYWRIGHT_SELF_CHECK_TIMEOUT_MS = 60_000;
+const PLAYWRIGHT_SELF_CHECK_TIMEOUT_MS = 90_000;
+const NATIVE_VIDEO_SELF_CHECK_TIMEOUT_MS = 30_000;
 const PLAYWRIGHT_SELF_CHECK_BUFFER_BYTES = 1024 * 1024;
 const RIPPLE_VIDEO_SAMPLE = {
   framesPerSecond: 5,
@@ -37,6 +38,8 @@ const FINAL_FRAME_SAMPLE = {
 const recordingTest = `
 import { expect, test } from "@playwright/test";
 
+test.use({ locale: "fr-FR", timezoneId: "UTC" });
+
 const fixture = encodeURIComponent(\`
   <!doctype html>
   <html>
@@ -50,20 +53,73 @@ const fixture = encodeURIComponent(\`
   </html>
 \`);
 
-test("keeps synthetic and real clicks synchronized", async ({ page }) => {
+test("keeps native browser zoom, synthetic actions, and real clicks synchronized", async ({ context, page }) => {
   const pageErrors: string[] = [];
+  const actionTargets = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
-  await page.goto(\`data:text/html,\${fixture}\`);
+  await page.exposeFunction("recordBugsprayActionTarget", (target) => actionTargets.push(target));
+  await page.addInitScript(() => {
+    window.addEventListener("bugspray-video-action-target", (event) => {
+      void globalThis.recordBugsprayActionTarget(event.detail);
+    });
+  });
+  expect(context.pages()).toEqual([page]);
+  await context.route("https://storage.test/**", async (route) => {
+    const isStart = new URL(route.request().url()).pathname === "/start";
+    await route.fulfill({
+      contentType: "text/html",
+      body: isStart ? '<a href="/fixture">Open fixture</a>' : decodeURIComponent(fixture)
+    });
+  });
+  await page.goto("https://storage.test/start");
+  expect(await page.evaluate(() => document.cookie)).toContain("bugspray-auth=ready");
+  expect(await page.evaluate(() => localStorage.getItem("bugspray-state"))).toBe("restored");
+  expect(await page.evaluate(() => navigator.language)).toBe("fr-FR");
+  expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe("UTC");
+  await page.getByRole("link", { name: "Open fixture" }).click();
+  const cdp = await context.newCDPSession(page);
+  const nativeZoomController = context.serviceWorkers().find((worker) => worker.url().startsWith("chrome-extension://"));
+  const nativeZoomFactor = await nativeZoomController?.evaluate(() => globalThis.bugsprayRecordingZoom?.factor);
+  expect(nativeZoomFactor).toBeGreaterThan(1);
+  await expect.poll(async () => (await cdp.send("Page.getLayoutMetrics")).cssVisualViewport.zoom)
+    .toBeCloseTo(nativeZoomFactor, 1);
+  await expect.poll(() => page.evaluate(() => window.visualViewport?.scale)).toBeCloseTo(1, 1);
+  await expect.poll(() => page.evaluate(() => window.devicePixelRatio)).toBeCloseTo(nativeZoomFactor, 1);
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThan(${REPRO_VIDEO_CONFIG.width});
+  await expect.poll(() => page.evaluate(() => matchMedia("(max-width: 1900px)").matches)).toBe(true);
+  await expect.poll(async () => nativeZoomController?.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab?.id === undefined ? undefined : (await chrome.tabs.getZoomSettings(tab.id)).scope;
+  })).toBe("per-tab");
   const cursor = page.locator("[data-bugspray-video-cursor]");
+  const expectLastVisualTargetInside = async (target) => {
+    const bounds = await target.boundingBox();
+    expect(bounds).not.toBeNull();
+    const point = actionTargets.at(-1);
+    expect(point.x).toBeGreaterThanOrEqual(bounds.x);
+    expect(point.x).toBeLessThanOrEqual(bounds.x + bounds.width);
+    expect(point.y).toBeGreaterThanOrEqual(bounds.y);
+    expect(point.y).toBeLessThanOrEqual(bounds.y + bounds.height);
+  };
 
   await page.getByLabel("Maximum attempts").fill("21");
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-ripple")).toBe("1");
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-typing")).toBe("1");
 
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const saveButton = page.getByRole("button", { name: "Save", exact: true });
+  const saveTargetCount = actionTargets.length;
+  await saveButton.click();
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-ripple")).toBe("2");
+  await expect.poll(() => actionTargets.length).toBeGreaterThan(saveTargetCount);
+  await expectLastVisualTargetInside(saveButton);
 
   await page.reload();
+  await expect.poll(async () => (await cdp.send("Page.getLayoutMetrics")).cssVisualViewport.zoom)
+    .toBeCloseTo(nativeZoomFactor, 1);
+  await expect.poll(async () => nativeZoomController?.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tab?.id === undefined ? undefined : (await chrome.tabs.getZoomSettings(tab.id)).scope;
+  })).toBe("per-tab");
   const restoredInput = page.getByLabel("Maximum attempts");
   const restoredCursor = page.locator("[data-bugspray-video-cursor]");
   await restoredInput.fill("3");
@@ -101,10 +157,14 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
     }, { capture: true, passive: true });
   });
   await restoredInput.fill("21");
-  await page.getByRole("button", { name: "Save below fold" }).click();
+  const belowFoldButton = page.getByRole("button", { name: "Save below fold" });
+  const belowFoldTargetCount = actionTargets.length;
+  await belowFoldButton.click();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.bugsprayTypingAtFirstScroll)).toBe("3");
   await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.bugsprayScrollSamples))).toBeGreaterThan(1);
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("7");
+  await expect.poll(() => actionTargets.length).toBeGreaterThan(belowFoldTargetCount);
+  await expectLastVisualTargetInside(belowFoldButton);
   expect(pageErrors).toEqual([]);
 
   await test.step("Cleanup", async () => {
@@ -117,6 +177,23 @@ test("keeps synthetic and real clicks synchronized", async ({ page }) => {
 });
 `;
 
+const nativeVideoTest = `
+import defaultTest, { expect, test } from "@playwright/test";
+
+test("loads native zoom in Chromium's real headless mode", async ({ context, page }) => {
+  expect(defaultTest).toBe(test);
+  expect(context.pages()).toEqual([page]);
+  await page.goto("data:text/html,<main>native video zoom</main>");
+  const cdp = await context.newCDPSession(page);
+  const nativeZoomController = context.serviceWorkers().find((worker) => worker.url().startsWith("chrome-extension://"));
+  if (!nativeZoomController) throw new Error("The native zoom controller did not start.");
+  const nativeZoomFactor = await nativeZoomController.evaluate(() => globalThis.bugsprayRecordingZoom?.factor);
+  expect(nativeZoomFactor).toBeGreaterThan(1);
+  await expect.poll(async () => (await cdp.send("Page.getLayoutMetrics")).cssVisualViewport.zoom)
+    .toBeCloseTo(nativeZoomFactor, 1);
+});
+`;
+
 try {
   if (process.getuid?.() === 0) {
     const owner = statSync(captureRoot);
@@ -125,6 +202,23 @@ try {
 
   const outputDir = path.join(captureDir, "output");
   mkdirSync(outputDir);
+  const storageStatePath = path.join(captureDir, "storage-state.json");
+  writeFileSync(storageStatePath, JSON.stringify({
+    cookies: [{
+      name: "bugspray-auth",
+      value: "ready",
+      domain: "storage.test",
+      path: "/",
+      expires: -1,
+      httpOnly: false,
+      secure: true,
+      sameSite: "Lax"
+    }],
+    origins: [{
+      origin: "https://storage.test",
+      localStorage: [{ name: "bugspray-state", value: "restored" }]
+    }]
+  }));
   const timingPath = path.join(captureDir, "video-start.json");
   const scriptPath = prepareReproScript(Buffer.from(recordingTest), "recording.spec.ts", captureDir);
   const recording = await startReproRecording(captureDir);
@@ -138,7 +232,8 @@ try {
         QA_REPRO_TIMEOUT_SECONDS: String(PLAYWRIGHT_SELF_CHECK_TIMEOUT_MS / 1000),
         QA_REPRO_VIDEO_WIDTH: String(REPRO_VIDEO_CONFIG.width),
         QA_REPRO_VIDEO_HEIGHT: String(REPRO_VIDEO_CONFIG.height),
-        QA_REPRO_VIDEO_START_PATH: timingPath
+        QA_REPRO_VIDEO_START_PATH: timingPath,
+        PLAYWRIGHT_STORAGE_STATE: storageStatePath
       },
       {
         timeoutMs: PLAYWRIGHT_SELF_CHECK_TIMEOUT_MS,
@@ -150,6 +245,38 @@ try {
     await recording.stop(outputDir);
   }
   assert.deepEqual(await trimRecordedVideos(outputDir, timingPath, recording.readyAt), []);
+
+  const nativeVideoDir = path.join(captureDir, "native-video");
+  const nativeVideoOutputDir = path.join(nativeVideoDir, "output");
+  mkdirSync(nativeVideoDir);
+  mkdirSync(nativeVideoOutputDir);
+  if (process.getuid?.() === 0) {
+    const owner = statSync(captureDir);
+    chownSync(nativeVideoDir, owner.uid, owner.gid);
+    chownSync(nativeVideoOutputDir, owner.uid, owner.gid);
+  }
+  const nativeVideoScriptPath = prepareReproScript(Buffer.from(nativeVideoTest), "native-video.spec.ts", nativeVideoDir);
+  await runChildProcess(
+    [path.resolve("node_modules/@playwright/test/cli.js"), "test", nativeVideoScriptPath, "--config", path.resolve("playwright.repro.config.ts")],
+    {
+      QA_REPRO_OUTPUT_DIR: nativeVideoOutputDir,
+      QA_REPRO_TEST_DIR: nativeVideoDir,
+      QA_REPRO_TIMEOUT_SECONDS: String(NATIVE_VIDEO_SELF_CHECK_TIMEOUT_MS / 1000),
+      QA_REPRO_USE_NATIVE_VIDEO: "1",
+      QA_REPRO_VIDEO_WIDTH: String(REPRO_VIDEO_CONFIG.width),
+      QA_REPRO_VIDEO_HEIGHT: String(REPRO_VIDEO_CONFIG.height)
+    },
+    {
+      timeoutMs: NATIVE_VIDEO_SELF_CHECK_TIMEOUT_MS,
+      maxBufferBytes: PLAYWRIGHT_SELF_CHECK_BUFFER_BYTES,
+      label: "Playwright native-video self-check"
+    }
+  );
+  assert.equal(
+    readdirSync(nativeVideoOutputDir, { recursive: true }).filter((entry) => String(entry).endsWith(".webm")).length,
+    1,
+    "native video should retain exactly one page recording"
+  );
 
   const videoPath = path.join(outputDir, REPRO_VIDEO_CONFIG.captureFilename);
   const timing = JSON.parse(readFileSync(timingPath, "utf8")) as { firstActionAt?: number; videoEndedAt?: number };

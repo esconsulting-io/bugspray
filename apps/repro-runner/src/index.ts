@@ -54,8 +54,12 @@ const RUN_ROOT = path.resolve("run");
 const RUNNER_SOURCE = fileURLToPath(import.meta.url);
 const PROVISIONAL_RESULT_FILENAME = "bugspray-provisional-result.mjs";
 const VIDEO_CURSOR_FILENAME = "bugspray-video-cursor.mjs";
+const PLAYWRIGHT_TEST_PROXY_PACKAGE = "@playwright/test";
 export const REPRO_STEP_TIMING_FILENAME = "repro-step-timings.json";
 const VIDEO_CURSOR_SOURCE = fileURLToPath(new URL("./video-cursor.mjs", import.meta.url));
+const NATIVE_ZOOM_EXTENSION_PATH = fileURLToPath(new URL("./native-zoom-extension", import.meta.url));
+const PLAYWRIGHT_TEST_MODULE_URL = import.meta.resolve("@playwright/test");
+const REPRO_BROWSER_CONFIG_MODULE_URL = new URL("../../../repro-browser-config.ts", import.meta.url).href;
 const PROVISIONAL_RESULT_SOURCE = `import { writeFileSync } from "node:fs";
 const resultPath = process.env.QA_REPRO_RESULT_PATH;
 if (resultPath) writeFileSync(resultPath, ${JSON.stringify(JSON.stringify({
@@ -735,12 +739,73 @@ export function decorateReproScript(content: Buffer) {
   ]);
 }
 
+function nativeZoomTestProxySource() {
+  const playwrightModuleUrl = JSON.stringify(PLAYWRIGHT_TEST_MODULE_URL);
+  const nativeZoomExtensionPath = JSON.stringify(NATIVE_ZOOM_EXTENSION_PATH);
+  const reproBrowserConfigModuleUrl = JSON.stringify(REPRO_BROWSER_CONFIG_MODULE_URL);
+  return `import path from "node:path";
+import { chromium, test as base } from ${playwrightModuleUrl};
+import { resolveReproBrowserConfig } from ${reproBrowserConfigModuleUrl};
+export * from ${playwrightModuleUrl};
+
+const { executablePath, launchArguments, slowMotionMs, useNativeVideo, videoSize } = resolveReproBrowserConfig();
+const nativeZoomExtensionPath = ${nativeZoomExtensionPath};
+
+export const test = base.extend({
+  context: async ({ _combinedContextOptions, storageState }, use) => {
+    const context = await chromium.launchPersistentContext("", {
+      ..._combinedContextOptions,
+      headless: useNativeVideo,
+      slowMo: slowMotionMs,
+      ignoreDefaultArgs: ["--disable-extensions"],
+      args: [
+        ...launchArguments,
+        \`--disable-extensions-except=\${nativeZoomExtensionPath}\`,
+        \`--load-extension=\${nativeZoomExtensionPath}\`
+      ],
+      ...(executablePath ? { executablePath } : useNativeVideo ? { channel: "chromium" } : {}),
+      viewport: videoSize,
+      serviceWorkers: "allow",
+      ...(useNativeVideo ? {
+        recordVideo: {
+          dir: path.resolve(process.env.QA_REPRO_OUTPUT_DIR || "data/artifacts/runs/playwright-output"),
+          size: videoSize
+        }
+      } : {})
+    });
+    try {
+      if (storageState) await context.setStorageState(storageState);
+      if (!context.serviceWorkers().length) {
+        await context.waitForEvent("serviceworker", { timeout: 10_000 });
+      }
+      await use(context);
+    } finally {
+      await context.close();
+    }
+  },
+  page: async ({ context }, use) => {
+    await use(context.pages()[0] || await context.newPage());
+  }
+});
+
+export default test;
+`;
+}
+
 export function prepareReproScript(content: Buffer, filename: string, runDir: string) {
   const scriptPath = path.join(runDir, `repro.spec${path.extname(filename).toLowerCase()}`);
   fs.writeFileSync(path.join(runDir, PROVISIONAL_RESULT_FILENAME), PROVISIONAL_RESULT_SOURCE, { mode: 0o444 });
   const videoCursorPath = path.join(runDir, VIDEO_CURSOR_FILENAME);
   fs.copyFileSync(VIDEO_CURSOR_SOURCE, videoCursorPath);
   fs.chmodSync(videoCursorPath, 0o444);
+  const playwrightTestProxyDir = path.join(runDir, "node_modules", ...PLAYWRIGHT_TEST_PROXY_PACKAGE.split("/"));
+  fs.mkdirSync(playwrightTestProxyDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(playwrightTestProxyDir, "package.json"),
+    JSON.stringify({ name: PLAYWRIGHT_TEST_PROXY_PACKAGE, type: "module", exports: "./index.mjs" }),
+    { mode: 0o444 }
+  );
+  fs.writeFileSync(path.join(playwrightTestProxyDir, "index.mjs"), nativeZoomTestProxySource(), { mode: 0o444 });
   fs.writeFileSync(scriptPath, decorateReproScript(content), { mode: 0o444 });
   return scriptPath;
 }

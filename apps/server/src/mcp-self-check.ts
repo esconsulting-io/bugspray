@@ -565,6 +565,8 @@ try {
     /Record only the final deterministic Playwright repro run/,
     /smooth jumbo cursor/,
     /2048x1152/,
+    /native Chrome 125% zoom/,
+    /1638x922 CSS-pixel viewport/,
     /500ms delay between Playwright operations/,
     /Use Playwright locator actions such as click, dragTo, fill, check, press, and selectOption/,
     /Do not add waitForTimeout calls between steps just to make the recording readable/,

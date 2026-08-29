@@ -202,12 +202,15 @@ const recorderReadyIndex = runnerSource.indexOf("await firstOutputLine(", record
 const recordingReadyIndex = runnerSource.indexOf("const readyAt = Date.now()", recorderSpawnIndex);
 assert.ok(recordingReadyIndex > recorderReadyIndex, "recording readiness must be measured after FFmpeg captures its first frame");
 const reproConfigSource = readFileSync(new URL("../../../playwright.repro.config.ts", import.meta.url), "utf8");
-assert.match(reproConfigSource, /QA_REPRO_VIDEO_WIDTH/);
-assert.match(reproConfigSource, /QA_REPRO_VIDEO_HEIGHT/);
-assert.match(reproConfigSource, /viewport: reproVideoSize/);
-assert.match(reproConfigSource, /process\.env\.QA_REPRO_USE_NATIVE_VIDEO === "1"/);
+const reproBrowserConfigSource = readFileSync(new URL("../../../repro-browser-config.ts", import.meta.url), "utf8");
+const nativeZoomExtensionSource = readFileSync(new URL("./native-zoom-extension/background.js", import.meta.url), "utf8");
+assert.match(nativeZoomExtensionSource, /const RECORDING_ZOOM_FACTOR = 1\.25;/);
+assert.match(reproBrowserConfigSource, /QA_REPRO_VIDEO_WIDTH/);
+assert.match(reproBrowserConfigSource, /QA_REPRO_VIDEO_HEIGHT/);
+assert.match(reproBrowserConfigSource, /process\.env\.QA_REPRO_USE_NATIVE_VIDEO === "1"/);
+assert.match(reproConfigSource, /viewport: videoSize/);
 assert.match(reproConfigSource, /headless: useNativeVideo/);
-assert.match(reproConfigSource, /video: useNativeVideo \? \{ mode: "on", size: reproVideoSize \} : "off"/);
+assert.match(reproConfigSource, /video: useNativeVideo \? \{ mode: "on", size: videoSize \} : "off"/);
 const reproDockerfile = readFileSync(new URL("../../../Dockerfile.repro", import.meta.url), "utf8");
 assert.match(reproDockerfile, /apt-get install[^\n]*ffmpeg xvfb/);
 assert.match(reproDockerfile, /recording-self-check\.ts/);
@@ -220,6 +223,24 @@ try {
     readFileSync(preparedScript, "utf8"),
     'import "./bugspray-provisional-result.mjs";\nimport "./bugspray-video-cursor.mjs";\n// repro'
   );
+  const playwrightProxyDir = path.join(outputDir, "node_modules", "@playwright", "test");
+  assert.deepEqual(JSON.parse(readFileSync(path.join(playwrightProxyDir, "package.json"), "utf8")), {
+    name: "@playwright/test",
+    type: "module",
+    exports: "./index.mjs"
+  });
+  const playwrightProxySource = readFileSync(path.join(playwrightProxyDir, "index.mjs"), "utf8");
+  assert.match(playwrightProxySource, /launchPersistentContext/);
+  assert.match(playwrightProxySource, /resolveReproBrowserConfig/);
+  assert.match(playwrightProxySource, /_combinedContextOptions/);
+  assert.match(playwrightProxySource, /channel: "chromium"/);
+  assert.match(playwrightProxySource, /export default test/);
+  assert.match(playwrightProxySource, /context\.pages\(\)\[0\]/);
+  assert.match(playwrightProxySource, /ignoreDefaultArgs: \["--disable-extensions"\]/);
+  assert.match(playwrightProxySource, /--disable-extensions-except=/);
+  assert.doesNotMatch(playwrightProxySource, /--(?:disable-extensions-except|load-extension)="/);
+  assert.match(playwrightProxySource, /\.\.\._combinedContextOptions/);
+  assert.match(playwrightProxySource, /context\.setStorageState\(storageState\)/);
   const provisionalResultPath = path.join(outputDir, "result.json");
   process.env.QA_REPRO_RESULT_PATH = provisionalResultPath;
   try {
@@ -297,9 +318,9 @@ try {
   assert.match(preparedCursorSource, /return press\.apply\(this, args\)/);
   assert.match(preparedCursorSource, /const destination = new URL\(page\.url\(\)\)/);
   assert.match(preparedCursorSource, /showCaption\(`↗ Navigated to \$\{destination\.origin\}\$\{destination\.pathname\}`\)/);
-  assert.match(preparedCursorSource, /showCaption\("↻ Refresh"\)/);
-  assert.match(preparedCursorSource, /showCaption\("← Back"\)/);
-  assert.match(preparedCursorSource, /showCaption\("→ Forward"\)/);
+  assert.match(preparedCursorSource, /navigateWithCaption\("↻ Refresh"/);
+  assert.match(preparedCursorSource, /navigateWithCaption\("← Back"/);
+  assert.match(preparedCursorSource, /navigateWithCaption\("→ Forward"/);
   assert.match(preparedCursorSource, /title === CLEANUP_STEP_TITLE/);
   assert.match(preparedCursorSource, /\^Repro \(\[1-9\]/);
   assert.match(preparedCursorSource, /beginReproStep/);
@@ -344,7 +365,7 @@ try {
   assert.match(preparedCursorSource, /data-bugspray-native-annotation-mask/);
   assert.match(preparedCursorSource, /queueNativeAnnotationMask/);
   assert.match(preparedCursorSource, /NATIVE_ANNOTATION_MASK_STATES\.set\(page/);
-  assert.match(preparedCursorSource, /page\.reload = async/);
+  assert.match(preparedCursorSource, /page\.reload = \(\.\.\.args\) => navigateWithCaption/);
   const finishVideoSource = preparedCursorSource.slice(
     preparedCursorSource.indexOf("const finishVideo"),
     preparedCursorSource.indexOf("maskState = {")

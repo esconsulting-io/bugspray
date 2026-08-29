@@ -31,12 +31,14 @@ const SMOOTH_SCROLL_PATCH = Symbol("bugspraySmoothScroll");
 const CLEANUP_STEP_TITLE = "Cleanup";
 const USE_NATIVE_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
 const NATIVE_ANNOTATION_MASK_STATES = new WeakMap();
+const asError = (error) => error instanceof Error ? error : new Error(String(error));
 let activeVideoState;
 const VIDEO_CURSOR_CONFIG = {
   centerDivisor: 2,
   fullSize: "100%",
   browser: {
-    fullscreenSettleDurationMs: 5000
+    fullscreenSettleDurationMs: 5000,
+    nativeZoomTimeoutMs: 5000
   },
   overlay: { zIndex: 2147483647, focusBorderMix: "25%" },
   cursor: {
@@ -596,6 +598,49 @@ test.beforeEach(async ({ context, page }) => {
   await context.addInitScript(installVideoCursor, VIDEO_CURSOR_CONFIG);
 
   const cdp = await context.newCDPSession(page);
+  const nativeZoomController = context.serviceWorkers().find((worker) => worker.url().startsWith("chrome-extension://"));
+  if (!nativeZoomController) throw new Error("The Bugspray native zoom controller did not start.");
+  const applyNativeBrowserZoom = async () => {
+    const result = await nativeZoomController.evaluate(async () => {
+      if (typeof globalThis.bugsprayRecordingZoom?.apply !== "function") {
+        throw new Error("The Bugspray recording zoom extension is unavailable.");
+      }
+      return globalThis.bugsprayRecordingZoom.apply();
+    });
+    if (Math.abs(result.reportedZoom - result.factor) > 0.01) {
+      throw new Error(`Chrome reported recording zoom ${result.reportedZoom} instead of ${result.factor}.`);
+    }
+    const deadline = Date.now() + VIDEO_CURSOR_CONFIG.browser.nativeZoomTimeoutMs;
+    let renderedZoom;
+    while (Date.now() < deadline) {
+      try {
+        const { cssVisualViewport } = await cdp.send("Page.getLayoutMetrics");
+        renderedZoom = cssVisualViewport.zoom;
+        if (Math.abs(renderedZoom - result.factor) <= 0.01) return;
+      } catch (error) {
+        if (page.isClosed()) throw error;
+      }
+      await page.waitForTimeout(50);
+    }
+    throw new Error(
+      `Chrome did not render recording zoom ${result.factor} within ` +
+      `${VIDEO_CURSOR_CONFIG.browser.nativeZoomTimeoutMs}ms; last rendered zoom was ${renderedZoom ?? "unavailable"}.`
+    );
+  };
+  let nativeZoomPending = Promise.resolve();
+  let nativeZoomError;
+  const queueNativeBrowserZoom = () => {
+    const task = nativeZoomPending.then(applyNativeBrowserZoom);
+    nativeZoomPending = task.then(
+      () => {},
+      (error) => { nativeZoomError ||= asError(error); }
+    );
+    return task;
+  };
+  const waitForNativeBrowserZoom = async () => {
+    await nativeZoomPending;
+    if (nativeZoomError) throw nativeZoomError;
+  };
   if (!USE_NATIVE_VIDEO) {
     const { windowId } = await cdp.send("Browser.getWindowForTarget");
     await cdp.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "fullscreen" } });
@@ -673,9 +718,11 @@ test.beforeEach(async ({ context, page }) => {
     markVideoStart,
     markVideoEnd,
     finishVideo,
+    waitForNativeBrowserZoom,
     beginReproStep,
     showCaption,
     beforePointerAction: async (target) => {
+      await waitForNativeBrowserZoom();
       if (firstAction && !openingHoldUsed) {
         openingHoldUsed = true;
         markVideoStart();
@@ -732,14 +779,26 @@ test.beforeEach(async ({ context, page }) => {
     const task = maskState.pending.then(maskNativeAnnotations);
     maskState.pending = task.then(
       () => { maskState.error = undefined; },
-      (error) => { maskState.error = error instanceof Error ? error : new Error(String(error)); }
+      (error) => { maskState.error = asError(error); }
     );
     return task;
   };
+  const waitForNativeAnnotationMask = async () => {
+    await maskState.pending;
+    if (maskState.error) throw maskState.error;
+  };
+  const finishNavigation = async (response) => {
+    await waitForNativeBrowserZoom();
+    await waitForNativeAnnotationMask();
+    return response;
+  };
+  const navigateWithCaption = async (caption, navigate) => {
+    await showCaption(caption);
+    return finishNavigation(await navigate());
+  };
   const goto = page.goto.bind(page);
   page.goto = async (...args) => {
-    const response = await goto(...args);
-    await queueNativeAnnotationMask();
+    const response = await finishNavigation(await goto(...args));
     const destination = new URL(page.url());
     if (videoTiming.steps.length) {
       await showCaption(`↗ Navigated to ${destination.origin}${destination.pathname}`);
@@ -747,28 +806,14 @@ test.beforeEach(async ({ context, page }) => {
     return response;
   };
   const reload = page.reload.bind(page);
-  page.reload = async (...args) => {
-    await showCaption("↻ Refresh");
-    const response = await reload(...args);
-    await queueNativeAnnotationMask();
-    return response;
-  };
+  page.reload = (...args) => navigateWithCaption("↻ Refresh", () => reload(...args));
   const goBack = page.goBack.bind(page);
-  page.goBack = async (...args) => {
-    await showCaption("← Back");
-    const response = await goBack(...args);
-    await queueNativeAnnotationMask();
-    return response;
-  };
+  page.goBack = (...args) => navigateWithCaption("← Back", () => goBack(...args));
   const goForward = page.goForward.bind(page);
-  page.goForward = async (...args) => {
-    await showCaption("→ Forward");
-    const response = await goForward(...args);
-    await queueNativeAnnotationMask();
-    return response;
-  };
+  page.goForward = (...args) => navigateWithCaption("→ Forward", () => goForward(...args));
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame()) {
+      void queueNativeBrowserZoom().catch(() => {});
       void queueNativeAnnotationMask().catch(() => {});
     }
   });
@@ -918,8 +963,15 @@ test.beforeEach(async ({ context, page }) => {
 
 test.afterEach(async ({ page }) => {
   const maskState = NATIVE_ANNOTATION_MASK_STATES.get(page);
+  let nativeZoomError;
+  try {
+    await maskState?.waitForNativeBrowserZoom();
+  } catch (error) {
+    nativeZoomError = asError(error);
+  }
   await maskState?.finishVideo();
   NATIVE_ANNOTATION_MASK_STATES.delete(page);
   if (activeVideoState === maskState) activeVideoState = undefined;
+  if (nativeZoomError) throw nativeZoomError;
   if (maskState?.error) throw maskState.error;
 });
