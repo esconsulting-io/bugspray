@@ -887,7 +887,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_navigate",
       {
         title: "Navigate authenticated page",
-        description: "Navigate within the authentication profile's application origin and return the settled page snapshot.",
+        description: "Navigate within the profile's application origin; return the settled page snapshot.",
         inputSchema: z.object({ ...sessionSchema, url: httpUrl }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -898,7 +898,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_click",
       {
         title: "Click authenticated page element",
-        description: "Click one uniquely matched element and return the resulting page snapshot.",
+        description: "Click a uniquely matched element; return the resulting snapshot.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -909,7 +909,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_drag",
       {
         title: "Drag authenticated page element",
-        description: "Drag one uniquely matched source to a uniquely matched target and return the resulting page snapshot. Optional relative positions support grids, canvases, and resize handles.",
+        description: "Drag a unique source to a unique target; return the resulting snapshot. Optional positions support grids, canvases, and resize handles.",
         inputSchema: z.object({
           ...sessionSchema,
           source: discoveryLocatorSchema,
@@ -932,7 +932,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_fill",
       {
         title: "Fill authenticated page field",
-        description: "Fill one uniquely matched form control and return the resulting page snapshot.",
+        description: "Fill a uniquely matched form control; return the resulting snapshot.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, value: z.string() }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -944,7 +944,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_press",
       {
         title: "Press key on authenticated page",
-        description: "Press a Playwright key such as Enter or Escape on one uniquely matched element.",
+        description: "Press a Playwright key such as Enter or Escape on a unique element.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, key: z.string().min(1) }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -956,7 +956,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_select_option",
       {
         title: "Select authenticated page option",
-        description: "Select one or more values in a uniquely matched select control.",
+        description: "Select one or more values in a unique select control.",
         inputSchema: z.object({
           ...sessionSchema,
           locator: discoveryLocatorSchema,
@@ -972,7 +972,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_check",
       {
         title: "Set authenticated checkbox",
-        description: "Check or uncheck one uniquely matched checkbox and return the resulting page snapshot.",
+        description: "Check or uncheck a uniquely matched checkbox; return the resulting snapshot.",
         inputSchema: z.object({
           ...sessionSchema,
           locator: discoveryLocatorSchema,
