@@ -447,6 +447,9 @@ function renderConfig(manifest: TenantManifest) {
         enabled: true,
         head_sampling_rate: 1,
         invocation_logs: false
+      },
+      traces: {
+        enabled: false
       }
     },
     routes: [{ pattern: new URL(manifest.publicUrl).hostname, custom_domain: true }],
