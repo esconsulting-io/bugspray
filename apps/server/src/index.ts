@@ -19,15 +19,15 @@ import type {
   Settings
 } from "../../shared/types.js";
 import { chromium } from "@playwright/test";
+import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
-import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import {
-  parseReproStepTimingArtifact,
-  REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
+  shouldRetainReproVideo,
   shouldPauseCanonicalRepro,
-  shouldRetainReproVideo
+  REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
+  parseReproStepTimingArtifact
 } from "../../shared/video.js";
 import express from "express";
 import multer from "multer";
