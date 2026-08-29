@@ -271,17 +271,17 @@ const localAutomationSchema = z.object({
   )
 }).strict().describe("Required deterministic Playwright repro. Bugspray records its validation run as visual evidence.");
 const inlineArtifactSchema = z.object({
-  filename: z.string().trim().min(1).max(255).describe("Filename with a supported extension; directory paths are not allowed."),
+  filename: z.string().trim().min(1).max(255).describe("Filename with a supported extension; no directory path."),
   dataBase64: z.string().min(1).max(MAX_INLINE_ARTIFACT_BASE64_LENGTH).describe(
-    "Base64-encoded file contents. Each inline artifact may be at most 25 MB before encoding."
+    "Base64-encoded contents; 25 MB decoded maximum."
   )
 }).strict();
 const inlineReproScriptSchema = z.object({
-  filename: z.string().trim().min(1).max(255).describe("Filename with a supported .ts, .js, or .mjs extension; directory paths are not allowed."),
+  filename: z.string().trim().min(1).max(255).describe("A .ts, .js, or .mjs filename without a directory path."),
   source: z.string().min(1).max(MAX_REPRO_SCRIPT_BYTES).refine(
     (source) => Buffer.byteLength(source, "utf8") <= MAX_REPRO_SCRIPT_BYTES,
     "Playwright source must be at most 2 MB when encoded as UTF-8."
-  ).describe("Plain UTF-8 Playwright source. Do not base64-encode it. At most 2 MB.")
+  ).describe("Plain UTF-8 Playwright source, not base64; 2 MB maximum.")
 }).strict();
 const inlineAutomationSchema = z.object({
   status: z.literal("attached"),
