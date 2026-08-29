@@ -1,8 +1,9 @@
 import type { FormEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
 import type { FindingActivity, FindingActivityKind, FindingStatus, TenantMember } from "@shared/types";
-import { findingSeverityLevel, findingSeverityScoreLabel } from "@shared/severity";
+import { findingSeverityScoreLabel } from "@shared/severity";
 import { ArrowRight, ArrowRightLeft, Gauge, MessageSquareText, UserRoundCheck } from "lucide-react";
+import { findingSeverityPresentation } from "../finding-severity";
 import { statusLabel as findingStatusLabel } from "../finding-status";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "../form-shortcuts";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, cn } from "./ui";
@@ -11,10 +12,19 @@ function statusLabel(value: string | null) {
   return value ? findingStatusLabel(value as FindingStatus) : "Unassigned";
 }
 
-function severityLabel(value: string | null) {
+function severityValuePresentation(value: string | null) {
   const severity = Number(value);
-  if (!Number.isFinite(severity) || severity < 1 || severity > 10) return value || "Unknown severity";
-  return `${findingSeverityLevel(severity)} (${findingSeverityScoreLabel(severity)})`;
+  if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
+    return {
+      label: value || "Unknown severity",
+      className: "border-slate-200 bg-slate-50 text-slate-700"
+    };
+  }
+  const { level, classes } = findingSeverityPresentation(severity);
+  return {
+    label: `${level} (${findingSeverityScoreLabel(severity)})`,
+    className: classes
+  };
 }
 
 const activityRelativeTimeFormatter = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
@@ -53,7 +63,7 @@ export function findingActivityDescription(activity: FindingActivity) {
     return `changed status from ${statusLabel(activity.fromValue)} to ${statusLabel(activity.toValue)}`;
   }
   if (activity.kind === "severity_changed") {
-    return `changed severity from ${severityLabel(activity.fromValue)} to ${severityLabel(activity.toValue)}`;
+    return `changed severity from ${severityValuePresentation(activity.fromValue).label} to ${severityValuePresentation(activity.toValue).label}`;
   }
   if (!activity.toValue) return `unassigned ${activity.fromValue || "the finding"}`;
   if (!activity.fromValue) return `assigned ${activity.toValue}`;
@@ -107,17 +117,19 @@ function ActivityValueChange({
   label,
   fromValue,
   toValue,
+  fromValueClassName,
   toValueClassName
 }: {
   label: string;
   fromValue: string;
   toValue: string;
+  fromValueClassName: string;
   toValueClassName: string;
 }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
       <span>{label}</span>
-      <Badge className="border-slate-200 bg-slate-50 text-slate-700">{fromValue}</Badge>
+      <Badge className={fromValueClassName}>{fromValue}</Badge>
       <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
       <Badge className={toValueClassName}>{toValue}</Badge>
     </span>
@@ -131,17 +143,21 @@ function ActivityAction({ item }: { item: FindingActivity }) {
         label="changed status"
         fromValue={statusLabel(item.fromValue)}
         toValue={statusLabel(item.toValue)}
+        fromValueClassName="border-slate-200 bg-slate-50 text-slate-700"
         toValueClassName="border-blue-200 bg-blue-50 text-blue-700"
       />
     );
   }
   if (item.kind === "severity_changed") {
+    const fromSeverity = severityValuePresentation(item.fromValue);
+    const toSeverity = severityValuePresentation(item.toValue);
     return (
       <ActivityValueChange
         label="changed severity"
-        fromValue={severityLabel(item.fromValue)}
-        toValue={severityLabel(item.toValue)}
-        toValueClassName="border-amber-200 bg-amber-50 text-amber-800"
+        fromValue={fromSeverity.label}
+        toValue={toSeverity.label}
+        fromValueClassName={fromSeverity.className}
+        toValueClassName={toSeverity.className}
       />
     );
   }

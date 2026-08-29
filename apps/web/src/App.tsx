@@ -34,7 +34,6 @@ import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   FINDING_SEVERITY_BUCKETS,
   findingSeverityBucket,
-  findingSeverityLevel,
   type FindingSeverityLevel
 } from "@shared/severity";
 import {
@@ -82,6 +81,7 @@ import { FindingCollaborationCard } from "./components/finding-collaboration-car
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
+import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { statusLabel } from "./finding-status";
 
 const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
@@ -4172,30 +4172,18 @@ function McpValidationSummary({ event }: { event: McpActivity }) {
   );
 }
 
-const severityClasses: Record<FindingSeverityLevel, string> = {
-  Negligible: "!border-slate-200 !bg-slate-50 !text-slate-700",
-  Low: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
-  Medium: "!border-amber-200 !bg-amber-50 !text-amber-800",
-  High: "!border-orange-200 !bg-orange-50 !text-orange-800",
-  Critical: "!border-red-200 !bg-red-50 !text-red-800"
-};
 const severityOptions = FINDING_SEVERITY_BUCKETS.map(({ level, score }) => ({
   value: level,
   label: level,
   score,
-  className: severityClasses[level]
+  className: findingSeverityClasses[level]
 }));
 const severityFilterOptions = [{ value: "", label: "All severities" }, ...severityOptions];
 
 type SeverityLevel = FindingSeverityLevel;
 
-function severityPresentation(severity: number) {
-  const level = findingSeverityLevel(severity);
-  return { level, classes: severityClasses[level] };
-}
-
 function SeverityBadge({ severity }: { severity: number }) {
-  const { level, classes } = severityPresentation(severity);
+  const { level, classes } = findingSeverityPresentation(severity);
   return <span className={cn("inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium", classes)}>{level}</span>;
 }
 
@@ -4210,7 +4198,7 @@ function SeveritySelect({
   onError: (error: unknown) => void;
   "aria-label": string;
 }) {
-  const { level, classes } = severityPresentation(severity);
+  const { level, classes } = findingSeverityPresentation(severity);
 
   return (
     <MenuSelect
