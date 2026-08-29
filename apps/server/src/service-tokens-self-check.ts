@@ -13,6 +13,8 @@ assert.equal(requiredServiceTokenScope("DELETE", "/api/findings/finding_1/valida
 assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/repro"), "submit");
 assert.equal(requiredServiceTokenScope("POST", "/api/findings/finding_1/fix-verifications"), "submit");
 assert.equal(requiredServiceTokenScope("GET", "/api/agent-feedback/feedback_1"), "read");
+assert.equal(requiredServiceTokenScope("GET", "/api/operational-health"), "read");
+assert.equal(requiredServiceTokenScope("HEAD", "/api/operational-health"), "read");
 assert.equal(requiredServiceTokenScope("GET", "/api/agent-feedback"), null);
 
 assert.equal(

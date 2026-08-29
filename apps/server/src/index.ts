@@ -56,6 +56,7 @@ import {
   parseJson
 } from "./utils.js";
 import { isMcpActivityDeployment } from "./tenant.js";
+import { apiErrorResponse } from "./validation.js";
 import {
   REPRO_VIDEO_CONFIG,
   isMissingCaptureExecutableError,
@@ -3819,13 +3820,7 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
 
 app.use((error: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const status = (error as Error & { status?: number }).status || 500;
-  const message = error instanceof Error ? error.message : String(error);
-  const details = (error as Error & { details?: string[] }).details;
-  const ingestionHelp =
-    status === 400 && req.method === "POST" && req.path === "/api/findings"
-      ? { helpUrl: "/api/findings/schema", ingestion: ingestionGuide() }
-      : {};
-  res.status(status).json({ error: message, ...(details ? { details } : {}), ...ingestionHelp });
+  res.status(status).json(apiErrorResponse(error, status, req, ingestionGuide));
 });
 
 if (process.env.QA_SUITE_API_ONLY === "1") {

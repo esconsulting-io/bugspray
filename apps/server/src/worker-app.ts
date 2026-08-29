@@ -151,6 +151,14 @@ import {
   readIntegrationBrokerConfig,
   verifyBrokerResult
 } from "./integration-broker.js";
+import {
+  readOperationalHealth,
+  requestIdFromHeader,
+  requestPathTemplate,
+  requestTelemetry,
+  writeStructuredError
+} from "./observability.js";
+import { apiErrorResponse } from "./validation.js";
 
 const MAX_REPRO_TIMEOUT_SECONDS = 600;
 const FINDINGS_PAGE_SIZE = 50;
@@ -714,6 +722,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
     );
     next();
   });
+  app.use(requestTelemetry(tenant.id));
 
   const accessControl = createAccessControl({
     enabled: true,
@@ -824,14 +833,22 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
     const status = error instanceof multer.MulterError
       ? error.code === "LIMIT_FILE_SIZE" ? 413 : 400
       : (error as Error & { status?: number }).status || 500;
-    const message = error instanceof Error ? error.message : String(error);
-    const details = (error as Error & { details?: string[] }).details;
-    const ingestionHelp = status === 400 && req.method === "POST" && req.path === "/api/findings"
-      ? { helpUrl: "/api/findings/schema", ingestion: ingestionGuide() }
-      : {};
-    if (status >= 500) console.error(message);
-    const publicMessage = status >= 500 ? "Bugspray could not complete the request." : message;
-    res.status(status).json({ error: publicMessage, ...(status < 500 && details ? { details } : {}), ...ingestionHelp });
+    res.status(status).json(apiErrorResponse(
+      error,
+      status,
+      req,
+      ingestionGuide,
+      "Bugspray could not complete the request."
+    ));
+    if (status >= 500) {
+      writeStructuredError("http_request_failed", error, {
+        requestId: res.locals.requestId,
+        tenantId: tenant.id,
+        method: req.method,
+        path: requestPathTemplate(req),
+        status
+      });
+    }
   });
 
   return app;
@@ -2250,7 +2267,15 @@ export async function createWorkerArtifactResponse(request: Request, env: Bugspr
   } catch (error) {
     const status = error instanceof HttpError ? error.status : 500;
     const message = error instanceof Error ? error.message : String(error);
-    if (status >= 500) console.error(message);
+    if (status >= 500) {
+      writeStructuredError("http_request_failed", error, {
+        requestId: requestIdFromHeader(request.headers.get("x-request-id") || undefined),
+        tenantId: env.BUGSPRAY_TENANT_ID,
+        method: request.method,
+        path: "/api/artifacts/:id",
+        status
+      });
+    }
     return artifactError(status, status >= 500 ? "Bugspray could not load this artifact." : message);
   }
 }
@@ -2344,6 +2369,11 @@ function registerApplicationRoutes(
   dependencies: AppDependencies
 ) {
   const { getFinding, getAuthProfile, getSettings, listArtifacts, validateAuthSelection } = dependencies;
+
+  app.get("/api/operational-health", asyncRoute(async (_req, res) => {
+    const health = await readOperationalHealth(env, { checkArtifacts: true });
+    res.status(health.ok ? 200 : 503).json(health);
+  }));
 
   app.get("/api/members", asyncRoute(async (_req, res) => {
     const members = (await all(env.DB, "SELECT * FROM tenant_memberships ORDER BY email COLLATE NOCASE"))
