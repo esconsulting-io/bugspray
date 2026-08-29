@@ -4,14 +4,20 @@ import express from "express";
 import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Settings } from "../../shared/types.js";
-import { createAccessControl, createArtifactDownloadUrl, requestHasReadAccess } from "./access.js";
+import {
+  createAccessControl,
+  createArtifactDownloadUrl,
+  createMcpArtifactDownloadUrl,
+  requestHasReadAccess
+} from "./access.js";
 import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
-const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", "access-check-"));
+const dataDir = await mkdtemp(path.join(tmpdir(), "bugspray-access-check-"));
 const port = await availablePort();
 const baseUrl = `http://127.0.0.1:${port}`;
 const apiToken = "test-service-token-that-is-at-least-32-characters";
@@ -217,6 +223,23 @@ try {
     const artifactId = String((stored.structuredContent as {
       artifacts: Array<{ id: string }>;
     }).artifacts[0].id);
+    const mcpSignedDownload = createMcpArtifactDownloadUrl(baseUrl, artifactId, apiToken);
+    const mcpSignedResponse = await fetch(mcpSignedDownload.downloadUrl);
+    assert.equal(mcpSignedResponse.status, 200);
+    assert.equal(mcpSignedResponse.headers.get("cache-control"), "no-store");
+    assert.match(mcpSignedResponse.headers.get("content-disposition") || "", /attachment/);
+    assert.equal(await mcpSignedResponse.text(), "verified screenshot");
+    const mcpHeadResponse = await fetch(mcpSignedDownload.downloadUrl, { method: "HEAD" });
+    assert.equal(mcpHeadResponse.status, 200);
+    assert.equal(mcpHeadResponse.headers.get("cache-control"), "no-store");
+    assert.equal(await mcpHeadResponse.text(), "");
+    const expiredMcpDownload = createMcpArtifactDownloadUrl(
+      baseUrl,
+      artifactId,
+      apiToken,
+      Date.now() - 5 * 60 * 1000 - 1
+    );
+    assert.equal((await fetch(expiredMcpDownload.downloadUrl)).status, 401);
     const signedDownload = createArtifactDownloadUrl(baseUrl, artifactId, apiToken);
     const signedResponse = await fetch(signedDownload.downloadUrl);
     assert.equal(signedResponse.status, 200);

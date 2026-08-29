@@ -8,6 +8,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import { createServer } from "node:http";
+import { artifactDownloadTarget, isMcpArtifactDownloadPath } from "../apps/server/src/access.js";
 import {
   AUTOMATIC_REAUTH_ERROR_PREFIX,
   backfillHistoricalReproMedia,
@@ -166,7 +167,8 @@ export default {
     let response: Response;
     if (pathname === "/mcp") {
       response = await handleMcpRequest(request, requestBindings);
-    } else if (/^\/api\/artifacts\/[^/]+$/.test(pathname) && ["GET", "HEAD"].includes(request.method)) {
+    } else if (isMcpArtifactDownloadPath(pathname) ||
+      (artifactDownloadTarget(pathname) && ["GET", "HEAD"].includes(request.method))) {
       response = await createWorkerArtifactResponse(request, requestBindings);
     } else if (pathname.startsWith("/api/") || isMcpOAuthPath(pathname) || isMcpGatewayTenantPath(pathname)) {
       response = await apiHandler.fetch!(request, requestBindings, context);

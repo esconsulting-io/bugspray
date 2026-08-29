@@ -634,7 +634,7 @@ try {
   const downloadUrl = new URL(String(videoDownloadContent.downloadUrl));
   const expires = Number(downloadUrl.searchParams.get("expires"));
   assert.equal(videoDownloadContent.expiresAt, new Date(expires).toISOString());
-  assert.equal(downloadUrl.pathname, "/api/artifacts/artifact_download_video");
+  assert.equal(downloadUrl.pathname, "/mcp/artifacts/artifact_download_video");
   assert.equal(downloadUrl.searchParams.get("download"), "1");
   assert.ok(downloadUrl.searchParams.get("signature"));
   findingReproRuns = [

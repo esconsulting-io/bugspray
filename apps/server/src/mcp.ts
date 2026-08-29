@@ -17,7 +17,7 @@ import {
   type AuthProfile,
   type Settings
 } from "../../shared/types.js";
-import { createArtifactDownloadUrl } from "./access.js";
+import { createMcpArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
@@ -1491,7 +1491,7 @@ function localChromeChannel() {
 }
 
 function mcpArtifactDownloadUrl(publicBugsprayUrl: URL, artifactId: string, apiToken: string) {
-  if (apiToken) return createArtifactDownloadUrl(publicBugsprayUrl, artifactId, apiToken);
+  if (apiToken) return createMcpArtifactDownloadUrl(publicBugsprayUrl, artifactId, apiToken);
   if (isRemoteBugsprayUrl(publicBugsprayUrl)) {
     throw new Error("QA_SUITE_TOKEN is required to create remote artifact download URLs.");
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
@@ -7,7 +8,12 @@ import {
   RUNNER_ACTIVE_LIMIT,
   type FindingAnalysisConfidence
 } from "../../shared/types.js";
-import { createArtifactDownloadUrl } from "./access.js";
+import {
+  artifactDownloadTarget,
+  createArtifactDownloadUrl,
+  createMcpArtifactDownloadUrl,
+  isMcpArtifactDownloadPath
+} from "./access.js";
 import {
   claimRunnerSlot,
   deferRunnerForCapacity,
@@ -629,15 +635,76 @@ const artifactUrl = `https://syncly.bugspray.io/api/artifacts/${detail.artifacts
 const authorization = { Authorization: `Bearer ${bindings.QA_SUITE_TOKEN}` };
 const unauthorizedResponse = await createWorkerArtifactResponse(new Request(artifactUrl), bindings);
 assert.equal(unauthorizedResponse.status, 401);
-const signedDownload = createArtifactDownloadUrl(
+const signedDownload = createMcpArtifactDownloadUrl(
   bindings.QA_SUITE_PUBLIC_URL,
   detail.artifacts[0].id,
   bindings.QA_SUITE_TOKEN
 );
+assert.match(new URL(signedDownload.downloadUrl).pathname, /^\/mcp\/artifacts\//);
 const signedResponse = await createWorkerArtifactResponse(new Request(signedDownload.downloadUrl), bindings);
 assert.equal(signedResponse.status, 200);
 assert.match(signedResponse.headers.get("Content-Disposition") || "", /attachment/);
 assert.deepEqual(new Uint8Array(await signedResponse.arrayBuffer()), artifactBytes);
+const signedHeadResponse = await createWorkerArtifactResponse(
+  new Request(signedDownload.downloadUrl, { method: "HEAD" }),
+  bindings
+);
+assert.equal(signedHeadResponse.status, 200);
+assert.equal(signedHeadResponse.headers.get("Cache-Control"), "no-store");
+assert.equal((await signedHeadResponse.arrayBuffer()).byteLength, 0);
+const tamperedDownload = new URL(signedDownload.downloadUrl);
+tamperedDownload.searchParams.set("signature", "tampered");
+assert.equal((await createWorkerArtifactResponse(new Request(tamperedDownload), bindings)).status, 401);
+const apiSignedDownload = new URL(createArtifactDownloadUrl(
+  bindings.QA_SUITE_PUBLIC_URL,
+  detail.artifacts[0].id,
+  bindings.QA_SUITE_TOKEN
+).downloadUrl);
+const apiExpires = Number(apiSignedDownload.searchParams.get("expires"));
+assert.equal(
+  apiSignedDownload.searchParams.get("signature"),
+  crypto.createHmac("sha256", bindings.QA_SUITE_TOKEN)
+    .update(`${detail.artifacts[0].id}:${apiExpires}`)
+    .digest("base64url")
+);
+const reboundDownload = new URL(apiSignedDownload);
+reboundDownload.pathname = new URL(signedDownload.downloadUrl).pathname;
+assert.equal((await createWorkerArtifactResponse(new Request(reboundDownload), bindings)).status, 401);
+const expiredSignedDownload = createMcpArtifactDownloadUrl(
+  bindings.QA_SUITE_PUBLIC_URL,
+  detail.artifacts[0].id,
+  bindings.QA_SUITE_TOKEN,
+  Date.now() - 5 * 60 * 1000 - 1
+);
+assert.equal((await createWorkerArtifactResponse(new Request(expiredSignedDownload.downloadUrl), bindings)).status, 401);
+const unsupportedMethodResponse = await createWorkerArtifactResponse(
+  new Request(signedDownload.downloadUrl, { method: "POST" }),
+  bindings
+);
+assert.equal(unsupportedMethodResponse.status, 405);
+assert.equal(unsupportedMethodResponse.headers.get("Allow"), "GET, HEAD");
+for (const pathname of [
+  "/mcp/artifacts",
+  "/mcp/artifacts/",
+  "/mcp/artifacts/artifact/nested",
+  "/mcp/artifacts/%2F",
+  "/mcp/artifacts/%E0%A4%A",
+  "/mcp/artifacts-extra/artifact"
+]) {
+  assert.equal(artifactDownloadTarget(pathname), null);
+}
+assert.deepEqual(artifactDownloadTarget("/mcp/artifacts/artifact%20encoded"), {
+  artifactId: "artifact encoded",
+  pathPrefix: "/mcp/artifacts"
+});
+assert.equal(isMcpArtifactDownloadPath("/mcp/artifacts"), true);
+assert.equal(isMcpArtifactDownloadPath("/mcp/artifacts/%E0%A4%A"), true);
+assert.equal(isMcpArtifactDownloadPath("/mcp/artifacts-extra/artifact"), false);
+const malformedPathResponse = await createWorkerArtifactResponse(new Request(
+  `${bindings.QA_SUITE_PUBLIC_URL}/mcp/artifacts/%E0%A4%A`,
+  { headers: authorization }
+), bindings);
+assert.equal(malformedPathResponse.status, 400);
 const fullResponse = await createWorkerArtifactResponse(new Request(artifactUrl, { headers: authorization }), bindings);
 assert.equal(fullResponse.status, 200);
 assert.deepEqual(new Uint8Array(await fullResponse.arrayBuffer()), artifactBytes);

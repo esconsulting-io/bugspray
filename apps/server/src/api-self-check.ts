@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { generateKeyPairSync, verify } from "node:crypto";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type {
   AuthProfile,
@@ -17,7 +18,7 @@ import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-fi
 import { postFindingToSlack } from "./slack.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
-const dataDir = await mkdtemp(path.join(rootDir, "apps", "server", "api-check-"));
+const dataDir = await mkdtemp(path.join(tmpdir(), "bugspray-api-check-"));
 const ffmpegBinDir = path.join(dataDir, "bin");
 const ffmpegArgsPath = path.join(dataDir, "ffmpeg-args.txt");
 const port = await availablePort();

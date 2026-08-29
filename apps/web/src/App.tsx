@@ -1950,8 +1950,6 @@ function FindingVideo({
       } else if (shortcut === "theater") onToggleTheater();
       else if (shortcut === "fullscreen") void toggleFullscreen();
       else if (shortcut === "mute") toggleMute();
-      else if (shortcut === "speed-down") changePlaybackRate(-0.25);
-      else if (shortcut === "speed-up") changePlaybackRate(0.25);
       else seekBy(shortcut);
     };
     document.addEventListener("fullscreenchange", updateFullscreen);
@@ -2497,8 +2495,14 @@ export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: R
 
 export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
   const run = group.run;
+  const isFixVerification = Boolean(run?.verificationPullRequestUrl);
   return (
-    <dl className="grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
+    <dl className={cn(
+      "grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:gap-x-5",
+      isFixVerification
+        ? "xl:grid-cols-[max-content_max-content_max-content_max-content_minmax(16rem,1fr)]"
+        : "xl:grid-cols-[max-content_max-content_max-content_minmax(16rem,1fr)]"
+    )}>
       {run?.verificationPullRequestUrl && (
         <EvidenceDetail label="Fix verification">
           <a
@@ -2510,14 +2514,28 @@ export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: num
             {pullRequestLabel(run.verificationPullRequestUrl)}
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
-          {run.verificationCommitSha && <code className="mt-1 block break-all text-xs">{run.verificationCommitSha}</code>}
+          {run.verificationCommitSha && <CommitSha sha={run.verificationCommitSha} />}
         </EvidenceDetail>
       )}
       <EvidenceDetail label="Queued / started">{formatDate(run?.startedAt || run?.queuedAt || group.timestamp)}</EvidenceDetail>
       <EvidenceDetail label="Outcome">{run ? (run.outcome ? <OutcomeBadge outcome={run.outcome} /> : pendingReproLabel(run.runnerStatus)) : "Original upload"}</EvidenceDetail>
-      <EvidenceDetail label="Summary"><InlineCodeText>{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</InlineCodeText></EvidenceDetail>
-      {run?.summary && run.error && <EvidenceDetail label="Error"><InlineCodeText>{run.error}</InlineCodeText></EvidenceDetail>}
-      <EvidenceDetail label="Duration">{run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}</EvidenceDetail>
+      <EvidenceDetail
+        label="Duration"
+        className={isFixVerification ? "sm:col-start-2 sm:row-start-2 xl:col-start-auto xl:row-start-auto" : undefined}
+      >
+        {run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}
+      </EvidenceDetail>
+      <EvidenceDetail
+        label="Summary"
+        className={isFixVerification ? "sm:col-span-2 sm:row-start-3 xl:col-span-1 xl:col-start-auto xl:row-start-auto" : undefined}
+      >
+        <InlineCodeText>{run?.summary || run?.error || (run ? pendingReproLabel(run.runnerStatus) : "Evidence submitted with the finding.")}</InlineCodeText>
+      </EvidenceDetail>
+      {run?.summary && run.error && (
+        <EvidenceDetail label="Error" className="sm:col-span-2 xl:col-span-full">
+          <InlineCodeText>{run.error}</InlineCodeText>
+        </EvidenceDetail>
+      )}
     </dl>
   );
 }
@@ -2536,6 +2554,10 @@ export function hasFixVerifications(runs: ReproRun[]) {
 function pullRequestLabel(url: string) {
   const number = new URL(url).pathname.match(/\/pull\/(\d+)(?:\/|$)/)?.[1];
   return number ? `PR #${number}` : "PR";
+}
+
+function CommitSha({ sha }: { sha: string }) {
+  return <code className="mt-1 block text-xs" title={sha}>{sha.slice(0, 7)}</code>;
 }
 
 function PullRequestLink({ run, header = false }: { run: ReproRun; header?: boolean }) {
@@ -2570,13 +2592,13 @@ function PullRequestLink({ run, header = false }: { run: ReproRun; header?: bool
         </a>
         {status && <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
       </span>
-      {!header && run.verificationCommitSha && <code className="mt-1 block text-xs">{run.verificationCommitSha}</code>}
+      {!header && run.verificationCommitSha && <CommitSha sha={run.verificationCommitSha} />}
     </>
   );
 }
 
-function EvidenceDetail({ label, children }: { label: string; children: ReactNode }) {
-  return <div><dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt><dd className="mt-1 text-slate-800">{children}</dd></div>;
+function EvidenceDetail({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return <div className={className}><dt className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</dt><dd className="mt-1 text-slate-800">{children}</dd></div>;
 }
 
 export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
