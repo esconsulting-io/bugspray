@@ -1,13 +1,26 @@
 import type { FormEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import type { FindingActivity, FindingStatus, TenantMember } from "@shared/types";
-import { ArrowRight, ArrowRightLeft, MessageSquareText, UserRoundCheck } from "lucide-react";
-import { statusLabel as findingStatusLabel } from "../finding-status";
+import type { FindingActivity, FindingActivityKind, TenantMember } from "@shared/types";
+import { findingSeverityScoreLabel } from "@shared/severity";
+import { ArrowRight, ArrowRightLeft, Gauge, MessageSquareText, UserRoundCheck } from "lucide-react";
+import { findingSeverityPresentation } from "../finding-severity";
+import { findingStatusPresentation } from "../finding-status";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "../form-shortcuts";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, cn } from "./ui";
 
-function statusLabel(value: string | null) {
-  return value ? findingStatusLabel(value as FindingStatus) : "Unassigned";
+function severityValuePresentation(value: string | null) {
+  const severity = Number(value);
+  if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
+    return {
+      label: value || "Unknown severity",
+      className: "border-slate-200 bg-slate-50 text-slate-700"
+    };
+  }
+  const { level, classes } = findingSeverityPresentation(severity);
+  return {
+    label: `${level} (${findingSeverityScoreLabel(severity)})`,
+    className: classes
+  };
 }
 
 const activityRelativeTimeFormatter = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
@@ -15,6 +28,12 @@ const activityExactTimeFormatter = new Intl.DateTimeFormat(undefined, { dateStyl
 const commentUrlPattern = /https?:\/\/[^\s<>"']+/gi;
 const trailingCommentUrlPunctuation = /[,.!?;:]+$/;
 const commentUrlDelimiterPairs: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+
+const activityMarkerMetadata = {
+  status_changed: { Icon: ArrowRightLeft, className: "bg-blue-50 text-blue-700" },
+  severity_changed: { Icon: Gauge, className: "bg-amber-50 text-amber-700" },
+  assignee_changed: { Icon: UserRoundCheck, className: "bg-violet-50 text-violet-700" }
+} satisfies Record<Exclude<FindingActivityKind, "comment">, { Icon: typeof ArrowRightLeft; className: string }>;
 
 function trimTrailingCommentUrlPunctuation(candidate: string) {
   let href = candidate.replace(trailingCommentUrlPunctuation, "");
@@ -37,7 +56,10 @@ function trimTrailingCommentUrlPunctuation(candidate: string) {
 export function findingActivityDescription(activity: FindingActivity) {
   if (activity.kind === "comment") return null;
   if (activity.kind === "status_changed") {
-    return `changed status from ${statusLabel(activity.fromValue)} to ${statusLabel(activity.toValue)}`;
+    return `changed status from ${findingStatusPresentation(activity.fromValue).label} to ${findingStatusPresentation(activity.toValue).label}`;
+  }
+  if (activity.kind === "severity_changed") {
+    return `changed severity from ${severityValuePresentation(activity.fromValue).label} to ${severityValuePresentation(activity.toValue).label}`;
   }
   if (!activity.toValue) return `unassigned ${activity.fromValue || "the finding"}`;
   if (!activity.fromValue) return `assigned ${activity.toValue}`;
@@ -73,12 +95,12 @@ function ActivityMarker({ item }: { item: FindingActivity }) {
     );
   }
 
-  const Icon = item.kind === "status_changed" ? ArrowRightLeft : UserRoundCheck;
+  const { Icon, className } = activityMarkerMetadata[item.kind];
   return (
     <span
       className={cn(
         "relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-white shadow-sm",
-        item.kind === "status_changed" ? "bg-blue-50 text-blue-700" : "bg-violet-50 text-violet-700"
+        className
       )}
       aria-hidden="true"
     >
@@ -87,15 +109,54 @@ function ActivityMarker({ item }: { item: FindingActivity }) {
   );
 }
 
+function ActivityValueChange({
+  label,
+  fromValue,
+  toValue,
+  fromValueClassName,
+  toValueClassName
+}: {
+  label: string;
+  fromValue: string;
+  toValue: string;
+  fromValueClassName: string;
+  toValueClassName: string;
+}) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
+      <span>{label}</span>
+      <Badge className={fromValueClassName}>{fromValue}</Badge>
+      <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+      <Badge className={toValueClassName}>{toValue}</Badge>
+    </span>
+  );
+}
+
 function ActivityAction({ item }: { item: FindingActivity }) {
   if (item.kind === "status_changed") {
+    const fromStatus = findingStatusPresentation(item.fromValue);
+    const toStatus = findingStatusPresentation(item.toValue);
     return (
-      <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
-        <span>changed status</span>
-        <Badge className="border-slate-200 bg-slate-50 text-slate-700">{statusLabel(item.fromValue)}</Badge>
-        <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-        <Badge className="border-blue-200 bg-blue-50 text-blue-700">{statusLabel(item.toValue)}</Badge>
-      </span>
+      <ActivityValueChange
+        label="changed status"
+        fromValue={fromStatus.label}
+        toValue={toStatus.label}
+        fromValueClassName={fromStatus.classes}
+        toValueClassName={toStatus.classes}
+      />
+    );
+  }
+  if (item.kind === "severity_changed") {
+    const fromSeverity = severityValuePresentation(item.fromValue);
+    const toSeverity = severityValuePresentation(item.toValue);
+    return (
+      <ActivityValueChange
+        label="changed severity"
+        fromValue={fromSeverity.label}
+        toValue={toSeverity.label}
+        fromValueClassName={fromSeverity.className}
+        toValueClassName={toSeverity.className}
+      />
     );
   }
 

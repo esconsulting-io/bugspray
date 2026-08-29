@@ -90,6 +90,10 @@ const findingCollaborationMigration = await readFile(
   path.join(rootDir, "migrations/0038_finding_collaboration.sql"),
   "utf8"
 );
+const findingActivitySeverityMigration = await readFile(
+  path.join(rootDir, "migrations/0039_finding_activity_severity.sql"),
+  "utf8"
+);
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -203,6 +207,16 @@ for (const [id, createdAt] of [
 }
 database.exec(findingPublicNumbersMigration);
 database.exec(findingCollaborationMigration);
+database.prepare(`INSERT INTO finding_activity
+  (id, finding_id, kind, actor_type, actor_id, actor_name, body, created_at)
+  VALUES ('activity_before_severity_migration', 'finding_addressed', 'comment', 'user', 'owner@example.com',
+          'Tenant Owner', 'Preserve this activity.', '2026-01-03')`).run();
+database.exec(findingActivitySeverityMigration);
+assert.equal(
+  database.prepare("SELECT body FROM finding_activity WHERE id = 'activity_before_severity_migration'").get()?.body,
+  "Preserve this activity.",
+  "the severity activity migration preserves existing history"
+);
 assert.deepEqual(
   database.prepare("SELECT id, public_number FROM findings ORDER BY created_at, id").all()
     .map((row) => ({ ...row })),
@@ -374,6 +388,10 @@ database.prepare(`INSERT INTO finding_activity
   (id, finding_id, kind, actor_type, actor_id, actor_name, body, created_at)
   VALUES ('activity_comment', 'finding_addressed', 'comment', 'user', 'owner@example.com',
           'Tenant Owner', 'I am investigating this.', '2026-01-06')`).run();
+database.prepare(`INSERT INTO finding_activity
+  (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, created_at)
+  VALUES ('activity_severity', 'finding_addressed', 'severity_changed', 'user', 'owner@example.com',
+          'Tenant Owner', '6', '8', '2026-01-06')`).run();
 assert.throws(() => database.prepare(`INSERT INTO finding_activity
   (id, finding_id, kind, actor_type, actor_id, actor_name, created_at)
   VALUES ('activity_invalid_comment', 'finding_addressed', 'comment', 'user', 'owner@example.com',
