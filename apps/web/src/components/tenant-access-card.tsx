@@ -6,9 +6,13 @@ import { api } from "../api";
 import { applyWhileActive, createActionGate } from "../request-guards";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "./ui";
 
-const roles: Array<{ value: TenantRole; label: string }> = [
-  { value: "owner", label: "Owner" },
-  { value: "admin", label: "Admin" },
+const roleLabels: Record<TenantRole, string> = {
+  owner: "Owner",
+  admin: "Admin",
+  reviewer: "Reviewer",
+  read_only: "Read only"
+};
+const productManagedRoles: Array<{ value: "reviewer" | "read_only"; label: string }> = [
   { value: "reviewer", label: "Reviewer" },
   { value: "read_only", label: "Read only" }
 ];
@@ -180,6 +184,9 @@ export function TenantAccessCard({
         {user?.role === "owner" && (
           <>
             {loading && <p role="status" className="text-sm text-slate-500">Loading tenant access…</p>}
+            <p className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-600">
+              Owners can add reviewers and read-only members here. Owner and admin access is assigned only by Bugspray developers through the tenant backend.
+            </p>
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-[1fr_10rem_auto]" onSubmit={(event) => void addMember(event)}>
               <label className="space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Member email</span>
@@ -192,7 +199,7 @@ export function TenantAccessCard({
                   value={role}
                   onChange={(event) => setRole(event.target.value as TenantRole)}
                 >
-                  {roles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  {productManagedRoles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                 </select>
               </label>
               <Button className="self-end" type="submit" disabled={Boolean(busy)}>{busy === "add" ? "Adding…" : "Add member"}</Button>
@@ -201,27 +208,12 @@ export function TenantAccessCard({
               {members.map((member) => (
                 <div key={member.email} className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between">
                   <span className="min-w-0 truncate text-sm font-medium text-slate-900">{member.email}</span>
-                  <div className="flex items-center gap-2">
-                    <label className="sr-only" htmlFor={`member-role-${member.email}`}>Role for {member.email}</label>
-                    <select
-                      id={`member-role-${member.email}`}
-                      className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm"
-                      value={member.role}
-                      disabled={Boolean(busy)}
-                      onChange={(event) => void updateMember(member, event.target.value as TenantRole)}
-                    >
-                      {roles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                    </select>
-                    <Button
-                      aria-label={`Remove ${member.email}`}
-                      type="button"
-                      variant="danger"
-                      disabled={Boolean(busy)}
-                      onClick={() => void removeMember(member)}
-                    >
-                      <Trash2 className="h-4 w-4" /> Remove
-                    </Button>
-                  </div>
+                  <TenantMemberControls
+                    member={member}
+                    busy={Boolean(busy)}
+                    onUpdate={updateMember}
+                    onRemove={removeMember}
+                  />
                 </div>
               ))}
             </div>
@@ -290,6 +282,54 @@ export function TenantAccessCard({
   );
 }
 
+export function TenantMemberControls({
+  member,
+  busy,
+  onUpdate,
+  onRemove
+}: {
+  member: TenantMember;
+  busy: boolean;
+  onUpdate: (member: TenantMember, role: TenantRole) => void | Promise<void>;
+  onRemove: (member: TenantMember) => void | Promise<void>;
+}) {
+  if (isDeveloperManagedRole(member.role)) {
+    return (
+      <div className="flex items-center gap-2">
+        <Badge className="border-slate-200 bg-slate-50 text-slate-700">{roleLabel(member.role)}</Badge>
+        <span className="text-xs text-slate-500">Developer managed</span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <label className="sr-only" htmlFor={`member-role-${member.email}`}>Role for {member.email}</label>
+      <select
+        id={`member-role-${member.email}`}
+        className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm"
+        value={member.role}
+        disabled={busy}
+        onChange={(event) => void onUpdate(member, event.target.value as TenantRole)}
+      >
+        {productManagedRoles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+      <Button
+        aria-label={`Remove ${member.email}`}
+        type="button"
+        variant="danger"
+        disabled={busy}
+        onClick={() => void onRemove(member)}
+      >
+        <Trash2 className="h-4 w-4" /> Remove
+      </Button>
+    </div>
+  );
+}
+
 function roleLabel(role: TenantRole) {
-  return roles.find((option) => option.value === role)?.label || role;
+  return roleLabels[role];
+}
+
+function isDeveloperManagedRole(role: TenantRole) {
+  return role === "owner" || role === "admin";
 }

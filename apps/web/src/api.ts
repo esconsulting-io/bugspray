@@ -18,3 +18,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return response.json() as Promise<T>;
 }
+
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}

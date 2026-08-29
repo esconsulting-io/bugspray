@@ -16,7 +16,7 @@ directly. The marketing redirect is not an authentication compatibility layer.
 
 Bugspray engineering performs the one-time platform setup and provisions each tenant. A tenant owner then uses the normal Settings UI to:
 
-- add or remove members and assign roles;
+- add or remove reviewers and read-only members;
 - issue scoped, expiring agent tokens;
 - connect that tenant's Linear workspace and choose a team;
 - connect that tenant's Slack workspace and choose a channel;
@@ -182,7 +182,9 @@ After deployment, the bootstrap owner visits the tenant hostname and authenticat
 
 Successful tenant HTML responses set a 180-day, HTTP-only browser hint containing only the tenant ID. The apex validates that ID against the active broker registry before redirecting. Clearing browser data, using private browsing, or switching devices removes the convenience but does not change membership; Cloudflare Access and the tenant membership table remain authoritative.
 
-The owner opens Settings to add people as `owner`, `admin`, `reviewer`, or `read_only`. The database prevents removal or demotion of the final owner. Membership, credential, and integration mutations are written to the tenant audit log.
+The owner opens Settings to add people as `reviewer` or `read_only`. The product API rejects every attempt to create, promote, demote, or remove an `owner` or `admin`; elevated access has no self-service product path.
+
+Bugspray engineering assigns or revokes elevated roles directly in the exact tenant's D1 backend after reviewing the tenant ID and email. Use the Cloudflare D1 console for that tenant, upsert the normalized lowercase email in `tenant_memberships`, and write a matching `SET_ELEVATED_MEMBER_ROLE` row to `audit_events` in the same reviewed change. Set `role` to `admin` or `owner` to grant elevated access, or to `reviewer`/`read_only` to revoke it. The database prevents removal or demotion of the final owner. Do not add an HTTP or UI shortcut for this operation.
 
 Interactive MCP clients connect to `https://mcp.bugspray.io/mcp`. The universal OAuth server discovers and dynamically registers the client, asks the user to choose a registered tenant, and locks the authorization request to that tenant before sign-in. The tenant then requires the signed-in member to approve an S256 PKCE request. One-hour access tokens and rotating 30-day refresh tokens are stored only as hashes in the broker control database and each token records exactly one tenant. The gateway ignores caller-supplied tenant headers, derives the tenant from the grant, and signs a short-lived assertion for only that tenant's origin. The tenant verifies that assertion and re-checks the member's current role on every MCP request, so removing membership immediately stops access and the member's role still limits all MCP-backed API operations.
 

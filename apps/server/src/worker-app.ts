@@ -6,6 +6,7 @@ import {
   RUNNER_TOKEN_TTL_SECONDS
 } from "../../shared/types.js";
 import type {
+  AdminMetrics,
   Artifact,
   ArtifactKind,
   AuthProfile,
@@ -20,6 +21,7 @@ import type {
   GitHubPullRequestStatus,
   GitHubRepository,
   IngestionOutcome,
+  IngestionMetrics,
   IngestionStats,
   LinearIssueLink,
   NetworkLogEntry,
@@ -45,7 +47,12 @@ import express from "express";
 import multer from "multer";
 import path from "node:path";
 import { artifactDownloadTarget, createAccessControl, requestHasReadAccess } from "./access.js";
-import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
+import {
+  asAgentFeedback,
+  asIngestionEvent,
+  asMcpActivity,
+  summarizeIngestionOutcomeRows
+} from "./activity-row.js";
 import { asFinding, findingStatusDetail } from "./finding-row.js";
 import {
   asFindingActivity,
@@ -1300,21 +1307,17 @@ async function validateWorkerAuthSelection(
   reproPreviewOrigin(profile, targetUrl);
 }
 
-async function getWorkerIngestionStats(env: BugsprayBindings): Promise<IngestionStats> {
-  const byOutcome: Record<IngestionOutcome, number> = {
-    success: 0,
-    schema_error: 0,
-    upload_error: 0,
-    server_error: 0
-  };
-  for (const row of await all(env.DB, "SELECT outcome, COUNT(*) AS count FROM ingestion_events GROUP BY outcome")) {
-    const outcome = String(row.outcome) as IngestionOutcome;
-    if (outcome in byOutcome) byOutcome[outcome] = Number(row.count);
-  }
-  const total = Object.values(byOutcome).reduce((sum, count) => sum + count, 0);
-  const successes = byOutcome.success;
-  const errors = total - successes;
-  const validation = await first<Record<string, number>>(env.DB, `WITH effective_validation_runs AS (
+async function getWorkerIngestionStats(env: BugsprayBindings): Promise<IngestionStats>;
+async function getWorkerIngestionStats(
+  env: BugsprayBindings,
+  options: { includeRecentEvents: false }
+): Promise<IngestionMetrics>;
+async function getWorkerIngestionStats(
+  env: BugsprayBindings,
+  options: { includeRecentEvents?: boolean } = {}
+): Promise<IngestionStats | IngestionMetrics> {
+  const outcomesPromise = all(env.DB, "SELECT outcome, COUNT(*) AS count FROM ingestion_events GROUP BY outcome");
+  const validationPromise = first<Record<string, number>>(env.DB, `WITH effective_validation_runs AS (
     SELECT current.* FROM repro_runs current
     WHERE current.validation_purpose = 'submission'
       AND NOT EXISTS (
@@ -1333,11 +1336,21 @@ async function getWorkerIngestionStats(env: BugsprayBindings): Promise<Ingestion
     (SELECT COUNT(*) FROM repro_runs
       WHERE validation_purpose = 'submission' AND platform_retry = 1) AS platform_retries
     FROM effective_validation_runs`);
-  const platformErrors = await first<{ count: number }>(
+  const platformErrorsPromise = first<{ count: number }>(
     env.DB,
     "SELECT COUNT(*) AS count FROM findings WHERE repro_validation_status = 'platform_error'"
   );
-  return {
+  const recentEventsPromise = options.includeRecentEvents === false
+    ? Promise.resolve([])
+    : all(env.DB, "SELECT * FROM ingestion_events ORDER BY created_at DESC LIMIT 50");
+  const [outcomeRows, validation, platformErrors, recentEventRows] = await Promise.all([
+    outcomesPromise,
+    validationPromise,
+    platformErrorsPromise,
+    recentEventsPromise
+  ]);
+  const { byOutcome, total, successes, errors } = summarizeIngestionOutcomeRows(outcomeRows);
+  const stats: IngestionMetrics = {
     total,
     successes,
     errors,
@@ -1352,9 +1365,111 @@ async function getWorkerIngestionStats(env: BugsprayBindings): Promise<Ingestion
       secondAttemptReproduced: Number(validation?.second_attempt_reproduced || 0),
       platformRetries: Number(validation?.platform_retries || 0),
       platformErrors: Number(platformErrors?.count || 0)
+    }
+  };
+  return options.includeRecentEvents === false
+    ? stats
+    : { ...stats, recentEvents: recentEventRows.map(asIngestionEvent) };
+}
+
+async function getWorkerAdminMetrics(env: BugsprayBindings): Promise<AdminMetrics> {
+  const generatedAt = nowIso();
+  const [health, ingestion, row] = await Promise.all([
+    readOperationalHealth(env, { checkArtifacts: true }),
+    getWorkerIngestionStats(env, { includeRecentEvents: false }),
+    first<Record<string, unknown>>(env.DB, `WITH
+      finding_metrics AS (
+        SELECT
+          COUNT(*) AS findings,
+          SUM(CASE WHEN archived_at IS NULL THEN 1 ELSE 0 END) AS active_findings,
+          SUM(CASE WHEN archived_at IS NULL AND status = 'needs_review' THEN 1 ELSE 0 END) AS findings_needs_review,
+          SUM(CASE WHEN archived_at IS NULL AND status = 'open' THEN 1 ELSE 0 END) AS findings_open,
+          SUM(CASE WHEN archived_at IS NULL AND status = 'in_progress' THEN 1 ELSE 0 END) AS findings_in_progress,
+          SUM(CASE WHEN archived_at IS NULL AND status = 'fixed' THEN 1 ELSE 0 END) AS findings_fixed,
+          SUM(CASE WHEN archived_at IS NULL AND status = 'dismissed' THEN 1 ELSE 0 END) AS findings_dismissed,
+          SUM(CASE WHEN archived_at IS NULL AND status = 'duplicate' THEN 1 ELSE 0 END) AS findings_duplicate,
+          SUM(CASE WHEN archived_at IS NOT NULL THEN 1 ELSE 0 END) AS findings_archived
+        FROM findings
+      ),
+      artifact_metrics AS (
+        SELECT COUNT(*) AS artifacts, COALESCE(SUM(size_bytes), 0) AS artifact_bytes FROM artifacts
+      ),
+      repro_metrics AS (
+        SELECT
+          COUNT(*) AS repro_runs,
+          SUM(CASE WHEN runner_status IN ('queued', 'starting', 'running') THEN 1 ELSE 0 END) AS active_repro_runs,
+          SUM(CASE WHEN outcome = 'reproduced' THEN 1 ELSE 0 END) AS reproduced,
+          SUM(CASE WHEN outcome = 'not_reproduced' THEN 1 ELSE 0 END) AS not_reproduced,
+          SUM(CASE WHEN outcome = 'inconclusive' THEN 1 ELSE 0 END) AS inconclusive,
+          SUM(CASE WHEN outcome = 'failed_to_run' THEN 1 ELSE 0 END) AS failed_to_run,
+          SUM(CASE WHEN outcome = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+          SUM(CASE WHEN outcome = 'not_run' THEN 1 ELSE 0 END) AS not_run
+        FROM repro_runs
+      )
+      SELECT
+        finding_metrics.*,
+        artifact_metrics.*,
+        repro_metrics.*,
+        (SELECT COUNT(*) FROM auth_profiles) AS auth_profiles,
+        (SELECT COUNT(*) FROM tenant_memberships) AS members,
+        (SELECT COUNT(*) FROM service_tokens
+          WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)) AS active_service_tokens,
+        (SELECT COUNT(*) FROM runner_jobs) AS runner_jobs,
+        (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('queued', 'starting', 'running')) AS active_runner_jobs,
+        (SELECT COUNT(*) FROM discovery_sessions) AS discovery_sessions,
+        (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('queued', 'starting', 'running')) AS active_discovery_sessions,
+        (SELECT COUNT(*) FROM pr_runs) AS pr_runs,
+        (SELECT COUNT(*) FROM pr_runs WHERE status IN ('queued', 'running')) AS active_pr_runs,
+        (SELECT COUNT(*) FROM mcp_activity) AS mcp_calls,
+        (SELECT COUNT(*) FROM agent_feedback) AS agent_feedback,
+        (SELECT COUNT(*) FROM agent_feedback WHERE status = 'open') AS open_agent_feedback
+      FROM finding_metrics, artifact_metrics, repro_metrics`, [generatedAt])
+  ]);
+  if (!row) throw new Error("The admin metrics query returned no result.");
+  const metric = (name: string) => Number(row[name] || 0);
+  return {
+    generatedAt,
+    health,
+    inventory: {
+      findings: metric("findings"),
+      activeFindings: metric("active_findings"),
+      artifacts: metric("artifacts"),
+      artifactBytes: metric("artifact_bytes"),
+      authProfiles: metric("auth_profiles"),
+      members: metric("members"),
+      activeServiceTokens: metric("active_service_tokens")
     },
-    recentEvents: (await all(env.DB, "SELECT * FROM ingestion_events ORDER BY created_at DESC LIMIT 50"))
-      .map(asIngestionEvent)
+    findingStatuses: {
+      needsReview: metric("findings_needs_review"),
+      open: metric("findings_open"),
+      inProgress: metric("findings_in_progress"),
+      fixed: metric("findings_fixed"),
+      dismissed: metric("findings_dismissed"),
+      duplicate: metric("findings_duplicate"),
+      archived: metric("findings_archived")
+    },
+    activity: {
+      reproRuns: metric("repro_runs"),
+      activeReproRuns: metric("active_repro_runs"),
+      runnerJobs: metric("runner_jobs"),
+      activeRunnerJobs: metric("active_runner_jobs"),
+      discoverySessions: metric("discovery_sessions"),
+      activeDiscoverySessions: metric("active_discovery_sessions"),
+      prRuns: metric("pr_runs"),
+      activePrRuns: metric("active_pr_runs"),
+      mcpCalls: metric("mcp_calls"),
+      agentFeedback: metric("agent_feedback"),
+      openAgentFeedback: metric("open_agent_feedback")
+    },
+    reproOutcomes: {
+      reproduced: metric("reproduced"),
+      notReproduced: metric("not_reproduced"),
+      inconclusive: metric("inconclusive"),
+      failedToRun: metric("failed_to_run"),
+      cancelled: metric("cancelled"),
+      notRun: metric("not_run")
+    },
+    ingestion
   };
 }
 
@@ -2388,6 +2503,10 @@ function registerApplicationRoutes(
     res.status(health.ok ? 200 : 503).json(health);
   }));
 
+  app.get("/api/admin/metrics", asyncRoute(async (_req, res) => {
+    res.json(await getWorkerAdminMetrics(env));
+  }));
+
   app.get("/api/members", asyncRoute(async (_req, res) => {
     const members = (await all(env.DB, "SELECT * FROM tenant_memberships ORDER BY email COLLATE NOCASE"))
       .map(asTenantMember);
@@ -2445,7 +2564,7 @@ function registerApplicationRoutes(
 
   app.post("/api/members", asyncRoute(async (req, res) => {
     const email = requiredEmail(req.body.email);
-    const role = requiredTenantRole(req.body.role);
+    const role = requiredProductManagedTenantRole(req.body.role);
     if (await first(env.DB, "SELECT 1 AS found FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email])) {
       throw new HttpError(409, "That email is already a tenant member.");
     }
@@ -2463,12 +2582,8 @@ function registerApplicationRoutes(
 
   app.patch("/api/members/:email", asyncRoute(async (req, res) => {
     const email = requiredEmail(routeParam(req.params.email));
-    const role = requiredTenantRole(req.body.role);
-    const current = await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]);
-    if (!current) throw new HttpError(404, "Tenant member not found.");
-    if (current.role === "owner" && role !== "owner" && await ownerCount(env) === 1) {
-      throw new HttpError(409, "A tenant must retain at least one owner.");
-    }
+    const role = requiredProductManagedTenantRole(req.body.role);
+    await requireProductManagedMember(env, email);
     await env.DB.batch([
       statement(env.DB, "UPDATE tenant_memberships SET role = ?, updated_at = ? WHERE email = ? COLLATE NOCASE", [
         role,
@@ -2482,11 +2597,7 @@ function registerApplicationRoutes(
 
   app.delete("/api/members/:email", asyncRoute(async (req, res) => {
     const email = requiredEmail(routeParam(req.params.email));
-    const current = await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]);
-    if (!current) throw new HttpError(404, "Tenant member not found.");
-    if (current.role === "owner" && await ownerCount(env) === 1) {
-      throw new HttpError(409, "A tenant must retain at least one owner.");
-    }
+    await requireProductManagedMember(env, email);
     const revokedAt = nowIso();
     await env.DB.batch([
       statement(env.DB, "DELETE FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]),
@@ -3347,6 +3458,22 @@ function requiredTenantRole(value: unknown): TenantRole {
   return value;
 }
 
+function requiredProductManagedTenantRole(value: unknown): "reviewer" | "read_only" {
+  const role = requiredTenantRole(value);
+  if (role === "owner" || role === "admin") {
+    throw new HttpError(403, "Owner and admin roles can only be managed by Bugspray developers through the tenant backend.");
+  }
+  return role;
+}
+
+async function requireProductManagedMember(env: BugsprayBindings, email: string) {
+  const member = await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]);
+  if (!member) throw new HttpError(404, "Tenant member not found.");
+  if (member.role === "owner" || member.role === "admin") {
+    throw new HttpError(403, "Owner and admin roles can only be managed by Bugspray developers through the tenant backend.");
+  }
+}
+
 function requiredServiceTokenScopes(value: unknown): ServiceTokenScope[] {
   if (!Array.isArray(value) || !value.length) throw badRequest("scopes must contain at least one service-token scope.");
   const scopes = [...new Set(value)];
@@ -3365,11 +3492,6 @@ function serviceTokenExpiration(value: unknown) {
     throw badRequest("expiresAt must be in the future and no more than 365 days away.");
   }
   return new Date(timestamp).toISOString();
-}
-
-async function ownerCount(env: BugsprayBindings) {
-  const row = await first<{ count: number }>(env.DB, "SELECT COUNT(*) AS count FROM tenant_memberships WHERE role = 'owner'");
-  return Number(row?.count || 0);
 }
 
 function responseActor(res: express.Response) {

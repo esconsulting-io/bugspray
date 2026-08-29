@@ -13,29 +13,31 @@ export function tenantRoleAllowsRequest(role: TenantRole, method: string, pathna
 }
 
 function requiredRole(method: string, pathname: string): TenantRole {
+  const routePath = pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  if (routePath === "/api/admin/metrics") return "admin";
   if (
-    ((pathname === "/api/members" || pathname.startsWith("/api/members/")) && !["GET", "HEAD"].includes(method)) ||
-    pathname === "/api/audit-events" ||
-    pathname === "/api/service-tokens" || pathname.startsWith("/api/service-tokens/")
+    ((routePath === "/api/members" || routePath.startsWith("/api/members/")) && !["GET", "HEAD"].includes(method)) ||
+    routePath === "/api/audit-events" ||
+    routePath === "/api/service-tokens" || routePath.startsWith("/api/service-tokens/")
   ) return "owner";
-  if (pathname.startsWith("/api/integrations/")) return "admin";
+  if (routePath.startsWith("/api/integrations/")) return "admin";
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return "read_only";
   if (
-    pathname === "/api/settings" ||
-    pathname.startsWith("/api/auth-profiles/") ||
-    pathname === "/api/auth-profiles" ||
-    pathname.startsWith("/api/repro-runs/") ||
-    pathname.startsWith("/api/pr-runs/") ||
-    /^\/api\/findings\/[^/]+\/(?:repro|fix-verifications)$/.test(pathname)
+    routePath === "/api/settings" ||
+    routePath.startsWith("/api/auth-profiles/") ||
+    routePath === "/api/auth-profiles" ||
+    routePath.startsWith("/api/repro-runs/") ||
+    routePath.startsWith("/api/pr-runs/") ||
+    /^\/api\/findings\/[^/]+\/(?:repro|fix-verifications)$/.test(routePath)
   ) return "admin";
   if (
-    (method === "PATCH" && /^\/api\/agent-feedback\/[^/]+$/.test(pathname)) ||
-    (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(pathname)) ||
-    (method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) ||
-    (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) ||
-    (method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) ||
-    (["PATCH", "DELETE"].includes(method) && /^\/api\/findings\/[^/]+$/.test(pathname)) ||
-    (method === "POST" && /^\/api\/findings\/[^/]+\/(?:linear|github)$/.test(pathname))
+    (method === "PATCH" && /^\/api\/agent-feedback\/[^/]+$/.test(routePath)) ||
+    (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(routePath)) ||
+    (method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(routePath)) ||
+    (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(routePath)) ||
+    (method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(routePath)) ||
+    (["PATCH", "DELETE"].includes(method) && /^\/api\/findings\/[^/]+$/.test(routePath)) ||
+    (method === "POST" && /^\/api\/findings\/[^/]+\/(?:linear|github)$/.test(routePath))
   ) return "reviewer";
   return "owner";
 }
