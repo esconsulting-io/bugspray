@@ -6,6 +6,7 @@ import {
   findingActivityDescription,
   formatActivityTime
 } from "./components/finding-collaboration-card";
+import { findingStatusPresentation } from "./finding-status";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form-shortcuts";
 
 function shortcutEvent({
@@ -83,6 +84,30 @@ const activity: FindingActivity[] = [
     toValue: "fixed",
     body: null,
     createdAt: "2026-01-01T11:00:00.000Z"
+  },
+  {
+    id: "activity_status_triage",
+    findingId: "finding_1",
+    kind: "status_changed",
+    actorType: "user",
+    actorId: "owner@example.com",
+    actorName: "Tenant Owner",
+    fromValue: "needs_review",
+    toValue: "open",
+    body: null,
+    createdAt: "2026-01-01T10:50:00.000Z"
+  },
+  {
+    id: "activity_status_resolution",
+    findingId: "finding_1",
+    kind: "status_changed",
+    actorType: "user",
+    actorId: "owner@example.com",
+    actorName: "Tenant Owner",
+    fromValue: "dismissed",
+    toValue: "duplicate",
+    body: null,
+    createdAt: "2026-01-01T10:40:00.000Z"
   },
   {
     id: "activity_severity",
@@ -163,8 +188,16 @@ assert.match(interactive, /data-activity-kind="assignee_changed"/);
 assert.match(interactive, /<article\b/);
 assert.match(interactive, /commented/);
 assert.match(interactive, /changed status/);
-assert.match(interactive, />In progress</);
-assert.match(interactive, />Fixed</);
+for (const [label, color] of [
+  ["Untriaged", "amber"],
+  ["Open", "red"],
+  ["In progress", "blue"],
+  ["Fixed", "emerald"],
+  ["False positive", "violet"],
+  ["Duplicate", "sky"]
+] as const) {
+  assert.match(interactive, new RegExp(`class="[^"]*!border-${color}-200[^"]*!bg-${color}-50[^"]*!text-${color}-800[^"]*">${label}`));
+}
 assert.match(interactive, /changed severity/);
 assert.match(interactive, />Medium \(6\.0\)</);
 assert.match(interactive, />High \(8\.0\)</);
@@ -176,7 +209,15 @@ assert.match(interactive, /aria-label="Tenant Owner unassigned owner@example.com
 assert.match(interactive, /aria-label="Tenant Owner reassigned from owner@example.com to shane@example.com"/);
 assert.doesNotMatch(interactive, /reader@example.com/);
 assert.equal(findingActivityDescription(activity[1]), "changed status from In progress to Fixed");
-assert.equal(findingActivityDescription(activity[2]), "changed severity from Medium (6.0) to High (8.0)");
+assert.equal(findingActivityDescription(activity[4]), "changed severity from Medium (6.0) to High (8.0)");
+assert.deepEqual(findingStatusPresentation("legacy_status"), {
+  label: "legacy_status",
+  classes: "border-slate-200 bg-slate-50 text-slate-700"
+});
+assert.deepEqual(findingStatusPresentation(null), {
+  label: "Unassigned",
+  classes: "border-slate-200 bg-slate-50 text-slate-700"
+});
 assert.equal(formatActivityTime("2026-01-01T12:00:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "5 minutes ago");
 assert.equal(formatActivityTime("2026-01-01T12:04:30.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "just now");
 assert.equal(formatActivityTime("2026-01-01T10:05:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "2 hours ago");

@@ -1,16 +1,12 @@
 import type { FormEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import type { FindingActivity, FindingActivityKind, FindingStatus, TenantMember } from "@shared/types";
+import type { FindingActivity, FindingActivityKind, TenantMember } from "@shared/types";
 import { findingSeverityScoreLabel } from "@shared/severity";
 import { ArrowRight, ArrowRightLeft, Gauge, MessageSquareText, UserRoundCheck } from "lucide-react";
 import { findingSeverityPresentation } from "../finding-severity";
-import { statusLabel as findingStatusLabel } from "../finding-status";
+import { findingStatusPresentation } from "../finding-status";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "../form-shortcuts";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, cn } from "./ui";
-
-function statusLabel(value: string | null) {
-  return value ? findingStatusLabel(value as FindingStatus) : "Unassigned";
-}
 
 function severityValuePresentation(value: string | null) {
   const severity = Number(value);
@@ -60,7 +56,7 @@ function trimTrailingCommentUrlPunctuation(candidate: string) {
 export function findingActivityDescription(activity: FindingActivity) {
   if (activity.kind === "comment") return null;
   if (activity.kind === "status_changed") {
-    return `changed status from ${statusLabel(activity.fromValue)} to ${statusLabel(activity.toValue)}`;
+    return `changed status from ${findingStatusPresentation(activity.fromValue).label} to ${findingStatusPresentation(activity.toValue).label}`;
   }
   if (activity.kind === "severity_changed") {
     return `changed severity from ${severityValuePresentation(activity.fromValue).label} to ${severityValuePresentation(activity.toValue).label}`;
@@ -138,13 +134,15 @@ function ActivityValueChange({
 
 function ActivityAction({ item }: { item: FindingActivity }) {
   if (item.kind === "status_changed") {
+    const fromStatus = findingStatusPresentation(item.fromValue);
+    const toStatus = findingStatusPresentation(item.toValue);
     return (
       <ActivityValueChange
         label="changed status"
-        fromValue={statusLabel(item.fromValue)}
-        toValue={statusLabel(item.toValue)}
-        fromValueClassName="border-slate-200 bg-slate-50 text-slate-700"
-        toValueClassName="border-blue-200 bg-blue-50 text-blue-700"
+        fromValue={fromStatus.label}
+        toValue={toStatus.label}
+        fromValueClassName={fromStatus.classes}
+        toValueClassName={toStatus.classes}
       />
     );
   }

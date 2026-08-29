@@ -82,9 +82,9 @@ import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
-import { statusLabel } from "./finding-status";
+import { findingStatuses, statusColor, statusLabel } from "./finding-status";
 
-const statuses: FindingStatus[] = ["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"];
+const statuses: readonly FindingStatus[] = findingStatuses;
 const theaterModeStorageKey = "bugspray:theater-mode";
 type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "updatedAt" | "agent" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
@@ -4335,17 +4335,6 @@ function FindingActionsMenu({
       </div>
     </div>
   );
-}
-
-function statusColor(status: FindingStatus) {
-  return {
-    needs_review: "!border-amber-200 !bg-amber-50 !text-amber-800",
-    open: "!border-red-200 !bg-red-50 !text-red-800",
-    in_progress: "!border-blue-200 !bg-blue-50 !text-blue-800",
-    fixed: "!border-emerald-200 !bg-emerald-50 !text-emerald-800",
-    dismissed: "!border-violet-200 !bg-violet-50 !text-violet-800",
-    duplicate: "!border-sky-200 !bg-sky-50 !text-sky-800"
-  }[status];
 }
 
 function reproExecutionUnavailableReason(settings: Settings | null) {
