@@ -1,6 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  type CallToolResult,
+  type ToolAnnotations
+} from "@modelcontextprotocol/sdk/types.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, openAsBlob } from "node:fs";
@@ -379,6 +383,15 @@ function withFailureToLoadValidation<T extends z.ZodObject>(schema: T) {
   });
 }
 
+function toolMetadata<InputSchema extends z.ZodType>(
+  title: string,
+  description: string,
+  inputSchema: InputSchema,
+  annotations: ToolAnnotations
+) {
+  return { title, description, inputSchema, annotations };
+}
+
 export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) {
   const bugsprayUrl = parseMcpBaseUrl(
     options.apiBaseUrl || process.env.BUGSPRAY_URL || process.env.QA_SUITE_PUBLIC_URL || "http://127.0.0.1:3737",
@@ -710,15 +723,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }))
   );
 
+  const runFindingReproTool = toolMetadata("Run a finding's canonical repro", 'Run the canonical Playwright repro. Call wait_for_findings, then fetch the full finding for runner-recorded evidence. Conclusive outcomes automatically update status: not_reproduced sets fixed; reproduced sets open unless in_progress; other outcomes leave status unchanged.', z.object({ findingId: z.string().trim().min(1) }).strict(), { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
   server.registerTool(
     "run_finding_repro",
-    {
-      title: "Run a finding's canonical repro",
-      description:
-        'Run the canonical Playwright repro. Call wait_for_findings, then fetch the full finding for runner-recorded evidence. Conclusive outcomes automatically update status: not_reproduced sets fixed; reproduced sets open unless in_progress; other outcomes leave status unchanged.',
-      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
-    },
+    runFindingReproTool,
     async ({ findingId }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}/repro`, {
       method: "POST"
     }))
@@ -782,26 +790,17 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }
   );
 
+  const getIngestionStatsTool = toolMetadata("Get bugspray ingestion stats", "Inspect recent submission successes and schema, upload, or server errors.", z.object({}), readOnlyAnnotations);
   server.registerTool(
     "get_ingestion_stats",
-    {
-      title: "Get bugspray ingestion stats",
-      description: "Inspect recent submission successes and schema, upload, or server errors.",
-      inputSchema: z.object({}),
-      annotations: readOnlyAnnotations
-    },
+    getIngestionStatsTool,
     async () => toolResult(await api("/ingestion-stats"))
   );
 
+  const listAuthProfilesTool = toolMetadata("List bugspray authentication profiles", "List safe profile metadata before protected findings. previewOriginPatterns defines preview hosts allowed by start_authenticated_discovery.applicationUrl. State files, cookies, credentials, and server paths are never returned.", z.object({}), readOnlyAnnotations);
   server.registerTool(
     "list_auth_profiles",
-    {
-      title: "List bugspray authentication profiles",
-      description:
-        "List safe profile metadata before protected findings. previewOriginPatterns defines preview hosts allowed by start_authenticated_discovery.applicationUrl. State files, cookies, credentials, and server paths are never returned.",
-      inputSchema: z.object({}),
-      annotations: readOnlyAnnotations
-    },
+    listAuthProfilesTool,
     async () => {
       const result = await api("/auth-profiles") as { authProfiles?: Array<Record<string, unknown>> };
       return toolResult({
@@ -859,27 +858,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`))
     );
 
+    const stopDiscoverySessionTool = toolMetadata("Stop authenticated browser discovery", "Save current authentication state, then destroy the isolated browser; credentials and cookies are never returned.", z.object(sessionSchema).strict(), { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
     server.registerTool(
       "stop_discovery_session",
-      {
-        title: "Stop authenticated browser discovery",
-        description: "Save current authentication state, then destroy the isolated browser; credentials and cookies are never returned.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
-      },
+      stopDiscoverySessionTool,
       async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`, {
         method: "DELETE"
       }))
     );
 
+    const browserSnapshotTool = toolMetadata("Inspect authenticated page", "Return the active page's URL, title, and accessibility snapshot.", z.object(sessionSchema).strict(), readOnlyAnnotations);
     server.registerTool(
       "browser_snapshot",
-      {
-        title: "Inspect authenticated page",
-        description: "Return the active page's URL, title, and accessibility snapshot.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
-      },
+      browserSnapshotTool,
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "snapshot" }))
     );
 
@@ -984,14 +975,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         toolResult(await action(sessionId, { action: "check", locator, checked }))
     );
 
+    const browserConsoleMessagesTool = toolMetadata("Inspect authenticated browser console", "Return recent console messages without response bodies or credentials.", z.object(sessionSchema).strict(), readOnlyAnnotations);
     server.registerTool(
       "browser_console_messages",
-      {
-        title: "Inspect authenticated browser console",
-        description: "Return recent console messages without response bodies or credentials.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
-      },
+      browserConsoleMessagesTool,
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "console" }))
     );
 
@@ -1006,14 +993,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "network" }))
     );
 
+    const browserTakeScreenshotTool = toolMetadata("Capture authenticated discovery screenshot", "Capture and inspect a full-page discovery PNG. It cannot be attached to submit_finding; Bugspray records the submitted repro instead.", z.object(sessionSchema).strict(), { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     server.registerTool(
       "browser_take_screenshot",
-      {
-        title: "Capture authenticated discovery screenshot",
-        description: "Capture and inspect a full-page discovery PNG. It cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
-      },
+      browserTakeScreenshotTool,
       async ({ sessionId }) => imageToolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}/screenshot`,
         { method: "POST" }
