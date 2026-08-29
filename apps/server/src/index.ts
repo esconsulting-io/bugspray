@@ -1511,6 +1511,8 @@ app.post(
   }
 );
 
+app.get("/mcp/artifacts/:id", accessControl.requireApiAccess, sendArtifact);
+
 app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
   res.setHeader("Allow", "POST");
   res.status(405).json({
@@ -3152,7 +3154,9 @@ app.get("/api/repro-runs/:id/pull-request-status", async (req, res) => {
   }
 });
 
-app.get("/api/artifacts/:id", (req, res, next) => {
+app.get("/api/artifacts/:id", sendArtifact);
+
+function sendArtifact(req: express.Request<{ id: string }>, res: express.Response, next: express.NextFunction) {
   try {
     const row = db.prepare("SELECT * FROM artifacts WHERE id = ?").get(req.params.id) as
       | Record<string, unknown>
@@ -3160,6 +3164,7 @@ app.get("/api/artifacts/:id", (req, res, next) => {
     if (!row) return res.status(404).json({ error: "Artifact not found." });
     const artifact = asArtifact(row);
     const fullPath = resolveStoragePath(artifact.storagePath);
+    res.setHeader("Cache-Control", "no-store");
     res.type(artifact.mimeType || "application/octet-stream");
     if (req.query.download === "1") {
       res.attachment(artifact.filename);
@@ -3168,7 +3173,7 @@ app.get("/api/artifacts/:id", (req, res, next) => {
   } catch (error) {
     next(error);
   }
-});
+}
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "API route not found." });
