@@ -82,7 +82,7 @@ import { TenantAccessCard } from "./components/tenant-access-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Skeleton, Table, Td, Th, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
-import { findingStatuses, statusColor, statusLabel } from "./finding-status";
+import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
 
 const statuses: readonly FindingStatus[] = findingStatuses;
 const theaterModeStorageKey = "bugspray:theater-mode";
@@ -4335,6 +4335,10 @@ function FindingActionsMenu({
       </div>
     </div>
   );
+}
+
+function statusColor(status: FindingStatus) {
+  return findingStatusColor(status);
 }
 
 function reproExecutionUnavailableReason(settings: Settings | null) {
