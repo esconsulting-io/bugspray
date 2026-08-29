@@ -16,6 +16,12 @@ Every application API response includes `X-Request-Id`. A valid incoming `X-Requ
 
 Expected user-driven `failed_to_run`, `inconclusive`, transport-error, and platform-retry counts remain visible in the snapshot but do not independently mark the service degraded.
 
+## Admin dashboard
+
+Tenant owners and backend-assigned admins can open `/admin` for the same operational health signals plus finding status, repro outcomes, runner/discovery/PR activity, ingestion quality, artifact volume, MCP usage, access inventory, and feedback counts. The dashboard refreshes every minute and can be refreshed on demand. Reviewers and read-only members do not receive the navigation entry, and `GET /api/admin/metrics` independently enforces the admin role.
+
+The dashboard reports the Cloudflare usage drivers available inside the tenant, including stored artifact bytes and workflow counts. Actual invoice totals remain authoritative in Cloudflare Billing; the tenant Worker intentionally receives no account-level billing credential.
+
 ## Cloudflare alerts
 
 Configure account notifications or the team's external monitor for:

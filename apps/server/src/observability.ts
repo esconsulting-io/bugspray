@@ -1,6 +1,7 @@
 import { first, type BugsprayBindings } from "./cloudflare-storage.js";
 import type { Request, RequestHandler } from "express";
 import { responseWithHeaders } from "../../shared/http-response.js";
+import type { OperationalHealth, OperationalHealthReason } from "../../shared/types.js";
 import { nowIso } from "./utils.js";
 
 const RECENT_WINDOW_MS = 15 * 60 * 1000;
@@ -10,36 +11,6 @@ const REQUEST_SAMPLE_RATE = 0.1;
 
 type LogLevel = "info" | "warn" | "error";
 type LogFields = Record<string, unknown>;
-
-type OperationalHealth = {
-  ok: boolean;
-  status: "healthy" | "degraded";
-  checkedAt: string;
-  reasons: string[];
-  windows: {
-    recentMinutes: number;
-    stuckJobMinutes: number;
-    stuckPrRunMinutes: number;
-  };
-  dependencies: {
-    d1: "ok";
-    r2?: "ok";
-  };
-  signals: {
-    recentIngestions: number;
-    recentIngestionErrors: number;
-    recentIngestionServerErrors: number;
-    recentFailedReproRuns: number;
-    recentInconclusiveReproRuns: number;
-    recentPlatformRetries: number;
-    stuckReproRuns: number;
-    stuckRunnerJobs: number;
-    expiredDiscoverySessions: number;
-    recentDiscoveryTransportErrors: number;
-    recentDiscoveryRecoveryFailures: number;
-    stuckPrRuns: number;
-  };
-};
 
 type OperationalHealthRow = {
   recent_ingestions: number;
@@ -247,7 +218,7 @@ export async function readOperationalHealth(
     signals.expiredDiscoverySessions > 0 ? "expired_discovery_sessions" : null,
     signals.recentDiscoveryRecoveryFailures > 0 ? "discovery_recovery_failures" : null,
     signals.stuckPrRuns > 0 ? "stuck_pr_runs" : null
-  ].filter((reason): reason is string => Boolean(reason));
+  ].filter((reason): reason is OperationalHealthReason => Boolean(reason));
 
   const ok = reasons.length === 0;
   return {

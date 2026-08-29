@@ -1,6 +1,20 @@
 import type { AgentFeedback, IngestionEvent, IngestionOutcome, McpActivity } from "../../shared/types.js";
 import { parseJson } from "./utils.js";
 
+export function summarizeIngestionOutcomeRows(rows: Record<string, unknown>[]) {
+  const byOutcome = Object.fromEntries(
+    (["success", "schema_error", "upload_error", "server_error"] satisfies IngestionOutcome[])
+      .map((outcome) => [outcome, 0])
+  ) as Record<IngestionOutcome, number>;
+  rows.forEach((row) => {
+    const outcome = String(row.outcome) as IngestionOutcome;
+    if (outcome in byOutcome) byOutcome[outcome] = Number(row.count);
+  });
+  const total = Object.values(byOutcome).reduce((sum, count) => sum + count, 0);
+  const successes = byOutcome.success;
+  return { byOutcome, total, successes, errors: total - successes };
+}
+
 export function asIngestionEvent(row: Record<string, unknown>): IngestionEvent {
   return {
     id: String(row.id),

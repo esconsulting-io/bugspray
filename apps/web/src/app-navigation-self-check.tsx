@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { AppNavigation } from "./App.js";
+import { AppNavigation, sessionCanViewAdmin } from "./App.js";
 
-function renderNavigation(pathname: string) {
+assert.equal(sessionCanViewAdmin({ accessControl: true, authenticated: true }), true);
+assert.equal(sessionCanViewAdmin({
+  accessControl: true,
+  authenticated: true,
+  authMode: "cloudflare-access",
+  user: { email: "admin@example.com", name: null, role: "admin" }
+}), true);
+assert.equal(sessionCanViewAdmin({
+  accessControl: true,
+  authenticated: true,
+  authMode: "cloudflare-access",
+  user: { email: "reviewer@example.com", name: null, role: "reviewer" }
+}), false);
+
+function renderNavigation(pathname: string, showAdmin = false) {
   return renderToStaticMarkup(
     <MemoryRouter initialEntries={[pathname]}>
-      <AppNavigation />
+      <AppNavigation showAdmin={showAdmin} />
     </MemoryRouter>
   );
 }
@@ -18,6 +32,13 @@ assert.match(findingsNavigation, /aria-label="Settings"/);
 assert.match(findingsNavigation, /title="Settings"/);
 assert.match(findingsNavigation, /href="\/settings"/);
 assert.doesNotMatch(findingsNavigation, /aria-current="page"/);
+assert.doesNotMatch(findingsNavigation, /href="\/admin"/);
+
+const adminNavigation = renderNavigation("/admin", true);
+assert.match(adminNavigation, /aria-label="Admin"/);
+assert.match(adminNavigation, /title="Admin"/);
+assert.match(adminNavigation, /href="\/admin"/);
+assert.match(adminNavigation, /aria-current="page"/);
 
 const settingsNavigation = renderNavigation("/settings");
 assert.match(settingsNavigation, /aria-current="page"/);
