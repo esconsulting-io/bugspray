@@ -21,6 +21,7 @@ import type {
 import { chromium } from "@playwright/test";
 import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
+import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import {
   parseReproStepTimingArtifact,
@@ -475,7 +476,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS finding_activity (
     id TEXT PRIMARY KEY,
     finding_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('comment', 'status_changed', 'assignee_changed')),
+    kind TEXT NOT NULL CHECK (kind IN ('comment', 'status_changed', 'severity_changed', 'assignee_changed')),
     actor_type TEXT NOT NULL CHECK (actor_type IN ('user', 'service', 'system')),
     actor_id TEXT NOT NULL,
     actor_name TEXT NOT NULL,
@@ -488,6 +489,7 @@ db.exec(`
     CHECK (
       (kind = 'comment' AND body IS NOT NULL AND length(trim(body)) > 0 AND from_value IS NULL AND to_value IS NULL)
       OR (kind = 'status_changed' AND body IS NULL AND from_value IS NOT NULL AND to_value IS NOT NULL)
+      OR (kind = 'severity_changed' AND body IS NULL AND from_value IS NOT NULL AND to_value IS NOT NULL)
       OR (kind = 'assignee_changed' AND body IS NULL AND (from_value IS NOT NULL OR to_value IS NOT NULL))
     )
   );
@@ -526,6 +528,15 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS mcp_activity_finding_id_idx ON mcp_activity(finding_id);
   CREATE INDEX IF NOT EXISTS mcp_activity_script_sha256_idx ON mcp_activity(script_sha256);
 `);
+
+const findingActivitySchema = db.prepare(
+  "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'finding_activity'"
+).get() as { sql?: string } | undefined;
+if (!findingActivitySchema?.sql?.includes("'severity_changed'")) {
+  inImmediateTransaction(() => {
+    db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0039_finding_activity_severity.sql"), "utf8"));
+  });
+}
 
 function ensureColumn(table: string, column: string, definition: string) {
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
@@ -2646,7 +2657,7 @@ function replacementStatus(
 app.patch("/api/findings/:id", (req, res) => {
     const finding = requireFinding(req.params.id);
     const timestamp = nowIso();
-    const { updates, values, authUpdate, statusChange } = parseFindingFieldUpdates(req.body, finding, timestamp);
+    const { updates, values, authUpdate, statusChange, severityChange } = parseFindingFieldUpdates(req.body, finding, timestamp);
     const params: SQLInputValue[] = values;
     const activity: Array<Parameters<typeof insertFindingActivity>[0]> = [];
     if (authUpdate) {
@@ -2660,6 +2671,16 @@ app.patch("/api/findings/:id", (req, res) => {
         actor,
         fromValue: statusChange.from,
         toValue: statusChange.to,
+        createdAt: timestamp
+      });
+    }
+    if (severityChange) {
+      activity.push({
+        findingId: finding.id,
+        kind: "severity_changed",
+        actor,
+        fromValue: findingSeverityScoreLabel(severityChange.from),
+        toValue: findingSeverityScoreLabel(severityChange.to),
         createdAt: timestamp
       });
     }

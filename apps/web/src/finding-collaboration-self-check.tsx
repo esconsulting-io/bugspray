@@ -85,6 +85,18 @@ const activity: FindingActivity[] = [
     createdAt: "2026-01-01T11:00:00.000Z"
   },
   {
+    id: "activity_severity",
+    findingId: "finding_1",
+    kind: "severity_changed",
+    actorType: "user",
+    actorId: "owner@example.com",
+    actorName: "Tenant Owner",
+    fromValue: "6",
+    toValue: "8",
+    body: null,
+    createdAt: "2026-01-01T10:30:00.000Z"
+  },
+  {
     id: "activity_assignee",
     findingId: "finding_1",
     kind: "assignee_changed",
@@ -146,17 +158,23 @@ assert.doesNotMatch(interactive, /<script>/);
 assert.match(interactive, /data-testid="finding-activity-timeline"/);
 assert.match(interactive, /data-activity-kind="comment"/);
 assert.match(interactive, /data-activity-kind="status_changed"/);
+assert.match(interactive, /data-activity-kind="severity_changed"/);
 assert.match(interactive, /data-activity-kind="assignee_changed"/);
 assert.match(interactive, /<article\b/);
 assert.match(interactive, /commented/);
 assert.match(interactive, /changed status/);
 assert.match(interactive, />In progress</);
 assert.match(interactive, />Fixed</);
+assert.match(interactive, /changed severity/);
+assert.match(interactive, />Medium \(6\.0\)</);
+assert.match(interactive, />High \(8\.0\)</);
+assert.match(interactive, /aria-label="Tenant Owner changed severity from Medium \(6\.0\) to High \(8\.0\)"/);
 assert.match(interactive, /aria-label="Tenant Owner assigned owner@example.com"/);
 assert.match(interactive, /aria-label="Tenant Owner unassigned owner@example.com"/);
 assert.match(interactive, /aria-label="Tenant Owner reassigned from owner@example.com to shane@example.com"/);
 assert.doesNotMatch(interactive, /reader@example.com/);
 assert.equal(findingActivityDescription(activity[1]), "changed status from In progress to Fixed");
+assert.equal(findingActivityDescription(activity[2]), "changed severity from Medium (6.0) to High (8.0)");
 assert.equal(formatActivityTime("2026-01-01T12:00:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "5 minutes ago");
 assert.equal(formatActivityTime("2026-01-01T12:04:30.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "just now");
 assert.equal(formatActivityTime("2026-01-01T10:05:00.000Z", Date.parse("2026-01-01T12:05:00.000Z")), "2 hours ago");

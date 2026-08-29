@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { generateKeyPairSync, verify } from "node:crypto";
@@ -16,6 +17,7 @@ import type {
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { postFindingToSlack } from "./slack.js";
+import { findingSeverityScoreLabel } from "../../shared/severity.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(tmpdir(), "bugspray-api-check-"));
@@ -232,6 +234,9 @@ const server = testServer.child;
 
 try {
   await waitForServer(server, baseUrl, testServer.output);
+
+  const legacyActivityDetail = await json<FindingDetail>(`${baseUrl}/api/findings/finding_legacy`);
+  assert.equal(legacyActivityDetail.activity[0]?.body, "Preserve this activity.");
 
   const initialSettings = await json<Settings>(`${baseUrl}/api/settings`);
   assert.deepEqual(initialSettings, {
@@ -904,6 +909,28 @@ test("wait for cancellation", async () => {
     toValue: "reviewer@example.com",
     body: null
   });
+  const severityActivityCount = collaborationDetail.activity
+    .filter(({ kind }) => kind === "severity_changed").length;
+  const severityUpdated = await json<{ severity: number }>(`${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { severity: 8 })
+  );
+  assert.equal(severityUpdated.severity, 8);
+  const severityActivity = (await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`)).activity
+    .filter(({ kind }) => kind === "severity_changed");
+  assert.equal(severityActivity.length, severityActivityCount + 1);
+  assert.equal(severityActivity[0].fromValue, findingSeverityScoreLabel(numberedDetail.severity));
+  assert.equal(severityActivity[0].toValue, "8.0");
+  assert.equal(severityActivity[0].actorName, "Local user");
+  await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { severity: 8 }));
+  assert.equal(
+    (await json<FindingDetail>(`${baseUrl}/api/findings/${created.id}`)).activity
+      .filter(({ kind }) => kind === "severity_changed").length,
+    severityActivityCount + 1,
+    "a no-op severity update does not create duplicate activity"
+  );
+  await json(`${baseUrl}/api/findings/${created.id}`,
+    jsonRequest("PATCH", { severity: numberedDetail.severity })
+  );
   const numberedStatus = await json<{ id: string; publicNumber: number }>(
     `${baseUrl}/api/findings/${created.publicNumber}?view=status`
   );
@@ -1703,5 +1730,10 @@ function seedLegacyDatabase(dbPath: string) {
     VALUES
       (1, 'http://legacy.local', 0, 90, 'lin_api_legacy-secret');
   `);
+  db.exec(readFileSync(path.join(rootDir, "migrations/0038_finding_collaboration.sql"), "utf8"));
+  db.prepare(`INSERT INTO finding_activity
+    (id, finding_id, kind, actor_type, actor_id, actor_name, body, created_at)
+    VALUES ('activity_legacy', 'finding_legacy', 'comment', 'user', 'legacy@example.com', 'Legacy user',
+            'Preserve this activity.', '2026-01-01T00:00:00.000Z')`).run();
   db.close();
 }

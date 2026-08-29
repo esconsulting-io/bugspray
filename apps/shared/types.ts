@@ -282,7 +282,7 @@ export type TenantMember = {
 };
 
 export type FindingActivityActorType = "user" | "service" | "system";
-export type FindingActivityKind = "comment" | "status_changed" | "assignee_changed";
+export type FindingActivityKind = "comment" | "status_changed" | "severity_changed" | "assignee_changed";
 
 export type FindingActivityActor = {
   type: FindingActivityActorType;

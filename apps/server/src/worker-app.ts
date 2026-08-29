@@ -35,6 +35,7 @@ import type {
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
+import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import {
   parseReproStepTimingArtifact,
   REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
@@ -3393,22 +3394,30 @@ function findingActivityStatement(
 
 function findingChangeActivityStatement(
   env: BugsprayBindings,
-  input: Omit<FindingActivityInput, "body" | "fromValue" | "kind"> & {
-    kind: "status_changed" | "assignee_changed";
-    toValue: string | null;
-  }
+  input: Omit<FindingActivityInput, "body" | "fromValue" | "kind" | "toValue"> & (
+    | { kind: "severity_changed"; toValue: number }
+    | { kind: "status_changed" | "assignee_changed"; toValue: string | null }
+  )
 ) {
-  const column = input.kind === "status_changed" ? "status" : "assignee_email";
+  const isSeverityChange = input.kind === "severity_changed";
+  const column = isSeverityChange
+    ? "severity"
+    : input.kind === "status_changed" ? "status" : "assignee_email";
+  const toValue = isSeverityChange ? findingSeverityScoreLabel(input.toValue) : input.toValue;
+  const fromValue = isSeverityChange
+    ? `CASE WHEN findings.severity = CAST(findings.severity AS INTEGER)
+        THEN printf('%.1f', findings.severity) ELSE printf('%.17g', findings.severity) END`
+    : `findings.${column}`;
   return statement(env.DB, `INSERT INTO finding_activity
     (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
-    SELECT ?, findings.id, ?, ?, ?, ?, findings.${column}, ?, ?, ?
+    SELECT ?, findings.id, ?, ?, ?, ?, ${fromValue}, ?, ?, ?
     FROM findings
     WHERE findings.id = ? AND findings.${column} IS NOT ?
     ON CONFLICT(dedupe_key) DO NOTHING`, [
     makeId("activity"),
     input.kind,
     ...findingActivityActorValues(input.actor),
-    input.toValue,
+    toValue,
     input.dedupeKey ?? null,
     input.createdAt || nowIso(),
     input.findingId,
@@ -4243,6 +4252,15 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         kind: "status_changed",
         actor,
         toValue: String(req.body.status),
+        createdAt: timestamp
+      }));
+    }
+    if (parsedUpdate.severityUpdate !== null) {
+      activityStatements.push(findingChangeActivityStatement(env, {
+        findingId: finding.id,
+        kind: "severity_changed",
+        actor,
+        toValue: parsedUpdate.severityUpdate,
         createdAt: timestamp
       }));
     }
