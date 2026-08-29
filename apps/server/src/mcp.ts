@@ -786,7 +786,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "get_ingestion_stats",
     {
       title: "Get bugspray ingestion stats",
-      description: "Inspect recent submission successes and descriptive schema, upload, or server errors.",
+      description: "Inspect recent submission successes and schema, upload, or server errors.",
       inputSchema: z.object({}),
       annotations: readOnlyAnnotations
     },
@@ -876,7 +876,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_snapshot",
       {
         title: "Inspect authenticated page",
-        description: "Return the active page URL, title, and accessibility snapshot for an authenticated discovery session.",
+        description: "Return the active page's URL, title, and accessibility snapshot.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: readOnlyAnnotations
       },
@@ -988,7 +988,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_console_messages",
       {
         title: "Inspect authenticated browser console",
-        description: "Return the most recent console messages from the discovery browser without response bodies or credentials.",
+        description: "Return recent console messages without response bodies or credentials.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: readOnlyAnnotations
       },
@@ -1128,7 +1128,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "get_feedback",
     {
       title: "Check bugspray feedback",
-      description: "Check whether a bugspray feedback receipt is open, addressed, or verified, including its resolution note and pull request link.",
+      description: "Check a feedback receipt's open, addressed, or verified status, resolution note, and pull request link.",
       inputSchema: z.object({ feedbackId: z.string().trim().min(1).max(200) }).strict(),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
