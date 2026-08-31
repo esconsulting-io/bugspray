@@ -38,7 +38,10 @@ function workspaceSelectionRequest(workspace: string, origin = "https://bugspray
 
 const chooser = await handleWorkspacePortalRequest(new Request("https://bugspray.io/"), env);
 assert.equal(chooser.status, 200);
-assert.match(await chooser.text(), /Open your Bugspray workspace/);
+const chooserHtml = await chooser.text();
+assert.match(chooserHtml, /Open your Bugspray workspace/);
+assert.match(chooserHtml, /placeholder="your-workspace"/,
+  "the workspace selector uses a tenant-neutral placeholder");
 assert.equal(chooser.headers.get("X-Bugspray-Surface"), "workspace-portal");
 assert.match(chooser.headers.get("Content-Security-Policy") || "", /form-action 'self'/);
 

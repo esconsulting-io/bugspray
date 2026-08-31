@@ -49,7 +49,7 @@ export function workspaceSelectionPage(options: WorkspaceSelectionPageOptions) {
       ${hiddenFields}
       <label for="workspace">Workspace</label>
       <div class="workspace">
-        <input id="workspace" data-testid="workspace-input" type="text" name="${escapeHtml(fieldName)}" value="${escapeHtml(options.value || "")}" placeholder="syncly" pattern="[a-z][a-z0-9-]{1,38}[a-z0-9]" required autocomplete="organization"${options.error ? " aria-describedby=\"workspace-error\"" : ""}>
+        <input id="workspace" data-testid="workspace-input" type="text" name="${escapeHtml(fieldName)}" value="${escapeHtml(options.value || "")}" placeholder="your-workspace" pattern="[a-z][a-z0-9-]{1,38}[a-z0-9]" required autocomplete="organization"${options.error ? " aria-describedby=\"workspace-error\"" : ""}>
         <span class="suffix">.bugspray.io</span>
       </div>
       <button data-testid="workspace-continue" type="submit">${escapeHtml(options.submitLabel || "Continue")}</button>
