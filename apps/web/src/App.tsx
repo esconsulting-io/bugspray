@@ -1541,7 +1541,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
           <FindingTags tags={detail.tags} />
           <div className="flex flex-wrap gap-3 text-sm text-slate-500">
             <span>{formatDate(detail.createdAt)}</span>
-            <span>{detail.agentName || "Unknown agent"}</span>
             {detail.url && (
               <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
                 {detail.url}
