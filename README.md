@@ -31,7 +31,7 @@ http://localhost:3737/api
 
 ## MCP Server
 
-bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates OAuth-first install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.
+bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page features OAuth-first setup for Codex, Claude Desktop, Claude Code, Cursor, VS Code, and Google Antigravity; additional guides cover OpenCode, Windsurf Cascade, Gemini CLI, and any compatible remote MCP client.
 
 Connect Codex to Bugspray's universal MCP endpoint, then choose and authorize a workspace in the browser:
 
