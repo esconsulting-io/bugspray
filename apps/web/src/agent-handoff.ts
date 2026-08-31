@@ -20,10 +20,9 @@ function codexPromptUrl(prompt: string, originUrl?: string) {
   return codex.href;
 }
 
-function claudeCodePromptUrl(prompt: string, repository?: string) {
-  const claudeCode = new URL("claude-cli://open");
+function claudeCodePromptUrl(prompt: string) {
+  const claudeCode = new URL("claude://code/new");
   claudeCode.searchParams.set("q", prompt);
-  if (repository) claudeCode.searchParams.set("repo", repository);
   return claudeCode.href;
 }
 
@@ -44,7 +43,7 @@ export function buildAgentHandoff({ findingNumber, findingTitle, bugsprayOrigin,
     prompt,
     codexUrl: codexPromptUrl(prompt, repo ? `https://github.com/${repo}.git` : undefined),
     cursorUrl: cursor.href,
-    claudeCodeUrl: claudeCodePromptUrl(prompt, repo || undefined)
+    claudeCodeUrl: claudeCodePromptUrl(prompt)
   };
 }
 
@@ -86,8 +85,9 @@ export function buildClaudeCodeMcpSetupHandoff(endpoint: string) {
       "1. Inspect the existing entry with `claude mcp get bugspray`. A missing entry is expected and is not a blocker.",
       `2. If it is missing, run \`claude mcp add --transport http --scope user bugspray ${endpoint}\`.`,
       "3. If it already uses the exact URL, HTTP transport, and user scope, keep it. If its URL, transport, scope, or authentication differs, do not overwrite or remove it; explain the difference and ask before replacing it.",
-      "4. Run `claude mcp login bugspray`, wait for me to complete the browser authorization, and then verify the connection with `claude mcp list`.",
-      "5. Tell me whether I need to restart Claude Code or open a new session before using the tools."
+      "4. Run `claude mcp list` to verify that Bugspray is registered.",
+      "5. Tell me to open `/mcp` inside Claude Code, select Bugspray, and complete OAuth in my browser. Do not claim authentication is complete until I confirm it.",
+      "6. Tell me whether I need to restart Claude Code or open a new session before using the tools."
     ].join("\n")
   ]);
 

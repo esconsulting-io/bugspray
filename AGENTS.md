@@ -64,6 +64,7 @@
 
 - Port `3737` is the default, not a reservation. Check listeners first and use the next available port rather than stopping or replacing another process.
 - Start alternate instances with `PORT=<free-port> pnpm dev`.
+- When a change needs the hosted OAuth setup controls, use the password-free local preview mode: `BUGSPRAY_ENABLE_HOSTED_MCP_SETUP=1 PORT=<free-port> pnpm dev`. Do not switch to a credential-gated Worker preview merely to expose that UI.
 - Never stop a listener unless you started it in the current task or the user explicitly asks.
 - Human-review previews must open in a fresh browser without Bugspray-specific credentials. For ordinary product QA, run `pnpm dev` without `BUGSPRAY_ADMIN_PASSWORD` or other local access-control configuration. Never invent a password, magic phrase, token, or other credential that the reviewer must request and paste merely to reach localhost.
 - Before handing off any implementation pull request as ready to merge, start its exact task-worktree head on a free local QA port and leave it running for user review. Documentation-only pull requests do not require a runtime preview.

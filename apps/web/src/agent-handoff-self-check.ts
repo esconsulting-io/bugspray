@@ -31,10 +31,11 @@ assert.equal(cursor.pathname, "/prompt");
 assert.equal(cursor.searchParams.get("text"), handoff.prompt);
 
 const claudeCode = new URL(handoff.claudeCodeUrl);
-assert.equal(claudeCode.protocol, "claude-cli:");
-assert.equal(claudeCode.hostname, "open");
+assert.equal(claudeCode.protocol, "claude:");
+assert.equal(claudeCode.hostname, "code");
+assert.equal(claudeCode.pathname, "/new");
 assert.equal(claudeCode.searchParams.get("q"), handoff.prompt);
-assert.equal(claudeCode.searchParams.get("repo"), "acme/web");
+assert.equal(claudeCode.searchParams.has("repo"), false);
 
 const repoOptional = buildAgentHandoff({
   findingNumber: 248,
