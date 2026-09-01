@@ -859,6 +859,7 @@ test("wait for cancellation", async () => {
   );
   assert.equal(slackNotification?.authorization, "Bearer xoxb-test-token");
   assert.equal(slackNotification?.body.channel, "CBUGS");
+  assert.doesNotMatch(String(slackNotification?.body.text), /Agent:/);
   assert.ok(Number.isSafeInteger(created.publicNumber) && created.publicNumber > 0);
   assert.ok(String(slackNotification?.body.text).includes(`${baseUrl}/findings/${created.publicNumber}`));
   const numberedDetail = await json<FindingDetail>(`${baseUrl}/api/findings/${created.publicNumber}`);
@@ -1428,6 +1429,7 @@ test("verify proposed fix", async ({ page }) => {
     ...validAnalysisMetadata,
     url: `${baseUrl}/video`,
     severity: 5,
+    agentName: "api-self-check",
     reproSteps: ["Upload a WebM video"]
   }));
   videoForm.append("video", new Blob(["webm source"], { type: "video/webm" }), "capture.webm");
@@ -1447,12 +1449,13 @@ test("verify proposed fix", async ({ page }) => {
     String(completedUpload?.body.initial_comment),
     new RegExp(`${baseUrl}/findings/${videoFinding.publicNumber}`)
   );
+  assert.doesNotMatch(String(completedUpload?.body.initial_comment), /Agent:/);
   failSlackUploads = true;
   await postFindingToSlack(
     `http://127.0.0.1:${slackPort}`,
     "xoxb-test-token",
     "CBUGS",
-    { title: "Fallback finding", severity: 5, agentName: null, url: null },
+    { title: "Fallback finding", severity: 5, url: null },
     `${baseUrl}/findings/fallback`,
     { filename: "fallback.webm", sizeBytes: 1, mimeType: "video/webm", body: () => new Blob(["x"]) }
   );

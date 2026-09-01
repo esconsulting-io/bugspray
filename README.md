@@ -180,7 +180,7 @@ Bugspray engineering registers the distributed GitHub App once. Each tenant owne
 
 ## Slack
 
-Connect Slack on the bugspray **Settings** page, then choose one channel. Every successfully submitted finding posts its title, severity, agent, source URL, and bugspray detail link to that channel unless its metadata sets `notifySlack` to `false`. Slack delivery failures are logged without rejecting the finding.
+Connect Slack on the bugspray **Settings** page, then choose one channel. Every successfully submitted finding posts its title, severity, source URL, and bugspray detail link to that channel unless its metadata sets `notifySlack` to `false`. Slack delivery failures are logged without rejecting the finding.
 
 Bugspray engineering registers the distributed Slack app once. Each tenant owner connects that tenant's workspace and channel through Settings. See [the deployment guide](docs/deployment.md#one-time-integration-broker-setup).
 
