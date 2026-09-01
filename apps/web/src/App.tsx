@@ -278,7 +278,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/oauth/consent" element={<OAuthConsentPage />} />
           <Route path="/settings" element={<SettingsPage session={session} />} />
-          <Route path="/admin" element={showAdmin ? <AdminPage /> : <AdminAccessDenied />} />
+          <Route path="/admin" element={showAdmin ? <AdminPage><AdminActivity /></AdminPage> : <AdminAccessDenied />} />
         </Routes>
       </main>
     </div>
@@ -2704,10 +2704,6 @@ function SettingsPage({ session }: { session: Session }) {
   const [linearTeams, setLinearTeams] = useState<LinearTeam[]>([]);
   const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
   const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
-  const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
-  const [mcpActivity, setMcpActivity] = useState<McpActivity[] | null>(null);
-  const [agentFeedback, setAgentFeedback] = useState<AgentFeedback[] | null>(null);
-  const [feedbackError, setFeedbackError] = useState("");
   const [error, setError] = useState("");
   const [prPreviewUrlTemplateError, setPrPreviewUrlTemplateError] = useState("");
   const authNameInputRef = useRef<HTMLInputElement>(null);
@@ -2726,23 +2722,13 @@ function SettingsPage({ session }: { session: Session }) {
   }, []);
 
   useEffect(() => {
-    void api<{ feedback: AgentFeedback[] }>("/api/agent-feedback")
-      .then((response) => setAgentFeedback(response.feedback))
-      .catch((err) => setFeedbackError(err instanceof Error ? err.message : String(err)));
     void Promise.all([
       api<Settings>("/api/settings"),
-      api<IngestionStats>("/api/ingestion-stats"),
       api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
     ])
-      .then(([settingsResponse, ingestionResponse, profileResponse]) => {
+      .then(([settingsResponse, profileResponse]) => {
         setPersistedSettings(settingsResponse);
-        setIngestionStats(ingestionResponse);
         setAuthProfiles(profileResponse.authProfiles);
-        if (settingsResponse.mcpActivityAvailable) {
-          void api<McpActivityResponse>("/api/mcp-activity")
-            .then((response) => setMcpActivity(response.activity))
-            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-        }
       })
       .catch((err) => setError(err.message));
   }, []);
@@ -3651,17 +3637,48 @@ function SettingsPage({ session }: { session: Session }) {
               <TenantAccessCard user={session.user || null} />
             </section>
           )}
-          <div className="space-y-5">
-            {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
-            <AgentFeedbackCard
-              feedback={agentFeedback}
-              error={feedbackError}
-              onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
-            />
-            {settings.mcpActivityAvailable && mcpActivity && <McpActivityCard activity={mcpActivity} />}
-          </div>
       </div>
       </div>
+    </>
+  );
+}
+
+function AdminActivity() {
+  const [ingestionStats, setIngestionStats] = useState<IngestionStats | null>(null);
+  const [mcpActivity, setMcpActivity] = useState<McpActivity[] | null>(null);
+  const [agentFeedback, setAgentFeedback] = useState<AgentFeedback[] | null>(null);
+  const [feedbackError, setFeedbackError] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    void api<{ feedback: AgentFeedback[] }>("/api/agent-feedback")
+      .then((response) => setAgentFeedback(response.feedback))
+      .catch((err) => setFeedbackError(err instanceof Error ? err.message : String(err)));
+    void Promise.all([
+      api<Settings>("/api/settings"),
+      api<IngestionStats>("/api/ingestion-stats")
+    ])
+      .then(([settingsResponse, ingestionResponse]) => {
+        setIngestionStats(ingestionResponse);
+        if (settingsResponse.mcpActivityAvailable) {
+          void api<McpActivityResponse>("/api/mcp-activity")
+            .then((response) => setMcpActivity(response.activity))
+            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+        }
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  }, []);
+
+  return (
+    <>
+      {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+      {ingestionStats && <IngestionStatsCard stats={ingestionStats} />}
+      <AgentFeedbackCard
+        feedback={agentFeedback}
+        error={feedbackError}
+        onSaved={(updated) => setAgentFeedback((current) => current?.map((item) => item.id === updated.id ? updated : item) || [updated])}
+      />
+      {mcpActivity && <McpActivityCard activity={mcpActivity} />}
     </>
   );
 }

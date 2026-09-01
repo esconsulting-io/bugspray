@@ -1,6 +1,6 @@
 import type { AdminMetrics, OperationalHealth, OperationalHealthReason } from "@shared/types";
 import { Activity, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "./api";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Metric, Skeleton, cn } from "./components/ui";
 import { formatDateTime } from "./format";
@@ -29,7 +29,7 @@ const healthReasonSignals: Record<OperationalHealthReason, keyof OperationalHeal
   stuck_pr_runs: "stuckPrRuns"
 };
 
-export function AdminPage() {
+export function AdminPage({ children }: { children?: ReactNode }) {
   const [metrics, setMetrics] = useState<AdminMetrics | null>(null);
   const [error, setError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
@@ -71,7 +71,7 @@ export function AdminPage() {
   return (
     <>
       {error && <div role="alert" className="mx-auto mb-4 max-w-7xl rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-      <AdminDashboard metrics={metrics} refreshing={refreshing} onRefresh={() => void refresh()} />
+      <AdminDashboard metrics={metrics} refreshing={refreshing} onRefresh={() => void refresh()}>{children}</AdminDashboard>
     </>
   );
 }
@@ -79,11 +79,13 @@ export function AdminPage() {
 export function AdminDashboard({
   metrics,
   refreshing,
-  onRefresh
+  onRefresh,
+  children
 }: {
   metrics: AdminMetrics;
   refreshing: boolean;
   onRefresh: () => void;
+  children?: ReactNode;
 }) {
   const health = metrics.health;
   const healthSignals = Object.entries(health.signals) as Array<[keyof typeof health.signals, number]>;
@@ -211,6 +213,7 @@ export function AdminDashboard({
           ["Agent feedback", formatNumber(metrics.activity.agentFeedback), `${metrics.activity.openAgentFeedback} open`]
         ]}
       />
+      {children}
     </div>
   );
 }
