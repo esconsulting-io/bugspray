@@ -86,7 +86,7 @@ const hiddenExitCodeMarkup = [
 assert.equal(hiddenExitCodeRun.exitCode, 97);
 assert.match(
   evidenceDetailsMarkup,
-  /xl:grid-cols-\[max-content_max-content_max-content_minmax\(16rem,1fr\)\]/
+  /xl:grid-cols-4/
 );
 assert.match(evidenceDetailsMarkup, /xl:gap-x-5/);
 assert.ok(
@@ -126,7 +126,7 @@ const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDet
 }));
 assert.match(
   verificationDetailsMarkup,
-  /xl:grid-cols-\[max-content_max-content_max-content_max-content_minmax\(16rem,1fr\)\]/
+  /xl:grid-cols-5/
 );
 assert.match(verificationDetailsMarkup, /xl:gap-x-5/);
 assert.match(

@@ -2535,8 +2535,8 @@ export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: num
     <dl className={cn(
       "grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:gap-x-5",
       isFixVerification
-        ? "xl:grid-cols-[max-content_max-content_max-content_max-content_minmax(16rem,1fr)]"
-        : "xl:grid-cols-[max-content_max-content_max-content_minmax(16rem,1fr)]"
+        ? "xl:grid-cols-5"
+        : "xl:grid-cols-4"
     )}>
       {run?.verificationPullRequestUrl && (
         <EvidenceDetail label="Fix verification">
