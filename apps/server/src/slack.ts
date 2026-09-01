@@ -96,7 +96,7 @@ export async function postFindingToSlack(
   apiUrl: string,
   accessToken: string,
   channelId: string,
-  finding: Pick<Finding, "title" | "severity" | "agentName" | "url">,
+  finding: Pick<Finding, "title" | "severity" | "url">,
   bugsprayUrl: string,
   video?: {
     filename: string;
@@ -110,7 +110,7 @@ export async function postFindingToSlack(
   const text = [
     ":beetle: *New Bugspray finding*",
     `*${escapeSlack(finding.title)}*`,
-    `Severity: *${findingSeverityScoreLabel(finding.severity)}/10*${finding.agentName ? `  •  Agent: ${escapeSlack(finding.agentName)}` : ""}`,
+    `Severity: *${findingSeverityScoreLabel(finding.severity)}/10*`,
     `<${bugsprayUrl}|Open finding>`,
     finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null,
     reproSummary ? `Repro summary: ${escapeSlack(reproSummary)}` : null
