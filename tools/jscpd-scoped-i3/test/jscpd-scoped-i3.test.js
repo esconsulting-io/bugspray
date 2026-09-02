@@ -41,9 +41,43 @@ function commitAll(repo, message = 'baseline') {
   assert.equal(run('git', ['commit', '-qm', message], { cwd: repo }).status, 0);
 }
 
+function setOriginMain(repo) {
+  assert.equal(
+    run('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo }).status,
+    0
+  );
+}
+
+function startFeatureBranch(repo) {
+  setOriginMain(repo);
+  assert.equal(run('git', ['switch', '-qc', 'feature'], { cwd: repo }).status, 0);
+}
+
+function assertDuplicateFound(result, expectedPath) {
+  assert.equal(result.status, 1, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assert.match(result.stderr, expectedPath);
+}
+
+function setupPreexistingCloneWithUnrelatedChange(t) {
+  const repo = initRepo(t);
+  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
+  writeFile(
+    path.join(repo, 'src/second.ts'),
+    `${duplicatedFunction('second')}\nexport const state = 'before';\n`
+  );
+  commitAll(repo);
+  startFeatureBranch(repo);
+  writeFile(
+    path.join(repo, 'src/second.ts'),
+    `${duplicatedFunction('second')}\nexport const state = 'after';\n`
+  );
+  commitAll(repo, 'change unrelated line');
+  return repo;
+}
+
 function scanFinding(repo) {
   const result = runTool(repo, ['src/second.ts']);
-  assert.equal(result.status, 1, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+  assertDuplicateFound(result, /src\/second\.ts/);
   const findingId = result.stderr.match(/\[([a-f0-9]{10})\]/)?.[1];
   assert.ok(findingId, result.stderr);
   return findingId;
@@ -102,14 +136,19 @@ test('reports the scoped iteration and pinned Rust detector versions', () => {
   assert.match(result.stdout, /^detector: jscpd 5\.0\.14/m);
 });
 
+test('explains automatic and explicit scan scopes', () => {
+  const result = run(process.execPath, [TOOL, '--help']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Automatic scans report clones intersecting changed lines/);
+  assert.match(result.stdout, /Explicit file arguments scan the requested files in full/);
+});
+
 test('scans edited Python files by default', (t) => {
   const repo = initRepo(t);
   writeFile(path.join(repo, 'src/first.py'), duplicatedPythonFunction('first'));
   writeFile(path.join(repo, 'src/second.py'), duplicatedPythonFunction('second'));
 
-  const result = runTool(repo);
-  assert.equal(result.status, 1, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
-  assert.match(result.stderr, /src\/second\.py/);
+  assertDuplicateFound(runTool(repo), /src\/second\.py/);
 });
 
 test('ignores Vue HTML clones that span embedded script blocks', (t) => {
@@ -187,11 +226,7 @@ test('scans files committed on the current branch', (t) => {
   const repo = initRepo(t);
   writeFile(path.join(repo, 'src/first.py'), duplicatedPythonFunction('first'));
   commitAll(repo);
-  assert.equal(
-    run('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo }).status,
-    0
-  );
-  assert.equal(run('git', ['switch', '-qc', 'feature'], { cwd: repo }).status, 0);
+  startFeatureBranch(repo);
   writeFile(path.join(repo, 'src/second.py'), duplicatedPythonFunction('second'));
   commitAll(repo, 'feature');
 
@@ -201,27 +236,11 @@ test('scans files committed on the current branch', (t) => {
 });
 
 test('ignores pre-existing clones outside changed lines', (t) => {
-  const repo = initRepo(t);
-  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
-  writeFile(
-    path.join(repo, 'src/second.ts'),
-    `${duplicatedFunction('second')}\nexport const state = 'before';\n`
-  );
-  commitAll(repo);
-  assert.equal(
-    run('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo }).status,
-    0
-  );
-  assert.equal(run('git', ['switch', '-qc', 'feature'], { cwd: repo }).status, 0);
-  writeFile(
-    path.join(repo, 'src/second.ts'),
-    `${duplicatedFunction('second')}\nexport const state = 'after';\n`
-  );
-  commitAll(repo, 'change unrelated line');
+  const repo = setupPreexistingCloneWithUnrelatedChange(t);
 
   const result = runTool(repo, ['--no-suppress']);
   assert.equal(result.status, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
-  assert.match(result.stdout, /No unsuppressed duplicates found/);
+  assert.match(result.stdout, /No unsuppressed duplicates found intersecting changed lines/);
 });
 
 test('checks adjacent lines when a deletion creates a clone', (t) => {
@@ -235,17 +254,74 @@ test('checks adjacent lines when a deletion creates a clone', (t) => {
     )
   );
   commitAll(repo);
-  assert.equal(
-    run('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo }).status,
-    0
-  );
-  assert.equal(run('git', ['switch', '-qc', 'feature'], { cwd: repo }).status, 0);
+  startFeatureBranch(repo);
   writeFile(path.join(repo, 'src/second.ts'), duplicatedFunction('second'));
   commitAll(repo, 'remove unique separator');
+
+  assertDuplicateFound(runTool(repo, ['--no-suppress']), /src\/second\.ts/);
+});
+
+test('keeps the current file after an added increment that resembles a patch header', (t) => {
+  const repo = initRepo(t);
+  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
+  writeFile(
+    path.join(repo, 'src/second.ts'),
+    `let counter = 0;\n${duplicatedFunction('second').replace(
+      '  const parts',
+      "  console.log('unique separator');\n  const parts"
+    )}`
+  );
+  commitAll(repo);
+  startFeatureBranch(repo);
+  writeFile(
+    path.join(repo, 'src/second.ts'),
+    `let counter = 0;\n++ counter;\n${duplicatedFunction('second')}`
+  );
+  commitAll(repo, 'create clone after increment');
+
+  assertDuplicateFound(runTool(repo, ['--no-suppress']), /src\/second\.ts/);
+});
+
+test('scans staged duplicates before the first commit', (t) => {
+  const repo = initRepo(t);
+  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
+  writeFile(path.join(repo, 'src/second.ts'), duplicatedFunction('second'));
+  assert.equal(run('git', ['add', '.'], { cwd: repo }).status, 0);
+
+  assertDuplicateFound(runTool(repo, ['--no-suppress']), /src\/second\.ts/);
+});
+
+test('ignores mnemonic diff prefixes when matching changed lines', (t) => {
+  const repo = initRepo(t);
+  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
+  commitAll(repo);
+  startFeatureBranch(repo);
+  assert.equal(run('git', ['config', 'diff.mnemonicPrefix', 'true'], { cwd: repo }).status, 0);
+  writeFile(path.join(repo, 'src/second.ts'), duplicatedFunction('second'));
+  commitAll(repo, 'add duplicate with mnemonic prefixes');
 
   const result = runTool(repo, ['--no-suppress']);
   assert.equal(result.status, 1, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
   assert.match(result.stderr, /src\/second\.ts/);
+});
+
+test('matches changed files whose repository path begins with b', (t) => {
+  const repo = initRepo(t);
+  writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
+  commitAll(repo);
+  startFeatureBranch(repo);
+  writeFile(path.join(repo, 'b/second.ts'), duplicatedFunction('second'));
+  commitAll(repo, 'add duplicate below b directory');
+
+  assertDuplicateFound(runTool(repo, ['--no-suppress']), /b\/second\.ts/);
+});
+
+test('explicit file scans include pre-existing clones outside changed lines', (t) => {
+  const repo = setupPreexistingCloneWithUnrelatedChange(t);
+
+  const result = runTool(repo, ['--no-suppress', 'src/second.ts']);
+  assertDuplicateFound(result, /src\/second\.ts/);
+  assert.match(result.stderr, /Found 1 unsuppressed duplicate block\(s\) within requested files/);
 });
 
 test('scans large files with 5000-line clones and catches the 4/20 clone', (t) => {
@@ -350,10 +426,7 @@ test('preexisting marks remain merge-base verified', (t) => {
   writeFile(path.join(repo, 'src/first.ts'), duplicatedFunction('first'));
   writeFile(path.join(repo, 'src/second.ts'), duplicatedFunction('second'));
   commitAll(repo);
-  assert.equal(
-    run('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], { cwd: repo }).status,
-    0
-  );
+  setOriginMain(repo);
 
   const findingId = scanFinding(repo);
 
