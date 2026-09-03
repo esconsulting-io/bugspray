@@ -920,7 +920,6 @@ function Dashboard() {
                   {sortHeader("status", "Status")}
                   {sortHeader("severity", "Severity")}
                   {sortHeader("title", "Title")}
-                  {sortHeader("url", "Page")}
                   {sortHeader("createdAt", "Found at")}
                   {sortHeader("updatedAt", "Updated")}
                   {sortHeader("lastResult", "Last repro result")}
@@ -994,24 +993,6 @@ function Dashboard() {
                             <InlineCodeText>{finding.title}</InlineCodeText>
                           </Link>}
                       <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
-                    </Td>
-                    <Td className="min-w-[136px] max-w-xs">
-                      {finding.url && selectionMode ? (
-                        <span className="block w-[clamp(112px,16vw,296px)] truncate text-slate-600" title={finding.url}>
-                          {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
-                        </span>
-                      ) : finding.url ? (
-                        <a
-                          className="block w-[clamp(112px,16vw,296px)] truncate text-slate-600 hover:text-slate-950 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-300"
-                          href={finding.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          title={finding.url}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          {finding.url.replace(/^https?:\/\/(?:www\.)?/i, "")}
-                        </a>
-                      ) : "No URL"}
                     </Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
                     <Td className="whitespace-nowrap">{formatDate(finding.updatedAt)}</Td>
