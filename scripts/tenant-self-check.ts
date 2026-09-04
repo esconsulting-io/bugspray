@@ -21,7 +21,11 @@ assert.deepEqual(config.observability, {
   logs: { enabled: true, head_sampling_rate: 1, invocation_logs: false },
   traces: { enabled: false }
 });
-assert.equal((config.containers as Array<Record<string, unknown>>)[0]?.instance_type, "standard-2");
+assert.deepEqual((config.containers as Array<Record<string, unknown>>)[0]?.instance_type, {
+  vcpu: 2,
+  memory_mib: 6144,
+  disk_mb: 12_000
+});
 assert.equal((config.containers as Array<Record<string, unknown>>)[0]?.max_instances, RUNNER_ACTIVE_LIMIT + 1);
 assert.equal(
   (config.containers as Array<Record<string, unknown>>)[0]?.rollout_active_grace_period,
@@ -29,7 +33,11 @@ assert.equal(
 );
 const rootConfig = JSON.parse(readFileSync(path.join(root, "wrangler.jsonc"), "utf8")) as Record<string, unknown>;
 assert.deepEqual(rootConfig.observability, config.observability);
-assert.equal((rootConfig.containers as Array<Record<string, unknown>>)[0]?.instance_type, "standard-2");
+assert.deepEqual((rootConfig.containers as Array<Record<string, unknown>>)[0]?.instance_type, {
+  vcpu: 2,
+  memory_mib: 6144,
+  disk_mb: 12_000
+});
 assert.equal((rootConfig.containers as Array<Record<string, unknown>>)[0]?.max_instances, RUNNER_ACTIVE_LIMIT + 1);
 assert.equal(
   (rootConfig.containers as Array<Record<string, unknown>>)[0]?.rollout_active_grace_period,
