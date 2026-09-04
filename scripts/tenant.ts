@@ -462,7 +462,7 @@ function renderConfig(manifest: TenantManifest) {
     containers: [{
       class_name: "BugsprayContainer",
       image: "../../Dockerfile.repro",
-      instance_type: "standard-2",
+      instance_type: { vcpu: 2, memory_mib: 6144, disk_mb: 12_000 },
       rollout_active_grace_period: RUNNER_TOKEN_TTL_SECONDS,
       max_instances: RUNNER_ACTIVE_LIMIT + 1
     }],

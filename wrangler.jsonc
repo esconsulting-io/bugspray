@@ -33,7 +33,7 @@
     {
       "class_name": "BugsprayContainer",
       "image": "./Dockerfile.repro",
-      "instance_type": "standard-2",
+      "instance_type": { "vcpu": 2, "memory_mib": 6144, "disk_mb": 12000 },
       "rollout_active_grace_period": 900,
       "max_instances": 5
     }
