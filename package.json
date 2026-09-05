@@ -55,6 +55,8 @@
     "@fontsource-variable/open-sans": "5.3.0",
     "@modelcontextprotocol/sdk": "1.29.0",
     "@playwright/test": "1.61.1",
+    "@useagentflow/sdk": "^2.0.0",
+    "@useagentflow/ui": "^1.5.0",
     "@vitejs/plugin-react": "5.2.0",
     "autoprefixer": "10.4.21",
     "express": "5.1.0",
