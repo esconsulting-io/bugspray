@@ -443,6 +443,7 @@ function renderConfig(manifest: TenantManifest) {
     workers_dev: false,
     preview_urls: false,
     observability: {
+      enabled: true,
       logs: {
         enabled: true,
         head_sampling_rate: 1,
