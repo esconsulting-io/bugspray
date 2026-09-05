@@ -2,7 +2,7 @@ import type { AdminMetrics, OperationalHealth, OperationalHealthReason } from "@
 import { Activity, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "./api";
-import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFMetricTile, AFPill, AFSkeleton } from "@useagentflow/ui/react/primitives";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFMetricTile, AFPill } from "@useagentflow/ui/react/primitives";
 import { cn } from "./components/class-names";
 import { formatDateTime } from "./format";
 
@@ -65,7 +65,7 @@ export function AdminPage({ children }: { children?: ReactNode }) {
     };
   }, [refresh]);
 
-  if (!metrics && !error) return <div className="mx-auto max-w-7xl"><AFSkeleton className="h-96" /></div>;
+  if (!metrics && !error) return <AFCard className="mx-auto max-w-7xl" loading loadingRowCount={6} />;
   if (!metrics) {
     return <div role="alert" className="mx-auto max-w-3xl rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div>;
   }

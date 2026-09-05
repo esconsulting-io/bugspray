@@ -54,7 +54,7 @@ import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
-import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFDropdown, AFEmpty, AFEmptyDescription, AFMetricTile, AFPill, AFSkeleton, AFTable, AFTextInput } from "@useagentflow/ui/react/primitives";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFDropdown, AFEmpty, AFEmptyDescription, AFMetricTile, AFPill, AFTable, AFTextInput } from "@useagentflow/ui/react/primitives";
 import { tableCell, tableRowId, tableRows } from "./components/af-table";
 import { cn } from "./components/class-names";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
@@ -1157,7 +1157,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
             <InlineCodeText>{transitionTitle}</InlineCodeText>
           </h1>
         )}
-        <AFSkeleton className="h-96" />
+        <AFCard loading loadingRowCount={6} />
       </div>
     );
   }
@@ -2946,7 +2946,7 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
-  if (!settings) return <div className="mx-auto max-w-5xl"><AFSkeleton className="h-72" /></div>;
+  if (!settings) return <AFCard className="mx-auto max-w-5xl" loading loadingRowCount={5} />;
   return (
     <>
       {settingsSaveStatus !== "idle" && (
@@ -3592,7 +3592,7 @@ function PrRunPage() {
   }, [id]);
 
   if (error) return <AFEmpty><AFEmptyDescription>{error}</AFEmptyDescription></AFEmpty>;
-  if (!prRun) return <AFSkeleton className="h-64 w-full" />;
+  if (!prRun) return <AFCard loading loadingRowCount={4} />;
 
   const impact = prRun.impact;
   return (
@@ -3812,7 +3812,7 @@ function AgentFeedbackCard({
         {error ? (
           <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
         ) : feedback === null ? (
-          <AFSkeleton className="h-24" />
+          <AFEmpty loading />
         ) : feedback.length === 0 ? (
           <AFEmpty><AFEmptyDescription>No agent feedback has been submitted yet.</AFEmptyDescription></AFEmpty>
         ) : (
