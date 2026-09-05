@@ -18,6 +18,7 @@ assert.equal(config.name, "bugspray");
 assert.equal(config.workers_dev, false);
 assert.equal(config.preview_urls, false);
 assert.deepEqual(config.observability, {
+  enabled: true,
   logs: { enabled: true, head_sampling_rate: 1, invocation_logs: false },
   traces: { enabled: false }
 });
