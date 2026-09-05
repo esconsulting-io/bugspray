@@ -1,7 +1,7 @@
 import { Check, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
 import { buildClaudeCodeMcpSetupHandoff, buildCodexMcpSetupHandoff } from "../agent-handoff";
-import { Button, Card, CardContent, CardHeader, CardTitle } from "./ui";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle } from "@useagentflow/ui/react/primitives";
 
 const mcpClients = ["Codex", "Claude Desktop", "Claude Code", "Cursor", "Gemini CLI", "OpenCode"] as const;
 const universalMcpEndpoint = "https://mcp.bugspray.io/mcp";
@@ -43,11 +43,11 @@ export function McpSetupCard({
   }
 
   return (
-    <Card data-testid="mcp-setup-card">
-      <CardHeader>
-        <CardTitle>Agent configuration</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <AFCard data-testid="mcp-setup-card">
+      <AFCardHeader>
+        <AFCardTitle>Agent configuration</AFCardTitle>
+      </AFCardHeader>
+      <AFCardContent className="space-y-4">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Connect an agent</h3>
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
           <div className="min-w-0 space-y-1">
@@ -70,7 +70,7 @@ export function McpSetupCard({
 
         {oauthAvailable && (
           <div className="flex flex-wrap gap-2" role="group" aria-label="Connection authentication">
-            <Button
+            <AFButton
               type="button"
               variant={authentication === "oauth" ? "primary" : "secondary"}
               aria-pressed={authentication === "oauth"}
@@ -80,8 +80,8 @@ export function McpSetupCard({
               }}
             >
               Interactive OAuth
-            </Button>
-            <Button
+            </AFButton>
+            <AFButton
               type="button"
               variant={authentication === "service_token" ? "primary" : "secondary"}
               aria-pressed={authentication === "service_token"}
@@ -92,13 +92,13 @@ export function McpSetupCard({
               }}
             >
               Automation token
-            </Button>
+            </AFButton>
           </div>
         )}
 
         <div className="flex flex-wrap gap-2" role="group" aria-label="Agent client">
           {mcpClients.filter((candidate) => oauthAvailable || candidate !== "Claude Desktop").map((candidate) => (
-            <Button
+            <AFButton
               key={candidate}
               type="button"
               variant={client === candidate ? "primary" : "secondary"}
@@ -110,7 +110,7 @@ export function McpSetupCard({
               }}
             >
               {candidate}
-            </Button>
+            </AFButton>
           ))}
         </div>
 
@@ -127,7 +127,7 @@ export function McpSetupCard({
                   {setup.action.label}
                 </a>
               )}
-              <Button
+              <AFButton
                 type="button"
                 variant="secondary"
                 className="w-9 px-0"
@@ -135,7 +135,7 @@ export function McpSetupCard({
                 onClick={() => void copySetup()}
               >
                 {copyStatus === "copied" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              </Button>
+              </AFButton>
             </div>
           </div>
           <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs leading-5"><code>{setup.content}</code></pre>
@@ -163,8 +163,8 @@ export function McpSetupCard({
             onChange={(event) => onReportMissingFeaturesChange(event.target.checked)}
           />
         </label>
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }
 

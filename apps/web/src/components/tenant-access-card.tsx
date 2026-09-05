@@ -4,7 +4,7 @@ import { Trash2 } from "lucide-react";
 import type { ServiceToken, ServiceTokenScope, TenantMember, TenantRole } from "@shared/types";
 import { api } from "../api";
 import { applyWhileActive, createActionGate } from "../request-guards";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "./ui";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFPill, AFTextInput } from "@useagentflow/ui/react/primitives";
 
 const roleLabels: Record<TenantRole, string> = {
   owner: "Owner",
@@ -169,14 +169,14 @@ export function TenantAccessCard({
   }
 
   return (
-    <Card>
-      <CardHeader>
+    <AFCard>
+      <AFCardHeader>
         <div className="flex items-center justify-between gap-3">
-          <CardTitle>Tenant access</CardTitle>
-          {user?.role && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{roleLabel(user.role)}</Badge>}
+          <AFCardTitle>Tenant access</AFCardTitle>
+          {user?.role && <AFPill className="border-slate-200 bg-slate-50 text-slate-700" label={roleLabel(user.role)} />}
         </div>
-      </CardHeader>
-      <CardContent className="space-y-4">
+      </AFCardHeader>
+      <AFCardContent className="space-y-4">
         <p className="text-sm text-slate-600">
           Signed in as <span className="font-medium text-slate-900">{user?.email}</span> through Cloudflare Access.
         </p>
@@ -190,7 +190,7 @@ export function TenantAccessCard({
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-[1fr_10rem_auto]" onSubmit={(event) => void addMember(event)}>
               <label className="space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Member email</span>
-                <Input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+                <AFTextInput required type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
               </label>
               <label className="space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Role</span>
@@ -202,7 +202,7 @@ export function TenantAccessCard({
                   {productManagedRoles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                 </select>
               </label>
-              <Button className="self-end" type="submit" disabled={Boolean(busy)}>{busy === "add" ? "Adding…" : "Add member"}</Button>
+              <AFButton className="self-end" type="submit" disabled={Boolean(busy)} variant="primary">{busy === "add" ? "Adding…" : "Add member"}</AFButton>
             </form>
             <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
               {members.map((member) => (
@@ -228,15 +228,15 @@ export function TenantAccessCard({
                   <p role="status" aria-live="polite" className="text-sm font-medium text-amber-900">Copy this token now. Bugspray will not show it again.</p>
                   <code className="block break-all rounded bg-white p-2 text-xs text-slate-900">{newToken}</code>
                   <div className="flex flex-wrap gap-2">
-                    <Button type="button" variant="secondary" onClick={() => void copyToken()}>{copied ? "Copied" : "Copy token"}</Button>
-                    <Button type="button" variant="ghost" onClick={() => { setNewToken(""); setCopied(false); }}>I've saved it</Button>
+                    <AFButton type="button" variant="secondary" onClick={() => void copyToken()}>{copied ? "Copied" : "Copy token"}</AFButton>
+                    <AFButton type="button" variant="ghost" onClick={() => { setNewToken(""); setCopied(false); }}>I've saved it</AFButton>
                   </div>
                 </div>
               )}
               <form className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3" onSubmit={(event) => void createToken(event)}>
                 <label className="block space-y-2">
                   <span className="block text-sm font-medium text-slate-700">Token name</span>
-                  <Input required maxLength={100} value={tokenName} placeholder="Syncly QA agents" onChange={(event) => setTokenName(event.target.value)} />
+                  <AFTextInput required maxLength={100} value={tokenName} placeholder="Syncly QA agents" onChange={(event) => setTokenName(event.target.value)} />
                 </label>
                 <fieldset>
                   <legend className="text-sm font-medium text-slate-700">Scopes</legend>
@@ -255,7 +255,7 @@ export function TenantAccessCard({
                     ))}
                   </div>
                 </fieldset>
-                <Button type="submit" disabled={Boolean(busy) || tokenScopes.length === 0}>{busy === "token" ? "Creating…" : "Create token"}</Button>
+                <AFButton type="submit" disabled={Boolean(busy) || tokenScopes.length === 0} variant="primary">{busy === "token" ? "Creating…" : "Create token"}</AFButton>
               </form>
               <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
                 {tokens.map((token) => (
@@ -267,9 +267,9 @@ export function TenantAccessCard({
                       </p>
                     </div>
                     {token.revokedAt ? (
-                      <Badge className="border-slate-200 bg-slate-50 text-slate-600">Revoked</Badge>
+                      <AFPill className="border-slate-200 bg-slate-50 text-slate-600" label="Revoked" />
                     ) : (
-                      <Button type="button" variant="danger" disabled={Boolean(busy)} onClick={() => void revokeToken(token)}>Revoke</Button>
+                      <AFButton type="button" variant="danger" disabled={Boolean(busy)} onClick={() => void revokeToken(token)}>Revoke</AFButton>
                     )}
                   </div>
                 ))}
@@ -277,8 +277,8 @@ export function TenantAccessCard({
             </div>
           </>
         )}
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }
 
@@ -296,7 +296,7 @@ export function TenantMemberControls({
   if (isDeveloperManagedRole(member.role)) {
     return (
       <div className="flex items-center gap-2">
-        <Badge className="border-slate-200 bg-slate-50 text-slate-700">{roleLabel(member.role)}</Badge>
+        <AFPill className="border-slate-200 bg-slate-50 text-slate-700" label={roleLabel(member.role)} />
         <span className="text-xs text-slate-500">Developer managed</span>
       </div>
     );
@@ -313,7 +313,7 @@ export function TenantMemberControls({
       >
         {productManagedRoles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-      <Button
+      <AFButton
         aria-label={`Remove ${member.email}`}
         type="button"
         variant="danger"
@@ -321,7 +321,7 @@ export function TenantMemberControls({
         onClick={() => void onRemove(member)}
       >
         <Trash2 className="h-4 w-4" /> Remove
-      </Button>
+      </AFButton>
     </div>
   );
 }

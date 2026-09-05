@@ -6,7 +6,8 @@ import { ArrowRight, ArrowRightLeft, Gauge, MessageSquareText, UserRoundCheck } 
 import { findingSeverityPresentation } from "../finding-severity";
 import { findingStatusPresentation } from "../finding-status";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "../form-shortcuts";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, cn } from "./ui";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFEmpty, AFEmptyDescription, AFPill } from "@useagentflow/ui/react/primitives";
+import { cn } from "./class-names";
 
 function severityValuePresentation(value: string | null) {
   const severity = Number(value);
@@ -125,9 +126,9 @@ function ActivityValueChange({
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5 text-slate-600">
       <span>{label}</span>
-      <Badge className={fromValueClassName}>{fromValue}</Badge>
+      <AFPill className={fromValueClassName} label={fromValue} />
       <ArrowRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-      <Badge className={toValueClassName}>{toValue}</Badge>
+      <AFPill className={toValueClassName} label={toValue} />
     </span>
   );
 }
@@ -280,11 +281,11 @@ export function FindingCollaborationCard({
   }
 
   return (
-    <Card data-testid="finding-collaboration-card">
-      <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+    <AFCard data-testid="finding-collaboration-card">
+      <AFCardHeader className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <MessageSquareText className="h-4 w-4 text-slate-500" aria-hidden="true" />
-          <CardTitle>Activity</CardTitle>
+          <AFCardTitle>Activity</AFCardTitle>
         </div>
         <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
           <span>Assignee</span>
@@ -301,8 +302,8 @@ export function FindingCollaborationCard({
             {assignableMembers.map(({ email }) => <option key={email} value={email}>{email}</option>)}
           </select>
         </label>
-      </CardHeader>
-      <CardContent className="space-y-5">
+      </AFCardHeader>
+      <AFCardContent className="space-y-5">
         {canContribute && (
           <form className="space-y-2" onSubmit={(event) => void submitComment(event)}>
             <label htmlFor="finding-comment" className="text-sm font-medium text-slate-900">Add a comment</label>
@@ -321,9 +322,9 @@ export function FindingCollaborationCard({
             />
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-500">{comment.length.toLocaleString()} / 10,000</span>
-              <Button data-testid="finding-comment-submit" type="submit" disabled={!comment.trim() || busy !== null}>
+              <AFButton data-testid="finding-comment-submit" type="submit" disabled={!comment.trim() || busy !== null} variant="primary">
                 {busy === "comment" ? "Posting…" : "Comment"}
-              </Button>
+              </AFButton>
             </div>
           </form>
         )}
@@ -332,7 +333,7 @@ export function FindingCollaborationCard({
           <div className="mb-3">
             <h3 id="finding-activity-history-title" className="text-sm font-semibold text-slate-900">Activity history</h3>
           </div>
-          {activity.length === 0 ? <EmptyState>No activity yet.</EmptyState> : (
+          {activity.length === 0 ? <AFEmpty><AFEmptyDescription>No activity yet.</AFEmptyDescription></AFEmpty> : (
             <ol
               className="relative space-y-1 before:absolute before:bottom-5 before:left-[17px] before:top-5 before:w-px before:bg-slate-200"
               aria-label="Finding activity"
@@ -371,7 +372,7 @@ export function FindingCollaborationCard({
             </ol>
           )}
         </section>
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }

@@ -1,7 +1,8 @@
 import { Bot, Check } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { buildAgentHandoff } from "../agent-handoff";
-import { Button, MenuChevron } from "./ui";
+import { AFButton } from "@useagentflow/ui/react/primitives";
+import { MenuChevron } from "./ui";
 
 export function AgentHandoffMenu({
   handoff,
@@ -56,7 +57,7 @@ export function AgentHandoffMenu({
 
   return (
     <div className="menu-select-root">
-      <Button
+      <AFButton
         ref={triggerRef}
         type="button"
         variant="secondary"
@@ -69,7 +70,7 @@ export function AgentHandoffMenu({
       >
         {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Bot className="h-4 w-4" aria-hidden="true" />}
         <MenuChevron className="h-4 w-4 opacity-60" />
-      </Button>
+      </AFButton>
       <div
         ref={menuRef}
         id={menuId}

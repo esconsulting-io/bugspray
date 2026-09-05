@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "./api";
-import { Button, Card, CardContent, CardHeader, Skeleton } from "./components/ui";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFSkeleton } from "@useagentflow/ui/react/primitives";
 
 export function OAuthReturn({ target }: { target: string }) {
   useEffect(() => window.location.replace(target), [target]);
@@ -65,14 +65,14 @@ export function OAuthConsentPage() {
   if (error) {
     return <div role="alert" className="mx-auto max-w-lg rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div>;
   }
-  if (!request) return <div role="status" className="mx-auto max-w-lg"><Skeleton className="h-80" /></div>;
+  if (!request) return <div role="status" className="mx-auto max-w-lg"><AFSkeleton className="h-80" /></div>;
 
   return (
-    <Card className="mx-auto max-w-lg" data-testid="mcp-oauth-consent">
-      <CardHeader>
+    <AFCard className="mx-auto max-w-lg" data-testid="mcp-oauth-consent">
+      <AFCardHeader>
         <h1 className="text-lg font-semibold text-slate-950">Connect {request.clientName} to Bugspray</h1>
-      </CardHeader>
-      <CardContent className="space-y-4">
+      </AFCardHeader>
+      <AFCardContent className="space-y-4">
         <p className="text-sm leading-6 text-slate-600">
           <strong className="font-medium text-slate-900">{request.clientName}</strong> is requesting access to the {request.tenantName} Bugspray tenant. The client supplied this name.
         </p>
@@ -87,10 +87,10 @@ export function OAuthConsentPage() {
         {submissionError && <p role="alert" className="text-sm text-red-700">{submissionError}</p>}
         <form method="post" action="/oauth/authorize" className="flex gap-3 pt-2" onSubmit={(event) => void submitDecision(event)}>
           <input type="hidden" name="request_id" value={request.requestId} />
-          <Button className="flex-1" type="submit" name="decision" value="deny" variant="secondary" disabled={submitting}>Cancel</Button>
-          <Button className="flex-1" type="submit" name="decision" value="approve" disabled={submitting}>{submitting ? "Connecting…" : "Connect"}</Button>
+          <AFButton className="flex-1" type="submit" name="decision" value="deny" variant="secondary" disabled={submitting}>Cancel</AFButton>
+          <AFButton className="flex-1" type="submit" name="decision" value="approve" disabled={submitting} variant="primary">{submitting ? "Connecting…" : "Connect"}</AFButton>
         </form>
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }

@@ -2,7 +2,8 @@ import type { AdminMetrics, OperationalHealth, OperationalHealthReason } from "@
 import { Activity, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "./api";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Metric, Skeleton, cn } from "./components/ui";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFMetricTile, AFPill, AFSkeleton } from "@useagentflow/ui/react/primitives";
+import { cn } from "./components/class-names";
 import { formatDateTime } from "./format";
 
 const healthSignalLabels: Record<keyof OperationalHealth["signals"], string> = {
@@ -64,7 +65,7 @@ export function AdminPage({ children }: { children?: ReactNode }) {
     };
   }, [refresh]);
 
-  if (!metrics && !error) return <div className="mx-auto max-w-7xl"><Skeleton className="h-96" /></div>;
+  if (!metrics && !error) return <div className="mx-auto max-w-7xl"><AFSkeleton className="h-96" /></div>;
   if (!metrics) {
     return <div role="alert" className="mx-auto max-w-3xl rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div>;
   }
@@ -103,40 +104,38 @@ export function AdminDashboard({
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs text-slate-500">Updated {formatDateTime(metrics.generatedAt)}</span>
-          <Button data-testid="admin-refresh" type="button" variant="secondary" disabled={refreshing} onClick={onRefresh}>
+          <AFButton data-testid="admin-refresh" type="button" variant="secondary" disabled={refreshing} onClick={onRefresh}>
             <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} aria-hidden="true" />
             {refreshing ? "Refreshing…" : "Refresh"}
-          </Button>
+          </AFButton>
         </div>
       </div>
 
-      <Card className={health.ok ? "border-emerald-200" : "border-red-200"}>
-        <CardHeader className={cn("flex flex-row items-center justify-between gap-3", health.ok ? "bg-emerald-50" : "bg-red-50")}>
-          <CardTitle className="flex items-center gap-2">
+      <AFCard className={health.ok ? "border-emerald-200" : "border-red-200"}>
+        <AFCardHeader className={cn("flex flex-row items-center justify-between gap-3", health.ok ? "bg-emerald-50" : "bg-red-50")}>
+          <AFCardTitle className="flex items-center gap-2">
             {health.ok
               ? <ShieldCheck className="h-5 w-5 text-emerald-700" aria-hidden="true" />
               : <TriangleAlert className="h-5 w-5 text-red-700" aria-hidden="true" />}
             Platform health
-          </CardTitle>
-          <Badge className={health.ok
+          </AFCardTitle>
+          <AFPill className={health.ok
             ? "border-emerald-200 bg-white text-emerald-800"
-            : "border-red-200 bg-white text-red-800"}>
-            {health.ok ? "Healthy" : "Degraded"}
-          </Badge>
-        </CardHeader>
-        <CardContent className="space-y-4">
+            : "border-red-200 bg-white text-red-800"} label={health.ok ? "Healthy" : "Degraded"} />
+        </AFCardHeader>
+        <AFCardContent className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
-            <Metric label="D1 database" value={health.dependencies.d1.toUpperCase()} />
-            <Metric label="R2 artifacts" value={(health.dependencies.r2 || "not checked").toUpperCase()} />
-            <Metric label="Active alerts" value={String(health.reasons.length)} />
+            <AFMetricTile label="D1 database" value={health.dependencies.d1.toUpperCase()} />
+            <AFMetricTile label="R2 artifacts" value={(health.dependencies.r2 || "not checked").toUpperCase()} />
+            <AFMetricTile label="Active alerts" value={String(health.reasons.length)} />
           </div>
           {health.reasons.length > 0 && (
             <ul className="flex flex-wrap gap-x-5 gap-y-1 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
               {health.reasons.map((reason) => <li key={reason}>{healthSignalLabels[healthReasonSignals[reason]]}</li>)}
             </ul>
           )}
-        </CardContent>
-      </Card>
+        </AFCardContent>
+      </AFCard>
 
       <AdminMetricSection
         title="Cloudflare usage"
@@ -230,15 +229,15 @@ function AdminMetricSection({
   alertLabels?: Set<string>;
 }) {
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Activity className="h-4 w-4 text-slate-500" aria-hidden="true" />{title}</CardTitle>
+    <AFCard>
+      <AFCardHeader>
+        <AFCardTitle className="flex items-center gap-2"><Activity className="h-4 w-4 text-slate-500" aria-hidden="true" />{title}</AFCardTitle>
         <p className="mt-1 text-sm leading-6 text-slate-600">{description}</p>
-      </CardHeader>
-      <CardContent>
+      </AFCardHeader>
+      <AFCardContent>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {metrics.map(([label, value, detail]) => (
-            <Metric
+            <AFMetricTile
               key={label}
               label={label}
               value={value}
@@ -247,8 +246,8 @@ function AdminMetricSection({
             />
           ))}
         </div>
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }
 

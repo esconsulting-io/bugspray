@@ -1,33 +1,4 @@
-import type {
-  AgentFeedback,
-  AgentFeedbackStatus,
-  Artifact,
-  AuthProfile,
-  Finding,
-  FindingDetail,
-  FindingListResponse,
-  FindingStatus,
-  GitHubIssueLink,
-  GitHubPullRequestStatus,
-  GitHubRepository,
-  IngestionEvent,
-  IngestionOutcome,
-  IngestionStats,
-  LinearIssueLink,
-  LinearTeam,
-  McpActivity,
-  McpActivityResponse,
-  PrRunDetail,
-  PrRunReplayOutcome,
-  ReproRun,
-  ReproOutcome,
-  ReproRunStatus,
-  ReproStepTiming,
-  SlackChannel,
-  Settings,
-  TenantMember,
-  TenantRole
-} from "@shared/types";
+import type { AgentFeedback, AgentFeedbackStatus, Artifact, AuthProfile, Finding, FindingDetail, FindingListResponse, FindingStatus, GitHubIssueLink, GitHubPullRequestStatus, GitHubRepository, IngestionEvent, IngestionOutcome, IngestionStats, LinearIssueLink, LinearTeam, McpActivity, McpActivityResponse, PrRunDetail, PrRunImpactedRoute, PrRunReplay, PrRunReplayOutcome, ReproOutcome, ReproRun, ReproRunStatus, ReproStepTiming, Settings, SlackChannel, TenantMember, TenantRole } from "@shared/types";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
@@ -83,7 +54,9 @@ import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Metric, Skeleton, Table, Td, Th, cn } from "./components/ui";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFDropdown, AFEmpty, AFEmptyDescription, AFMetricTile, AFPill, AFSkeleton, AFTable, AFTextInput } from "@useagentflow/ui/react/primitives";
+import { tableCell, tableRowId, tableRows } from "./components/af-table";
+import { cn } from "./components/class-names";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
@@ -262,9 +235,9 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <div className="flex items-center gap-2">
             <AppNavigation showAdmin={showAdmin} />
             {onSignOut && (
-              <Button variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
+              <AFButton variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
                 <LogOut className="h-4 w-4" aria-hidden="true" />
-              </Button>
+              </AFButton>
             )}
           </div>
         </div>
@@ -320,35 +293,35 @@ function LoginPage({
   if (authMode === "cloudflare-access") {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-        <Card className="w-full max-w-sm">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-lg">
+        <AFCard className="w-full max-w-sm">
+          <AFCardHeader>
+            <AFCardTitle className="flex items-center gap-2 text-lg">
               <BugOff aria-hidden="true" className="h-6 w-6 text-red-600" /> bugspray
-            </CardTitle>
+            </AFCardTitle>
             <p className="pt-1 text-sm text-slate-600">Cloudflare Access did not provide an authorized tenant identity.</p>
-          </CardHeader>
-          <CardContent>
-            <Button className="w-full" onClick={() => window.location.reload()}>Try sign-in again</Button>
-          </CardContent>
-        </Card>
+          </AFCardHeader>
+          <AFCardContent>
+            <AFButton className="w-full" onClick={() => window.location.reload()} variant="primary">Try sign-in again</AFButton>
+          </AFCardContent>
+        </AFCard>
       </main>
     );
   }
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-lg">
+      <AFCard className="w-full max-w-sm">
+        <AFCardHeader>
+          <AFCardTitle className="flex items-center gap-2 text-lg">
             <BugOff className="h-6 w-6 text-red-600" /> bugspray
-          </CardTitle>
+          </AFCardTitle>
           <p className="pt-1 text-sm text-slate-600">Sign in to review findings and manage repro sessions.</p>
-        </CardHeader>
-        <CardContent>
+        </AFCardHeader>
+        <AFCardContent>
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
             <label className="block space-y-2">
               <span className="block text-sm font-medium text-slate-700">Password</span>
-              <Input
+              <AFTextInput
                 autoFocus
                 autoComplete="current-password"
                 type="password"
@@ -357,12 +330,12 @@ function LoginPage({
               />
             </label>
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-            <Button className="w-full" type="submit" disabled={busy || !password}>
+            <AFButton className="w-full" type="submit" disabled={busy || !password} variant="primary">
               {busy ? "Signing in…" : "Sign in"}
-            </Button>
+            </AFButton>
           </form>
-        </CardContent>
-      </Card>
+        </AFCardContent>
+      </AFCard>
     </main>
   );
 }
@@ -738,23 +711,6 @@ function Dashboard() {
     });
   }
 
-  function sortHeader(field: FindingSortField, label: string) {
-    const active = field === sortField;
-    return (
-      <Th className={field === "lastResult" ? "whitespace-nowrap" : undefined} aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
-        <button
-          type="button"
-          className="group -mx-2 inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-          onClick={() => changeSort(field)}
-        >
-          {label}
-          {active
-            ? <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none", sortDirection === "asc" && "rotate-180")} aria-hidden="true" />
-            : <ArrowUpDown className="h-3.5 w-3.5 opacity-30 group-hover:opacity-60" aria-hidden="true" />}
-        </button>
-      </Th>
-    );
-  }
 
   const tags = [...new Set([...availableTags, ...includedTags, ...excludedTags])].sort();
   const selectedSeverityFilter = severityOptions.find((option) => option.value === severityFilter);
@@ -783,16 +739,16 @@ function Dashboard() {
 
   return (
     <div className="space-y-4">
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2">
-          <MenuSelect
+      <AFCard>
+        <AFCardContent className="flex flex-wrap items-center gap-2">
+          <AFDropdown
             className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
             value={status}
             options={statusFilterOptions}
             onValueChange={(value) => updateParam("status", value)}
             aria-label="Filter by status"
           />
-          <MenuSelect
+          <AFDropdown
             className={cn("w-40", selectedSeverityFilter?.className, selectedSeverityFilter && "hover:brightness-95")}
             value={severityFilter}
             options={severityFilterOptions}
@@ -801,14 +757,14 @@ function Dashboard() {
           />
           <TagFilter label="Include tags" tags={tags} selected={includedTags} onChange={(tags) => updateTags("includeTag", tags)} />
           <TagFilter label="Exclude tags" tags={tags} selected={excludedTags} onChange={(tags) => updateTags("excludeTag", tags)} />
-          <MenuSelect
+          <AFDropdown
             className="w-48"
             value={lastRepro}
             options={lastReproFilterOptions}
             onValueChange={(value) => updateParam("lastRepro", value)}
             aria-label="Filter by last repro"
           />
-          <Button
+          <AFButton
             className="ml-auto"
             variant="secondary"
             disabled={bulkBusy}
@@ -821,10 +777,10 @@ function Dashboard() {
             }}
           >
             {selectionMode ? "Done" : "Select"}
-          </Button>
+          </AFButton>
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <Input
+            <AFTextInput
               className="w-72 pl-9"
               value={q}
               onChange={(event) => updateParam("q", event.target.value)}
@@ -836,41 +792,41 @@ function Dashboard() {
               placeholder="Search findings or tags"
             />
           </div>
-        </CardContent>
-      </Card>
+        </AFCardContent>
+      </AFCard>
 
       {selectionMode && (
-        <Card aria-label="Bulk finding actions">
-          <CardContent className="flex flex-wrap items-center gap-2">
+        <AFCard aria-label="Bulk finding actions">
+          <AFCardContent className="flex flex-wrap items-center gap-2">
             <span className="mr-1 text-sm font-medium text-slate-700" aria-live="polite">
               {selectedFindings.length} selected
             </span>
-            <MenuSelect
+            <AFDropdown
               value="Change status"
               options={statusMenuOptions}
               disabled={bulkActionDisabled}
               onValueChange={(value) => bulkUpdateStatus(value as FindingStatus)}
               aria-label="Change selected findings status"
             />
-            <MenuSelect
+            <AFDropdown
               value="Change severity"
               options={severityOptions}
               disabled={bulkActionDisabled}
               onValueChange={(value) => bulkUpdateSeverity(value as SeverityLevel)}
               aria-label="Change selected findings severity"
             />
-            <MenuSelect
+            <AFDropdown
               value="Create issue"
               options={bulkIssueOptions}
               disabled={bulkActionDisabled}
               onValueChange={(value) => bulkCreateIssues(value as "github" | "linear")}
               aria-label="Create issues for selected findings"
             />
-            <Button variant="secondary" disabled={bulkActionDisabled} onClick={bulkRunRepros}>Run repro</Button>
-            <Button variant="danger" disabled={bulkActionDisabled} onClick={bulkArchive}>Archive</Button>
-            <Button variant="ghost" disabled={bulkBusy || selectedFindings.length === 0} onClick={() => setSelectedFindingIds(new Set())}>Clear</Button>
-          </CardContent>
-        </Card>
+            <AFButton variant="secondary" disabled={bulkActionDisabled} onClick={bulkRunRepros}>Run repro</AFButton>
+            <AFButton variant="danger" disabled={bulkActionDisabled} onClick={bulkArchive}>Archive</AFButton>
+            <AFButton variant="ghost" disabled={bulkBusy || selectedFindings.length === 0} onClick={() => setSelectedFindingIds(new Set())}>Clear</AFButton>
+          </AFCardContent>
+        </AFCard>
       )}
 
       {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
@@ -895,163 +851,127 @@ function Dashboard() {
           )}
         </div>
       )}
-      <Card id="findings-table">
+      <AFCard id="findings-table">
           <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr className="bg-slate-50">
-                  {selectionMode && (
-                    <Th className="w-10">
-                      <input
-                        ref={(input) => {
-                          if (input) input.indeterminate = somePageFindingsSelected;
-                        }}
-                        type="checkbox"
-                        className="h-4 w-4 rounded border-slate-300"
-                        checked={allPageFindingsSelected}
-                        disabled={bulkBusy || findings.length === 0}
-                        onChange={() => setSelectedFindingIds(allPageFindingsSelected
-                          ? new Set()
-                          : new Set(findings.map((finding) => finding.id)))}
-                        aria-label="Select all findings on this page"
+            <AFTable
+              columns={[
+                { key: "status", label: "Status", sortable: true, cell: tableCell<Finding>((finding) => (
+                  selectionMode
+                    ? <StatusBadge status={finding.status} />
+                    : <StatusSelect
+                        value={finding.status}
+                        onChange={(status) => void updateStatus(finding, status)}
+                        aria-label={`Update ${finding.title} status`}
                       />
-                    </Th>
-                  )}
-                  {sortHeader("status", "Status")}
-                  {sortHeader("severity", "Severity")}
-                  {sortHeader("title", "Title")}
-                  {sortHeader("createdAt", "Found at")}
-                  {sortHeader("updatedAt", "Updated")}
-                  {sortHeader("lastResult", "Last repro result")}
-                  {sortHeader("lastRepro", "Last repro run")}
-                  <Th aria-label="Finding actions" />
-                </tr>
-              </thead>
-              <tbody aria-busy={loading}>
-                {findings.map((finding) => (
-                  <tr
-                    key={finding.id}
-                    className={cn(
-                      "cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300",
-                      selectionMode && selectedFindingIds.has(finding.id) && "bg-sky-50 hover:bg-sky-50"
-                    )}
-                    role={selectionMode ? undefined : "link"}
-                    tabIndex={0}
-                    aria-selected={selectionMode ? selectedFindingIds.has(finding.id) : undefined}
-                    aria-label={selectionMode ? `Select ${finding.title}` : `Open finding ${finding.title}`}
-                    onClick={() => selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding)}
-                    onKeyDown={(event) => openFindingFromKeyboard(event, finding)}
-                  >
-                    {selectionMode && (
-                      <Td className="w-10">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 rounded border-slate-300"
-                          checked={selectedFindingIds.has(finding.id)}
-                          disabled={bulkBusy}
-                          onClick={(event) => event.stopPropagation()}
-                          onChange={() => toggleFindingSelection(finding.id)}
-                          aria-label={`Select ${finding.title}`}
-                        />
-                      </Td>
-                    )}
-                    <Td className="whitespace-nowrap">
-                      {selectionMode
-                        ? <StatusBadge status={finding.status} />
-                        : <StatusSelect
-                            value={finding.status}
-                            onChange={(status) => void updateStatus(finding, status)}
-                            aria-label={`Update ${finding.title} status`}
-                          />}
-                    </Td>
-                    <Td className="whitespace-nowrap">
-                      {selectionMode
-                        ? <SeverityBadge severity={finding.severity} />
-                        : <SeveritySelect
-                            severity={finding.severity}
-                            onChange={(severity) => updateSeverity(finding, severity)}
-                            onError={(err) => setError(err instanceof Error ? err.message : String(err))}
-                            aria-label={`Update ${finding.title} severity`}
-                          />}
-                    </Td>
-                    <Td className="min-w-[320px]">
-                      {selectionMode
-                        ? <span className="font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></span>
-                        : <Link
-                            viewTransition
-                            id={`finding-title-${finding.id}`}
-                            className="font-medium text-slate-950 hover:underline"
-                            to={findingPath(finding.publicNumber)}
-                            state={{ findingTitle: finding.title }}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                                prepareFindingTransition(finding.id);
-                              }
-                            }}
-                          >
-                            <InlineCodeText>{finding.title}</InlineCodeText>
-                          </Link>}
-                      <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
-                    </Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.updatedAt)}</Td>
-                    <Td>
-                      <OutcomeBadge
-                        outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
-                        className="whitespace-nowrap !text-sm"
+                )) },
+                { key: "severity", label: "Severity", sortable: true, cell: tableCell<Finding>((finding) => (
+                  selectionMode
+                    ? <SeverityBadge severity={finding.severity} />
+                    : <SeveritySelect
+                        severity={finding.severity}
+                        onChange={(severity) => updateSeverity(finding, severity)}
+                        onError={(err) => setError(err instanceof Error ? err.message : String(err))}
+                        aria-label={`Update ${finding.title} severity`}
                       />
-                    </Td>
-                    <Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</Td>
-                    <Td>
-                      {!selectionMode && (
-                        <FindingActionsMenu
-                          finding={finding}
-                          reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
-                          githubUnavailable={!finding.githubIssueUrl && !(
-                            integrationSettings?.githubAppAvailable &&
-                            integrationSettings.githubConnected &&
-                            integrationSettings.githubRepository
-                          )}
-                          linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId)}
-                          onRunRepro={() => void runRepro(finding)}
-                          onArchive={() => void archiveFinding(finding)}
-                          onGitHub={() => void openIssue(finding, "github")}
-                          onLinear={() => void openIssue(finding, "linear")}
-                        />
-                      )}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
+                )) },
+                { key: "title", label: "Title", sortable: true, minWidth: "320px", cell: tableCell<Finding>((finding) => (
+                  <>
+                    {selectionMode
+                      ? <span className="font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></span>
+                      : <Link
+                          viewTransition
+                          id={`finding-title-${finding.id}`}
+                          className="font-medium text-slate-950 hover:underline"
+                          to={findingPath(finding.publicNumber)}
+                          state={{ findingTitle: finding.title }}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                              prepareFindingTransition(finding.id);
+                            }
+                          }}
+                        >
+                          <InlineCodeText>{finding.title}</InlineCodeText>
+                        </Link>}
+                    <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
+                  </>
+                )) },
+                { key: "createdAt", label: "Found at", sortable: true, cell: tableCell<Finding>((finding) => formatDate(finding.createdAt)) },
+                { key: "updatedAt", label: "Updated", sortable: true, cell: tableCell<Finding>((finding) => formatDate(finding.updatedAt)) },
+                { key: "lastResult", label: "Last repro result", sortable: true, cell: tableCell<Finding>((finding) => (
+                  <OutcomeBadge
+                    outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
+                    className="whitespace-nowrap !text-sm"
+                  />
+                )) },
+                { key: "lastRepro", label: "Last repro run", sortable: true, cell: tableCell<Finding>((finding) => (
+                  finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"
+                )) }
+              ]}
+              getRowId={tableRowId<Finding>((finding) => finding.id)}
+              getRowSelectionLabel={tableRowId<Finding>((finding) => `Select ${finding.title}`)}
+              loading={loading}
+              onRowClick={selectionMode ? undefined : (row) => openFinding(row as unknown as Finding)}
+              onSelectionChange={selectionMode ? (ids) => setSelectedFindingIds(new Set(ids)) : undefined}
+              onSortChange={(nextSorting) => {
+                const next = nextSorting[0];
+                if (next) changeSort(next.id as FindingSortField);
+              }}
+              emptyDetail="Adjust the filters above to widen the search."
+              emptyTitle="No findings match the current filters"
+              paginated={false}
+              rowActions={selectionMode ? undefined : (row) => {
+                const finding = row as unknown as Finding;
+                return (
+                  <FindingActionsMenu
+                    finding={finding}
+                    reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
+                    githubUnavailable={!finding.githubIssueUrl && !(
+                      integrationSettings?.githubAppAvailable &&
+                      integrationSettings.githubConnected &&
+                      integrationSettings.githubRepository
+                    )}
+                    linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId)}
+                    onRunRepro={() => void runRepro(finding)}
+                    onArchive={() => void archiveFinding(finding)}
+                    onGitHub={() => void openIssue(finding, "github")}
+                    onLinear={() => void openIssue(finding, "linear")}
+                  />
+                );
+              }}
+              rowActionsLabel="Finding actions"
+              rows={tableRows(findings)}
+              searchable={false}
+              selectedRowIds={selectionMode ? [...selectedFindingIds] : undefined}
+              selectionColumnLabel="Select findings"
+              sorting={[{ id: sortField, desc: sortDirection === "desc" }]}
+            />
           </div>
-          {!loading && findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
           {pagination.total > 0 && (
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
+            <AFCardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
               <span>
                 {(pagination.page - 1) * pagination.pageSize + 1}–{Math.min(pagination.page * pagination.pageSize, pagination.total)} of {pagination.total}
               </span>
               <div className="flex items-center gap-3">
-                <Button
+                <AFButton
                   variant="secondary"
                   disabled={loading || pagination.page === 1}
                   onClick={() => changePage(pagination.page - 1)}
                 >
                   Previous
-                </Button>
+                </AFButton>
                 <span aria-live="polite">Page {pagination.page} of {pagination.totalPages}</span>
-                <Button
+                <AFButton
                   variant="secondary"
                   disabled={loading || pagination.page === pagination.totalPages}
                   onClick={() => changePage(pagination.page + 1)}
                 >
                   Next
-                </Button>
+                </AFButton>
               </div>
-            </CardContent>
+            </AFCardContent>
           )}
-      </Card>
+      </AFCard>
       <FalsePositiveDialog
         finding={falsePositiveFinding}
         onClose={() => setFalsePositiveFinding(null)}
@@ -1237,7 +1157,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
             <InlineCodeText>{transitionTitle}</InlineCodeText>
           </h1>
         )}
-        <Skeleton className="h-96" />
+        <AFSkeleton className="h-96" />
       </div>
     );
   }
@@ -1461,17 +1381,16 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               <InlineCodeText>{detail.title}</InlineCodeText>
             </h1>
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
-            <MenuSelect
+            <AFDropdown
               value={authenticationValue}
               options={authenticationOptions}
               onValueChange={(value) => void updateAuthentication(value)}
-              align="right"
-              triggerContent={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
-              menuWidth={192}
+              align="end"
+              triggerLabel={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
               aria-label={`Authentication: ${authenticationLabel}`}
             />
             <span title={linearIssueActionLabel}>
-              <Button
+              <AFButton
                 variant="secondary"
                 className="!gap-1.5 !px-2"
                 disabled={linearBusy || linearUnavailable}
@@ -1482,10 +1401,10 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                   <path d="M1.22541 61.5228c-.2225-.9485.90748-1.5459 1.59638-.857L39.3342 97.1782c.6889.6889.0915 1.8189-.857 1.5964C20.0515 94.4522 5.54779 79.9485 1.22541 61.5228ZM.00189135 46.8891c-.01764375.2833.08887215.5599.28957165.7606L52.3503 99.7085c.2007.2007.4773.3075.7606.2896 2.3692-.1476 4.6938-.46 6.9624-.9259.7645-.157 1.0301-1.0963.4782-1.6481L2.57595 39.4485c-.55186-.5519-1.49117-.2863-1.648174.4782-.465915 2.2686-.77832 4.5932-.92588465 6.9624ZM4.21093 29.7054c-.16649.3738-.08169.8106.20765 1.1l64.77602 64.776c.2894.2894.7262.3742 1.1.2077 1.7861-.7956 3.5171-1.6927 5.1855-2.684.5521-.328.6373-1.0867.1832-1.5407L8.43566 24.3367c-.45409-.4541-1.21271-.3689-1.54074.1832-.99132 1.6684-1.88843 3.3994-2.68399 5.1855ZM12.6587 18.074c-.3701-.3701-.393-.9637-.0443-1.3541C21.7795 6.45931 35.1114 0 49.9519 0 77.5927 0 100 22.4073 100 50.0481c0 14.8405-6.4593 28.1724-16.7199 37.3375-.3903.3487-.984.3258-1.3542-.0443L12.6587 18.074Z" />
                 </svg>
                 {linearBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.linearIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
-              </Button>
+              </AFButton>
             </span>
             <span title={githubIssueActionLabel}>
-              <Button
+              <AFButton
                 variant="secondary"
                 className="!gap-1.5 !px-2"
                 disabled={githubBusy || githubUnavailable}
@@ -1496,7 +1415,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                   <path d="M41.4395 69.3848C28.8066 67.8535 19.9062 58.7617 19.9062 46.9902C19.9062 42.2051 21.6289 37.0371 24.5 33.5918C23.2559 30.4336 23.4473 23.7344 24.8828 20.959C28.7109 20.4805 33.8789 22.4902 36.9414 25.2656C40.5781 24.1172 44.4062 23.543 49.0957 23.543C53.7852 23.543 57.6133 24.1172 61.0586 25.1699C64.0254 22.4902 69.2891 20.4805 73.1172 20.959C74.457 23.543 74.6484 30.2422 73.4043 33.4961C76.4668 37.1328 78.0937 42.0137 78.0937 46.9902C78.0937 58.7617 69.1934 67.6621 56.3691 69.2891C59.623 71.3945 61.8242 75.9883 61.8242 81.252V91.2051C61.8242 94.0762 64.2168 95.7031 67.0879 94.5547C84.4102 87.9512 98 70.6289 98 49.1914C98 22.1074 75.9883 0 48.9043 0C21.8203 0 0 22.1074 0 49.1914C0 70.4375 13.4941 88.0469 31.6777 94.6504C34.2617 95.6074 36.75 93.8848 36.75 91.3008V83.6445C35.4102 84.2188 33.6875 84.6016 32.1562 84.6016C25.8398 84.6016 22.1074 81.1563 19.4277 74.7441C18.375 72.1602 17.2266 70.6289 15.0254 70.3418C13.877 70.2461 13.4941 69.7676 13.4941 69.1934C13.4941 68.0449 15.4082 67.1836 17.3223 67.1836C20.0977 67.1836 22.4902 68.9063 24.9785 72.4473C26.8926 75.2227 28.9023 76.4668 31.2949 76.4668C33.6875 76.4668 35.2187 75.6055 37.4199 73.4043C39.0469 71.7773 40.291 70.3418 41.4395 69.3848Z" />
                 </svg>
                 {githubBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.githubIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
-              </Button>
+              </AFButton>
             </span>
             <div className="flex gap-2">
               <SeveritySelect
@@ -1509,7 +1428,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 aria-label="Update finding severity"
               />
               <StatusSelect
-                align="right"
+                align="end"
                 value={detail.status}
                 onChange={(nextStatus) => {
                   if (nextStatus === "dismissed") setFalsePositiveMode("mark");
@@ -1533,26 +1452,26 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
         {detail.falsePositiveFeedback && (
-          <Card>
-            <CardHeader className="flex items-center justify-between gap-3">
-              <CardTitle>False positive feedback</CardTitle>
+          <AFCard>
+            <AFCardHeader className="flex items-center justify-between gap-3">
+              <AFCardTitle>False positive feedback</AFCardTitle>
               <div className="flex items-center gap-1">
-                <Button className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-edit-btn" aria-label="Edit false positive feedback" title="Edit feedback" onClick={() => setFalsePositiveMode("edit")}>
+                <AFButton className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-edit-btn" aria-label="Edit false positive feedback" title="Edit feedback" onClick={() => setFalsePositiveMode("edit")}>
                   <Pencil className="h-4 w-4" aria-hidden="true" />
-                </Button>
-                <Button className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-delete-btn" aria-label="Delete false positive feedback" title="Delete feedback" onClick={() => void deleteFalsePositiveFeedback()}>
+                </AFButton>
+                <AFButton className="w-9 px-0" variant="ghost" data-testid="false-positive-feedback-delete-btn" aria-label="Delete false positive feedback" title="Delete feedback" onClick={() => void deleteFalsePositiveFeedback()}>
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
-                </Button>
+                </AFButton>
               </div>
-            </CardHeader>
-            <CardContent><p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.falsePositiveFeedback}</p></CardContent>
-          </Card>
+            </AFCardHeader>
+            <AFCardContent><p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">{detail.falsePositiveFeedback}</p></AFCardContent>
+          </AFCard>
         )}
 
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
-          <Card id="finding-video-panel">
-            <CardTitle className="sr-only">Evidence</CardTitle>
-            <CardContent className="space-y-4">
+          <AFCard id="finding-video-panel">
+            <AFCardTitle className="sr-only">Evidence</AFCardTitle>
+            <AFCardContent className="space-y-4">
               {selectedEvidence && selectedArtifact && (
                 <div className="space-y-3">
                   <EvidenceStrip
@@ -1577,13 +1496,13 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                   <EvidenceDetails group={selectedEvidence} now={durationNow} />
                 </div>
               )}
-              {!selectedEvidence && <EmptyState>No video was uploaded for this finding.</EmptyState>}
-            </CardContent>
-          </Card>
+              {!selectedEvidence && <AFEmpty><AFEmptyDescription>No video was uploaded for this finding.</AFEmptyDescription></AFEmpty>}
+            </AFCardContent>
+          </AFCard>
 
           <div className="space-y-4 lg:row-span-2">
-            <Card>
-              <CardContent>
+            <AFCard>
+              <AFCardContent>
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
                 <div className="relative mt-3">
                   <div
@@ -1635,43 +1554,42 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                     })}
                   </ol>
                 </div>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent>
+              </AFCardContent>
+            </AFCard>
+            <AFCard>
+              <AFCardContent>
                 <FindingDescription description={detail.description} />
-              </CardContent>
-            </Card>
+              </AFCardContent>
+            </AFCard>
           </div>
 
-          <Card className="min-w-0">
-            <CardHeader>
+          <AFCard className="min-w-0">
+            <AFCardHeader>
               <div className="flex items-center justify-between gap-3">
-                <CardTitle>Repro History</CardTitle>
-                <Button
+                <AFCardTitle>Repro History</AFCardTitle>
+                <AFButton
                   className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
                   disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
                   title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
                   aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
-                  onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
-                >
+                  onClick={() => void (activeReproRun ? stopRepro() : runRepro())} variant="primary">
                   {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
                     : activeReproRun ? <>
                       <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
                       <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
                     </>
                     : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run"}</>}
-                </Button>
+                </AFButton>
               </div>
-            </CardHeader>
-            <CardContent>
+            </AFCardHeader>
+            <AFCardContent>
               {visibleReproRuns.length === 0 ? (
-                <EmptyState>No repro runs yet.</EmptyState>
+                <AFEmpty><AFEmptyDescription>No repro runs yet.</AFEmptyDescription></AFEmpty>
               ) : (
                 <ReproHistoryTable runs={visibleReproRuns} showFixVerifications={showFixVerifications} now={durationNow} />
               )}
-            </CardContent>
-          </Card>
+            </AFCardContent>
+          </AFCard>
         </div>
         <FindingCollaborationCard
           activity={detail.activity}
@@ -1809,8 +1727,8 @@ function FalsePositiveDialog({
           {error && <div className="text-sm text-red-700" role="alert">{error}</div>}
         </div>
         <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-          <Button type="button" variant="secondary" disabled={saving} onClick={close}>Cancel</Button>
-          <Button data-testid="false-positive-feedback-submit" type="submit" disabled={saving}>{saving ? "Saving" : "Save feedback"}</Button>
+          <AFButton type="button" variant="secondary" disabled={saving} onClick={close}>Cancel</AFButton>
+          <AFButton data-testid="false-positive-feedback-submit" type="submit" disabled={saving} variant="primary">{saving ? "Saving" : "Save feedback"}</AFButton>
         </div>
       </form>
     </dialog>
@@ -2386,17 +2304,17 @@ function FindingsSideNav({
 
   return (
     <aside className="xl:sticky xl:top-6 xl:self-start">
-      <Card>
-        <CardHeader>
-          <MenuSelect
+      <AFCard>
+        <AFCardHeader>
+          <AFDropdown
             className="w-full"
             value={sortMode}
             options={sideSortOptions}
             onValueChange={onSortChange}
             aria-label="Sort side panel findings"
           />
-        </CardHeader>
-        <CardContent className="max-h-[calc(100vh-9rem)] space-y-2 overflow-auto p-2">
+        </AFCardHeader>
+        <AFCardContent className="max-h-[calc(100vh-9rem)] space-y-2 overflow-auto p-2">
           {error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
           {visibleFindings.map((finding) => (
             <Link
@@ -2426,14 +2344,14 @@ function FindingsSideNav({
             <div className="space-y-2 p-1 pt-2 text-center">
               <div aria-live="polite" className="text-xs text-slate-500">{Math.min(findings.length, pagination.total)} loaded of {pagination.total}</div>
               {pagination.page < pagination.totalPages && (
-                <Button className="w-full" variant="secondary" disabled={loading} onClick={onShowMore}>
+                <AFButton className="w-full" variant="secondary" disabled={loading} onClick={onShowMore}>
                   {loading ? "Loading…" : `Show ${Math.min(pagination.pageSize, remaining)} more`}
-                </Button>
+                </AFButton>
               )}
             </div>
           )}
-        </CardContent>
-      </Card>
+        </AFCardContent>
+      </AFCard>
     </aside>
   );
 }
@@ -2476,35 +2394,29 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
 export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: ReproRun[]; showFixVerifications: boolean; now: number }) {
   return (
     <div className="overflow-x-auto">
-      <Table>
-        <thead>
-          <tr>
-            <Th>Started</Th>
-            <Th>Outcome</Th>
-            {showFixVerifications && <Th>Fix</Th>}
-            <Th>Summary</Th>
-            <Th>Duration</Th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((run) => {
-            const timestamp = run.startedAt || run.queuedAt;
-            return <tr key={run.id}>
-              <Td className="whitespace-nowrap">
-                {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={now} />
-              </Td>
-              <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
-              {showFixVerifications && <Td className="whitespace-nowrap">
-                {run.verificationPullRequestUrl ? (
-                  <PullRequestLink run={run} />
-                ) : "—"}
-              </Td>}
-              <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
-              <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, now)}</Td>
-            </tr>;
-          })}
-        </tbody>
-      </Table>
+      <AFTable
+        columns={[
+          { key: "startedAt", label: "Started", cell: tableCell<ReproRun>((run) => (
+            <>{!run.startedAt && "Queued "}<RelativeTimestamp timestamp={run.startedAt || run.queuedAt} now={now} /></>
+          )) },
+          { key: "outcome", label: "Outcome", cell: tableCell<ReproRun>((run) => (
+            run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />
+          )) },
+          ...(showFixVerifications
+            ? [{ key: "fix", label: "Fix", cell: tableCell<ReproRun>((run) => (
+                run.verificationPullRequestUrl ? <PullRequestLink run={run} /> : "—"
+              )) }]
+            : []),
+          { key: "summary", label: "Summary", cell: tableCell<ReproRun>((run) => (
+            <InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText>
+          )) },
+          { key: "duration", label: "Duration", cell: tableCell<ReproRun>((run) => (
+            duration(run.startedAt || run.queuedAt, run.finishedAt, now)
+          )) }
+        ]}
+        getRowId={tableRowId<ReproRun>((run) => run.id)}
+        rows={tableRows(runs)}
+      />
     </div>
   );
 }
@@ -2606,7 +2518,7 @@ function PullRequestLink({ run, header = false }: { run: ReproRun; header?: bool
           {header && "Linked "}{pullRequestLabel(url)}
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </a>
-        {status && <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
+        {status && <AFPill className={color || undefined} label={<>{status[0]!.toUpperCase()}{status.slice(1)}</>} />}
       </span>
       {!header && run.verificationCommitSha && <CommitSha sha={run.verificationCommitSha} />}
     </>
@@ -3034,7 +2946,7 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
-  if (!settings) return <div className="mx-auto max-w-5xl"><Skeleton className="h-72" /></div>;
+  if (!settings) return <div className="mx-auto max-w-5xl"><AFSkeleton className="h-72" /></div>;
   return (
     <>
       {settingsSaveStatus !== "idle" && (
@@ -3069,9 +2981,7 @@ function SettingsPage({ session }: { session: Session }) {
             <div>
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Slack integration</h3>
-                <Badge className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.slackConnected ? "Connected" : "Not connected"}
-                </Badge>
+                <AFPill className={settings.slackConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"} label={settings.slackConnected ? "Connected" : "Not connected"} />
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">
                 Notify one Slack channel whenever a new finding is submitted.
@@ -3106,18 +3016,18 @@ function SettingsPage({ session }: { session: Session }) {
                     Invite the Bugspray Slack app to a channel, then refresh this page.
                   </p>
                 )}
-                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
+                <AFButton type="button" variant="danger" onClick={() => void disconnectSlack()}>
                   <Trash2 className="h-4 w-4" /> Disconnect Slack
-                </Button>
+                </AFButton>
               </>
             ) : !settings.slackAppAvailable ? (
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                 The deployment administrator must configure the Slack app secrets before it can be connected.
               </p>
             ) : (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/slack/install")}>
+              <AFButton type="button" onClick={() => window.location.assign("/api/integrations/slack/install")} variant="primary">
                 Connect Slack
-              </Button>
+              </AFButton>
             )}
           </div>
 
@@ -3125,9 +3035,7 @@ function SettingsPage({ session }: { session: Session }) {
             <div>
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Linear integration</h3>
-                <Badge className={settings.linearConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.linearConnected ? "Connected" : "Not connected"}
-                </Badge>
+                <AFPill className={settings.linearConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"} label={settings.linearConnected ? "Connected" : "Not connected"} />
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">
                 Install the Bugspray Linear app, then choose the team that should receive finding issues.
@@ -3178,12 +3086,12 @@ function SettingsPage({ session }: { session: Session }) {
                     onChange={(event) => setSettings({ ...settings, autoCreateLinearIssues: event.target.checked })}
                   />
                 </label>
-                <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
+                <AFButton type="button" variant="danger" onClick={() => void disconnectLinear()}>
                   <Trash2 className="h-4 w-4" /> Disconnect Linear
-                </Button>
+                </AFButton>
               </>
             ) : settings.linearAppAvailable ? (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/linear/install")}>Connect Linear</Button>
+              <AFButton type="button" onClick={() => window.location.assign("/api/integrations/linear/install")} variant="primary">Connect Linear</AFButton>
             ) : (
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                 The deployment administrator must configure the Linear OAuth app before it can be connected.
@@ -3195,9 +3103,7 @@ function SettingsPage({ session }: { session: Session }) {
             <div>
               <div className="flex items-center justify-between gap-3">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">GitHub integration</h3>
-                <Badge className={settings.githubConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"}>
-                  {settings.githubConnected ? "Connected" : "Not connected"}
-                </Badge>
+                <AFPill className={settings.githubConnected ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-50 text-slate-600"} label={settings.githubConnected ? "Connected" : "Not connected"} />
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">
                 Install the Bugspray GitHub App with Issues access on only the repositories Bugspray should use.
@@ -3252,7 +3158,7 @@ function SettingsPage({ session }: { session: Session }) {
                     <div className="max-w-xl space-y-2">
                       <label className="block space-y-2">
                         <span className="block text-sm font-medium text-slate-700">Pull request preview URL</span>
-                        <Input
+                        <AFTextInput
                           data-testid="pr-preview-url-template"
                           className="w-full"
                           aria-describedby="pr-preview-url-template-help"
@@ -3277,18 +3183,18 @@ function SettingsPage({ session }: { session: Session }) {
                     Restore the GitHub App deployment secrets before creating issues.
                   </p>
                 )}
-                <Button type="button" variant="danger" onClick={() => void disconnectGitHub()}>
+                <AFButton type="button" variant="danger" onClick={() => void disconnectGitHub()}>
                   <Trash2 className="h-4 w-4" /> Disconnect GitHub
-                </Button>
+                </AFButton>
               </>
             ) : !settings.githubAppAvailable ? (
               <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                 The deployment administrator must configure the GitHub App secrets before it can be connected.
               </p>
             ) : (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/github/install")}>
+              <AFButton type="button" onClick={() => window.location.assign("/api/integrations/github/install")} variant="primary">
                 Connect GitHub
-              </Button>
+              </AFButton>
             )}
           </div>
           </section>
@@ -3307,7 +3213,7 @@ function SettingsPage({ session }: { session: Session }) {
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Profile name</span>
-                <Input
+                <AFTextInput
                   ref={authNameInputRef}
                   data-testid="auth-profile-name"
                   className="w-full"
@@ -3320,7 +3226,7 @@ function SettingsPage({ session }: { session: Session }) {
               </label>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Login URL</span>
-                <Input
+                <AFTextInput
                   data-testid="auth-profile-login-url"
                   className="w-full"
                   required
@@ -3332,7 +3238,7 @@ function SettingsPage({ session }: { session: Session }) {
               </label>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Protected verification URL</span>
-                <Input
+                <AFTextInput
                   data-testid="auth-profile-verify-url"
                   className="w-full"
                   required
@@ -3343,13 +3249,13 @@ function SettingsPage({ session }: { session: Session }) {
                 />
               </label>
               <div className="md:col-span-3">
-                <Button data-testid="create-auth-profile" type="submit" disabled={authBusy === "create"}>
+                <AFButton data-testid="create-auth-profile" type="submit" disabled={authBusy === "create"} variant="primary">
                   {authBusy === "create" ? "Creating…" : "Create profile"}
-                </Button>
+                </AFButton>
               </div>
             </form>
             {authProfiles.length === 0 ? (
-              <EmptyState>No authentication profiles configured.</EmptyState>
+              <AFEmpty><AFEmptyDescription>No authentication profiles configured.</AFEmptyDescription></AFEmpty>
             ) : (
               <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
                 {authProfiles.map((profile) => {
@@ -3365,9 +3271,9 @@ function SettingsPage({ session }: { session: Session }) {
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-medium text-slate-900">{profile.name}</span>
-                          <Badge className={authStatusColor(profile.status)}>{authStatusLabel(profile.status)}</Badge>
+                          <AFPill className={authStatusColor(profile.status)} label={authStatusLabel(profile.status)} />
                           {profile.automaticReauthConfigured && (
-                            <Badge className="border-violet-200 bg-violet-50 text-violet-700">Automatic sign-in</Badge>
+                            <AFPill className="border-violet-200 bg-violet-50 text-violet-700" label="Automatic sign-in" />
                           )}
                         </div>
                         <p className="truncate text-xs text-slate-500">Login: {profile.loginUrl}</p>
@@ -3396,63 +3302,62 @@ function SettingsPage({ session }: { session: Session }) {
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {settings.localAuthBrowserAvailable ? (
-                          <Button
+                          <AFButton
                             data-testid={`authenticate-${profile.id}`}
                             type="button"
                             disabled={authBusy === profile.id || profile.status === "authenticating"}
-                            onClick={() => void runAuthAction(profile, "authenticate")}
-                          >
+                            onClick={() => void runAuthAction(profile, "authenticate")} variant="primary">
                             {profile.status === "authenticating" ? "Authenticating…" : profile.status === "not_authenticated" ? "Authenticate" : "Reauthenticate"}
-                          </Button>
+                          </AFButton>
                         ) : !settings.automaticReauthAvailable ? (
                           <span className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-xs text-slate-600">
                             Authenticate through MCP
                           </span>
                         ) : null}
                         {settings.automaticReauthAvailable && (
-                          <Button
+                          <AFButton
                             type="button"
                             variant="secondary"
                             disabled={authBusy === profile.id}
                             onClick={() => editAutomaticReauth(profile)}
                           >
                             {profile.automaticReauthConfigured ? "Replace sign-in" : "Set up automatic sign-in"}
-                          </Button>
+                          </AFButton>
                         )}
-                        <Button
+                        <AFButton
                           type="button"
                           variant="secondary"
                           disabled={authBusy === profile.id || profile.status === "authenticating" || profile.status === "not_authenticated"}
                           onClick={() => void runAuthAction(profile, "validate")}
                         >
                           Check session
-                        </Button>
-                        <Button
+                        </AFButton>
+                        <AFButton
                           type="button"
                           variant="secondary"
                           disabled={authBusy === profile.id}
                           onClick={() => editPreviewOrigins(profile)}
                         >
                           Preview origins
-                        </Button>
+                        </AFButton>
                         {profile.automaticReauthConfigured && settings.automaticReauthAvailable && (
-                          <Button
+                          <AFButton
                             type="button"
                             variant="ghost"
                             disabled={authBusy === profile.id}
                             onClick={() => void disableAutomaticReauth(profile)}
                           >
                             Disable automatic sign-in
-                          </Button>
+                          </AFButton>
                         )}
-                        <Button
+                        <AFButton
                           type="button"
                           variant="danger"
                           disabled={authBusy === profile.id || profile.status === "authenticating"}
                           onClick={() => startRemoveAuthProfile(profile)}
                         >
                           <Trash2 className="h-4 w-4" /> Remove
-                        </Button>
+                        </AFButton>
                       </div>
                     </div>
                     {removingAuthProfileId === profile.id && (
@@ -3462,25 +3367,24 @@ function SettingsPage({ session }: { session: Session }) {
                         </p>
                         {replacementOptions.length > 0 ? (
                           <div className="flex flex-wrap gap-2">
-                            <MenuSelect
+                            <AFDropdown
                               className="w-64"
-                              menuClassName="w-64"
                               value={replacementAuthProfileId}
                               options={replacementOptions}
                               onValueChange={setReplacementAuthProfileId}
                               aria-label={`Replacement authentication profile for ${profile.name}`}
                             />
-                            <Button
+                            <AFButton
                               type="button"
                               variant="danger"
                               disabled={authBusy === profile.id || !replacementOptions.some(({ value }) => value === replacementAuthProfileId)}
                               onClick={() => void removeAuthProfile(profile)}
                             >
                               {authBusy === profile.id ? "Reassigning…" : `Reassign and remove ${profile.name}`}
-                            </Button>
-                            <Button type="button" variant="secondary" disabled={authBusy === profile.id} onClick={cancelRemoveAuthProfile}>
+                            </AFButton>
+                            <AFButton type="button" variant="secondary" disabled={authBusy === profile.id} onClick={cancelRemoveAuthProfile}>
                               Cancel
-                            </Button>
+                            </AFButton>
                           </div>
                         ) : (
                           <div className="space-y-2">
@@ -3488,12 +3392,12 @@ function SettingsPage({ session }: { session: Session }) {
                               Create another profile before removing this one. You can authenticate it later.
                             </p>
                             <div className="flex flex-wrap gap-2">
-                              <Button type="button" variant="secondary" onClick={() => authNameInputRef.current?.focus()}>
+                              <AFButton type="button" variant="secondary" onClick={() => authNameInputRef.current?.focus()}>
                                 Create replacement profile
-                              </Button>
-                              <Button type="button" variant="secondary" onClick={cancelRemoveAuthProfile}>
+                              </AFButton>
+                              <AFButton type="button" variant="secondary" onClick={cancelRemoveAuthProfile}>
                                 Cancel
-                              </Button>
+                              </AFButton>
                             </div>
                           </div>
                         )}
@@ -3506,7 +3410,7 @@ function SettingsPage({ session }: { session: Session }) {
                       >
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Preview origins</span>
-                          <Input
+                          <AFTextInput
                             value={previewOriginPatterns}
                             placeholder="https://pr-*.next.syncly-dev.net"
                             onChange={(event) => setPreviewOriginPatterns(event.target.value)}
@@ -3516,12 +3420,12 @@ function SettingsPage({ session }: { session: Session }) {
                           </span>
                         </label>
                         <div className="flex flex-wrap gap-2">
-                          <Button type="submit" disabled={authBusy === profile.id}>
+                          <AFButton type="submit" disabled={authBusy === profile.id} variant="primary">
                             {authBusy === profile.id ? "Saving…" : "Save preview origins"}
-                          </Button>
-                          <Button type="button" variant="secondary" disabled={authBusy === profile.id} onClick={closePreviewOrigins}>
+                          </AFButton>
+                          <AFButton type="button" variant="secondary" disabled={authBusy === profile.id} onClick={closePreviewOrigins}>
                             Cancel
-                          </Button>
+                          </AFButton>
                         </div>
                       </form>
                     )}
@@ -3532,7 +3436,7 @@ function SettingsPage({ session }: { session: Session }) {
                       >
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Test account email</span>
-                          <Input
+                          <AFTextInput
                             required
                             type="email"
                             autoComplete="username"
@@ -3543,7 +3447,7 @@ function SettingsPage({ session }: { session: Session }) {
                         </label>
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Password</span>
-                          <Input
+                          <AFTextInput
                             required
                             type="password"
                             autoComplete="current-password"
@@ -3553,7 +3457,7 @@ function SettingsPage({ session }: { session: Session }) {
                         </label>
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Additional sign-in origins</span>
-                          <Input
+                          <AFTextInput
                             value={automaticReauthOrigins}
                             placeholder="https://auth.example.com"
                             onChange={(event) => setAutomaticReauthOrigins(event.target.value)}
@@ -3563,12 +3467,12 @@ function SettingsPage({ session }: { session: Session }) {
                           </span>
                         </label>
                         <div className="flex flex-wrap gap-2">
-                          <Button type="submit" disabled={authBusy === profile.id}>
+                          <AFButton type="submit" disabled={authBusy === profile.id} variant="primary">
                             {authBusy === profile.id ? "Saving…" : "Save automatic sign-in"}
-                          </Button>
-                          <Button type="button" variant="secondary" disabled={authBusy === profile.id} onClick={closeAutomaticReauth}>
+                          </AFButton>
+                          <AFButton type="button" variant="secondary" disabled={authBusy === profile.id} onClick={closeAutomaticReauth}>
                             Cancel
-                          </Button>
+                          </AFButton>
                         </div>
                       </form>
                     )}
@@ -3588,7 +3492,7 @@ function SettingsPage({ session }: { session: Session }) {
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Timeout</span>
                 <div className="relative">
-                  <Input
+                  <AFTextInput
                     className="w-full pr-16"
                     type="number"
                     min="1"
@@ -3601,7 +3505,7 @@ function SettingsPage({ session }: { session: Session }) {
               </label>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Fallback app URL</span>
-                <Input
+                <AFTextInput
                   className="w-full"
                   type="url"
                   placeholder="https://app.example.com"
@@ -3665,7 +3569,7 @@ function AdminActivity() {
 }
 
 function SessionsPage() {
-  return <EmptyState>QA sessions are optional in the MVP and are not stored yet.</EmptyState>;
+  return <AFEmpty><AFEmptyDescription>QA sessions are optional in the MVP and are not stored yet.</AFEmptyDescription></AFEmpty>;
 }
 
 /**
@@ -3687,25 +3591,25 @@ function PrRunPage() {
     return () => { active = false; };
   }, [id]);
 
-  if (error) return <EmptyState>{error}</EmptyState>;
-  if (!prRun) return <Skeleton className="h-64 w-full" />;
+  if (error) return <AFEmpty><AFEmptyDescription>{error}</AFEmptyDescription></AFEmpty>;
+  if (!prRun) return <AFSkeleton className="h-64 w-full" />;
 
   const impact = prRun.impact;
   return (
     <div className="space-y-4">
-      <Card>
-        <CardHeader className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle>
+      <AFCard>
+        <AFCardHeader className="flex flex-wrap items-center justify-between gap-2">
+          <AFCardTitle>
             {prRun.repository} #{prRun.pullRequestNumber}
-          </CardTitle>
+          </AFCardTitle>
           <PrRunConclusionBadge prRun={prRun} />
-        </CardHeader>
-        <CardContent className="space-y-3 text-sm">
+        </AFCardHeader>
+        <AFCardContent className="space-y-3 text-sm">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Metric label="Head commit" value={prRun.headSha.slice(0, 7)} />
-            <Metric label="Trigger" value={`${prRun.triggerSource}${prRun.triggeredBy ? ` by ${prRun.triggeredBy}` : ""}`} />
-            <Metric label="Started" value={formatDate(prRun.createdAt)} />
-            <Metric label="Replays" value={String(prRun.replays.length)} />
+            <AFMetricTile label="Head commit" value={prRun.headSha.slice(0, 7)} />
+            <AFMetricTile label="Trigger" value={`${prRun.triggerSource}${prRun.triggeredBy ? ` by ${prRun.triggeredBy}` : ""}`} />
+            <AFMetricTile label="Started" value={formatDate(prRun.createdAt)} />
+            <AFMetricTile label="Replays" value={String(prRun.replays.length)} />
           </div>
           {prRun.summary && <p className="text-slate-700">{prRun.summary}</p>}
           {prRun.error && <p className="text-red-700">{prRun.error}</p>}
@@ -3724,49 +3628,42 @@ function PrRunPage() {
               </a>
             )}
           </div>
-        </CardContent>
-      </Card>
+        </AFCardContent>
+      </AFCard>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Impacted routes</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <AFCard>
+        <AFCardHeader>
+          <AFCardTitle>Impacted routes</AFCardTitle>
+        </AFCardHeader>
+        <AFCardContent>
           {!impact || impact.impactedRoutes.length === 0 ? (
-            <EmptyState>
-              {impact
+            <AFEmpty><AFEmptyDescription>{impact
                 ? "No application route reaches this diff, so the gate could not exercise it."
-                : "Impact analysis has not been reported for this run yet."}
-            </EmptyState>
+                : "Impact analysis has not been reported for this run yet."}</AFEmptyDescription></AFEmpty>
           ) : (
             <div className="overflow-x-auto">
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Route</Th>
-                    <Th>Sweep share</Th>
-                    <Th>Why it is at risk</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {impact.impactedRoutes.map((route) => (
-                    <tr key={route.path}>
-                      <Td className="whitespace-nowrap font-mono text-xs">{route.path}</Td>
-                      <Td className="whitespace-nowrap">{Math.round(route.budgetShare * 100)}%</Td>
-                      <Td>
-                        <ul className="space-y-1 text-xs text-slate-600">
-                          {route.reasons.slice(0, 4).map((reason) => (
-                            <li key={`${reason.changedFile}:${reason.componentFile}`}>
-                              <code>{reason.changedFile}</code>
-                              {reason.distance > 0 && ` -> ${reason.chain.slice(1).join(" -> ")}`}
-                            </li>
-                          ))}
-                        </ul>
-                      </Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
+              <AFTable
+                columns={[
+                  { key: "path", label: "Route", cell: tableCell<PrRunImpactedRoute>((route) => (
+                    <span className="font-mono text-xs">{route.path}</span>
+                  )) },
+                  { key: "budgetShare", label: "Sweep share", cell: tableCell<PrRunImpactedRoute>((route) => (
+                    `${Math.round(route.budgetShare * 100)}%`
+                  )) },
+                  { key: "reasons", label: "Why it is at risk", cell: tableCell<PrRunImpactedRoute>((route) => (
+                    <ul className="space-y-1 text-xs text-slate-600">
+                      {route.reasons.slice(0, 4).map((reason) => (
+                        <li key={`${reason.changedFile}:${reason.componentFile}`}>
+                          <code>{reason.changedFile}</code>
+                          {reason.distance > 0 && ` -> ${reason.chain.slice(1).join(" -> ")}`}
+                        </li>
+                      ))}
+                    </ul>
+                  )) }
+                ]}
+                getRowId={tableRowId<PrRunImpactedRoute>((route) => route.path)}
+                rows={tableRows(impact.impactedRoutes)}
+              />
             </div>
           )}
           {impact && impact.uncoveredChanges.length > 0 && (
@@ -3789,61 +3686,55 @@ function PrRunPage() {
               ))}
             </div>
           )}
-        </CardContent>
-      </Card>
+        </AFCardContent>
+      </AFCard>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Regression replays</CardTitle>
-        </CardHeader>
-        <CardContent>
+      <AFCard>
+        <AFCardHeader>
+          <AFCardTitle>Regression replays</AFCardTitle>
+        </AFCardHeader>
+        <AFCardContent>
           {prRun.replays.length === 0 ? (
-            <EmptyState>No known finding lives on the impacted routes.</EmptyState>
+            <AFEmpty><AFEmptyDescription>No known finding lives on the impacted routes.</AFEmptyDescription></AFEmpty>
           ) : (
             <div className="overflow-x-auto">
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Finding</Th>
-                    <Th>Route</Th>
-                    <Th>Status when selected</Th>
-                    <Th>Replay</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {prRun.replays.map((replay) => (
-                    <tr key={replay.findingId}>
-                      <Td>
-                        <Link viewTransition to={findingPath(replay.findingNumber)} className="text-blue-700 hover:underline">
-                          <InlineCodeText>{replay.findingTitle}</InlineCodeText>
-                        </Link>
-                      </Td>
-                      <Td className="whitespace-nowrap font-mono text-xs">{replay.routePath}</Td>
-                      <Td className="whitespace-nowrap">{replay.selectedStatus}</Td>
-                      <Td>
-                        <PrRunReplayBadge outcome={replay.outcome} />
-                        {replay.reason && <div className="mt-1 text-xs text-slate-500">{replay.reason}</div>}
-                      </Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
+              <AFTable
+                columns={[
+                  { key: "findingTitle", label: "Finding", cell: tableCell<PrRunReplay>((replay) => (
+                    <Link viewTransition to={findingPath(replay.findingNumber)} className="text-blue-700 hover:underline">
+                      <InlineCodeText>{replay.findingTitle}</InlineCodeText>
+                    </Link>
+                  )) },
+                  { key: "routePath", label: "Route", cell: tableCell<PrRunReplay>((replay) => (
+                    <span className="font-mono text-xs">{replay.routePath}</span>
+                  )) },
+                  { key: "selectedStatus", label: "Status when selected" },
+                  { key: "outcome", label: "Replay", cell: tableCell<PrRunReplay>((replay) => (
+                    <>
+                      <PrRunReplayBadge outcome={replay.outcome} />
+                      {replay.reason && <div className="mt-1 text-xs text-slate-500">{replay.reason}</div>}
+                    </>
+                  )) }
+                ]}
+                getRowId={tableRowId<PrRunReplay>((replay) => replay.findingId)}
+                rows={tableRows(prRun.replays)}
+              />
             </div>
           )}
-        </CardContent>
-      </Card>
+        </AFCardContent>
+      </AFCard>
     </div>
   );
 }
 
 function PrRunConclusionBadge({ prRun }: { prRun: PrRunDetail }) {
-  if (!prRun.conclusion) return <Badge className="border-slate-200 bg-slate-50 text-slate-700">{prRun.status}</Badge>;
+  if (!prRun.conclusion) return <AFPill className="border-slate-200 bg-slate-50 text-slate-700" label={prRun.status} />;
   const color = prRun.conclusion === "success"
     ? "border-emerald-200 bg-emerald-50 text-emerald-800"
     : prRun.conclusion === "failure"
       ? "border-red-200 bg-red-50 text-red-800"
       : "border-amber-200 bg-amber-50 text-amber-800";
-  return <Badge className={color}>{prRun.conclusion}</Badge>;
+  return <AFPill className={color} label={prRun.conclusion} />;
 }
 
 function PrRunReplayBadge({ outcome }: { outcome: PrRunReplayOutcome }) {
@@ -3854,7 +3745,7 @@ function PrRunReplayBadge({ outcome }: { outcome: PrRunReplayOutcome }) {
       : outcome === "pending"
         ? "border-slate-200 bg-slate-50 text-slate-700"
         : "border-amber-200 bg-amber-50 text-amber-800";
-  return <Badge className={color}>{prRunReplayOutcomeLabel(outcome)}</Badge>;
+  return <AFPill className={color} label={prRunReplayOutcomeLabel(outcome)} />;
 }
 
 function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
@@ -3862,52 +3753,40 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
   const pageSize = 10;
   const visibleEvents = stats.recentEvents.slice((page - 1) * pageSize, page * pageSize);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Ingestion</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <AFCard>
+      <AFCardHeader>
+        <AFCardTitle>Ingestion</AFCardTitle>
+      </AFCardHeader>
+      <AFCardContent className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Metric label="Attempts" value={String(stats.total)} />
-          <Metric label="Success rate" value={`${stats.successRate.toFixed(1)}%`} />
-          <Metric label="Error-first rate" value={`${stats.errorRate.toFixed(1)}%`} />
-          <Metric label="Schema errors" value={String(stats.byOutcome.schema_error)} />
+          <AFMetricTile label="Attempts" value={String(stats.total)} />
+          <AFMetricTile label="Success rate" value={`${stats.successRate.toFixed(1)}%`} />
+          <AFMetricTile label="Error-first rate" value={`${stats.errorRate.toFixed(1)}%`} />
+          <AFMetricTile label="Schema errors" value={String(stats.byOutcome.schema_error)} />
         </div>
         {stats.recentEvents.length === 0 ? (
-          <EmptyState>No ingestion attempts have been logged yet.</EmptyState>
+          <AFEmpty><AFEmptyDescription>No ingestion attempts have been logged yet.</AFEmptyDescription></AFEmpty>
         ) : (
           <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr>
-                  <Th>Time</Th>
-                  <Th>Outcome</Th>
-                  <Th>Agent</Th>
-                  <Th>Title</Th>
-                  <Th>Reason</Th>
-                  <Th>Artifacts</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleEvents.map((event) => (
-                  <tr key={event.id}>
-                    <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
-                    <Td><IngestionOutcomeBadge outcome={event.outcome} /></Td>
-                    <Td>{event.agentName || "Unknown"}</Td>
-                    <Td className="max-w-xs truncate"><InlineCodeText>{event.metadataTitle || event.findingId || "No title"}</InlineCodeText></Td>
-                    <Td className="max-w-lg">
-                      <IngestionReason event={event} />
-                    </Td>
-                    <Td>{event.artifactCount}</Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
+            <AFTable
+              columns={[
+                { key: "createdAt", label: "Time", cell: tableCell<IngestionEvent>((event) => formatDate(event.createdAt)) },
+                { key: "outcome", label: "Outcome", cell: tableCell<IngestionEvent>((event) => <IngestionOutcomeBadge outcome={event.outcome} />) },
+                { key: "agentName", label: "Agent", cell: tableCell<IngestionEvent>((event) => event.agentName || "Unknown") },
+                { key: "metadataTitle", label: "Title", cell: tableCell<IngestionEvent>((event) => (
+                  <InlineCodeText>{event.metadataTitle || event.findingId || "No title"}</InlineCodeText>
+                )) },
+                { key: "reason", label: "Reason", cell: tableCell<IngestionEvent>((event) => <IngestionReason event={event} />) },
+                { key: "artifactCount", label: "Artifacts", cell: tableCell<IngestionEvent>((event) => event.artifactCount) }
+              ]}
+              getRowId={tableRowId<IngestionEvent>((event) => event.id)}
+              rows={tableRows(visibleEvents)}
+            />
           </div>
         )}
         <PaginationFooter label="ingestion attempts" page={page} pageSize={pageSize} total={stats.recentEvents.length} onPageChange={setPage} />
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }
 
@@ -3924,26 +3803,26 @@ function AgentFeedbackCard({
   const pageSize = 5;
   const visibleFeedback = feedback?.slice((page - 1) * pageSize, page * pageSize);
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Agent feedback</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <AFCard>
+      <AFCardHeader>
+        <AFCardTitle>Agent feedback</AFCardTitle>
+      </AFCardHeader>
+      <AFCardContent className="space-y-4">
         <p className="text-sm text-slate-600">Close the loop on MCP feedback with a resolution note and the pull request that addressed it.</p>
         {error ? (
           <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>
         ) : feedback === null ? (
-          <Skeleton className="h-24" />
+          <AFSkeleton className="h-24" />
         ) : feedback.length === 0 ? (
-          <EmptyState>No agent feedback has been submitted yet.</EmptyState>
+          <AFEmpty><AFEmptyDescription>No agent feedback has been submitted yet.</AFEmptyDescription></AFEmpty>
         ) : (
           <div className="space-y-3">
             {visibleFeedback?.map((item) => <AgentFeedbackEditor key={item.id} feedback={item} onSaved={onSaved} />)}
           </div>
         )}
         {feedback && <PaginationFooter label="feedback" page={page} pageSize={pageSize} total={feedback.length} onPageChange={setPage} />}
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }
 
@@ -3966,9 +3845,9 @@ function PaginationFooter({
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-sm text-slate-600">
       <span>{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}</span>
       <div className="flex items-center gap-3">
-        <Button aria-label={`Previous ${label} page`} type="button" variant="secondary" disabled={page === 1} onClick={() => onPageChange(page - 1)}>Previous</Button>
+        <AFButton aria-label={`Previous ${label} page`} type="button" variant="secondary" disabled={page === 1} onClick={() => onPageChange(page - 1)}>Previous</AFButton>
         <span aria-live="polite">Page {page} of {totalPages}</span>
-        <Button aria-label={`Next ${label} page`} type="button" variant="secondary" disabled={page === totalPages} onClick={() => onPageChange(page + 1)}>Next</Button>
+        <AFButton aria-label={`Next ${label} page`} type="button" variant="secondary" disabled={page === totalPages} onClick={() => onPageChange(page + 1)}>Next</AFButton>
       </div>
     </div>
   );
@@ -4006,7 +3885,7 @@ function AgentFeedbackEditor({ feedback, onSaved }: { feedback: AgentFeedback; o
           <div className="text-xs text-slate-500">{formatDate(feedback.createdAt)} · {feedback.agentName || "Unknown agent"}</div>
           {feedback.sourceRunId && <div className="mt-1 font-mono text-xs text-slate-500">{feedback.sourceRunId}</div>}
         </div>
-        <Badge>{feedback.status}</Badge>
+        <AFPill label={feedback.status} />
       </div>
       <p className="whitespace-pre-wrap text-sm text-slate-800">{feedback.feedback}</p>
       <div className="grid gap-3 lg:grid-cols-[10rem_1fr_1fr_auto] lg:items-end">
@@ -4025,13 +3904,13 @@ function AgentFeedbackEditor({ feedback, onSaved }: { feedback: AgentFeedback; o
         </label>
         <label className="space-y-1 text-sm font-medium text-slate-700">
           <span className="block">Resolution</span>
-          <Input className="w-full" value={resolution} required={status !== "open"} onChange={(event) => setResolution(event.target.value)} />
+          <AFTextInput className="w-full" value={resolution} required={status !== "open"} onChange={(event) => setResolution(event.target.value)} />
         </label>
         <label className="space-y-1 text-sm font-medium text-slate-700">
           <span className="block">Pull request URL</span>
-          <Input className="w-full" type="url" value={pullRequestUrl} required={status !== "open"} onChange={(event) => setPullRequestUrl(event.target.value)} />
+          <AFTextInput className="w-full" type="url" value={pullRequestUrl} required={status !== "open"} onChange={(event) => setPullRequestUrl(event.target.value)} />
         </label>
-        <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save"}</Button>
+        <AFButton type="submit" disabled={busy} variant="primary">{busy ? "Saving…" : "Save"}</AFButton>
       </div>
       <div className="flex flex-wrap items-center gap-3 text-xs">
         {feedback.pullRequestUrl && <a className="text-blue-700 hover:underline" href={feedback.pullRequestUrl} target="_blank" rel="noreferrer">View pull request</a>}
@@ -4048,7 +3927,7 @@ function IngestionOutcomeBadge({ outcome }: { outcome: IngestionOutcome }) {
       : outcome === "schema_error"
         ? "border-amber-200 bg-amber-50 text-amber-800"
         : "border-red-200 bg-red-50 text-red-800";
-  return <Badge className={color}>{ingestionOutcomeLabel(outcome)}</Badge>;
+  return <AFPill className={color} label={ingestionOutcomeLabel(outcome)} />;
 }
 
 function IngestionReason({ event }: { event: IngestionEvent }) {
@@ -4075,59 +3954,48 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
     .filter((event) => event.toolName === "validate_repro_script" && event.scriptSha256)
     .map((event) => event.scriptSha256)).size;
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>MCP activity</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
+    <AFCard>
+      <AFCardHeader>
+        <AFCardTitle>MCP activity</AFCardTitle>
+      </AFCardHeader>
+      <AFCardContent className="space-y-4">
         <p className="text-sm text-slate-600">
           Sanitized tool metadata only. Bugspray does not store raw tool arguments, credentials, browser state, or response bodies here.
         </p>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <Metric label="Recent calls" value={String(activity.length)} />
-          <Metric label="Failures" value={String(failures)} />
-          <Metric label="Actors" value={String(actors)} />
-          <Metric label="Scripts validated" value={String(validatedScripts)} />
+          <AFMetricTile label="Recent calls" value={String(activity.length)} />
+          <AFMetricTile label="Failures" value={String(failures)} />
+          <AFMetricTile label="Actors" value={String(actors)} />
+          <AFMetricTile label="Scripts validated" value={String(validatedScripts)} />
         </div>
         {activity.length === 0 ? (
-          <EmptyState>No MCP tool calls have been logged yet.</EmptyState>
+          <AFEmpty><AFEmptyDescription>No MCP tool calls have been logged yet.</AFEmptyDescription></AFEmpty>
         ) : (
           <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr>
-                  <Th>Time</Th>
-                  <Th>Tool</Th>
-                  <Th>Result</Th>
-                  <Th>Actor</Th>
-                  <Th>Context</Th>
-                  <Th>Validation</Th>
-                  <Th>Duration</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleActivity.map((event) => (
-                  <tr key={event.id}>
-                    <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
-                    <Td className="font-mono text-xs">{event.toolName}</Td>
-                    <Td><McpActivityStatusBadge status={event.status} /></Td>
-                    <Td>
-                      <div>{event.agentName || event.serviceTokenName || event.clientName || "Unknown"}</div>
-                      {event.agentName && event.serviceTokenName && <div className="text-xs text-slate-500">{event.serviceTokenName}</div>}
-                      {event.clientName && <div className="text-xs text-slate-500">{event.clientName}{event.clientVersion ? ` ${event.clientVersion}` : ""}</div>}
-                    </Td>
-                    <Td><McpActivityContext event={event} validationMatched={hasMatchingPriorValidation(activity, event)} /></Td>
-                    <Td><McpValidationSummary event={event} /></Td>
-                    <Td className="whitespace-nowrap">{formatDurationMs(event.durationMs)}</Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
+            <AFTable
+              columns={[
+                { key: "createdAt", label: "Time", cell: tableCell<McpActivity>((event) => formatDate(event.createdAt)) },
+                { key: "toolName", label: "Tool", cell: tableCell<McpActivity>((event) => <span className="font-mono text-xs">{event.toolName}</span>) },
+                { key: "status", label: "Result", cell: tableCell<McpActivity>((event) => <McpActivityStatusBadge status={event.status} />) },
+                { key: "actor", label: "Actor", cell: tableCell<McpActivity>((event) => (
+                  <>
+                    <div>{event.agentName || event.serviceTokenName || event.clientName || "Unknown"}</div>
+                    {event.agentName && event.serviceTokenName && <div className="text-xs text-slate-500">{event.serviceTokenName}</div>}
+                    {event.clientName && <div className="text-xs text-slate-500">{event.clientName}{event.clientVersion ? ` ${event.clientVersion}` : ""}</div>}
+                  </>
+                )) },
+                { key: "context", label: "Context", cell: tableCell<McpActivity>((event) => <McpActivityContext event={event} validationMatched={hasMatchingPriorValidation(activity, event)} />) },
+                { key: "validation", label: "Validation", cell: tableCell<McpActivity>((event) => <McpValidationSummary event={event} />) },
+                { key: "durationMs", label: "Duration", cell: tableCell<McpActivity>((event) => formatDurationMs(event.durationMs)) }
+              ]}
+              getRowId={tableRowId<McpActivity>((event) => event.id)}
+              rows={tableRows(visibleActivity)}
+            />
           </div>
         )}
         <PaginationFooter label="MCP activity" page={page} pageSize={pageSize} total={activity.length} onPageChange={setPage} />
-      </CardContent>
-    </Card>
+      </AFCardContent>
+    </AFCard>
   );
 }
 
@@ -4152,8 +4020,8 @@ export function mcpActivityFindingPath(event: Pick<McpActivity, "findingId" | "f
 
 function McpActivityStatusBadge({ status }: { status: McpActivity["status"] }) {
   return status === "success"
-    ? <Badge className="border-emerald-200 bg-emerald-50 text-emerald-800">Success</Badge>
-    : <Badge className="border-red-200 bg-red-50 text-red-800">Failed</Badge>;
+    ? <AFPill className="border-emerald-200 bg-emerald-50 text-emerald-800" label="Success" />
+    : <AFPill className="border-red-200 bg-red-50 text-red-800" label="Failed" />;
 }
 
 function McpActivityContext({ event, validationMatched }: { event: McpActivity; validationMatched: boolean }) {
@@ -4167,11 +4035,9 @@ function McpActivityContext({ event, validationMatched }: { event: McpActivity; 
       {event.sourceRunId && <div className="text-slate-500">Agent run {event.sourceRunId}</div>}
       {event.scriptSha256 && <div className="font-mono text-slate-500" title={event.scriptSha256}>Script {event.scriptSha256.slice(0, MCP_SCRIPT_HASH_PREVIEW_LENGTH)}</div>}
       {submitsScript && event.scriptSha256 && (
-        <Badge className={validationMatched
+        <AFPill className={validationMatched
           ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-          : "border-amber-200 bg-amber-50 text-amber-800"}>
-          {validationMatched ? "Matches validation" : "No recent validation match"}
-        </Badge>
+          : "border-amber-200 bg-amber-50 text-amber-800"} label={validationMatched ? "Matches validation" : "No recent validation match"} />
       )}
       {!event.findingId && !event.reproRunId && !event.discoverySessionId && !event.sourceRunId && !event.scriptSha256 && (
         <span className="text-slate-400">—</span>
@@ -4187,8 +4053,8 @@ function McpValidationSummary({ event }: { event: McpActivity }) {
   return (
     <div className="max-w-sm space-y-1 text-xs">
       <div className="flex flex-wrap gap-1">
-        {event.validationErrors.length > 0 && <Badge className="border-red-200 bg-red-50 text-red-800">{event.validationErrors.length} error{event.validationErrors.length === 1 ? "" : "s"}</Badge>}
-        {event.validationWarnings.length > 0 && <Badge className="border-amber-200 bg-amber-50 text-amber-800">{event.validationWarnings.length} warning{event.validationWarnings.length === 1 ? "" : "s"}</Badge>}
+        {event.validationErrors.length > 0 && <AFPill className="border-red-200 bg-red-50 text-red-800" label={<>{event.validationErrors.length} error{event.validationErrors.length === 1 ? "" : "s"}</>} />}
+        {event.validationWarnings.length > 0 && <AFPill className="border-amber-200 bg-amber-50 text-amber-800" label={<>{event.validationWarnings.length} warning{event.validationWarnings.length === 1 ? "" : "s"}</>} />}
       </div>
       <div title={first.message}><span className="font-mono">{first.ruleId}</span> at line {first.line}: {first.message}</div>
       {issues.length > 1 && <div className="text-slate-500">+{issues.length - 1} more</div>}
@@ -4225,9 +4091,8 @@ function SeveritySelect({
   const { level, classes } = findingSeverityPresentation(severity);
 
   return (
-    <MenuSelect
+    <AFDropdown
       className={cn("status-motion !min-w-0 w-28 !gap-2 !px-2 hover:brightness-95", classes)}
-      menuClassName="!p-1 [&>button]:!gap-1 [&>button]:!px-1.5"
       value={level}
       options={severityOptions}
       onValueChange={(value) => {
@@ -4240,25 +4105,24 @@ function SeveritySelect({
 }
 
 function StatusBadge({ status }: { status: FindingStatus }) {
-  return <Badge className={cn("status-motion", statusColor(status))}>{statusLabel(status)}</Badge>;
+  return <AFPill className={cn("status-motion", statusColor(status))} label={statusLabel(status)} />;
 }
 
 function StatusSelect({
   value,
   onChange,
-  align = "left",
+  align = "start",
   "aria-label": ariaLabel
 }: {
   value: FindingStatus;
   onChange: (status: FindingStatus) => void;
-  align?: "left" | "right";
+  align?: "start" | "end";
   "aria-label": string;
 }) {
   return (
-    <MenuSelect
+    <AFDropdown
       align={align}
       className={cn("status-motion w-36 !gap-2 !px-2 hover:brightness-95", statusColor(value))}
-      menuClassName="!p-1 [&>button]:!gap-1 [&>button]:!px-1.5"
       value={value}
       options={statusMenuOptions}
       onValueChange={(status) => onChange(status as FindingStatus)}
@@ -4478,7 +4342,7 @@ function TagFilter({
         }}
       >
         <div className="flex gap-2">
-          <Input
+          <AFTextInput
             ref={searchRef}
             className="min-w-0 flex-1"
             type="search"
@@ -4620,10 +4484,10 @@ function FindingTags({
             onTagClick(tag);
           }}
         >
-          <Badge className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
+          <AFPill className="border-sky-200 bg-sky-50 text-sky-800" label={<>#{tag}</>} />
         </button>
       ) : (
-        <Badge key={tag} className="border-sky-200 bg-sky-50 text-sky-800">#{tag}</Badge>
+        <AFPill key={tag} className="border-sky-200 bg-sky-50 text-sky-800" label={<>#{tag}</>} />
       ))}
       {hiddenTags.length > 0 && (
         <>
@@ -4711,7 +4575,7 @@ function OutcomeBadge({
     not_run: "border-sky-200 bg-sky-50 text-sky-800",
     no_test: "border-violet-200 bg-violet-50 text-violet-800"
   }[outcome];
-  return <Badge className={cn(color, className)}>{outcomeLabel(outcome)}</Badge>;
+  return <AFPill className={cn(color, className)} label={outcomeLabel(outcome)} />;
 }
 
 function RunningIndicator({ status, run }: { status?: ReproRunStatus; run?: ReproRun | null }) {
