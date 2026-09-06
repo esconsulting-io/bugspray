@@ -24,6 +24,20 @@ export function statusLabel(status: FindingStatus) {
   return labels[status];
 }
 
+/** Hover tint for interactive status controls. Badges stay inert, so this is separate. */
+const hoverClasses: Record<FindingStatus, string> = {
+  needs_review: "hover:!bg-amber-100",
+  open: "hover:!bg-red-100",
+  in_progress: "hover:!bg-blue-100",
+  fixed: "hover:!bg-emerald-100",
+  dismissed: "hover:!bg-violet-100",
+  duplicate: "hover:!bg-sky-100"
+};
+
+export function statusHoverColor(status: FindingStatus) {
+  return hoverClasses[status];
+}
+
 export function statusColor(status: FindingStatus) {
   return classes[status];
 }

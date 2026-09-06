@@ -58,8 +58,8 @@ import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFDropdown,
 import { tableCell, tableRowId, tableRows } from "./components/af-table";
 import { cn } from "./components/class-names";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
-import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
-import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
+import { findingSeverityClasses, findingSeverityHoverClasses, findingSeverityPresentation } from "./finding-severity";
+import { findingStatuses, statusColor as findingStatusColor, statusHoverColor as findingStatusHoverColor, statusLabel } from "./finding-status";
 
 const statuses: readonly FindingStatus[] = findingStatuses;
 const theaterModeStorageKey = "bugspray:theater-mode";
@@ -743,7 +743,7 @@ function Dashboard() {
         <AFCardContent className="flex flex-wrap items-center gap-2">
           <AFDropdown
             className="w-40"
-            triggerClassName={cn(status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
+            triggerClassName={cn(status && statusColor(status as FindingStatus), status && statusHoverColor(status as FindingStatus))}
             value={status}
             options={statusFilterOptions}
             onValueChange={(value) => updateParam("status", value)}
@@ -751,7 +751,7 @@ function Dashboard() {
           />
           <AFDropdown
             className="w-40"
-            triggerClassName={cn(selectedSeverityFilter?.className, selectedSeverityFilter && "hover:brightness-95")}
+            triggerClassName={cn(selectedSeverityFilter?.className, selectedSeverityFilter && findingSeverityHoverClasses[selectedSeverityFilter.value as FindingSeverityLevel])}
             value={severityFilter}
             options={severityFilterOptions}
             onValueChange={(value) => updateParam("severity", value)}
@@ -4095,7 +4095,7 @@ function SeveritySelect({
   return (
     <AFDropdown
       className="status-motion !min-w-0 w-28"
-      triggerClassName={cn("!gap-2 !px-2 hover:brightness-95", classes)}
+      triggerClassName={cn("!gap-2 !px-2", classes, findingSeverityHoverClasses[level])}
       value={level}
       options={severityOptions}
       onValueChange={(value) => {
@@ -4126,7 +4126,7 @@ function StatusSelect({
     <AFDropdown
       align={align}
       className="status-motion w-36"
-      triggerClassName={cn("!gap-2 !px-2 hover:brightness-95", statusColor(value))}
+      triggerClassName={cn("!gap-2 !px-2", statusColor(value), statusHoverColor(value))}
       value={value}
       options={statusMenuOptions}
       onValueChange={(status) => onChange(status as FindingStatus)}
@@ -4231,6 +4231,10 @@ function FindingActionsMenu({
 
 function statusColor(status: FindingStatus) {
   return findingStatusColor(status);
+}
+
+function statusHoverColor(status: FindingStatus) {
+  return findingStatusHoverColor(status);
 }
 
 function reproExecutionUnavailableReason(settings: Settings | null) {
