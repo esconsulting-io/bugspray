@@ -1,0 +1,351 @@
+/**
+ * Fills a local database with representative data.
+ *
+ * Several surfaces render nothing until the data behind them exists: repro
+ * history and its video player, finding activity and comments, authentication
+ * profiles, the integration cards, and the admin dashboard. Reviewing those
+ * screens, or a change to them, needs a populated instance.
+ *
+ * Local development only: it writes directly to the SQLite file and never talks
+ * to a deployed environment.
+ *
+ *   npm run seed:demo               # add demo data
+ *   npm run seed:demo -- --reset    # remove previous demo data first
+ */
+import { DatabaseSync } from "node:sqlite";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), "data");
+const DB_PATH = path.join(DATA_DIR, "qa.sqlite");
+const RUN_ARTIFACT_DIR = path.join(DATA_DIR, "artifacts", "runs");
+const DEMO_TAG = "seed-demo";
+
+if (!fs.existsSync(DB_PATH)) {
+  console.error(`No database at ${DB_PATH}. Start the server once to create it.`);
+  process.exit(1);
+}
+
+const db = new DatabaseSync(DB_PATH);
+const id = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
+const iso = (offsetMinutes: number) => new Date(Date.now() - offsetMinutes * 60_000).toISOString();
+
+function reset() {
+  // Demo repro runs are recognised by their summary marker so real data is left alone.
+  const runs = db.prepare(`SELECT id FROM repro_runs WHERE summary LIKE ?`).all(`%[${DEMO_TAG}]%`) as {
+    id: string;
+  }[];
+  for (const run of runs) {
+    db.prepare(`DELETE FROM artifacts WHERE repro_run_id = ?`).run(run.id);
+    db.prepare(`DELETE FROM repro_runs WHERE id = ?`).run(run.id);
+  }
+  db.prepare(`DELETE FROM auth_profiles WHERE name LIKE ?`).run("Demo %");
+  console.log(`reset: removed ${runs.length} demo repro runs and demo auth profiles`);
+}
+
+/** A tiny but valid WebM so the player has something real to load. */
+function writeVideo(runId: string): { file: string; bytes: number } {
+  fs.mkdirSync(RUN_ARTIFACT_DIR, { recursive: true });
+  const source = [
+    "/home/pi/sn/agent-c-chrome-mcp-native-screencast-20260703-125602.webm",
+    "/home/pi/sn/syncly-chrome-mcp-demo.webm",
+  ].find((candidate) => fs.existsSync(candidate));
+  const target = path.join(RUN_ARTIFACT_DIR, `${runId}-recording.webm`);
+  if (source) {
+    fs.copyFileSync(source, target);
+  } else {
+    // Header-only placeholder: enough for the artifact row, not for playback.
+    fs.writeFileSync(target, Buffer.from("1a45dfa3", "hex"));
+  }
+  return { file: target, bytes: fs.statSync(target).size };
+}
+
+function addArtifact(input: {
+  findingId?: string;
+  runId?: string;
+  kind: string;
+  filename: string;
+  mime: string | null;
+  bytes: number;
+  storagePath: string;
+}) {
+  const artifactId = id("artifact");
+  db.prepare(
+    `INSERT INTO artifacts (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, storage_path, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    artifactId,
+    input.findingId ?? null,
+    input.runId ?? null,
+    input.kind,
+    input.filename,
+    input.mime,
+    input.bytes,
+    input.storagePath,
+    iso(0),
+  );
+  return artifactId;
+}
+
+function writeJsonArtifact(runId: string, kind: string, filename: string, value: unknown) {
+  fs.mkdirSync(RUN_ARTIFACT_DIR, { recursive: true });
+  const target = path.join(RUN_ARTIFACT_DIR, `${runId}-${filename}`);
+  fs.writeFileSync(target, JSON.stringify(value, null, 2));
+  addArtifact({
+    runId,
+    kind,
+    filename,
+    mime: "application/json",
+    bytes: fs.statSync(target).size,
+    storagePath: target,
+  });
+}
+
+function seedReproHistory(findingId: string, steps: string[]) {
+  // A finished pass, an earlier failure, and one still running, so the history
+  // list, the outcome badges, and the in-flight state all have something to show.
+  const shapes = [
+    { outcome: "reproduced", status: "finished", minutesAgo: 30, withVideo: true },
+    { outcome: "not_reproduced", status: "finished", minutesAgo: 180, withVideo: true },
+    { outcome: "failed_to_run", status: "finished", minutesAgo: 1440, withVideo: false },
+    { outcome: null, status: "running", minutesAgo: 1, withVideo: false },
+  ] as const;
+
+  for (const shape of shapes) {
+    const runId = id("run");
+    db.prepare(
+      `INSERT INTO repro_runs (id, finding_id, queued_at, runner_started_at, started_at, finished_at,
+        outcome, summary, exit_code, error, created_artifacts, runner_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?)`,
+    ).run(
+      runId,
+      findingId,
+      iso(shape.minutesAgo + 2),
+      iso(shape.minutesAgo + 1),
+      iso(shape.minutesAgo),
+      shape.status === "finished" ? iso(shape.minutesAgo - 1) : null,
+      shape.outcome,
+      `[${DEMO_TAG}] ${
+        shape.outcome === "reproduced"
+          ? "Reproduced on the first attempt."
+          : shape.outcome === "not_reproduced"
+            ? "Could not reproduce; the flow completed normally."
+            : shape.outcome === "failed_to_run"
+              ? "Runner could not reach the target."
+              : "Replaying the recorded steps."
+      }`,
+      shape.outcome === "failed_to_run" ? 1 : 0,
+      shape.outcome === "failed_to_run" ? "net::ERR_CONNECTION_REFUSED" : null,
+      shape.status,
+    );
+
+    if (shape.withVideo) {
+      const video = writeVideo(runId);
+      addArtifact({
+        runId,
+        kind: "video",
+        filename: "recording.webm",
+        mime: "video/webm",
+        bytes: video.bytes,
+        storagePath: video.file,
+      });
+      // Timestamps let each step be jumped to in the player.
+      writeJsonArtifact(
+        runId,
+        "repro_step_timing",
+        "repro-step-timing.json",
+        steps.map((_step, index) => ({ index, startMs: 1200 + index * 2600 })),
+      );
+      writeJsonArtifact(runId, "console_log", "console.json", [
+        { level: "warning", text: "Deprecated lifecycle hook used", timestamp: iso(shape.minutesAgo) },
+        { level: "error", text: "Uncaught TypeError: cannot read properties of null", timestamp: iso(shape.minutesAgo) },
+      ]);
+    }
+  }
+}
+
+function seedActivity(findingId: string, statusFrom: string, statusTo: string) {
+  const entries = [
+    {
+      kind: "comment",
+      actorName: "Dana Whitfield",
+      body: "Reproduced on staging too. The modal mounts before the save response resolves.",
+      from: null,
+      to: null,
+      minutesAgo: 240,
+    },
+    {
+      kind: "status_changed",
+      actorName: "Dana Whitfield",
+      body: null,
+      from: statusFrom,
+      to: statusTo,
+      minutesAgo: 200,
+    },
+    {
+      kind: "comment",
+      actorName: "Ravi Anand",
+      body: "Picked this up. The fix is to await the mutation before opening the dialog.",
+      from: null,
+      to: null,
+      minutesAgo: 90,
+    },
+    {
+      kind: "assignee_changed",
+      actorName: "Ravi Anand",
+      body: null,
+      from: null,
+      to: "ravi@example.com",
+      minutesAgo: 85,
+    },
+  ];
+  for (const entry of entries) {
+    db.prepare(
+      `INSERT INTO finding_activity (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, body, dedupe_key, created_at)
+       VALUES (?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id("activity"),
+      findingId,
+      entry.kind,
+      entry.actorName.toLowerCase().replace(/\s+/g, "."),
+      entry.actorName,
+      entry.from,
+      entry.to,
+      entry.body,
+      id("dedupe"),
+      iso(entry.minutesAgo),
+    );
+  }
+}
+
+function seedAuthProfiles() {
+  const profiles = [
+    { name: "Demo admin session", status: "ready", error: null, validatedMinutesAgo: 45 },
+    { name: "Demo read-only session", status: "ready", error: null, validatedMinutesAgo: 600 },
+    {
+      name: "Demo expired session",
+      status: "error",
+      error: "Verification page redirected to the login form.",
+      validatedMinutesAgo: 4320,
+    },
+  ];
+  for (const profile of profiles) {
+    db.prepare(
+      `INSERT INTO auth_profiles (id, name, login_url, verify_url, status, last_validated_at, error, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id("auth"),
+      profile.name,
+      "https://app.example.com/login",
+      "https://app.example.com/settings/profile",
+      profile.status,
+      iso(profile.validatedMinutesAgo),
+      profile.error,
+      iso(10_000),
+      iso(profile.validatedMinutesAgo),
+    );
+  }
+}
+
+function seedIntegrations() {
+  // Connected-looking values so the Slack, Linear, and GitHub cards render their
+  // connected state. The tokens are obvious placeholders and reach nothing.
+  db.prepare(
+    `UPDATE settings SET
+       app_base_url = ?,
+       linear_api_key = ?, linear_team_id = ?, linear_team_name = ?,
+       linear_workspace_id = ?, linear_workspace_name = ?, auto_create_linear_issues = 1,
+       github_token = ?, github_repository = ?, github_account = ?, auto_create_github_issues = 1,
+       slack_access_token = ?, slack_team_id = ?, slack_team_name = ?,
+       slack_channel_id = ?, slack_channel_name = ?
+     WHERE id = 1`,
+  ).run(
+    "https://app.example.com",
+    "lin_api_demo_placeholder",
+    "team_demo",
+    "Quality",
+    "ws_demo",
+    "Example Corp",
+    "ghp_demo_placeholder",
+    "example-corp/web",
+    "example-corp",
+    "xoxb-demo-placeholder",
+    "T0DEMO",
+    "Example Corp",
+    "C0DEMO",
+    "#bugspray",
+  );
+}
+
+function seedOperationalHistory() {
+  const tools = ["submit_finding", "list_findings", "run_repro", "validate_repro_script", "get_finding"];
+  const statuses = ["success", "success", "success", "error", "success"];
+  for (let index = 0; index < 24; index += 1) {
+    db.prepare(
+      `INSERT INTO mcp_activity (id, tool_name, status, duration_ms, service_token_name, client_name, client_version, agent_name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id("mcp"),
+      tools[index % tools.length],
+      statuses[index % statuses.length],
+      120 + ((index * 37) % 900),
+      "demo-agent-token",
+      index % 2 === 0 ? "codex-cli" : "claude-code",
+      "1.4.0",
+      index % 3 === 0 ? "claude-agent" : "codex-cli",
+      iso(index * 17),
+    );
+  }
+
+  const outcomes = ["success", "success", "success", "schema_error", "upload_error"];
+  for (let index = 0; index < 15; index += 1) {
+    db.prepare(
+      `INSERT INTO ingestion_events (id, created_at, outcome, agent_name, source_run_id, finding_id, error, details, metadata_title, metadata_fields, artifact_count)
+       VALUES (?, ?, ?, ?, ?, NULL, ?, '[]', ?, '[]', ?)`,
+    ).run(
+      id("ingest"),
+      iso(index * 41),
+      outcomes[index % outcomes.length],
+      index % 2 === 0 ? "codex-cli" : "qa-bot",
+      `run-${1000 + index}`,
+      outcomes[index % outcomes.length] === "success" ? null : "metadata.reproSteps is required",
+      `Sweep finding ${index + 1}`,
+      index % 3,
+    );
+  }
+}
+
+function main() {
+  if (process.argv.includes("--reset")) {
+    reset();
+  }
+
+  const findings = db
+    .prepare(`SELECT id, status FROM findings WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 6`)
+    .all() as { id: string; status: string }[];
+
+  if (findings.length === 0) {
+    console.error("No findings to attach demo data to. Ingest some findings first.");
+    process.exit(1);
+  }
+
+  const steps = ["Open /settings/profile", "Change the display name", "Click Save", "Observe the blank modal"];
+  for (const [index, finding] of findings.entries()) {
+    seedReproHistory(finding.id, steps);
+    if (index < 3) {
+      seedActivity(finding.id, finding.status, index % 2 === 0 ? "in_progress" : "fixed");
+    }
+  }
+
+  seedAuthProfiles();
+  seedIntegrations();
+  seedOperationalHistory();
+
+  console.log(
+    `seeded: repro history on ${findings.length} findings, activity on ${Math.min(3, findings.length)}, ` +
+      `3 auth profiles, Slack/Linear/GitHub integrations, 24 MCP calls, 15 ingestion events`,
+  );
+}
+
+main();
