@@ -150,13 +150,12 @@ function seedReproHistory(findingId: string, steps: string[]) {
         bytes: video.bytes,
         storagePath: video.file,
       });
-      // Timestamps let each step be jumped to in the player.
-      writeJsonArtifact(
-        runId,
-        "repro_step_timing",
-        "repro-step-timing.json",
-        steps.map((_step, index) => ({ index, startMs: 1200 + index * 2600 })),
-      );
+      // Timestamps let each step be jumped to in the player. The reader expects
+      // a versioned envelope and 1-based indices starting at 1.
+      writeJsonArtifact(runId, "repro_step_timing", "repro-step-timing.json", {
+        version: 1,
+        steps: steps.map((_step, index) => ({ index: index + 1, startMs: index * 2600 })),
+      });
       writeJsonArtifact(runId, "console_log", "console.json", [
         { level: "warning", text: "Deprecated lifecycle hook used", timestamp: iso(shape.minutesAgo) },
         { level: "error", text: "Uncaught TypeError: cannot read properties of null", timestamp: iso(shape.minutesAgo) },
@@ -225,9 +224,15 @@ function seedAuthProfiles() {
     { name: "Demo read-only session", status: "ready", error: null, validatedMinutesAgo: 600 },
     {
       name: "Demo expired session",
-      status: "error",
+      status: "expired",
       error: "Verification page redirected to the login form.",
       validatedMinutesAgo: 4320,
+    },
+    {
+      name: "Demo invalid session",
+      status: "invalid",
+      error: "Stored cookies were rejected by the application.",
+      validatedMinutesAgo: 8640,
     },
   ];
   for (const profile of profiles) {
@@ -254,20 +259,24 @@ function seedIntegrations() {
   db.prepare(
     `UPDATE settings SET
        app_base_url = ?,
-       linear_api_key = ?, linear_team_id = ?, linear_team_name = ?,
+       linear_api_key = ?, linear_oauth_tokens = ?, linear_team_id = ?, linear_team_name = ?,
        linear_workspace_id = ?, linear_workspace_name = ?, auto_create_linear_issues = 1,
-       github_token = ?, github_repository = ?, github_account = ?, auto_create_github_issues = 1,
+       github_token = ?, github_installation_id = ?, github_repository_id = ?,
+       github_repository = ?, github_account = ?, auto_create_github_issues = 1,
        slack_access_token = ?, slack_team_id = ?, slack_team_name = ?,
        slack_channel_id = ?, slack_channel_name = ?
      WHERE id = 1`,
   ).run(
     "https://app.example.com",
     "lin_api_demo_placeholder",
+    JSON.stringify({ accessToken: "lin_oauth_demo_placeholder", createdAt: new Date().toISOString() }),
     "team_demo",
     "Quality",
     "ws_demo",
     "Example Corp",
     "ghp_demo_placeholder",
+    424242,
+    987654,
     "example-corp/web",
     "example-corp",
     "xoxb-demo-placeholder",
@@ -322,16 +331,27 @@ function main() {
   }
 
   const findings = db
-    .prepare(`SELECT id, status FROM findings WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 6`)
-    .all() as { id: string; status: string }[];
+    .prepare(
+      `SELECT id, status, repro_steps FROM findings WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 6`,
+    )
+    .all() as { id: string; status: string; repro_steps: string }[];
 
   if (findings.length === 0) {
     console.error("No findings to attach demo data to. Ingest some findings first.");
     process.exit(1);
   }
 
-  const steps = ["Open /settings/profile", "Change the display name", "Click Save", "Observe the blank modal"];
   for (const [index, finding] of findings.entries()) {
+    // Time the finding's own steps: a timing per step the UI does not list would
+    // put a marker on the scrubber with nothing to jump to.
+    let steps: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(finding.repro_steps);
+      steps = Array.isArray(parsed) ? parsed.filter((step): step is string => typeof step === "string") : [];
+    } catch {
+      steps = [];
+    }
+    if (steps.length === 0) continue;
     seedReproHistory(finding.id, steps);
     if (index < 3) {
       seedActivity(finding.id, finding.status, index % 2 === 0 ? "in_progress" : "fixed");
@@ -344,7 +364,7 @@ function main() {
 
   console.log(
     `seeded: repro history on ${findings.length} findings, activity on ${Math.min(3, findings.length)}, ` +
-      `3 auth profiles, Slack/Linear/GitHub integrations, 24 MCP calls, 15 ingestion events`,
+      `4 auth profiles, Slack/Linear/GitHub integrations, 24 MCP calls, 15 ingestion events`,
   );
 }
 
