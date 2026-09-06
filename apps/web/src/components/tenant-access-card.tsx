@@ -1,4 +1,5 @@
 import type { FormEvent } from "react";
+import { copyText } from "./clipboard";
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { ServiceToken, ServiceTokenScope, TenantMember, TenantRole } from "@shared/types";
@@ -147,14 +148,13 @@ export function TenantAccessCard({
   }
 
   async function copyToken() {
-    try {
-      await navigator.clipboard.writeText(newToken);
+    if (await copyText(newToken)) {
       setCopied(true);
       setError("");
-    } catch {
-      setCopied(false);
-      setError("Could not copy the token. Select it and copy it manually.");
+      return;
     }
+    setCopied(false);
+    setError("Could not copy the token. Select it and copy it manually.");
   }
 
   function startBusy(key: string) {

@@ -1,4 +1,5 @@
 import { Check, Copy } from "lucide-react";
+import { copyText } from "./clipboard";
 import { useEffect, useState } from "react";
 import { buildClaudeCodeMcpSetupHandoff, buildCodexMcpSetupHandoff } from "../agent-handoff";
 import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle } from "@useagentflow/ui/react/primitives";
@@ -34,12 +35,7 @@ export function McpSetupCard({
   }, [copyStatus]);
 
   async function copySetup() {
-    try {
-      await navigator.clipboard.writeText(setup.content);
-      setCopyStatus("copied");
-    } catch {
-      setCopyStatus("failed");
-    }
+    setCopyStatus(await copyText(setup.content) ? "copied" : "failed");
   }
 
   return (

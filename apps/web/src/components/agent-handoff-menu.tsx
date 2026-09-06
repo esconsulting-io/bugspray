@@ -1,4 +1,5 @@
 import { Bot, Check } from "lucide-react";
+import { copyText } from "./clipboard";
 import { useEffect, useId, useRef, useState } from "react";
 import type { buildAgentHandoff } from "../agent-handoff";
 import { AFButton } from "@useagentflow/ui/react/primitives";
@@ -29,13 +30,12 @@ export function AgentHandoffMenu({
   }, [copied]);
 
   async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(handoff.prompt);
+    if (await copyText(handoff.prompt)) {
       setCopied(true);
       onError("");
-    } catch {
-      onError("Could not copy the agent prompt. Check browser clipboard permissions and try again.");
+      return;
     }
+    onError("Could not copy the agent prompt. Check browser clipboard permissions and try again.");
   }
 
   function positionMenu() {
