@@ -742,14 +742,16 @@ function Dashboard() {
       <AFCard>
         <AFCardContent className="flex flex-wrap items-center gap-2">
           <AFDropdown
-            className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
+            className="w-40"
+            triggerClassName={cn(status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
             value={status}
             options={statusFilterOptions}
             onValueChange={(value) => updateParam("status", value)}
             aria-label="Filter by status"
           />
           <AFDropdown
-            className={cn("w-40", selectedSeverityFilter?.className, selectedSeverityFilter && "hover:brightness-95")}
+            className="w-40"
+            triggerClassName={cn(selectedSeverityFilter?.className, selectedSeverityFilter && "hover:brightness-95")}
             value={severityFilter}
             options={severityFilterOptions}
             onValueChange={(value) => updateParam("severity", value)}
@@ -855,7 +857,7 @@ function Dashboard() {
           <div className="overflow-x-auto">
             <AFTable
               columns={[
-                { key: "status", label: "Status", sortable: true, cell: tableCell<Finding>((finding) => (
+                { key: "status", label: "Status", sortable: true, width: "170px", cell: tableCell<Finding>((finding) => (
                   selectionMode
                     ? <StatusBadge status={finding.status} />
                     : <StatusSelect
@@ -864,7 +866,7 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} status`}
                       />
                 )) },
-                { key: "severity", label: "Severity", sortable: true, cell: tableCell<Finding>((finding) => (
+                { key: "severity", label: "Severity", sortable: true, width: "170px", cell: tableCell<Finding>((finding) => (
                   selectionMode
                     ? <SeverityBadge severity={finding.severity} />
                     : <SeveritySelect
@@ -874,7 +876,7 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} severity`}
                       />
                 )) },
-                { key: "title", label: "Title", sortable: true, minWidth: "320px", cell: tableCell<Finding>((finding) => (
+                { key: "title", label: "Title", sortable: true, width: "360px", cell: tableCell<Finding>((finding) => (
                   <>
                     {selectionMode
                       ? <span className="font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></span>
@@ -896,15 +898,15 @@ function Dashboard() {
                     <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
                   </>
                 )) },
-                { key: "createdAt", label: "Found at", sortable: true, cell: tableCell<Finding>((finding) => formatDate(finding.createdAt)) },
-                { key: "updatedAt", label: "Updated", sortable: true, cell: tableCell<Finding>((finding) => formatDate(finding.updatedAt)) },
-                { key: "lastResult", label: "Last repro result", sortable: true, cell: tableCell<Finding>((finding) => (
+                { key: "createdAt", label: "Found at", sortable: true, width: "185px", cell: tableCell<Finding>((finding) => formatDate(finding.createdAt)) },
+                { key: "updatedAt", label: "Updated", sortable: true, width: "185px", cell: tableCell<Finding>((finding) => formatDate(finding.updatedAt)) },
+                { key: "lastResult", label: "Last repro result", sortable: true, width: "165px", cell: tableCell<Finding>((finding) => (
                   <OutcomeBadge
                     outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
                     className="whitespace-nowrap !text-sm"
                   />
                 )) },
-                { key: "lastRepro", label: "Last repro run", sortable: true, cell: tableCell<Finding>((finding) => (
+                { key: "lastRepro", label: "Last repro run", sortable: true, width: "140px", cell: tableCell<Finding>((finding) => (
                   finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"
                 )) }
               ]}
@@ -4092,7 +4094,8 @@ function SeveritySelect({
 
   return (
     <AFDropdown
-      className={cn("status-motion !min-w-0 w-28 !gap-2 !px-2 hover:brightness-95", classes)}
+      className="status-motion !min-w-0 w-28"
+      triggerClassName={cn("!gap-2 !px-2 hover:brightness-95", classes)}
       value={level}
       options={severityOptions}
       onValueChange={(value) => {
@@ -4122,7 +4125,8 @@ function StatusSelect({
   return (
     <AFDropdown
       align={align}
-      className={cn("status-motion w-36 !gap-2 !px-2 hover:brightness-95", statusColor(value))}
+      className="status-motion w-36"
+      triggerClassName={cn("!gap-2 !px-2 hover:brightness-95", statusColor(value))}
       value={value}
       options={statusMenuOptions}
       onValueChange={(status) => onChange(status as FindingStatus)}
