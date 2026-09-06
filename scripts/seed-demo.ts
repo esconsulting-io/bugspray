@@ -41,6 +41,8 @@ function reset() {
     db.prepare(`DELETE FROM repro_runs WHERE id = ?`).run(run.id);
   }
   db.prepare(`DELETE FROM auth_profiles WHERE name LIKE ?`).run("Demo %");
+  db.prepare(`DELETE FROM findings WHERE title LIKE ?`).run("%`%");
+  db.prepare(`DELETE FROM tenant_memberships WHERE email LIKE ?`).run("%@example.com");
   console.log(`reset: removed ${runs.length} demo repro runs and demo auth profiles`);
 }
 
@@ -128,11 +130,11 @@ function seedReproHistory(findingId: string, steps: string[]) {
       shape.outcome,
       `[${DEMO_TAG}] ${
         shape.outcome === "reproduced"
-          ? "Reproduced on the first attempt."
+          ? "Reproduced on the first attempt; `save()` resolved after the modal opened."
           : shape.outcome === "not_reproduced"
             ? "Could not reproduce; the flow completed normally."
             : shape.outcome === "failed_to_run"
-              ? "Runner could not reach the target."
+              ? "Runner could not reach the target; `net::ERR_CONNECTION_REFUSED` on `/login`."
               : "Replaying the recorded steps."
       }`,
       shape.outcome === "failed_to_run" ? 1 : 0,
@@ -216,6 +218,97 @@ function seedActivity(findingId: string, statusFrom: string, statusTo: string) {
       iso(entry.minutesAgo),
     );
   }
+}
+
+function seedMembers() {
+  // Assignee pickers and the team view read tenant memberships, so an empty
+  // table leaves both with nothing to choose from.
+  const members = [
+    { email: "dana.whitfield@example.com", role: "owner" },
+    { email: "ravi.anand@example.com", role: "admin" },
+    { email: "mei.tanaka@example.com", role: "reviewer" },
+    { email: "sam.okonkwo@example.com", role: "reviewer" },
+    { email: "priya.raman@example.com", role: "read_only" },
+  ];
+  for (const member of members) {
+    db.prepare(
+      `INSERT OR REPLACE INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)`,
+    ).run(member.email, member.role, iso(20_000), iso(500));
+  }
+  return members;
+}
+
+/**
+ * Findings whose text exercises inline code. Titles, repro steps, description
+ * lines, and run summaries all render backticked spans, and nothing in the
+ * ingested data happens to contain any, so that formatting goes unreviewed.
+ */
+function seedInlineCodeFindings(assignees: string[]) {
+  const rows = [
+    {
+      title: "`POST /api/findings` rejects a valid `metadata` payload",
+      description:
+        "What happened:\nPosting a payload with `reproSteps` set returns `400`.\n\n" +
+        "Expected behavior:\nThe request is accepted and returns `201`.\n\n" +
+        "Actual behavior:\nThe API reports `metadata.reproSteps is required`.\n\n" +
+        "User impact:\nAgents cannot file findings.\n\n" +
+        "Evidence:\nSee the attached `console.json`.",
+      steps: [
+        "Run `curl -X POST /api/findings -F metadata=@payload.json`",
+        "Inspect the `error` field in the response",
+        "Compare against `metadataSchema` from `/api/findings/schema`",
+      ],
+      severity: 8.2,
+      tags: ["api", "ingestion"],
+    },
+    {
+      title: "`useReproPlayer` leaks a listener when `videoRef` changes",
+      description:
+        "What happened:\nThe `timeupdate` handler is registered twice.\n\n" +
+        "Expected behavior:\nThe previous listener is removed in the cleanup.\n\n" +
+        "Actual behavior:\n`removeEventListener` is called with a new closure.\n\n" +
+        "User impact:\nScrubbing gets slower the longer the page is open.\n\n" +
+        "Evidence:\nHeap snapshot attached.",
+      steps: [
+        "Open a finding with a recording",
+        "Switch evidence with the `[` and `]` keys ten times",
+        "Observe listener count in `getEventListeners(video)`",
+      ],
+      severity: 5.4,
+      tags: ["web", "performance"],
+    },
+  ];
+
+  const startNumber =
+    (db.prepare(`SELECT COALESCE(MAX(public_number), 0) AS max FROM findings`).get() as { max: number })
+      .max + 1;
+
+  rows.forEach((row, index) => {
+    const findingId = id("finding");
+    db.prepare(
+      `INSERT INTO findings (id, public_number, title, description, analysis, analysis_confidence, url,
+         severity, status, assignee_email, repro_steps, tags, agent_name, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'medium', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      findingId,
+      startNumber + index,
+      row.title,
+      row.description,
+      "Checks performed: traced the request through `parseFindingFieldUpdates`. Likely explanation: unverified.",
+      "https://app.example.com/settings/profile",
+      row.severity,
+      index === 0 ? "open" : "in_progress",
+      assignees[index % assignees.length] ?? null,
+      JSON.stringify(row.steps),
+      JSON.stringify(row.tags),
+      "codex-cli",
+      iso(300 + index * 60),
+      iso(120 + index * 60),
+    );
+    seedReproHistory(findingId, row.steps);
+    seedActivity(findingId, "needs_review", "in_progress");
+  });
+  return rows.length;
 }
 
 function seedAuthProfiles() {
@@ -319,7 +412,7 @@ function seedOperationalHistory() {
       index % 2 === 0 ? "codex-cli" : "qa-bot",
       `run-${1000 + index}`,
       outcomes[index % outcomes.length] === "success" ? null : "metadata.reproSteps is required",
-      `Sweep finding ${index + 1}`,
+      `Sweep finding ${index + 1}: \`GET /api/records\` returned \`500\``,
       index % 3,
     );
   }
@@ -358,13 +451,26 @@ function main() {
     }
   }
 
+  const members = seedMembers();
+  const assignees = members.filter(({ role }) => role !== "read_only").map(({ email }) => email);
+  for (const [index, finding] of findings.entries()) {
+    if (index % 2 === 0) {
+      db.prepare(`UPDATE findings SET assignee_email = ? WHERE id = ?`).run(
+        assignees[index % assignees.length],
+        finding.id,
+      );
+    }
+  }
+  const inlineCodeFindings = seedInlineCodeFindings(assignees);
+
   seedAuthProfiles();
   seedIntegrations();
   seedOperationalHistory();
 
   console.log(
     `seeded: repro history on ${findings.length} findings, activity on ${Math.min(3, findings.length)}, ` +
-      `4 auth profiles, Slack/Linear/GitHub integrations, 24 MCP calls, 15 ingestion events`,
+      `${members.length} members, ${inlineCodeFindings} inline-code findings, 4 auth profiles, ` +
+      `Slack/Linear/GitHub integrations, 24 MCP calls, 15 ingestion events`,
   );
 }
 
