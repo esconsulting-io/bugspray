@@ -125,7 +125,7 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
 const statusMenuOptions = statuses.map((status) => ({
   value: status,
   label: statusLabel(status),
-  className: statusColor(status)
+  className: cn(statusColor(status), statusHoverColor(status))
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
 const lastReproFilterOptions = [
@@ -866,7 +866,7 @@ function Dashboard() {
                         aria-label={`Update ${finding.title} status`}
                       />
                 )) },
-                { key: "severity", label: "Severity", sortable: true, width: "170px", cell: tableCell<Finding>((finding) => (
+                { key: "severity", label: "Severity", sortable: true, width: "170px", align: "left", cell: tableCell<Finding>((finding) => (
                   selectionMode
                     ? <SeverityBadge severity={finding.severity} />
                     : <SeveritySelect
@@ -913,7 +913,14 @@ function Dashboard() {
               getRowId={tableRowId<Finding>((finding) => finding.id)}
               getRowSelectionLabel={tableRowId<Finding>((finding) => `Select ${finding.title}`)}
               loading={loading}
-              onRowClick={selectionMode ? undefined : (row) => openFinding(row as unknown as Finding)}
+              onRowClick={(row) => {
+                const finding = row as unknown as Finding;
+                if (selectionMode) {
+                  toggleFindingSelection(finding.id);
+                  return;
+                }
+                openFinding(finding);
+              }}
               onSelectionChange={selectionMode ? (ids) => setSelectedFindingIds(new Set(ids)) : undefined}
               onSortChange={(nextSorting) => {
                 const next = nextSorting[0];
@@ -4068,7 +4075,7 @@ const severityOptions = FINDING_SEVERITY_BUCKETS.map(({ level, score }) => ({
   value: level,
   label: level,
   score,
-  className: findingSeverityClasses[level]
+  className: cn(findingSeverityClasses[level], findingSeverityHoverClasses[level])
 }));
 const severityFilterOptions = [{ value: "", label: "All severities" }, ...severityOptions];
 
