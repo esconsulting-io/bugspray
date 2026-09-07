@@ -29,6 +29,18 @@ API:
 http://localhost:3737/api
 ```
 
+### Populated UI preview
+
+In an isolated local checkout, start `pnpm dev` once to initialize its own database, then run `pnpm preview:seed` (requires `ffmpeg` and Playwright Chromium; install it with `pnpm exec playwright install chromium` if needed). The additive seed preserves existing findings and comments and creates 52 synthetic findings, two recorded sample videos, screenshots, timestamped and plain reproduction steps, multiple reproduction outcomes, comments/activity, and five authentication profiles. Rerunning it does not duplicate rows. Generated media and SQLite records stay untracked under `data/`. The command prints the two finding numbers with video evidence.
+
+Restart the same preview server with:
+
+```bash
+BUGSPRAY_UI_PREVIEW=1 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 PORT=3737 pnpm dev
+```
+
+Use a free port for this checkout. Findings and comments remain editable in local SQLite. Settings, connected GitHub/Linear/Slack examples, and admin metrics use read-only display fixtures; provider actions and reproduction execution are blocked. No credentials are included. Demo authentication profiles illustrate states and do not contain login sessions. The preview fixture switch is rejected in production.
+
 ## MCP Server
 
 bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates OAuth-first install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.

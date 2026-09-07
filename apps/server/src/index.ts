@@ -1683,6 +1683,11 @@ app.get("/api/health", (_req, res) => {
 app.get("/api/session", accessControl.sessionStatus);
 app.post("/api/session", accessControl.login);
 app.delete("/api/session", accessControl.logout);
+if (process.env.BUGSPRAY_UI_PREVIEW === "1") {
+  const { createUiPreviewRouter } = await import("./ui-preview.js");
+  app.use("/api", accessControl.requireApiAccess);
+  app.use(createUiPreviewRouter(DATA_DIR, getSettings));
+}
 app.get("/api/integrations/github/callback", async (req, res, next) => {
   try {
     if (!GITHUB_CONFIG) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
