@@ -2387,7 +2387,6 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
 
 export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: ReproRun[]; showFixVerifications: boolean; now: number }) {
   return (
-    <div className="overflow-x-auto">
       <Table
         columns={[{ key: "started", label: "Started", width: "12rem" }, { key: "outcome", label: "Outcome", width: "10rem" }, ...(showFixVerifications ? [{ key: "fix", label: "Fix", width: "10rem" }] : []), { key: "summary", label: "Summary" }, { key: "duration", label: "Duration", width: "7rem" }]}
         rows={runs.map((run) => ({
@@ -2398,7 +2397,6 @@ export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: R
           duration: duration(run.startedAt || run.queuedAt, run.finishedAt, now)
         }))}
       />
-    </div>
   );
 }
 
@@ -3152,8 +3150,8 @@ function SettingsPage({ session }: { session: Session }) {
           </Card>
 
           <Card className="space-y-4 p-5">
-            <div>
-              <h2 className="text-base font-semibold text-slate-950">Authentication profiles</h2>
+            <CardHeader className="p-0">
+              <CardTitle>Authentication profiles</CardTitle>
               <p className="mt-1 text-sm leading-6 text-slate-600">
                 {settings.localAuthBrowserAvailable
                   ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
@@ -3161,7 +3159,7 @@ function SettingsPage({ session }: { session: Session }) {
                     ? "Upload a session through the local bugspray MCP or configure encrypted credentials for a dedicated test account. Automatic sign-in runs only inside Bugspray's isolated browser and credentials are never exposed to agents."
                     : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
               </p>
-            </div>
+            </CardHeader>
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Profile name</span>
@@ -3437,10 +3435,10 @@ function SettingsPage({ session }: { session: Session }) {
           </Card>
 
           <Card className="space-y-4 p-5">
-            <div>
-              <h2 className="text-base font-semibold text-slate-950">Reproduction</h2>
+            <CardHeader className="p-0">
+              <CardTitle>Reproduction</CardTitle>
               <p className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</p>
-            </div>
+            </CardHeader>
             <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Timeout</span>
@@ -3596,7 +3594,6 @@ function PrRunPage() {
                 : "Impact analysis has not been reported for this run yet."}
             </EmptyState>
           ) : (
-            <div className="overflow-x-auto">
               <Table
                 columns={[{ key: "route", label: "Route", width: "14rem" }, { key: "share", label: "Sweep share", width: "8rem" }, { key: "reasons", label: "Why it is at risk" }]}
                 rows={impact.impactedRoutes.map((route) => ({
@@ -3607,7 +3604,6 @@ function PrRunPage() {
                   </li>)}</ul>
                 }))}
               />
-            </div>
           )}
           {impact && impact.uncoveredChanges.length > 0 && (
             <div className="mt-4 space-y-1 text-xs text-slate-600">
@@ -3640,7 +3636,6 @@ function PrRunPage() {
           {prRun.replays.length === 0 ? (
             <EmptyState>No known finding lives on the impacted routes.</EmptyState>
           ) : (
-            <div className="overflow-x-auto">
               <Table
                 columns={[{ key: "finding", label: "Finding" }, { key: "route", label: "Route", width: "14rem" }, { key: "status", label: "Status when selected", width: "12rem" }, { key: "replay", label: "Replay" }]}
                 rows={prRun.replays.map((replay) => ({
@@ -3650,7 +3645,6 @@ function PrRunPage() {
                   replay: <><PrRunReplayBadge outcome={replay.outcome} />{replay.reason && <div className="mt-1 text-xs text-slate-500">{replay.reason}</div>}</>
                 }))}
               />
-            </div>
           )}
         </CardContent>
       </Card>
@@ -3698,7 +3692,6 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
         {stats.recentEvents.length === 0 ? (
           <EmptyState>No ingestion attempts have been logged yet.</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
             <Table
               columns={[{ key: "time", label: "Time", width: "11rem" }, { key: "outcome", label: "Outcome", width: "10rem" }, { key: "agent", label: "Agent", width: "9rem" }, { key: "title", label: "Title" }, { key: "reason", label: "Reason" }, { key: "artifacts", label: "Artifacts", width: "6rem" }]}
               rows={visibleEvents.map((event) => ({
@@ -3710,7 +3703,6 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
                 artifacts: event.artifactCount
               }))}
             />
-          </div>
         )}
         <PaginationFooter label="ingestion attempts" page={page} pageSize={pageSize} total={stats.recentEvents.length} onPageChange={setPage} />
       </CardContent>
@@ -3896,7 +3888,6 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
         {activity.length === 0 ? (
           <EmptyState>No MCP tool calls have been logged yet.</EmptyState>
         ) : (
-          <div className="overflow-x-auto">
             <Table
               columns={[{ key: "time", label: "Time", width: "11rem" }, { key: "tool", label: "Tool", width: "12rem" }, { key: "result", label: "Result", width: "7rem" }, { key: "actor", label: "Actor" }, { key: "context", label: "Context" }, { key: "validation", label: "Validation" }, { key: "duration", label: "Duration", width: "7rem" }]}
               rows={visibleActivity.map((event) => ({
@@ -3913,7 +3904,6 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
                 duration: formatDurationMs(event.durationMs)
               }))}
             />
-          </div>
         )}
         <PaginationFooter label="MCP activity" page={page} pageSize={pageSize} total={activity.length} onPageChange={setPage} />
       </CardContent>
