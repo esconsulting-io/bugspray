@@ -748,7 +748,7 @@ function Dashboard() {
   return (
     <div className="space-y-4">
       <Card>
-        <CardContent className="flex flex-wrap items-center gap-2">
+        <CardContent className="flex flex-wrap items-center gap-2 p-4">
           <MenuSelect
             className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
             value={status}
@@ -806,7 +806,7 @@ function Dashboard() {
 
       {selectionMode && (
         <Card aria-label="Bulk finding actions">
-          <CardContent className="flex flex-wrap items-center gap-2">
+          <CardContent className="flex flex-wrap items-center gap-2 p-4">
             <span className="mr-1 text-sm font-medium text-slate-700" aria-live="polite">
               {selectedFindings.length} selected
             </span>
@@ -947,7 +947,7 @@ function Dashboard() {
             }}
           />
           {pagination.total > 0 && (
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
+            <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4 text-sm text-slate-600">
               <span>
                 {(pagination.page - 1) * pagination.pageSize + 1}–{Math.min(pagination.page * pagination.pageSize, pagination.total)} of {pagination.total}
               </span>
