@@ -1,6 +1,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolRequestSchema,
+  type CallToolResult,
+  type ToolAnnotations
+} from "@modelcontextprotocol/sdk/types.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, openAsBlob } from "node:fs";
@@ -100,7 +104,7 @@ const generatedContentInvariantGuidance =
 const isolatedFixtureGuidance =
   "When isolated fixture names are user-visible, use a short descriptive label and rely on a product-assigned number for identity when available. Add a suffix only when the product requires unique names, and keep it as short as that constraint allows. Never expose the full QA_REPRO_RUN_ID in a user-visible name.";
 const reproReliabilityRequirements =
-  `Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run. ${realisticInputGuidance}`;
+  "Readiness and precondition proof (required): Before attaching or retrying, verify every starting-state locator, enabled action target, and required precondition in the selected authentication profile with Playwright web-first assertions using a 30-second timeout. Shared-state restoration (required when mutating existing data): Restore it in a finally block and assert the restored state; if restoration cannot be made reliable, create isolated data or do not submit. failed_to_run is runner-owned; repro scripts must use inconclusive when setup, final state, or cleanup cannot be verified and must not overwrite their result with failed_to_run.";
 const durableOutcomeGuidance =
   "Durable outcome proof (required): not_reproduced must follow a positive visible healthy signal; absence of the bug signal alone is inconclusive. Assert the exact field, row, cell, alert, or status that distinguishes each outcome instead of matching aggregate dialog, table, or page text. Interaction and evidence locators have different jobs: a checkbox, radio, or switch locator may resolve to a visually hidden native input in a custom control. Use it to detect state or interact, but prove the outcome with a separate rendered label, row, or status locator. Use an explicit bug-or-healthy locator race instead of an opaque boolean predicate. Before writing either conclusive outcome, select the rendered evidence locator for the winning outcome, scroll that evidence locator into view, and assert expect(evidence).toBeInViewport({ ratio: 1 }); toBeVisible alone does not prove that the retained video shows the evidence.";
 const inconclusiveReasonGuidance =
@@ -259,7 +263,7 @@ const duplicateCheckSchema = z.object({
 }).strict().describe("Required self-attestation that duplicate findings were checked before submission.");
 const reproScriptPathSchema = z.string().min(1);
 const rerunnableReproContract =
-  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} ${durableOutcomeGuidance} ${generatedContentInvariantGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
+  `Before attaching, run the script in the target environment when possible and verify it reaches reproduced or not_reproduced. ${reproStepMarkerContract} ${reproReliabilityRequirements} ${realisticInputGuidance} ${durableOutcomeGuidance} ${generatedContentInvariantGuidance} ${inconclusiveReasonGuidance} It must be rerunnable with the selected authentication profile: start from a verified ready state, use semantic locators or stable data-testid values, and explicitly handle both the bug and healthy terminal states. Create isolated state when safe. ${isolatedFixtureGuidance} Every reproduced branch must prove the finding's exact named symptom; ambiguous fallback states are inconclusive. ${sharedFixtureGuidance}`;
 const reproPreflightContract =
   "Validate against the full deterministic-repro and durability contract in get_reporting_guide: exact Repro N mapping, verified readiness and preconditions, rerunnable cleanup, an explicit bug-or-healthy terminal race, rendered positive outcome evidence, and categorized inconclusive results.";
 const reproRetryContract =
@@ -278,17 +282,17 @@ const localAutomationSchema = z.object({
   )
 }).strict().describe("Required deterministic Playwright repro. Bugspray records its validation run as visual evidence.");
 const inlineArtifactSchema = z.object({
-  filename: z.string().trim().min(1).max(255).describe("Filename with a supported extension; directory paths are not allowed."),
+  filename: z.string().trim().min(1).max(255).describe("Filename with a supported extension; no directory path."),
   dataBase64: z.string().min(1).max(MAX_INLINE_ARTIFACT_BASE64_LENGTH).describe(
-    "Base64-encoded file contents. Each inline artifact may be at most 25 MB before encoding."
+    "Base64-encoded contents; 25 MB decoded maximum."
   )
 }).strict();
 const inlineReproScriptSchema = z.object({
-  filename: z.string().trim().min(1).max(255).describe("Filename with a supported .ts, .js, or .mjs extension; directory paths are not allowed."),
+  filename: z.string().trim().min(1).max(255).describe("A .ts, .js, or .mjs filename without a directory path."),
   source: z.string().min(1).max(MAX_REPRO_SCRIPT_BYTES).refine(
     (source) => Buffer.byteLength(source, "utf8") <= MAX_REPRO_SCRIPT_BYTES,
     "Playwright source must be at most 2 MB when encoded as UTF-8."
-  ).describe("Plain UTF-8 Playwright source. Do not base64-encode it. At most 2 MB.")
+  ).describe("Plain UTF-8 Playwright source, not base64; 2 MB maximum.")
 }).strict();
 const inlineAutomationSchema = z.object({
   status: z.literal("attached"),
@@ -371,11 +375,11 @@ const discoveryLocatorSchema = z.discriminatedUnion("by", [
   z.object({ by: z.literal("testId"), value: z.string().min(1) }).strict(),
   z.object({ by: z.literal("text"), value: z.string().min(1), exact: z.boolean().optional() }).strict(),
   z.object({ by: z.literal("css"), value: z.string().min(1) }).strict()
-]).describe("A locator that must resolve to exactly one element. Prefer role, label, or testId over CSS.");
+]).describe("Must resolve to exactly one element; prefer role, label, or testId to CSS.");
 const discoveryPositionSchema = z.object({
   x: z.number().finite().nonnegative(),
   y: z.number().finite().nonnegative()
-}).strict().describe("A position in CSS pixels relative to the element's top-left padding corner.");
+}).strict().describe("CSS-pixel position relative to the element's top-left padding corner.");
 
 function withSubmitValidation<T extends z.ZodObject>(schema: T) {
   return schema.superRefine((value, context) => {
@@ -395,6 +399,15 @@ function withSubmitValidation<T extends z.ZodObject>(schema: T) {
       });
     }
   });
+}
+
+function toolMetadata<InputSchema extends z.ZodType>(
+  title: string,
+  description: string,
+  inputSchema: InputSchema,
+  annotations: ToolAnnotations
+) {
+  return { title, description, inputSchema, annotations };
 }
 
 export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) {
@@ -691,7 +704,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it, fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
+        "Move a published finding through remediation: in_progress while actively fixing it; fixed only after verification; open returns it to the backlog; dismissed marks a confirmed false positive with feedback; duplicate closes a duplicate. To reverse a false-positive decision, choose a non-dismissed status and set falsePositiveFeedback to null; the feedback stays in audit history but is no longer returned or displayed.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
         status: z.enum(MCP_SETTABLE_FINDING_STATUSES),
@@ -719,7 +732,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Withdraw an invalid validation draft",
       description:
-        "Archive an action_required or platform_error validation draft after evidence shows it is not a valid bug. Published findings and running validations cannot be withdrawn with this tool; retained evidence remains available by direct link.",
+        "Archive an invalid action_required or platform_error validation draft. Published findings and running validations cannot be withdrawn; direct-link evidence remains.",
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
@@ -728,15 +741,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }))
   );
 
+  const runFindingReproTool = toolMetadata("Run a finding's canonical repro", 'Run the canonical Playwright repro. Call wait_for_findings, then fetch the full finding for runner-recorded evidence. Conclusive outcomes automatically update status: not_reproduced sets fixed; reproduced sets open unless in_progress; other outcomes leave status unchanged.', z.object({ findingId: z.string().trim().min(1) }).strict(), { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true });
   server.registerTool(
     "run_finding_repro",
-    {
-      title: "Run a finding's canonical repro",
-      description:
-        'Run the finding\'s existing canonical Playwright repro in Bugspray. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress; other outcomes leave status unchanged.',
-      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
-    },
+    runFindingReproTool,
     async ({ findingId }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}/repro`, {
       method: "POST"
     }))
@@ -747,7 +755,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit fix PR",
       description:
-        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed, while reproduced preserves in_progress remediation and otherwise sets it open. An open finding returns a structured recommendation to mark it in progress.",
+        "Link a fix PR without requiring a deployment, or verify an exact reachable build. PR URL and commit SHA alone record the fix as not verified and leave status unchanged. With a target URL, Bugspray reuses the canonical repro unless given a replacement; not_reproduced sets fixed, while reproduced preserves in_progress or otherwise sets open. An open finding returns a structured recommendation to mark it in progress.",
       inputSchema: fixVerificationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -800,26 +808,17 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }
   );
 
+  const getIngestionStatsTool = toolMetadata("Get bugspray ingestion stats", "Inspect recent submission successes and schema, upload, or server errors.", z.object({}), readOnlyAnnotations);
   server.registerTool(
     "get_ingestion_stats",
-    {
-      title: "Get bugspray ingestion stats",
-      description: "Inspect recent submission successes and descriptive schema, upload, or server errors.",
-      inputSchema: z.object({}),
-      annotations: readOnlyAnnotations
-    },
+    getIngestionStatsTool,
     async () => toolResult(await api("/ingestion-stats"))
   );
 
+  const listAuthProfilesTool = toolMetadata("List bugspray authentication profiles", "List safe profile metadata before protected findings. previewOriginPatterns defines preview hosts allowed by start_authenticated_discovery.applicationUrl. State files, cookies, credentials, and server paths are never returned.", z.object({}), readOnlyAnnotations);
   server.registerTool(
     "list_auth_profiles",
-    {
-      title: "List bugspray authentication profiles",
-      description:
-        "List safe authentication profile metadata before submitting a protected finding. previewOriginPatterns shows which preview hosts a profile may explore through start_authenticated_discovery's applicationUrl. State files, cookies, credentials, and server paths are never returned.",
-      inputSchema: z.object({}),
-      annotations: readOnlyAnnotations
-    },
+    listAuthProfilesTool,
     async () => {
       const result = await api("/auth-profiles") as { authProfiles?: Array<Record<string, unknown>> };
       return toolResult({
@@ -849,7 +848,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start authenticated browser discovery",
         description:
-          "Queue an isolated bugspray browser using a ready authentication profile or automatic reauthentication. Poll get_discovery_session until ready before using browser tools. Credentials and cookies remain inside bugspray.",
+          "Queue an isolated browser with a ready profile or automatic reauthentication. Poll get_discovery_session until ready before browser tools; credentials and cookies remain inside Bugspray.",
         inputSchema: z.object({
           profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
           sourceRunId: z.string().trim().min(1).max(200).optional(),
@@ -877,27 +876,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`))
     );
 
+    const stopDiscoverySessionTool = toolMetadata("Stop authenticated browser discovery", "Save current authentication state, then destroy the isolated browser; credentials and cookies are never returned.", z.object(sessionSchema).strict(), { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
     server.registerTool(
       "stop_discovery_session",
-      {
-        title: "Stop authenticated browser discovery",
-        description: "Save the latest browser authentication state, then destroy the isolated browser. Credentials and cookies are never returned to the agent.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
-      },
+      stopDiscoverySessionTool,
       async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`, {
         method: "DELETE"
       }))
     );
 
+    const browserSnapshotTool = toolMetadata("Inspect authenticated page", "Return the active page's URL, title, and accessibility snapshot.", z.object(sessionSchema).strict(), readOnlyAnnotations);
     server.registerTool(
       "browser_snapshot",
-      {
-        title: "Inspect authenticated page",
-        description: "Return the active page URL, title, and accessibility snapshot for an authenticated discovery session.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
-      },
+      browserSnapshotTool,
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "snapshot" }))
     );
 
@@ -905,7 +896,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_navigate",
       {
         title: "Navigate authenticated page",
-        description: "Navigate within the authentication profile's application origin and return the settled page snapshot.",
+        description: "Navigate within the profile's application origin; return the settled page snapshot.",
         inputSchema: z.object({ ...sessionSchema, url: httpUrl }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -916,7 +907,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_click",
       {
         title: "Click authenticated page element",
-        description: "Click one uniquely matched element and return the resulting page snapshot.",
+        description: "Click a uniquely matched element; return the resulting snapshot.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -927,7 +918,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_drag",
       {
         title: "Drag authenticated page element",
-        description: "Drag one uniquely matched source to a uniquely matched target and return the resulting page snapshot. Optional relative positions support grids, canvases, and resize handles.",
+        description: "Drag a unique source to a unique target; return the resulting snapshot. Optional positions support grids, canvases, and resize handles.",
         inputSchema: z.object({
           ...sessionSchema,
           source: discoveryLocatorSchema,
@@ -950,7 +941,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_fill",
       {
         title: "Fill authenticated page field",
-        description: "Fill one uniquely matched form control and return the resulting page snapshot.",
+        description: "Fill a uniquely matched form control; return the resulting snapshot.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, value: z.string() }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -962,7 +953,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_press",
       {
         title: "Press key on authenticated page",
-        description: "Press a Playwright key such as Enter or Escape on one uniquely matched element.",
+        description: "Press a Playwright key such as Enter or Escape on a unique element.",
         inputSchema: z.object({ ...sessionSchema, locator: discoveryLocatorSchema, key: z.string().min(1) }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
@@ -974,7 +965,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_select_option",
       {
         title: "Select authenticated page option",
-        description: "Select one or more values in a uniquely matched select control.",
+        description: "Select one or more values in a unique select control.",
         inputSchema: z.object({
           ...sessionSchema,
           locator: discoveryLocatorSchema,
@@ -990,7 +981,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_check",
       {
         title: "Set authenticated checkbox",
-        description: "Check or uncheck one uniquely matched checkbox and return the resulting page snapshot.",
+        description: "Check or uncheck a uniquely matched checkbox; return the resulting snapshot.",
         inputSchema: z.object({
           ...sessionSchema,
           locator: discoveryLocatorSchema,
@@ -1002,14 +993,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         toolResult(await action(sessionId, { action: "check", locator, checked }))
     );
 
+    const browserConsoleMessagesTool = toolMetadata("Inspect authenticated browser console", "Return recent console messages without response bodies or credentials.", z.object(sessionSchema).strict(), readOnlyAnnotations);
     server.registerTool(
       "browser_console_messages",
-      {
-        title: "Inspect authenticated browser console",
-        description: "Return the most recent console messages from the discovery browser without response bodies or credentials.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
-      },
+      browserConsoleMessagesTool,
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "console" }))
     );
 
@@ -1024,14 +1011,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       async ({ sessionId }) => toolResult(await action(sessionId, { action: "network" }))
     );
 
+    const browserTakeScreenshotTool = toolMetadata("Capture authenticated discovery screenshot", "Capture and inspect a full-page discovery PNG. It cannot be attached to submit_finding; Bugspray records the submitted repro instead.", z.object(sessionSchema).strict(), { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     server.registerTool(
       "browser_take_screenshot",
-      {
-        title: "Capture authenticated discovery screenshot",
-        description: "Capture and inspect a full-page PNG for discovery. Discovery screenshots cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
-      },
+      browserTakeScreenshotTool,
       async ({ sessionId }) => imageToolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}/screenshot`,
         { method: "POST" }
@@ -1043,7 +1026,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start clean authenticated evidence recording",
         description:
-          "Restart the isolated context from the saved authentication profile and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
+          "Restart the isolated context from the saved profile and begin video; reproduce only the final deterministic action sequence afterward.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
       },
@@ -1057,7 +1040,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "browser_stop_recording",
       {
         title: "Finish authenticated evidence recording",
-        description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
+        description: "Finalize the discovery WebM for review. It cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
       },
@@ -1146,7 +1129,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "get_feedback",
     {
       title: "Check bugspray feedback",
-      description: "Check whether a bugspray feedback receipt is open, addressed, or verified, including its resolution note and pull request link.",
+      description: "Check a feedback receipt's open, addressed, or verified status, resolution note, and pull request link.",
       inputSchema: z.object({ feedbackId: z.string().trim().min(1).max(200) }).strict(),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
     },
@@ -1238,7 +1221,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Replace a published finding's repro script",
       description:
-        'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
+        'Live-validate a revised canonical script before attachment. Run validate_repro_script first; the current script and latest canonical result stay unchanged. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video.',
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -1273,7 +1256,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after running validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
+        'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
       inputSchema: validationRetrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
