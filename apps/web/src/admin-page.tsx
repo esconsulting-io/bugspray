@@ -2,7 +2,7 @@ import type { AdminMetrics, OperationalHealth, OperationalHealthReason } from "@
 import { Activity, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "./api";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Metric, Skeleton, cn } from "./components/ui";
+import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, Metric, Skeleton, cn } from "./components/ui";
 import { formatDateTime } from "./format";
 
 const healthSignalLabels: Record<keyof OperationalHealth["signals"], string> = {
@@ -233,7 +233,7 @@ function AdminMetricSection({
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Activity className="h-4 w-4 text-slate-500" aria-hidden="true" />{title}</CardTitle>
-        <p className="mt-1 text-sm leading-6 text-slate-600">{description}</p>
+        <CardDescription className="mt-1 text-sm leading-6 text-slate-600">{description}</CardDescription>
       </CardHeader>
       <CardContent>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
