@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "./api";
-import { AFButton, AFCard, AFCardContent, AFCardHeader } from "@useagentflow/ui/react/primitives";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFEmpty } from "@useagentflow/ui/react/primitives";
 
 export function OAuthReturn({ target }: { target: string }) {
   useEffect(() => window.location.replace(target), [target]);
@@ -65,7 +65,7 @@ export function OAuthConsentPage() {
   if (error) {
     return <div role="alert" className="mx-auto max-w-lg rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div>;
   }
-  if (!request) return <AFCard className="mx-auto max-w-lg" loading loadingRowCount={4} role="status" />;
+  if (!request) return <AFCard className="mx-auto max-w-lg" role="status"><AFCardContent><AFEmpty loading /></AFCardContent></AFCard>;
 
   return (
     <AFCard className="mx-auto max-w-lg" data-testid="mcp-oauth-consent">

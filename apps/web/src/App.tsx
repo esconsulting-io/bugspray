@@ -1166,7 +1166,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
             <InlineCodeText>{transitionTitle}</InlineCodeText>
           </h1>
         )}
-        <AFCard loading loadingRowCount={6} />
+        <AFCard><AFCardContent><AFEmpty loading /></AFCardContent></AFCard>
       </div>
     );
   }
@@ -2965,7 +2965,7 @@ function SettingsPage({ session }: { session: Session }) {
     }
   }
 
-  if (!settings) return <AFCard className="mx-auto max-w-5xl" loading loadingRowCount={5} />;
+  if (!settings) return <AFCard className="mx-auto max-w-5xl"><AFCardContent><AFEmpty loading /></AFCardContent></AFCard>;
   return (
     <>
       {settingsSaveStatus !== "idle" && (
@@ -3611,7 +3611,7 @@ function PrRunPage() {
   }, [id]);
 
   if (error) return <AFEmpty><AFEmptyDescription>{error}</AFEmptyDescription></AFEmpty>;
-  if (!prRun) return <AFCard loading loadingRowCount={4} />;
+  if (!prRun) return <AFCard><AFCardContent><AFEmpty loading /></AFCardContent></AFCard>;
 
   const impact = prRun.impact;
   return (

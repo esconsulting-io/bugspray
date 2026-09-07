@@ -2,7 +2,7 @@ import type { AdminMetrics, OperationalHealth, OperationalHealthReason } from "@
 import { Activity, RefreshCw, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "./api";
-import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFMetricTile, AFPill } from "@useagentflow/ui/react/primitives";
+import { AFButton, AFCard, AFCardContent, AFCardHeader, AFCardTitle, AFEmpty, AFMetricTile, AFPill } from "@useagentflow/ui/react/primitives";
 import { cn } from "./components/class-names";
 import { formatDateTime } from "./format";
 
@@ -65,7 +65,7 @@ export function AdminPage({ children }: { children?: ReactNode }) {
     };
   }, [refresh]);
 
-  if (!metrics && !error) return <AFCard className="mx-auto max-w-7xl" loading loadingRowCount={6} />;
+  if (!metrics && !error) return <AFCard className="mx-auto max-w-7xl"><AFCardContent><AFEmpty loading /></AFCardContent></AFCard>;
   if (!metrics) {
     return <div role="alert" className="mx-auto max-w-3xl rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">{error}</div>;
   }
@@ -239,9 +239,8 @@ function AdminMetricSection({
           {metrics.map(([label, value, detail]) => (
             <AFMetricTile
               key={label}
-              label={label}
+              label={detail ? <>{label}<span className="block text-xs text-slate-500">{detail}</span></> : label}
               value={value}
-              detail={detail}
               className={alertLabels.has(label) ? "border-red-200 bg-red-50" : undefined}
             />
           ))}
