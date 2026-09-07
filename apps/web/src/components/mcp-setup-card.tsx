@@ -148,7 +148,7 @@ export function McpSetupCard({
         </p>
 
         <Toggle
-          data-testid="report-missing-features"
+          id="report-missing-features"
           label="Report missing features"
           description="Allow material unimplemented capabilities as [Feature gap] findings. When off, agents report only violations of shipped behavior or documented contracts."
           checked={reportMissingFeatures}

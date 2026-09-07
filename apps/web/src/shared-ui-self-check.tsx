@@ -12,6 +12,6 @@ assert.doesNotMatch(table, /afui-data-table__pagination|type="search"/);
 assert.match(renderToStaticMarkup(<Button>Run</Button>), /type="button"/);
 const select = renderToStaticMarkup(<MenuSelect aria-label="Finding status" value="open" options={[{ value: "open", label: "Open" }]} onValueChange={() => {}} />);
 assert.match(select, /aria-label="Finding status"/);
-assert.doesNotMatch(select, /aria-labelledby=/);
-assert.match(renderToStaticMarkup(<Toggle data-testid="feature-toggle" label="Feature" checked={false} />), /<input[^>]*data-testid="feature-toggle"/);
+assert.match(select, /class="sr-only">Finding status: <\/span>/);
+assert.match(renderToStaticMarkup(<Toggle id="feature-toggle" label="Feature" checked={false} />), /<label[^>]*id="feature-toggle"><input role="switch"/);
 console.log("shared UI self-check passed");

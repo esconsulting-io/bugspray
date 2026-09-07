@@ -29,6 +29,10 @@ API:
 http://localhost:3737/api
 ```
 
+### Existing shared components only
+
+This branch uses the unmodified AgentFlow UI 1.4.10 release. Missing shared components and capabilities are deferred for human review; do not add replacements here or changes to the shared library. The findings list uses the existing dropdown for URL-backed sorting, title links for navigation, and table checkboxes for selection. It does not depend on the proposed shared table/control extensions.
+
 ### Populated UI preview
 
 In an isolated local checkout, start `pnpm dev` once to initialize its own database, then run `pnpm preview:seed` (requires `ffmpeg` and Playwright Chromium; install it with `pnpm exec playwright install chromium` if needed). The additive seed preserves existing findings and comments and creates 52 synthetic findings, two recorded sample videos, screenshots, timestamped and plain reproduction steps, multiple reproduction outcomes, comments/activity, and five authentication profiles. Rerunning it does not duplicate rows. Generated media and SQLite records stay untracked under `data/`. The command prints the two finding numbers with video evidence.

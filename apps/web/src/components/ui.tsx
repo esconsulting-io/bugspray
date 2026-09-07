@@ -113,7 +113,7 @@ export function MenuSelect({
           slug: title,
           icon: className ? <span className={cn("bugspray-option-dot", className)} /> : undefined
         }))}
-        triggerLabel={triggerContent ?? options.find((option) => option.value === value)?.label ?? value}
+        triggerLabel={<><span className="sr-only">{ariaLabel}: </span>{triggerContent ?? options.find((option) => option.value === value)?.label ?? value}</>}
         onValueChange={(nextValue) => { if (nextValue !== value) onValueChange(nextValue); }}
         disabled={disabled}
       />

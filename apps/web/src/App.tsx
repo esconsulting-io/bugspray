@@ -100,6 +100,14 @@ const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortFi
   { value: "status", label: "Status", sort: "status", direction: "asc" }
 ];
 const findingSortFields: FindingSortField[] = ["status", "severity", "title", "url", "createdAt", "updatedAt", "agent", "lastResult", "lastRepro"];
+const findingSortLabels: Record<FindingSortField, string> = {
+  status: "Status", severity: "Severity", title: "Title", url: "URL", createdAt: "Found at",
+  updatedAt: "Updated", agent: "Agent", lastResult: "Last repro result", lastRepro: "Last repro run"
+};
+const findingSortOptions = findingSortFields.flatMap((field) => (["desc", "asc"] as const).map((direction) => ({
+  value: `${field}:${direction}`,
+  label: `${findingSortLabels[field]} · ${direction === "asc" ? "ascending" : "descending"}`
+})));
 
 export function sideFindingsParams(sortMode: string, page: number) {
   const option = sideSortOptions.find(({ value }) => value === sortMode) || sideSortOptions[0];
@@ -474,8 +482,6 @@ function Dashboard() {
   const [selectedFindingIds, setSelectedFindingIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkResult, setBulkResult] = useState<(BulkActionResult & { label: string }) | null>(null);
-  const navigate = useNavigate();
-
   function updateUrl(update: (params: URLSearchParams) => void, resetPage = true) {
     if (selectedFindingIds.size) setSelectedFindingIds(new Set());
     if (bulkResult) setBulkResult(null);
@@ -710,11 +716,6 @@ function Dashboard() {
     }
   }
 
-  function openFinding(finding: Finding) {
-    prepareFindingTransition(finding.id);
-    navigate(findingPath(finding.publicNumber), { viewTransition: true, state: { findingTitle: finding.title } });
-  }
-
   function includeTag(tag: string) {
     updateUrl((params) => {
       writeUrlTags(params, "includeTag", includedTags.includes(tag) ? includedTags : [...includedTags, tag]);
@@ -771,6 +772,17 @@ function Dashboard() {
             options={lastReproFilterOptions}
             onValueChange={(value) => updateParam("lastRepro", value)}
             aria-label="Filter by last repro"
+          />
+          <MenuSelect
+            className="w-64"
+            value={`${sortField}:${sortDirection}`}
+            options={findingSortOptions}
+            aria-label="Sort findings"
+            onValueChange={(value) => updateUrl((params) => {
+              const [field, direction] = value.split(":");
+              params.set("sort", field);
+              params.set("direction", direction);
+            })}
           />
           <Button
             className="ml-auto"
@@ -871,25 +883,12 @@ function Dashboard() {
             loadingRowCount={8}
             emptyTitle="No findings match the current filters."
             emptyLabel="Try another search or clear a filter."
-            sorting={[{ id: sortField, desc: sortDirection === "desc" }]}
-            onSortChange={(sorting) => {
-              const next = sorting[0];
-              updateUrl((params) => {
-                params.set("sort", next?.id || "createdAt");
-                params.set("direction", !next || next.desc ? "desc" : "asc");
-              });
-            }}
             selectedRowIds={selectionMode ? [...selectedFindingIds] : undefined}
             onSelectionChange={selectionMode ? (ids) => setSelectedFindingIds(new Set(ids)) : undefined}
-            selectionColumnLabel="Select all findings on this page"
             getRowSelectionLabel={(row) => `Select ${row.title}`}
             isRowSelectable={() => !bulkBusy}
-            onRowClick={(row) => {
-              if (bulkBusy) return;
-              selectionMode ? toggleFindingSelection(String(row.id)) : openFinding(row as unknown as Finding);
-            }}
             columns={[
-              { key: "status", label: "Status", width: "11rem", cell: (_, row) => {
+              { key: "status", label: "Status", width: "11rem", sortable: false, cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return selectionMode ? <StatusBadge status={finding.status} /> : <StatusSelect
                   value={finding.status}
@@ -897,7 +896,7 @@ function Dashboard() {
                   aria-label={`Update ${finding.title} status`}
                 />;
               } },
-              { key: "severity", label: "Severity", width: "9rem", cell: (_, row) => {
+              { key: "severity", label: "Severity", width: "9rem", sortable: false, cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return selectionMode ? <SeverityBadge severity={finding.severity} /> : <SeveritySelect
                   severity={finding.severity}
@@ -906,7 +905,7 @@ function Dashboard() {
                   aria-label={`Update ${finding.title} severity`}
                 />;
               } },
-              { key: "title", label: "Title", width: "26rem", cell: (_, row) => {
+              { key: "title", label: "Title", width: "26rem", sortable: false, cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return <>
                   <Link
@@ -924,13 +923,13 @@ function Dashboard() {
                   <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
                 </>;
               } },
-              { key: "createdAt", label: "Found at", width: "9rem", cell: (value) => formatDate(String(value)) },
-              { key: "updatedAt", label: "Updated", width: "9rem", cell: (value) => formatDate(String(value)) },
-              { key: "lastResult", label: "Last repro result", width: "9rem", cell: (_, row) => {
+              { key: "createdAt", label: "Found at", width: "9rem", sortable: false, cell: (value) => formatDate(String(value)) },
+              { key: "updatedAt", label: "Updated", width: "9rem", sortable: false, cell: (value) => formatDate(String(value)) },
+              { key: "lastResult", label: "Last repro result", width: "9rem", sortable: false, cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return <OutcomeBadge outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")} />;
               } },
-              { key: "lastRepro", label: "Last repro run", width: "9rem", cell: (_, row) => row.latestReproAt ? formatDate(String(row.latestReproAt)) : "Never" }
+              { key: "lastRepro", label: "Last repro run", width: "9rem", sortable: false, cell: (_, row) => row.latestReproAt ? formatDate(String(row.latestReproAt)) : "Never" }
             ]}
             rowActions={selectionMode ? undefined : (row) => {
               const finding = row as unknown as Finding;
