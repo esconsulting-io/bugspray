@@ -6,7 +6,7 @@ import { ArrowRight, ArrowRightLeft, Gauge, MessageSquareText, UserRoundCheck } 
 import { findingSeverityPresentation } from "../finding-severity";
 import { findingStatusPresentation } from "../finding-status";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "../form-shortcuts";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, cn } from "./ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, MenuSelect, TextArea, cn } from "./ui";
 
 function severityValuePresentation(value: string | null) {
   const severity = Number(value);
@@ -286,27 +286,28 @@ export function FindingCollaborationCard({
           <MessageSquareText className="h-4 w-4 text-slate-500" aria-hidden="true" />
           <CardTitle>Activity</CardTitle>
         </div>
-        <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
           <span>Assignee</span>
-          <select
+          <MenuSelect
             data-testid="finding-assignee-select"
             aria-label="Finding assignee"
-            className="h-9 min-w-52 rounded-md border border-slate-200 bg-white px-3 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200 disabled:cursor-not-allowed disabled:opacity-60"
+            className="w-64 max-w-full"
             value={assigneeEmail || ""}
             disabled={!canContribute || busy !== null}
-            onChange={(event) => void assign(event.target.value)}
-          >
-            <option value="">Unassigned</option>
-            {unavailableAssignee && <option value={unavailableAssignee}>{unavailableAssignee} (not assignable)</option>}
-            {assignableMembers.map(({ email }) => <option key={email} value={email}>{email}</option>)}
-          </select>
-        </label>
+            onValueChange={(value) => void assign(value)}
+            options={[
+              { value: "", label: "Unassigned" },
+              ...(unavailableAssignee ? [{ value: unavailableAssignee, label: `${unavailableAssignee} (not assignable)` }] : []),
+              ...assignableMembers.map(({ email }) => ({ value: email, label: email }))
+            ]}
+          />
+        </div>
       </CardHeader>
       <CardContent className="space-y-5">
         {canContribute && (
           <form className="space-y-2" onSubmit={(event) => void submitComment(event)}>
             <label htmlFor="finding-comment" className="text-sm font-medium text-slate-900">Add a comment</label>
-            <textarea
+            <TextArea
               id="finding-comment"
               data-testid="finding-comment-input"
               value={comment}
@@ -314,7 +315,7 @@ export function FindingCollaborationCard({
               maxLength={10_000}
               rows={3}
               placeholder="Share an update, question, or decision…"
-              className="block w-full resize-y rounded-md border border-slate-200 bg-white px-3 py-2 text-sm leading-6 outline-none placeholder:text-slate-400 focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+              className="w-full"
               onChange={(event) => setComment(event.target.value)}
               onKeyDown={submitFormOnCommandOrControlEnter}
               aria-keyshortcuts="Control+Enter Meta+Enter"

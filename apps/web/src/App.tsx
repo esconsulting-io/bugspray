@@ -1,3 +1,4 @@
+import { AFTable, AFModal } from "@useagentflow/ui/react/primitives";
 import type {
   AgentFeedback,
   AgentFeedbackStatus,
@@ -37,7 +38,6 @@ import {
   type FindingSeverityLevel
 } from "@shared/severity";
 import {
-  ArrowUpDown,
   BugOff,
   Check,
   ChevronDown,
@@ -68,7 +68,7 @@ import {
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { flushSync } from "react-dom";
-import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { formatDateTime as formatDate } from "./format";
@@ -83,7 +83,7 @@ import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, MenuSelect, Metric, Skeleton, Table, Td, Th, cn } from "./components/ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
@@ -715,22 +715,6 @@ function Dashboard() {
     navigate(findingPath(finding.publicNumber), { viewTransition: true, state: { findingTitle: finding.title } });
   }
 
-  function openFindingFromKeyboard(event: KeyboardEvent<HTMLTableRowElement>, finding: Finding) {
-    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-    event.preventDefault();
-    selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding);
-  }
-
-  function changeSort(field: FindingSortField) {
-    const direction = field === sortField
-      ? sortDirection === "asc" ? "desc" : "asc"
-      : field === "createdAt" || field === "updatedAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc";
-    updateUrl((params) => {
-      params.set("sort", field);
-      params.set("direction", direction);
-    });
-  }
-
   function includeTag(tag: string) {
     updateUrl((params) => {
       writeUrlTags(params, "includeTag", includedTags.includes(tag) ? includedTags : [...includedTags, tag]);
@@ -738,29 +722,9 @@ function Dashboard() {
     });
   }
 
-  function sortHeader(field: FindingSortField, label: string) {
-    const active = field === sortField;
-    return (
-      <Th className={field === "lastResult" ? "whitespace-nowrap" : undefined} aria-sort={active ? sortDirection === "asc" ? "ascending" : "descending" : "none"}>
-        <button
-          type="button"
-          className="group -mx-2 inline-flex items-center gap-1 rounded px-2 py-1 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
-          onClick={() => changeSort(field)}
-        >
-          {label}
-          {active
-            ? <ChevronDown className={cn("h-3.5 w-3.5 transition-transform duration-200 ease-out motion-reduce:transition-none", sortDirection === "asc" && "rotate-180")} aria-hidden="true" />
-            : <ArrowUpDown className="h-3.5 w-3.5 opacity-30 group-hover:opacity-60" aria-hidden="true" />}
-        </button>
-      </Th>
-    );
-  }
-
   const tags = [...new Set([...availableTags, ...includedTags, ...excludedTags])].sort();
   const selectedSeverityFilter = severityOptions.find((option) => option.value === severityFilter);
   const selectedFindings = findings.filter((finding) => selectedFindingIds.has(finding.id));
-  const allPageFindingsSelected = findings.length > 0 && selectedFindings.length === findings.length;
-  const somePageFindingsSelected = selectedFindings.length > 0 && !allPageFindingsSelected;
   const bulkActionDisabled = bulkBusy || selectedFindings.length === 0;
   const githubBulkIssuesAvailable = Boolean(
     integrationSettings?.githubAppAvailable && integrationSettings.githubConnected && integrationSettings.githubRepository
@@ -823,9 +787,10 @@ function Dashboard() {
             {selectionMode ? "Done" : "Select"}
           </Button>
           <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <Input
-              className="w-72 pl-9"
+              className="w-72 max-w-full"
+              type="search"
+              aria-label="Search findings or tags"
               value={q}
               onChange={(event) => updateParam("q", event.target.value)}
               onKeyDown={(event) => {
@@ -896,137 +861,91 @@ function Dashboard() {
         </div>
       )}
       <Card id="findings-table">
-          <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr className="bg-slate-50">
-                  {selectionMode && (
-                    <Th className="w-10">
-                      <input
-                        ref={(input) => {
-                          if (input) input.indeterminate = somePageFindingsSelected;
-                        }}
-                        type="checkbox"
-                        className="h-4 w-4 rounded border-slate-300"
-                        checked={allPageFindingsSelected}
-                        disabled={bulkBusy || findings.length === 0}
-                        onChange={() => setSelectedFindingIds(allPageFindingsSelected
-                          ? new Set()
-                          : new Set(findings.map((finding) => finding.id)))}
-                        aria-label="Select all findings on this page"
-                      />
-                    </Th>
-                  )}
-                  {sortHeader("status", "Status")}
-                  {sortHeader("severity", "Severity")}
-                  {sortHeader("title", "Title")}
-                  {sortHeader("createdAt", "Found at")}
-                  {sortHeader("updatedAt", "Updated")}
-                  {sortHeader("lastResult", "Last repro result")}
-                  {sortHeader("lastRepro", "Last repro run")}
-                  <Th aria-label="Finding actions" />
-                </tr>
-              </thead>
-              <tbody aria-busy={loading}>
-                {findings.map((finding) => (
-                  <tr
-                    key={finding.id}
-                    className={cn(
-                      "cursor-pointer hover:bg-slate-50 focus:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-slate-300",
-                      selectionMode && selectedFindingIds.has(finding.id) && "bg-sky-50 hover:bg-sky-50"
-                    )}
-                    role={selectionMode ? undefined : "link"}
-                    tabIndex={0}
-                    aria-selected={selectionMode ? selectedFindingIds.has(finding.id) : undefined}
-                    aria-label={selectionMode ? `Select ${finding.title}` : `Open finding ${finding.title}`}
-                    onClick={() => selectionMode ? toggleFindingSelection(finding.id) : openFinding(finding)}
-                    onKeyDown={(event) => openFindingFromKeyboard(event, finding)}
-                  >
-                    {selectionMode && (
-                      <Td className="w-10">
-                        <input
-                          type="checkbox"
-                          className="h-4 w-4 rounded border-slate-300"
-                          checked={selectedFindingIds.has(finding.id)}
-                          disabled={bulkBusy}
-                          onClick={(event) => event.stopPropagation()}
-                          onChange={() => toggleFindingSelection(finding.id)}
-                          aria-label={`Select ${finding.title}`}
-                        />
-                      </Td>
-                    )}
-                    <Td className="whitespace-nowrap">
-                      {selectionMode
-                        ? <StatusBadge status={finding.status} />
-                        : <StatusSelect
-                            value={finding.status}
-                            onChange={(status) => void updateStatus(finding, status)}
-                            aria-label={`Update ${finding.title} status`}
-                          />}
-                    </Td>
-                    <Td className="whitespace-nowrap">
-                      {selectionMode
-                        ? <SeverityBadge severity={finding.severity} />
-                        : <SeveritySelect
-                            severity={finding.severity}
-                            onChange={(severity) => updateSeverity(finding, severity)}
-                            onError={(err) => setError(err instanceof Error ? err.message : String(err))}
-                            aria-label={`Update ${finding.title} severity`}
-                          />}
-                    </Td>
-                    <Td className="min-w-[320px]">
-                      {selectionMode
-                        ? <span className="font-medium text-slate-950"><InlineCodeText>{finding.title}</InlineCodeText></span>
-                        : <Link
-                            viewTransition
-                            id={`finding-title-${finding.id}`}
-                            className="font-medium text-slate-950 hover:underline"
-                            to={findingPath(finding.publicNumber)}
-                            state={{ findingTitle: finding.title }}
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                                prepareFindingTransition(finding.id);
-                              }
-                            }}
-                          >
-                            <InlineCodeText>{finding.title}</InlineCodeText>
-                          </Link>}
-                      <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
-                    </Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.createdAt)}</Td>
-                    <Td className="whitespace-nowrap">{formatDate(finding.updatedAt)}</Td>
-                    <Td>
-                      <OutcomeBadge
-                        outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")}
-                        className="whitespace-nowrap !text-sm"
-                      />
-                    </Td>
-                    <Td className="whitespace-nowrap">{finding.latestReproAt ? formatDate(finding.latestReproAt) : "Never"}</Td>
-                    <Td>
-                      {!selectionMode && (
-                        <FindingActionsMenu
-                          finding={finding}
-                          reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
-                          githubUnavailable={!finding.githubIssueUrl && !(
-                            integrationSettings?.githubAppAvailable &&
-                            integrationSettings.githubConnected &&
-                            integrationSettings.githubRepository
-                          )}
-                          linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId)}
-                          onRunRepro={() => void runRepro(finding)}
-                          onArchive={() => void archiveFinding(finding)}
-                          onGitHub={() => void openIssue(finding, "github")}
-                          onLinear={() => void openIssue(finding, "linear")}
-                        />
-                      )}
-                    </Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
-          </div>
-          {!loading && findings.length === 0 && <CardContent><EmptyState>No findings match the current filters.</EmptyState></CardContent>}
+          <AFTable
+            className="bugspray-findings-table"
+            paginated={false}
+            searchable={false}
+            rows={findings as unknown as Record<string, unknown>[]}
+            getRowId={(row) => String(row.id)}
+            loading={loading}
+            loadingRowCount={8}
+            emptyTitle="No findings match the current filters."
+            emptyLabel="Try another search or clear a filter."
+            sorting={[{ id: sortField, desc: sortDirection === "desc" }]}
+            onSortChange={(sorting) => {
+              const next = sorting[0];
+              updateUrl((params) => {
+                params.set("sort", next?.id || "createdAt");
+                params.set("direction", !next || next.desc ? "desc" : "asc");
+              });
+            }}
+            selectedRowIds={selectionMode ? [...selectedFindingIds] : undefined}
+            onSelectionChange={selectionMode ? (ids) => setSelectedFindingIds(new Set(ids)) : undefined}
+            selectionColumnLabel="Select all findings on this page"
+            getRowSelectionLabel={(row) => `Select ${row.title}`}
+            isRowSelectable={() => !bulkBusy}
+            onRowClick={(row) => {
+              if (bulkBusy) return;
+              selectionMode ? toggleFindingSelection(String(row.id)) : openFinding(row as unknown as Finding);
+            }}
+            columns={[
+              { key: "status", label: "Status", width: "11rem", cell: (_, row) => {
+                const finding = row as unknown as Finding;
+                return selectionMode ? <StatusBadge status={finding.status} /> : <StatusSelect
+                  value={finding.status}
+                  onChange={(status) => void updateStatus(finding, status)}
+                  aria-label={`Update ${finding.title} status`}
+                />;
+              } },
+              { key: "severity", label: "Severity", width: "9rem", cell: (_, row) => {
+                const finding = row as unknown as Finding;
+                return selectionMode ? <SeverityBadge severity={finding.severity} /> : <SeveritySelect
+                  severity={finding.severity}
+                  onChange={(severity) => updateSeverity(finding, severity)}
+                  onError={(err) => setError(err instanceof Error ? err.message : String(err))}
+                  aria-label={`Update ${finding.title} severity`}
+                />;
+              } },
+              { key: "title", label: "Title", width: "26rem", cell: (_, row) => {
+                const finding = row as unknown as Finding;
+                return <>
+                  <Link
+                    viewTransition
+                    id={`finding-title-${finding.id}`}
+                    className="block whitespace-normal font-medium text-slate-950 hover:underline"
+                    to={findingPath(finding.publicNumber)}
+                    state={{ findingTitle: finding.title }}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (selectionMode) { event.preventDefault(); if (!bulkBusy) toggleFindingSelection(finding.id); }
+                      else if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) prepareFindingTransition(finding.id);
+                    }}
+                  ><InlineCodeText>{finding.title}</InlineCodeText></Link>
+                  <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
+                </>;
+              } },
+              { key: "createdAt", label: "Found at", width: "9rem", cell: (value) => formatDate(String(value)) },
+              { key: "updatedAt", label: "Updated", width: "9rem", cell: (value) => formatDate(String(value)) },
+              { key: "lastResult", label: "Last repro result", width: "9rem", cell: (_, row) => {
+                const finding = row as unknown as Finding;
+                return <OutcomeBadge outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")} />;
+              } },
+              { key: "lastRepro", label: "Last repro run", width: "9rem", cell: (_, row) => row.latestReproAt ? formatDate(String(row.latestReproAt)) : "Never" }
+            ]}
+            rowActions={selectionMode ? undefined : (row) => {
+              const finding = row as unknown as Finding;
+              return <FindingActionsMenu
+                finding={finding}
+                reproUnavailableReason={reproUnavailableReason(finding, authProfiles, integrationSettings)}
+                githubUnavailable={!finding.githubIssueUrl && !(integrationSettings?.githubAppAvailable && integrationSettings.githubConnected && integrationSettings.githubRepository)}
+                linearUnavailable={!finding.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId)}
+                onRunRepro={() => void runRepro(finding)}
+                onArchive={() => void archiveFinding(finding)}
+                onGitHub={() => void openIssue(finding, "github")}
+                onLinear={() => void openIssue(finding, "linear")}
+              />;
+            }}
+          />
           {pagination.total > 0 && (
             <CardContent className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 text-sm text-slate-600">
               <span>
@@ -1467,7 +1386,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               onValueChange={(value) => void updateAuthentication(value)}
               align="right"
               triggerContent={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
-              menuWidth={192}
               aria-label={`Authentication: ${authenticationLabel}`}
             />
             <span title={linearIssueActionLabel}>
@@ -1732,7 +1650,7 @@ function FalsePositiveDialog({
   onClose: () => void;
   onSubmit: (feedback: string) => Promise<void>;
 }) {
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const feedbackRef = useRef<HTMLTextAreaElement | null>(null);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1742,11 +1660,9 @@ function FalsePositiveDialog({
     if (!finding) return;
     setFeedback(finding.falsePositiveFeedback || "");
     setError("");
-    if (!dialogRef.current?.open) dialogRef.current?.showModal();
   }, [finding?.id]);
 
   function close() {
-    dialogRef.current?.close();
     onClose();
   }
 
@@ -1772,31 +1688,27 @@ function FalsePositiveDialog({
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="motion-dialog w-[min(32rem,calc(100%-2rem))] rounded-lg border border-slate-200 p-0 shadow-xl"
-      aria-labelledby="false-positive-title"
-      aria-describedby="false-positive-description"
-      onCancel={(event) => {
-        if (saving) event.preventDefault();
-        else onClose();
-      }}
+    <AFModal
+      open={finding !== null}
+      onClose={close}
+      title="False positive feedback"
+      description={<>Explain why “{finding && <InlineCodeText>{finding.title}</InlineCodeText>}” is not a bug so future reviews can avoid the same false positive.</>}
+      closeOnEscape={!saving}
+      closeOnOverlayClick={!saving}
+      hideCloseButton={saving}
+      initialFocusRef={feedbackRef}
     >
       <form onSubmit={(event) => void submit(event)}>
         <div className="space-y-4 p-5">
-          <div>
-            <h2 id="false-positive-title" className="text-lg font-semibold text-slate-950">False positive feedback</h2>
-            <p id="false-positive-description" className="mt-1 text-sm text-slate-600">
-              Explain why “{finding && <InlineCodeText>{finding.title}</InlineCodeText>}” is not a bug so future reviews can avoid the same false positive.
-            </p>
-          </div>
           <label className="block text-sm font-medium text-slate-900" htmlFor="false-positive-feedback">
             Feedback
           </label>
-          <textarea
+          <TextArea
+            ref={feedbackRef}
             id="false-positive-feedback"
             data-testid="false-positive-feedback-input"
-            className="min-h-32 w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+            className="w-full"
+            rows={5}
             value={feedback}
             disabled={saving}
             onChange={(event) => setFeedback(event.target.value)}
@@ -1813,7 +1725,7 @@ function FalsePositiveDialog({
           <Button data-testid="false-positive-feedback-submit" type="submit" disabled={saving}>{saving ? "Saving" : "Save feedback"}</Button>
         </div>
       </form>
-    </dialog>
+    </AFModal>
   );
 }
 
@@ -2476,35 +2388,16 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
 export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: ReproRun[]; showFixVerifications: boolean; now: number }) {
   return (
     <div className="overflow-x-auto">
-      <Table>
-        <thead>
-          <tr>
-            <Th>Started</Th>
-            <Th>Outcome</Th>
-            {showFixVerifications && <Th>Fix</Th>}
-            <Th>Summary</Th>
-            <Th>Duration</Th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((run) => {
-            const timestamp = run.startedAt || run.queuedAt;
-            return <tr key={run.id}>
-              <Td className="whitespace-nowrap">
-                {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={timestamp} now={now} />
-              </Td>
-              <Td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</Td>
-              {showFixVerifications && <Td className="whitespace-nowrap">
-                {run.verificationPullRequestUrl ? (
-                  <PullRequestLink run={run} />
-                ) : "—"}
-              </Td>}
-              <Td className="max-w-xl"><InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText></Td>
-              <Td>{duration(run.startedAt || run.queuedAt, run.finishedAt, now)}</Td>
-            </tr>;
-          })}
-        </tbody>
-      </Table>
+      <Table
+        columns={[{ key: "started", label: "Started", width: "12rem" }, { key: "outcome", label: "Outcome", width: "10rem" }, ...(showFixVerifications ? [{ key: "fix", label: "Fix", width: "10rem" }] : []), { key: "summary", label: "Summary" }, { key: "duration", label: "Duration", width: "7rem" }]}
+        rows={runs.map((run) => ({
+          started: <>{!run.startedAt && "Queued "}<RelativeTimestamp timestamp={run.startedAt || run.queuedAt} now={now} /></>,
+          outcome: run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />,
+          fix: run.verificationPullRequestUrl ? <PullRequestLink run={run} /> : "—",
+          summary: <InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText>,
+          duration: duration(run.startedAt || run.queuedAt, run.finishedAt, now)
+        }))}
+      />
     </div>
   );
 }
@@ -3059,7 +2952,7 @@ function SettingsPage({ session }: { session: Session }) {
             </div>
           )}
 
-          <section className="space-y-6 rounded-lg border border-slate-200 bg-white p-5">
+          <Card className="space-y-6 p-5">
             <div>
               <h2 className="text-base font-semibold text-slate-950">Integrations</h2>
               <p className="mt-1 text-sm leading-6 text-slate-600">Send published findings to the tools your team already uses.</p>
@@ -3080,27 +2973,24 @@ function SettingsPage({ session }: { session: Session }) {
             {settings.slackConnected ? (
               <>
                 <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
-                <label className="block max-w-sm space-y-2">
+                <div className="block max-w-sm space-y-2">
                   <span className="block text-sm font-medium text-slate-700">Notification channel</span>
-                  <select
+                  <MenuSelect
                     data-testid="slack-channel"
-                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    className="w-full"
                     value={settings.slackChannelId ?? ""}
-                    onChange={(event) => {
-                      const channel = slackChannels.find(({ id }) => id === event.target.value);
+                    onValueChange={(value) => {
+                      const channel = slackChannels.find(({ id }) => id === value);
                       setSettings({
                         ...settings,
                         slackChannelId: channel?.id ?? null,
                         slackChannelName: channel?.name ?? ""
                       });
                     }}
-                  >
-                    <option value="">Select a channel</option>
-                    {slackChannels.map((channel) => (
-                      <option key={channel.id} value={channel.id}>#{channel.name}</option>
-                    ))}
-                  </select>
-                </label>
+                    aria-label="Notification channel"
+                    options={[{ value: "", label: "Select a channel" }, ...slackChannels.map((channel) => ({ value: channel.id, label: `#${channel.name}` }))]}
+                  />
+                </div>
                 {slackChannels.length === 0 && (
                   <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
                     Invite the Bugspray Slack app to a channel, then refresh this page.
@@ -3136,14 +3026,14 @@ function SettingsPage({ session }: { session: Session }) {
             {settings.linearConnected ? (
               <>
                 <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.linearWorkspaceName}</span>.</p>
-                <label className="block max-w-sm space-y-2">
+                <div className="block max-w-sm space-y-2">
                   <span className="block text-sm font-medium text-slate-700">Team</span>
-                  <select
+                  <MenuSelect
                     data-testid="linear-team"
-                    className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    className="w-full"
                     value={settings.linearTeamId}
-                    onChange={(event) => {
-                      const team = linearTeams.find(({ id }) => id === event.target.value);
+                    onValueChange={(value) => {
+                      const team = linearTeams.find(({ id }) => id === value);
                       setSettings({
                         ...settings,
                         linearTeamId: team?.id ?? "",
@@ -3151,33 +3041,17 @@ function SettingsPage({ session }: { session: Session }) {
                         autoCreateLinearIssues: Boolean(team) && settings.autoCreateLinearIssues
                       });
                     }}
-                  >
-                    <option value="">Select a team</option>
-                    {linearTeams.map((team) => (
-                      <option key={team.id} value={team.id}>{team.key ? `${team.key} — ` : ""}{team.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className={cn(
-                  "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
-                  settings.linearAppAvailable && settings.linearTeamId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
-                )}>
-                  <span className="min-w-0">
-                    <span className="block text-sm font-medium text-slate-800">Automatically create Linear issues</span>
-                    <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                      Create an issue for every finding after it is published.
-                    </span>
-                  </span>
-                  <input
-                    data-testid="auto-create-linear-issues"
-                    type="checkbox"
-                    role="switch"
-                    className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
+                    aria-label="Linear team"
+                    options={[{ value: "", label: "Select a team" }, ...linearTeams.map((team) => ({ value: team.id, label: `${team.key ? `${team.key} — ` : ""}${team.name}` }))]}
+                  />
+                </div>
+                <Toggle data-testid="auto-create-linear-issues"
+                    label="Automatically create Linear issues"
+                    description="Create an issue for every finding after it is published."
                     checked={settings.autoCreateLinearIssues}
                     disabled={!settings.linearAppAvailable || !settings.linearTeamId}
-                    onChange={(event) => setSettings({ ...settings, autoCreateLinearIssues: event.target.checked })}
+                    onCheckedChange={(checked) => setSettings({ ...settings, autoCreateLinearIssues: checked })}
                   />
-                </label>
                 <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
                   <Trash2 className="h-4 w-4" /> Disconnect Linear
                 </Button>
@@ -3208,13 +3082,13 @@ function SettingsPage({ session }: { session: Session }) {
                 <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
                 {settings.githubAppAvailable ? (
                   <>
-                    <label className="block max-w-sm space-y-2">
+                    <div className="block max-w-sm space-y-2">
                       <span className="block text-sm font-medium text-slate-700">Repository</span>
-                      <select
-                        className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm outline-none ring-offset-white focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
-                        value={settings.githubRepositoryId ?? ""}
-                        onChange={(event) => {
-                          const repository = githubRepositories.find(({ id }) => id === Number(event.target.value));
+                      <MenuSelect
+                        className="w-full"
+                        value={String(settings.githubRepositoryId ?? "")}
+                        onValueChange={(value) => {
+                          const repository = githubRepositories.find(({ id }) => id === Number(value));
                           setSettings({
                             ...settings,
                             githubRepositoryId: repository?.id ?? null,
@@ -3222,33 +3096,17 @@ function SettingsPage({ session }: { session: Session }) {
                             autoCreateGitHubIssues: Boolean(repository) && settings.autoCreateGitHubIssues
                           });
                         }}
-                      >
-                        <option value="">Select a repository</option>
-                        {githubRepositories.map((repository) => (
-                          <option key={repository.id} value={repository.id}>{repository.fullName}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className={cn(
-                      "flex max-w-xl items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-3 py-3",
-                      settings.githubRepositoryId ? "cursor-pointer" : "cursor-not-allowed opacity-70"
-                    )}>
-                      <span className="min-w-0">
-                        <span className="block text-sm font-medium text-slate-800">Automatically create GitHub issues</span>
-                        <span className="mt-0.5 block text-xs font-normal leading-5 text-slate-500">
-                          Create an issue for every finding after it is published.
-                        </span>
-                      </span>
-                      <input
-                        data-testid="auto-create-github-issues"
-                        type="checkbox"
-                        role="switch"
-                        className="relative h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-300 transition-colors after:absolute after:left-1 after:top-1 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform after:content-[''] checked:bg-slate-900 checked:after:translate-x-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"
-                        checked={settings.autoCreateGitHubIssues}
-                        disabled={!settings.githubRepositoryId}
-                        onChange={(event) => setSettings({ ...settings, autoCreateGitHubIssues: event.target.checked })}
+                        aria-label="GitHub repository"
+                        options={[{ value: "", label: "Select a repository" }, ...githubRepositories.map((repository) => ({ value: String(repository.id), label: repository.fullName }))]}
                       />
-                    </label>
+                </div>
+                    <Toggle data-testid="auto-create-github-issues"
+                    label="Automatically create GitHub issues"
+                    description="Create an issue for every finding after it is published."
+                    checked={settings.autoCreateGitHubIssues}
+                    disabled={!settings.githubRepositoryId}
+                    onCheckedChange={(checked) => setSettings({ ...settings, autoCreateGitHubIssues: checked })}
+                  />
                     <div className="max-w-xl space-y-2">
                       <label className="block space-y-2">
                         <span className="block text-sm font-medium text-slate-700">Pull request preview URL</span>
@@ -3291,9 +3149,9 @@ function SettingsPage({ session }: { session: Session }) {
               </Button>
             )}
           </div>
-          </section>
+          </Card>
 
-          <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
+          <Card className="space-y-4 p-5">
             <div>
               <h2 className="text-base font-semibold text-slate-950">Authentication profiles</h2>
               <p className="mt-1 text-sm leading-6 text-slate-600">
@@ -3464,7 +3322,6 @@ function SettingsPage({ session }: { session: Session }) {
                           <div className="flex flex-wrap gap-2">
                             <MenuSelect
                               className="w-64"
-                              menuClassName="w-64"
                               value={replacementAuthProfileId}
                               options={replacementOptions}
                               onValueChange={setReplacementAuthProfileId}
@@ -3577,9 +3434,9 @@ function SettingsPage({ session }: { session: Session }) {
                 })}
               </div>
             )}
-          </section>
+          </Card>
 
-          <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-5">
+          <Card className="space-y-4 p-5">
             <div>
               <h2 className="text-base font-semibold text-slate-950">Reproduction</h2>
               <p className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</p>
@@ -3611,7 +3468,7 @@ function SettingsPage({ session }: { session: Session }) {
                 <span className="block text-xs leading-5 text-slate-500">Used only when a finding does not include its own URL.</span>
               </label>
             </div>
-          </section>
+          </Card>
 
           {session.authMode === "cloudflare-access" && (
             <section>
@@ -3740,33 +3597,16 @@ function PrRunPage() {
             </EmptyState>
           ) : (
             <div className="overflow-x-auto">
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Route</Th>
-                    <Th>Sweep share</Th>
-                    <Th>Why it is at risk</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {impact.impactedRoutes.map((route) => (
-                    <tr key={route.path}>
-                      <Td className="whitespace-nowrap font-mono text-xs">{route.path}</Td>
-                      <Td className="whitespace-nowrap">{Math.round(route.budgetShare * 100)}%</Td>
-                      <Td>
-                        <ul className="space-y-1 text-xs text-slate-600">
-                          {route.reasons.slice(0, 4).map((reason) => (
-                            <li key={`${reason.changedFile}:${reason.componentFile}`}>
-                              <code>{reason.changedFile}</code>
-                              {reason.distance > 0 && ` -> ${reason.chain.slice(1).join(" -> ")}`}
-                            </li>
-                          ))}
-                        </ul>
-                      </Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
+              <Table
+                columns={[{ key: "route", label: "Route", width: "14rem" }, { key: "share", label: "Sweep share", width: "8rem" }, { key: "reasons", label: "Why it is at risk" }]}
+                rows={impact.impactedRoutes.map((route) => ({
+                  route: <code>{route.path}</code>,
+                  share: `${Math.round(route.budgetShare * 100)}%`,
+                  reasons: <ul className="space-y-1 text-xs text-slate-600">{route.reasons.slice(0, 4).map((reason) => <li key={`${reason.changedFile}:${reason.componentFile}`}>
+                    <code>{reason.changedFile}</code>{reason.distance > 0 && ` -> ${reason.chain.slice(1).join(" -> ")}`}
+                  </li>)}</ul>
+                }))}
+              />
             </div>
           )}
           {impact && impact.uncoveredChanges.length > 0 && (
@@ -3801,33 +3641,15 @@ function PrRunPage() {
             <EmptyState>No known finding lives on the impacted routes.</EmptyState>
           ) : (
             <div className="overflow-x-auto">
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Finding</Th>
-                    <Th>Route</Th>
-                    <Th>Status when selected</Th>
-                    <Th>Replay</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {prRun.replays.map((replay) => (
-                    <tr key={replay.findingId}>
-                      <Td>
-                        <Link viewTransition to={findingPath(replay.findingNumber)} className="text-blue-700 hover:underline">
-                          <InlineCodeText>{replay.findingTitle}</InlineCodeText>
-                        </Link>
-                      </Td>
-                      <Td className="whitespace-nowrap font-mono text-xs">{replay.routePath}</Td>
-                      <Td className="whitespace-nowrap">{replay.selectedStatus}</Td>
-                      <Td>
-                        <PrRunReplayBadge outcome={replay.outcome} />
-                        {replay.reason && <div className="mt-1 text-xs text-slate-500">{replay.reason}</div>}
-                      </Td>
-                    </tr>
-                  ))}
-                </tbody>
-              </Table>
+              <Table
+                columns={[{ key: "finding", label: "Finding" }, { key: "route", label: "Route", width: "14rem" }, { key: "status", label: "Status when selected", width: "12rem" }, { key: "replay", label: "Replay" }]}
+                rows={prRun.replays.map((replay) => ({
+                  finding: <Link viewTransition to={findingPath(replay.findingNumber)} className="text-blue-700 hover:underline"><InlineCodeText>{replay.findingTitle}</InlineCodeText></Link>,
+                  route: <code>{replay.routePath}</code>,
+                  status: replay.selectedStatus,
+                  replay: <><PrRunReplayBadge outcome={replay.outcome} />{replay.reason && <div className="mt-1 text-xs text-slate-500">{replay.reason}</div>}</>
+                }))}
+              />
             </div>
           )}
         </CardContent>
@@ -3877,32 +3699,17 @@ function IngestionStatsCard({ stats }: { stats: IngestionStats }) {
           <EmptyState>No ingestion attempts have been logged yet.</EmptyState>
         ) : (
           <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr>
-                  <Th>Time</Th>
-                  <Th>Outcome</Th>
-                  <Th>Agent</Th>
-                  <Th>Title</Th>
-                  <Th>Reason</Th>
-                  <Th>Artifacts</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleEvents.map((event) => (
-                  <tr key={event.id}>
-                    <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
-                    <Td><IngestionOutcomeBadge outcome={event.outcome} /></Td>
-                    <Td>{event.agentName || "Unknown"}</Td>
-                    <Td className="max-w-xs truncate"><InlineCodeText>{event.metadataTitle || event.findingId || "No title"}</InlineCodeText></Td>
-                    <Td className="max-w-lg">
-                      <IngestionReason event={event} />
-                    </Td>
-                    <Td>{event.artifactCount}</Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
+            <Table
+              columns={[{ key: "time", label: "Time", width: "11rem" }, { key: "outcome", label: "Outcome", width: "10rem" }, { key: "agent", label: "Agent", width: "9rem" }, { key: "title", label: "Title" }, { key: "reason", label: "Reason" }, { key: "artifacts", label: "Artifacts", width: "6rem" }]}
+              rows={visibleEvents.map((event) => ({
+                time: formatDate(event.createdAt),
+                outcome: <IngestionOutcomeBadge outcome={event.outcome} />,
+                agent: event.agentName || "Unknown",
+                title: <InlineCodeText>{event.metadataTitle || event.findingId || "No title"}</InlineCodeText>,
+                reason: <IngestionReason event={event} />,
+                artifacts: event.artifactCount
+              }))}
+            />
           </div>
         )}
         <PaginationFooter label="ingestion attempts" page={page} pageSize={pageSize} total={stats.recentEvents.length} onPageChange={setPage} />
@@ -4010,19 +3817,16 @@ function AgentFeedbackEditor({ feedback, onSaved }: { feedback: AgentFeedback; o
       </div>
       <p className="whitespace-pre-wrap text-sm text-slate-800">{feedback.feedback}</p>
       <div className="grid gap-3 lg:grid-cols-[10rem_1fr_1fr_auto] lg:items-end">
-        <label className="space-y-1 text-sm font-medium text-slate-700">
+        <div className="space-y-1 text-sm font-medium text-slate-700">
           <span className="block">Status</span>
-          <select
+          <MenuSelect
             aria-label={`Status for ${feedback.id}`}
-            className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+            className="w-full"
             value={status}
-            onChange={(event) => setStatus(event.target.value as AgentFeedbackStatus)}
-          >
-            <option value="open">Open</option>
-            <option value="addressed">Addressed</option>
-            <option value="verified">Verified</option>
-          </select>
-        </label>
+            onValueChange={(value) => setStatus(value as AgentFeedbackStatus)}
+            options={[{ value: "open", label: "Open" }, { value: "addressed", label: "Addressed" }, { value: "verified", label: "Verified" }]}
+          />
+                </div>
         <label className="space-y-1 text-sm font-medium text-slate-700">
           <span className="block">Resolution</span>
           <Input className="w-full" value={resolution} required={status !== "open"} onChange={(event) => setResolution(event.target.value)} />
@@ -4093,36 +3897,22 @@ function McpActivityCard({ activity }: { activity: McpActivity[] }) {
           <EmptyState>No MCP tool calls have been logged yet.</EmptyState>
         ) : (
           <div className="overflow-x-auto">
-            <Table>
-              <thead>
-                <tr>
-                  <Th>Time</Th>
-                  <Th>Tool</Th>
-                  <Th>Result</Th>
-                  <Th>Actor</Th>
-                  <Th>Context</Th>
-                  <Th>Validation</Th>
-                  <Th>Duration</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleActivity.map((event) => (
-                  <tr key={event.id}>
-                    <Td className="whitespace-nowrap">{formatDate(event.createdAt)}</Td>
-                    <Td className="font-mono text-xs">{event.toolName}</Td>
-                    <Td><McpActivityStatusBadge status={event.status} /></Td>
-                    <Td>
-                      <div>{event.agentName || event.serviceTokenName || event.clientName || "Unknown"}</div>
-                      {event.agentName && event.serviceTokenName && <div className="text-xs text-slate-500">{event.serviceTokenName}</div>}
-                      {event.clientName && <div className="text-xs text-slate-500">{event.clientName}{event.clientVersion ? ` ${event.clientVersion}` : ""}</div>}
-                    </Td>
-                    <Td><McpActivityContext event={event} validationMatched={hasMatchingPriorValidation(activity, event)} /></Td>
-                    <Td><McpValidationSummary event={event} /></Td>
-                    <Td className="whitespace-nowrap">{formatDurationMs(event.durationMs)}</Td>
-                  </tr>
-                ))}
-              </tbody>
-            </Table>
+            <Table
+              columns={[{ key: "time", label: "Time", width: "11rem" }, { key: "tool", label: "Tool", width: "12rem" }, { key: "result", label: "Result", width: "7rem" }, { key: "actor", label: "Actor" }, { key: "context", label: "Context" }, { key: "validation", label: "Validation" }, { key: "duration", label: "Duration", width: "7rem" }]}
+              rows={visibleActivity.map((event) => ({
+                time: formatDate(event.createdAt),
+                tool: <code>{event.toolName}</code>,
+                result: <McpActivityStatusBadge status={event.status} />,
+                actor: <>
+                  <div>{event.agentName || event.serviceTokenName || event.clientName || "Unknown"}</div>
+                  {event.agentName && event.serviceTokenName && <div className="text-xs text-slate-500">{event.serviceTokenName}</div>}
+                  {event.clientName && <div className="text-xs text-slate-500">{event.clientName}{event.clientVersion ? ` ${event.clientVersion}` : ""}</div>}
+                </>,
+                context: <McpActivityContext event={event} validationMatched={hasMatchingPriorValidation(activity, event)} />,
+                validation: <McpValidationSummary event={event} />,
+                duration: formatDurationMs(event.durationMs)
+              }))}
+            />
           </div>
         )}
         <PaginationFooter label="MCP activity" page={page} pageSize={pageSize} total={activity.length} onPageChange={setPage} />
@@ -4208,7 +3998,7 @@ type SeverityLevel = FindingSeverityLevel;
 
 function SeverityBadge({ severity }: { severity: number }) {
   const { level, classes } = findingSeverityPresentation(severity);
-  return <span className={cn("inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium", classes)}>{level}</span>;
+  return <Badge className={classes}>{level}</Badge>;
 }
 
 function SeveritySelect({
@@ -4226,8 +4016,7 @@ function SeveritySelect({
 
   return (
     <MenuSelect
-      className={cn("status-motion !min-w-0 w-28 !gap-2 !px-2 hover:brightness-95", classes)}
-      menuClassName="!p-1 [&>button]:!gap-1 [&>button]:!px-1.5"
+      className={cn("status-motion w-32 hover:brightness-95", classes)}
       value={level}
       options={severityOptions}
       onValueChange={(value) => {
@@ -4257,8 +4046,7 @@ function StatusSelect({
   return (
     <MenuSelect
       align={align}
-      className={cn("status-motion w-36 !gap-2 !px-2 hover:brightness-95", statusColor(value))}
-      menuClassName="!p-1 [&>button]:!gap-1 [&>button]:!px-1.5"
+      className={cn("status-motion w-36 hover:brightness-95", statusColor(value))}
       value={value}
       options={statusMenuOptions}
       onValueChange={(status) => onChange(status as FindingStatus)}
@@ -4318,17 +4106,17 @@ function FindingActionsMenu({
 
   return (
     <div className="menu-select-root" onClick={(event) => event.stopPropagation()}>
-      <button
+      <Button variant="secondary"
         ref={triggerRef}
         type="button"
         popoverTarget={menuId}
-        className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 outline-none hover:bg-slate-50 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-slate-300"
+        className="menu-select-trigger"
         onClick={positionMenu}
         aria-label={`Actions for ${finding.title}`}
         aria-haspopup="menu"
       >
         <Ellipsis className="h-4 w-4" aria-hidden="true" />
-      </button>
+      </Button>
       <div
         ref={menuRef}
         id={menuId}
@@ -4442,18 +4230,18 @@ function TagFilter({
 
   return (
     <div className="menu-select-root relative">
-      <button
+      <Button variant="secondary"
         ref={triggerRef}
         type="button"
         popoverTarget={menuId}
-        className="menu-select-trigger flex h-9 min-w-40 items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm font-medium text-slate-700 outline-none transition hover:bg-slate-50 focus-visible:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-200"
+        className="menu-select-trigger"
         onClick={positionMenu}
         aria-label={label}
         aria-haspopup="dialog"
       >
         <span>{label}</span>
         <ChevronDown className="ml-auto h-4 w-4 text-slate-400" aria-hidden="true" />
-      </button>
+      </Button>
       {selected.length > 0 && (
         <button
           type="button"
