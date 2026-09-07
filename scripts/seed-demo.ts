@@ -40,6 +40,8 @@ function reset() {
     db.prepare(`DELETE FROM artifacts WHERE repro_run_id = ?`).run(run.id);
     db.prepare(`DELETE FROM repro_runs WHERE id = ?`).run(run.id);
   }
+  db.prepare(`UPDATE findings SET last_repro_run_id = NULL, active_repro_script_artifact_id = NULL`).run();
+  db.prepare(`DELETE FROM artifacts WHERE kind = 'repro_script' AND filename = 'repro.spec.ts'`).run();
   db.prepare(`DELETE FROM auth_profiles WHERE name LIKE ?`).run("Demo %");
   db.prepare(`DELETE FROM findings WHERE title LIKE ?`).run("%`%");
   db.prepare(`DELETE FROM tenant_memberships WHERE email LIKE ?`).run("%@example.com");
@@ -104,18 +106,26 @@ function writeJsonArtifact(runId: string, kind: string, filename: string, value:
   });
 }
 
-function seedReproHistory(findingId: string, steps: string[]) {
-  // A finished pass, an earlier failure, and one still running, so the history
-  // list, the outcome badges, and the in-flight state all have something to show.
+/**
+ * The list column reads the run named by `findings.last_repro_run_id`, so each
+ * finding gets a designated newest run whose state is passed in. Without a
+ * spread of those states every row reads "No test attached".
+ */
+type LatestReproState = { outcome: string | null; status: string };
+
+function seedReproHistory(findingId: string, steps: string[], latest: LatestReproState, recencyMinutes = 30) {
+  // Older runs give the history list something to show; the newest one decides
+  // what the findings list reports for this finding.
   const shapes = [
-    { outcome: "reproduced", status: "finished", minutesAgo: 30, withVideo: true },
-    { outcome: "not_reproduced", status: "finished", minutesAgo: 180, withVideo: true },
-    { outcome: "failed_to_run", status: "finished", minutesAgo: 1440, withVideo: false },
-    { outcome: null, status: "running", minutesAgo: 1, withVideo: false },
+    { ...latest, minutesAgo: recencyMinutes, withVideo: latest.status === "finished" },
+    { outcome: "not_reproduced", status: "finished", minutesAgo: recencyMinutes + 150, withVideo: true },
+    { outcome: "failed_to_run", status: "finished", minutesAgo: recencyMinutes + 1410, withVideo: false },
   ] as const;
 
+  let latestRunId = "";
   for (const shape of shapes) {
     const runId = id("run");
+    if (latestRunId === "") latestRunId = runId;
     db.prepare(
       `INSERT INTO repro_runs (id, finding_id, queued_at, runner_started_at, started_at, finished_at,
         outcome, summary, exit_code, error, created_artifacts, runner_status)
@@ -164,6 +174,28 @@ function seedReproHistory(findingId: string, steps: string[]) {
       ]);
     }
   }
+
+  db.prepare(`UPDATE findings SET last_repro_run_id = ? WHERE id = ?`).run(latestRunId, findingId);
+  return latestRunId;
+}
+
+/** Attaches a repro script so the list can report "not run" rather than "no test". */
+function attachReproScript(findingId: string) {
+  fs.mkdirSync(RUN_ARTIFACT_DIR, { recursive: true });
+  const target = path.join(RUN_ARTIFACT_DIR, `${findingId}-repro.spec.ts`);
+  fs.writeFileSync(
+    target,
+    ['import { test } from "@playwright/test";', "", 'test("repro", async ({ page }) => {', '  await page.goto("/");', "});", ""].join("\n"),
+  );
+  const artifactId = addArtifact({
+    findingId,
+    kind: "repro_script",
+    filename: "repro.spec.ts",
+    mime: "text/plain",
+    bytes: fs.statSync(target).size,
+    storagePath: target,
+  });
+  db.prepare(`UPDATE findings SET active_repro_script_artifact_id = ? WHERE id = ?`).run(artifactId, findingId);
 }
 
 function seedActivity(findingId: string, statusFrom: string, statusTo: string) {
@@ -305,7 +337,8 @@ function seedInlineCodeFindings(assignees: string[]) {
       iso(300 + index * 60),
       iso(120 + index * 60),
     );
-    seedReproHistory(findingId, row.steps);
+    seedReproHistory(findingId, row.steps, { outcome: index === 0 ? "reproduced" : "not_reproduced", status: "finished" });
+    attachReproScript(findingId);
     seedActivity(findingId, "needs_review", "in_progress");
   });
   return rows.length;
@@ -425,7 +458,7 @@ function main() {
 
   const findings = db
     .prepare(
-      `SELECT id, status, repro_steps FROM findings WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT 6`,
+      `SELECT id, status, repro_steps FROM findings WHERE archived_at IS NULL ORDER BY created_at DESC`,
     )
     .all() as { id: string; status: string; repro_steps: string }[];
 
@@ -433,6 +466,22 @@ function main() {
     console.error("No findings to attach demo data to. Ingest some findings first.");
     process.exit(1);
   }
+
+  // Every state the last-result column can report, so the list shows the full
+  // range rather than one value repeated down the page. The two trailing cases
+  // carry no finished run: one has a script and has never been run, the other
+  // has no test at all.
+  const latestStates: (LatestReproState | "script-only" | "nothing")[] = [
+    { outcome: "reproduced", status: "finished" },
+    { outcome: "not_reproduced", status: "finished" },
+    { outcome: "inconclusive", status: "finished" },
+    { outcome: "failed_to_run", status: "finished" },
+    { outcome: "cancelled", status: "finished" },
+    { outcome: null, status: "running" },
+    { outcome: null, status: "queued" },
+    "script-only",
+    "nothing",
+  ];
 
   for (const [index, finding] of findings.entries()) {
     // Time the finding's own steps: a timing per step the UI does not list would
@@ -445,7 +494,17 @@ function main() {
       steps = [];
     }
     if (steps.length === 0) continue;
-    seedReproHistory(finding.id, steps);
+
+    const state = latestStates[index % latestStates.length];
+    if (state === "nothing") {
+      // Left bare so the column reports that no test is attached.
+    } else if (state === "script-only") {
+      attachReproScript(finding.id);
+    } else {
+      seedReproHistory(finding.id, steps, state, 25 + index * 137);
+      attachReproScript(finding.id);
+    }
+
     if (index < 3) {
       seedActivity(finding.id, finding.status, index % 2 === 0 ? "in_progress" : "fixed");
     }
