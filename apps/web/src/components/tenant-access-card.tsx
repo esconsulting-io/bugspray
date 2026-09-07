@@ -4,7 +4,7 @@ import { Trash2 } from "lucide-react";
 import type { ServiceToken, ServiceTokenScope, TenantMember, TenantRole } from "@shared/types";
 import { api } from "../api";
 import { applyWhileActive, createActionGate } from "../request-guards";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "./ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, MenuSelect, Checkbox } from "./ui";
 
 const roleLabels: Record<TenantRole, string> = {
   owner: "Owner",
@@ -192,16 +192,16 @@ export function TenantAccessCard({
                 <span className="block text-sm font-medium text-slate-700">Member email</span>
                 <Input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
               </label>
-              <label className="space-y-2">
+              <div className="space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Role</span>
-                <select
-                  className="h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-sm"
+                <MenuSelect
+                  className="w-full"
+                  aria-label="New member role"
                   value={role}
-                  onChange={(event) => setRole(event.target.value as TenantRole)}
-                >
-                  {productManagedRoles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-              </label>
+                  onValueChange={(value) => setRole(value as TenantRole)}
+                    options={productManagedRoles}
+      />
+              </div>
               <Button className="self-end" type="submit" disabled={Boolean(busy)}>{busy === "add" ? "Adding…" : "Add member"}</Button>
             </form>
             <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
@@ -242,16 +242,14 @@ export function TenantAccessCard({
                   <legend className="text-sm font-medium text-slate-700">Scopes</legend>
                   <div className="mt-2 grid gap-2 sm:grid-cols-2">
                     {scopeOptions.map((option) => (
-                      <label key={option.value} className="flex items-center gap-2 text-sm text-slate-700">
-                        <input
-                          type="checkbox"
-                          checked={tokenScopes.includes(option.value)}
-                          onChange={(event) => setTokenScopes((current) => event.target.checked
-                            ? [...current, option.value]
-                            : current.filter((scope) => scope !== option.value))}
-                        />
-                        {option.label}
-                      </label>
+                      <Checkbox
+                        key={option.value}
+                        label={option.label}
+                        checked={tokenScopes.includes(option.value)}
+                        onCheckedChange={(checked) => setTokenScopes((current) => checked
+                          ? [...current, option.value]
+                          : current.filter((scope) => scope !== option.value))}
+                      />
                     ))}
                   </div>
                 </fieldset>
@@ -304,15 +302,15 @@ export function TenantMemberControls({
   return (
     <div className="flex items-center gap-2">
       <label className="sr-only" htmlFor={`member-role-${member.email}`}>Role for {member.email}</label>
-      <select
+      <MenuSelect
         id={`member-role-${member.email}`}
-        className="h-9 rounded-md border border-slate-200 bg-white px-3 text-sm"
+        className="w-full"
+        aria-label={`Role for ${member.email}`}
         value={member.role}
         disabled={busy}
-        onChange={(event) => void onUpdate(member, event.target.value as TenantRole)}
-      >
-        {productManagedRoles.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-      </select>
+        onValueChange={(value) => void onUpdate(member, value as TenantRole)}
+        options={productManagedRoles}
+      />
       <Button
         aria-label={`Remove ${member.email}`}
         type="button"

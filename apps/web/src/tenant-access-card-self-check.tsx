@@ -16,11 +16,11 @@ const renderControls = (role: TenantRole) => renderToStaticMarkup(
 for (const role of ["owner", "admin"] as const) {
   const elevatedControls = renderControls(role);
   assert.match(elevatedControls, /Developer managed/);
-  assert.doesNotMatch(elevatedControls, /<select|Remove /);
+  assert.doesNotMatch(elevatedControls, /aria-haspopup="listbox"|Remove /);
 }
 for (const role of ["reviewer", "read_only"] as const) {
   const productControls = renderControls(role);
-  assert.match(productControls, /<select/);
+  assert.match(productControls, /aria-haspopup="listbox"/);
   assert.match(productControls, new RegExp(`Remove ${role}@example\\.com`));
   assert.doesNotMatch(productControls, /Developer managed/);
 }

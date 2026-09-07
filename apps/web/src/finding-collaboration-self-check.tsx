@@ -196,13 +196,13 @@ for (const [label, color] of [
   ["False positive", "violet"],
   ["Duplicate", "sky"]
 ] as const) {
-  assert.match(interactive, new RegExp(`class="[^"]*!border-${color}-200[^"]*!bg-${color}-50[^"]*!text-${color}-800[^"]*">${label}`));
+  assert.match(interactive, new RegExp(`class="[^"]*!border-${color}-200[^"]*!bg-${color}-50[^"]*!text-${color}-800[^"]*"[^>]*>${label}`));
 }
 assert.match(interactive, /changed severity/);
 assert.match(interactive, />Medium \(6\.0\)</);
 assert.match(interactive, />High \(8\.0\)</);
-assert.match(interactive, /class="[^"]*!border-amber-200[^"]*!bg-amber-50[^"]*!text-amber-800[^"]*">Medium \(6\.0\)</);
-assert.match(interactive, /class="[^"]*!border-orange-200[^"]*!bg-orange-50[^"]*!text-orange-800[^"]*">High \(8\.0\)</);
+assert.match(interactive, /class="[^"]*!border-amber-200[^"]*!bg-amber-50[^"]*!text-amber-800[^"]*"[^>]*>Medium \(6\.0\)</);
+assert.match(interactive, /class="[^"]*!border-orange-200[^"]*!bg-orange-50[^"]*!text-orange-800[^"]*"[^>]*>High \(8\.0\)</);
 assert.match(interactive, /aria-label="Tenant Owner changed severity from Medium \(6\.0\) to High \(8\.0\)"/);
 assert.match(interactive, /aria-label="Tenant Owner assigned owner@example.com"/);
 assert.match(interactive, /aria-label="Tenant Owner unassigned owner@example.com"/);
