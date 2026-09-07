@@ -2401,31 +2401,41 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
 }
 
 export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: ReproRun[]; showFixVerifications: boolean; now: number }) {
+  // A short, read-only log rather than a data set to sort and page through, so
+  // it stays plain markup: no sortable headers, no table chrome. Styling comes
+  // from AgentFlow tokens so it still matches the surrounding surfaces.
   return (
     <div className="overflow-x-auto">
-      <AFTable
-        columns={[
-          { key: "startedAt", label: "Started", cell: tableCell<ReproRun>((run) => (
-            <>{!run.startedAt && "Queued "}<RelativeTimestamp timestamp={run.startedAt || run.queuedAt} now={now} /></>
-          )) },
-          { key: "outcome", label: "Outcome", cell: tableCell<ReproRun>((run) => (
-            run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />
-          )) },
-          ...(showFixVerifications
-            ? [{ key: "fix", label: "Fix", cell: tableCell<ReproRun>((run) => (
-                run.verificationPullRequestUrl ? <PullRequestLink run={run} /> : "—"
-              )) }]
-            : []),
-          { key: "summary", label: "Summary", cell: tableCell<ReproRun>((run) => (
-            <InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText>
-          )) },
-          { key: "duration", label: "Duration", cell: tableCell<ReproRun>((run) => (
-            duration(run.startedAt || run.queuedAt, run.finishedAt, now)
-          )) }
-        ]}
-        getRowId={tableRowId<ReproRun>((run) => run.id)}
-        rows={tableRows(runs)}
-      />
+      <table className="repro-history">
+        <thead>
+          <tr>
+            <th scope="col">Started</th>
+            <th scope="col">Outcome</th>
+            {showFixVerifications && <th scope="col">Fix</th>}
+            <th scope="col">Summary</th>
+            <th scope="col">Duration</th>
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => (
+            <tr key={run.id}>
+              <td className="whitespace-nowrap">
+                {!run.startedAt && "Queued "}<RelativeTimestamp timestamp={run.startedAt || run.queuedAt} now={now} />
+              </td>
+              <td>{run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />}</td>
+              {showFixVerifications && (
+                <td className="whitespace-nowrap">
+                  {run.verificationPullRequestUrl ? <PullRequestLink run={run} /> : "—"}
+                </td>
+              )}
+              <td className="repro-history__summary">
+                <InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText>
+              </td>
+              <td className="whitespace-nowrap">{duration(run.startedAt || run.queuedAt, run.finishedAt, now)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

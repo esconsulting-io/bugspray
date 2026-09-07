@@ -413,3 +413,37 @@ pre {
     transition: none;
   }
 }
+
+/*
+ * Repro History is a short read-only log, not a data set to sort or page
+ * through, so it stays plain markup rather than using the data table. Values
+ * come from AgentFlow tokens so it still matches the surfaces around it.
+ */
+.repro-history {
+  border-collapse: collapse;
+  font-size: var(--afui-text-base);
+  width: 100%;
+}
+
+.repro-history th {
+  color: var(--afui-muted-foreground);
+  font-weight: var(--afui-font-weight-medium);
+  padding: var(--afui-space-2) var(--afui-space-3);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.repro-history td {
+  border-top: 1px solid var(--afui-border);
+  padding: var(--afui-space-3);
+  vertical-align: top;
+}
+
+.repro-history__summary {
+  max-width: 36rem;
+}
+
+/* An outcome badge reads as one label, so it should not break across lines. */
+.repro-history .afui-design-pill {
+  white-space: nowrap;
+}
