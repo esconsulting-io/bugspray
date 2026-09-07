@@ -83,7 +83,7 @@ import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
+import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
@@ -325,7 +325,7 @@ function LoginPage({
             <CardTitle className="flex items-center gap-2 text-lg">
               <BugOff aria-hidden="true" className="h-6 w-6 text-red-600" /> bugspray
             </CardTitle>
-            <p className="pt-1 text-sm text-slate-600">Cloudflare Access did not provide an authorized tenant identity.</p>
+            <CardDescription className="pt-1 text-sm text-slate-600">Cloudflare Access did not provide an authorized tenant identity.</CardDescription>
           </CardHeader>
           <CardContent>
             <Button className="w-full" onClick={() => window.location.reload()}>Try sign-in again</Button>
@@ -342,7 +342,7 @@ function LoginPage({
           <CardTitle className="flex items-center gap-2 text-lg">
             <BugOff className="h-6 w-6 text-red-600" /> bugspray
           </CardTitle>
-          <p className="pt-1 text-sm text-slate-600">Sign in to review findings and manage repro sessions.</p>
+          <CardDescription className="pt-1 text-sm text-slate-600">Sign in to review findings and manage repro sessions.</CardDescription>
         </CardHeader>
         <CardContent>
           <form className="space-y-4" onSubmit={(event) => void submit(event)}>
@@ -3152,13 +3152,13 @@ function SettingsPage({ session }: { session: Session }) {
           <Card className="space-y-4 p-5">
             <CardHeader className="p-0">
               <CardTitle>Authentication profiles</CardTitle>
-              <p className="mt-1 text-sm leading-6 text-slate-600">
+              <CardDescription className="mt-1 text-sm leading-6 text-slate-600">
                 {settings.localAuthBrowserAvailable
                   ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
                   : settings.automaticReauthAvailable
                     ? "Upload a session through the local bugspray MCP or configure encrypted credentials for a dedicated test account. Automatic sign-in runs only inside Bugspray's isolated browser and credentials are never exposed to agents."
                     : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
-              </p>
+              </CardDescription>
             </CardHeader>
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
               <label className="block space-y-2">
@@ -3437,7 +3437,7 @@ function SettingsPage({ session }: { session: Session }) {
           <Card className="space-y-4 p-5">
             <CardHeader className="p-0">
               <CardTitle>Reproduction</CardTitle>
-              <p className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</p>
+              <CardDescription className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</CardDescription>
             </CardHeader>
             <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
               <label className="block space-y-2">

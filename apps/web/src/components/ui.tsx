@@ -14,6 +14,7 @@ import {
 export {
   AFCard as Card,
   AFCardContent as CardContent,
+  AFCardDescription as CardDescription,
   AFCardHeader as CardHeader,
   AFCheckbox as Checkbox,
   AFTextInput as Input,
