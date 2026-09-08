@@ -1424,7 +1424,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <Card id="finding-video-panel">
             <CardTitle className="sr-only">Evidence</CardTitle>
-            <CardContent className="space-y-4">
+            <CardContent className="space-y-4 pt-3.5">
               {selectedEvidence && selectedArtifact && (
                 <div className="space-y-3">
                   <EvidenceStrip
@@ -1455,7 +1455,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
 
           <div className="space-y-4 lg:row-span-2">
             <Card>
-              <CardContent>
+              <CardContent className="pt-3.5">
                 <h2 className="text-sm font-semibold text-slate-950">Reproduction steps</h2>
                 <div className="relative mt-3">
                   <div
@@ -1510,7 +1510,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               </CardContent>
             </Card>
             <Card>
-              <CardContent>
+              <CardContent className="pt-3.5">
                 <FindingDescription description={detail.description} />
               </CardContent>
             </Card>
