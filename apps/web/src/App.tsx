@@ -8,13 +8,11 @@ import type {
   FindingDetail,
   FindingListResponse,
   FindingStatus,
-  GitHubIssueLink,
   GitHubPullRequestStatus,
   GitHubRepository,
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
-  LinearIssueLink,
   LinearTeam,
   McpActivity,
   McpActivityResponse,
@@ -70,7 +68,9 @@ import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationTy
 import { flushSync } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, errorMessage } from "./api";
+import { createIssueInPopup, openExistingIssue } from "./issue-popup";
+import { useNativePopover } from "./use-native-popover";
 import { formatDateTime as formatDate } from "./format";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
@@ -696,23 +696,14 @@ function Dashboard() {
 
   async function openIssue(finding: Finding, provider: "github" | "linear") {
     const existingUrl = provider === "github" ? finding.githubIssueUrl : finding.linearIssueUrl;
-    if (existingUrl) {
-      window.open(existingUrl, "_blank", "noopener");
-      return;
-    }
+    if (openExistingIssue(existingUrl)) return;
     const popup = window.open("about:blank", "_blank");
     try {
-      const result = await api<{ issue: { url: string } }>(`/api/findings/${finding.id}/${provider}`, { method: "POST" });
-      if (popup) {
-        popup.opener = null;
-        popup.location.href = result.issue.url;
-      } else {
-        window.open(result.issue.url, "_blank", "noopener");
-      }
-      await load();
+      await createIssueInPopup(popup,
+        () => api<{ issue: { url: string } }>(`/api/findings/${finding.id}/${provider}`, { method: "POST" }),
+        load);
     } catch (err) {
-      popup?.close();
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     }
   }
 
@@ -1266,65 +1257,29 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
       if (value === "none") await patch({ requiresAuth: false, authProfileId: null });
       else await patch({ requiresAuth: true, authProfileId: value.replace(/^profile:/, "") });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     }
   }
 
-  async function openLinearIssue() {
+  async function openIssue(provider: "github" | "linear") {
     if (!detail) return;
-    if (detail.linearIssueUrl) {
-      window.open(detail.linearIssueUrl, "_blank", "noopener");
-      return;
-    }
+    const existingUrl = provider === "github" ? detail.githubIssueUrl : detail.linearIssueUrl;
+    if (openExistingIssue(existingUrl)) return;
     const popup = window.open("about:blank", "_blank");
-    setLinearBusy(true);
+    const setBusy = provider === "github" ? setGithubBusy : setLinearBusy;
+    setBusy(true);
     setActionError("");
     try {
-      const result = await api<{ created: boolean; issue: LinearIssueLink }>(`/api/findings/${detail.id}/linear`, {
-        method: "POST"
-      });
-      if (popup) {
-        popup.opener = null;
-        popup.location.href = result.issue.url;
-      } else {
-        window.open(result.issue.url, "_blank", "noopener");
-      }
-      await load();
-      await loadFindings();
+      await createIssueInPopup(popup,
+        () => api<{ issue: { url: string } }>(`/api/findings/${detail.id}/${provider}`, { method: "POST" }),
+        async () => {
+          await load();
+          await loadFindings();
+        });
     } catch (err) {
-      popup?.close();
-      setActionError(err instanceof Error ? err.message : String(err));
+      setActionError(errorMessage(err));
     } finally {
-      setLinearBusy(false);
-    }
-  }
-
-  async function openGitHubIssue() {
-    if (!detail) return;
-    if (detail.githubIssueUrl) {
-      window.open(detail.githubIssueUrl, "_blank", "noopener");
-      return;
-    }
-    const popup = window.open("about:blank", "_blank");
-    setGithubBusy(true);
-    setActionError("");
-    try {
-      const result = await api<{ created: boolean; issue: GitHubIssueLink }>(`/api/findings/${detail.id}/github`, {
-        method: "POST"
-      });
-      if (popup) {
-        popup.opener = null;
-        popup.location.href = result.issue.url;
-      } else {
-        window.open(result.issue.url, "_blank", "noopener");
-      }
-      await load();
-      await loadFindings();
-    } catch (err) {
-      popup?.close();
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setGithubBusy(false);
+      setBusy(false);
     }
   }
 
@@ -1393,7 +1348,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 className="!gap-1.5 !px-2"
                 disabled={linearBusy || linearUnavailable}
                 aria-label={linearIssueActionLabel}
-                onClick={() => void openLinearIssue()}
+                onClick={() => void openIssue("linear")}
               >
                 <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 100 100" fill="currentColor">
                   <path d="M1.22541 61.5228c-.2225-.9485.90748-1.5459 1.59638-.857L39.3342 97.1782c.6889.6889.0915 1.8189-.857 1.5964C20.0515 94.4522 5.54779 79.9485 1.22541 61.5228ZM.00189135 46.8891c-.01764375.2833.08887215.5599.28957165.7606L52.3503 99.7085c.2007.2007.4773.3075.7606.2896 2.3692-.1476 4.6938-.46 6.9624-.9259.7645-.157 1.0301-1.0963.4782-1.6481L2.57595 39.4485c-.55186-.5519-1.49117-.2863-1.648174.4782-.465915 2.2686-.77832 4.5932-.92588465 6.9624ZM4.21093 29.7054c-.16649.3738-.08169.8106.20765 1.1l64.77602 64.776c.2894.2894.7262.3742 1.1.2077 1.7861-.7956 3.5171-1.6927 5.1855-2.684.5521-.328.6373-1.0867.1832-1.5407L8.43566 24.3367c-.45409-.4541-1.21271-.3689-1.54074.1832-.99132 1.6684-1.88843 3.3994-2.68399 5.1855ZM12.6587 18.074c-.3701-.3701-.393-.9637-.0443-1.3541C21.7795 6.45931 35.1114 0 49.9519 0 77.5927 0 100 22.4073 100 50.0481c0 14.8405-6.4593 28.1724-16.7199 37.3375-.3903.3487-.984.3258-1.3542-.0443L12.6587 18.074Z" />
@@ -1407,7 +1362,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 className="!gap-1.5 !px-2"
                 disabled={githubBusy || githubUnavailable}
                 aria-label={githubIssueActionLabel}
-                onClick={() => void openGitHubIssue()}
+                onClick={() => void openIssue("github")}
               >
                 <svg aria-hidden="true" className="h-4 w-4 shrink-0" viewBox="0 0 98 96" fill="currentColor">
                   <path d="M41.4395 69.3848C28.8066 67.8535 19.9062 58.7617 19.9062 46.9902C19.9062 42.2051 21.6289 37.0371 24.5 33.5918C23.2559 30.4336 23.4473 23.7344 24.8828 20.959C28.7109 20.4805 33.8789 22.4902 36.9414 25.2656C40.5781 24.1172 44.4062 23.543 49.0957 23.543C53.7852 23.543 57.6133 24.1172 61.0586 25.1699C64.0254 22.4902 69.2891 20.4805 73.1172 20.959C74.457 23.543 74.6484 30.2422 73.4043 33.4961C76.4668 37.1328 78.0937 42.0137 78.0937 46.9902C78.0937 58.7617 69.1934 67.6621 56.3691 69.2891C59.623 71.3945 61.8242 75.9883 61.8242 81.252V91.2051C61.8242 94.0762 64.2168 95.7031 67.0879 94.5547C84.4102 87.9512 98 70.6289 98 49.1914C98 22.1074 75.9883 0 48.9043 0C21.8203 0 0 22.1074 0 49.1914C0 70.4375 13.4941 88.0469 31.6777 94.6504C34.2617 95.6074 36.75 93.8848 36.75 91.3008V83.6445C35.4102 84.2188 33.6875 84.6016 32.1562 84.6016C25.8398 84.6016 22.1074 81.1563 19.4277 74.7441C18.375 72.1602 17.2266 70.6289 15.0254 70.3418C13.877 70.2461 13.4941 69.7676 13.4941 69.1934C13.4941 68.0449 15.4082 67.1836 17.3223 67.1836C20.0977 67.1836 22.4902 68.9063 24.9785 72.4473C26.8926 75.2227 28.9023 76.4668 31.2949 76.4668C33.6875 76.4668 35.2187 75.6055 37.4199 73.4043C39.0469 71.7773 40.291 70.3418 41.4395 69.3848Z" />
@@ -2555,6 +2510,16 @@ function editableSettings(settings: Settings) {
   };
 }
 
+function SettingsSection({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
+  return <Card className="space-y-4 p-5">
+    <CardHeader className="p-0">
+      <CardTitle>{title}</CardTitle>
+      <CardDescription className="mt-1 text-sm leading-6 text-slate-600">{description}</CardDescription>
+    </CardHeader>
+    {children}
+  </Card>;
+}
+
 function SettingsPage({ session }: { session: Session }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const savedSettings = useRef("");
@@ -3148,17 +3113,13 @@ function SettingsPage({ session }: { session: Session }) {
           </div>
           </Card>
 
-          <Card className="space-y-4 p-5">
-            <CardHeader className="p-0">
-              <CardTitle>Authentication profiles</CardTitle>
-              <CardDescription className="mt-1 text-sm leading-6 text-slate-600">
-                {settings.localAuthBrowserAvailable
-                  ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
-                  : settings.automaticReauthAvailable
-                    ? "Upload a session through the local bugspray MCP or configure encrypted credentials for a dedicated test account. Automatic sign-in runs only inside Bugspray's isolated browser and credentials are never exposed to agents."
-                    : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
-              </CardDescription>
-            </CardHeader>
+          <SettingsSection title="Authentication profiles" description={
+            settings.localAuthBrowserAvailable
+              ? "Save a dedicated test account session for protected Playwright repros. Google OAuth opens in visible Chrome; finish signing in, then close that browser window."
+              : settings.automaticReauthAvailable
+                ? "Upload a session through the local bugspray MCP or configure encrypted credentials for a dedicated test account. Automatic sign-in runs only inside Bugspray's isolated browser and credentials are never exposed to agents."
+                : "Create the profile here, then call authenticate_profile through the local bugspray MCP server. It opens visible Chrome on your machine and securely sends the validated session to this deployment."}
+          >
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Profile name</span>
@@ -3431,13 +3392,9 @@ function SettingsPage({ session }: { session: Session }) {
                 })}
               </div>
             )}
-          </Card>
+          </SettingsSection>
 
-          <Card className="space-y-4 p-5">
-            <CardHeader className="p-0">
-              <CardTitle>Reproduction</CardTitle>
-              <CardDescription className="mt-1 text-sm leading-6 text-slate-600">Set the defaults for server-side Playwright repro runs.</CardDescription>
-            </CardHeader>
+          <SettingsSection title="Reproduction" description="Set the defaults for server-side Playwright repro runs.">
             <div className="grid gap-4 sm:grid-cols-[10rem_minmax(0,1fr)]">
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Timeout</span>
@@ -3465,7 +3422,7 @@ function SettingsPage({ session }: { session: Session }) {
                 <span className="block text-xs leading-5 text-slate-500">Used only when a finding does not include its own URL.</span>
               </label>
             </div>
-          </Card>
+          </SettingsSection>
 
           {session.authMode === "cloudflare-access" && (
             <section>
@@ -4063,9 +4020,6 @@ function FindingActionsMenu({
   onGitHub: () => void;
   onLinear: () => void;
 }) {
-  const menuId = `finding-actions-${useId().replaceAll(":", "")}`;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const actions = [
     {
       label: "Run repro",
@@ -4078,39 +4032,19 @@ function FindingActionsMenu({
     { label: "Archive", disabled: false, title: undefined, onClick: onArchive, className: "text-red-700" }
   ];
 
-  function positionMenu() {
-    const trigger = triggerRef.current;
-    const menu = menuRef.current;
-    if (!trigger || !menu) return;
-    const triggerRect = trigger.getBoundingClientRect();
-    const width = 224;
-    const height = actions.length * 40 + 10;
-    const left = Math.min(Math.max(8, triggerRect.right - width), window.innerWidth - width - 8);
-    const below = triggerRect.bottom + 4;
-    const opensBelow = below + height <= window.innerHeight - 8;
-    menu.style.left = `${left}px`;
-    menu.style.top = `${opensBelow ? below : Math.max(8, triggerRect.top - height - 4)}px`;
-    menu.dataset.placement = opensBelow ? "bottom" : "top";
-  }
+  const { triggerProps, contentProps, menuRef } = useNativePopover({
+    idPrefix: "finding-actions", width: 224, height: actions.length * 40 + 10
+  });
 
   return (
     <div className="menu-select-root" onClick={(event) => event.stopPropagation()}>
-      <Button variant="secondary"
-        ref={triggerRef}
-        type="button"
-        popoverTarget={menuId}
-        className="menu-select-trigger"
-        onClick={positionMenu}
+      <Button {...triggerProps}
         aria-label={`Actions for ${finding.title}`}
-        aria-haspopup="menu"
       >
         <Ellipsis className="h-4 w-4" aria-hidden="true" />
       </Button>
       <div
-        ref={menuRef}
-        id={menuId}
-        popover="auto"
-        role="menu"
+        {...contentProps}
         aria-label={`Actions for ${finding.title}`}
         className="fixed m-0 w-56 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
       >
@@ -4191,42 +4125,18 @@ function TagFilter({
   onChange: (tags: string[]) => void;
 }) {
   const [search, setSearch] = useState("");
-  const menuId = `tag-filter-${useId().replaceAll(":", "")}`;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const visibleTags = tags.filter((tag) => tag.toLowerCase().includes(search.trim().toLowerCase()));
 
-  function positionMenu() {
-    const trigger = triggerRef.current;
-    const menu = menuRef.current;
-    if (!trigger || !menu) return;
-
-    const triggerRect = trigger.getBoundingClientRect();
-    const menuWidth = 256;
-    const menuHeight = 58 + Math.min(Math.max(visibleTags.length, 1) * 40, 256);
-    const gap = 4;
-    const viewportPadding = 8;
-    const left = Math.min(Math.max(viewportPadding, triggerRect.left), window.innerWidth - menuWidth - viewportPadding);
-    const below = triggerRect.bottom + gap;
-    const opensBelow = below + menuHeight <= window.innerHeight - viewportPadding;
-    const top = opensBelow ? below : Math.max(viewportPadding, triggerRect.top - menuHeight - gap);
-
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
-    menu.dataset.placement = opensBelow ? "bottom" : "top";
-  }
+  const { triggerProps, contentProps } = useNativePopover({
+    idPrefix: "tag-filter", width: 256, height: 58 + Math.min(Math.max(visibleTags.length, 1) * 40, 256),
+    align: "start", role: "dialog"
+  });
 
   return (
     <div className="menu-select-root relative">
-      <Button variant="secondary"
-        ref={triggerRef}
-        type="button"
-        popoverTarget={menuId}
-        className="menu-select-trigger"
-        onClick={positionMenu}
+      <Button {...triggerProps}
         aria-label={label}
-        aria-haspopup="dialog"
       >
         <span>{label}</span>
         <ChevronDown className="ml-auto h-4 w-4 text-slate-400" aria-hidden="true" />
@@ -4244,10 +4154,7 @@ function TagFilter({
         </button>
       )}
       <div
-        ref={menuRef}
-        id={menuId}
-        popover="auto"
-        role="dialog"
+        {...contentProps}
         aria-label={`${label} tags`}
         className="menu-select-popover fixed m-0 w-64 rounded-md border border-slate-200 bg-white p-2 shadow-xl"
         onToggle={(event) => {

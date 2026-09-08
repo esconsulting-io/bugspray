@@ -1,3 +1,18 @@
+import type { DatabaseSync } from "node:sqlite";
+
+/** The operation must be synchronous so it finishes before the transaction commits. */
+export function inTransaction<T>(db: Pick<DatabaseSync, "exec">, operation: () => T, begin: "BEGIN" | "BEGIN IMMEDIATE" = "BEGIN"): T {
+  db.exec(begin);
+  try {
+    const result = operation();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export function nowIso() {
   return new Date().toISOString();
 }

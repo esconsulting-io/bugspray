@@ -65,6 +65,7 @@ import {
   FINDING_SEARCH_EXACT_MATCH_SQL,
   FINDING_SEARCH_MATCH_SQL,
   findingSearchPatterns,
+  inTransaction,
   makeId,
   nowIso,
   parseJson
@@ -570,15 +571,7 @@ ensureColumn("findings", "assignee_email", "TEXT");
 db.prepare("UPDATE findings SET status = 'fixed' WHERE status = 'addressed'").run();
 
 function inImmediateTransaction<T>(operation: () => T) {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = operation();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
+  return inTransaction(db, operation, "BEGIN IMMEDIATE");
 }
 ensureColumn("repro_runs", "repro_script_artifact_id", "TEXT");
 const hadRunnerStatus = (db.prepare("PRAGMA table_info(repro_runs)").all() as Array<{ name: string }>)
@@ -1845,8 +1838,7 @@ app.delete("/api/auth-profiles/:id", async (req, res, next) => {
       }
     }
     await fsp.rm(authStatePath(profile.id), { force: true });
-    db.exec("BEGIN");
-    try {
+    inTransaction(db, () => {
       if (replacementProfileId) {
         db.prepare(
           "UPDATE findings SET auth_profile_id = ?, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NULL"
@@ -1856,11 +1848,7 @@ app.delete("/api/auth-profiles/:id", async (req, res, next) => {
         "UPDATE findings SET auth_profile_id = NULL, updated_at = ? WHERE auth_profile_id = ? AND archived_at IS NOT NULL"
       ).run(nowIso(), profile.id);
       db.prepare("DELETE FROM auth_profiles WHERE id = ?").run(profile.id);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
+    });
     res.json({ deleted: true, reassignedFindingCount: activeFindingCount });
   } catch (error) {
     next(error);
