@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { chromium } from "@playwright/test";
 import { previewAdminMetrics } from "../apps/shared/admin-metrics.fixture.js";
+import { inTransaction } from "../apps/server/src/utils.js";
 
 // Additive fixtures for this checkout's disposable localhost preview only.
 assert.notEqual(process.env.NODE_ENV, "production", "Never seed a production database.");
@@ -152,8 +153,7 @@ jsonFile("network.json", { entries: [
 ] });
 fs.writeFileSync(path.join(mediaDir, "repro-output.txt"), "Synthetic preview recording\nStep 4: the account filter returned to All statuses.\nOutcome: reproduced\n");
 
-db.exec("BEGIN IMMEDIATE");
-try {
+inTransaction(db, () => {
   for (const [key, name, status, error] of profiles) {
     insert("auth_profiles", { id: `auth_preview_${key}`, name, login_url: "https://demo.example.invalid/login",
       verify_url: "https://demo.example.invalid/accounts", status, error,
@@ -223,11 +223,7 @@ try {
       metadata_fields: '["title","description","reproSteps"]', artifact_count: index % 4 ? 3 : 0 });
   }
   db.prepare("UPDATE settings SET next_finding_number = MAX(next_finding_number, ?) WHERE id = 1").run(nextNumber);
-  db.exec("COMMIT");
-} catch (error) {
-  db.exec("ROLLBACK");
-  throw error;
-}
+}, "BEGIN IMMEDIATE");
 const numbers = db.prepare("SELECT public_number, title FROM findings WHERE id IN (?, ?) ORDER BY public_number").all(mainFinding, meetingFinding);
 assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM findings WHERE id LIKE 'finding_preview_%'").get() as { n: number }).n), 52);
 assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM auth_profiles WHERE id LIKE 'auth_preview_%'").get() as { n: number }).n), 5);
