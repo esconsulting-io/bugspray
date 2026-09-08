@@ -47,7 +47,7 @@ export function McpSetupCard({
       <CardHeader>
         <CardTitle>Agent configuration</CardTitle>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="gap-4">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Connect an agent</h3>
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
           <div className="min-w-0 space-y-1">

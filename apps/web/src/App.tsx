@@ -2935,7 +2935,7 @@ function SettingsPage({ session }: { session: Session }) {
             {settings.slackConnected ? (
               <>
                 <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.slackTeamName}</span>.</p>
-                <div className="block max-w-sm space-y-2">
+                <div className="grid max-w-sm gap-2">
                   <span className="block text-sm font-medium text-slate-700">Notification channel</span>
                   <MenuSelect
                     data-testid="slack-channel"
@@ -2988,7 +2988,7 @@ function SettingsPage({ session }: { session: Session }) {
             {settings.linearConnected ? (
               <>
                 <p className="text-sm text-slate-700">Connected to <span className="font-medium">{settings.linearWorkspaceName}</span>.</p>
-                <div className="block max-w-sm space-y-2">
+                <div className="grid max-w-sm gap-2">
                   <span className="block text-sm font-medium text-slate-700">Team</span>
                   <MenuSelect
                     data-testid="linear-team"
@@ -3008,6 +3008,7 @@ function SettingsPage({ session }: { session: Session }) {
                   />
                 </div>
                 <Toggle data-testid="auto-create-linear-issues"
+                    className="grid w-fit"
                     label="Automatically create Linear issues"
                     description="Create an issue for every finding after it is published."
                     checked={settings.autoCreateLinearIssues}
@@ -3044,7 +3045,7 @@ function SettingsPage({ session }: { session: Session }) {
                 <p className="text-sm text-slate-700">Installed for <span className="font-medium">{settings.githubAccount}</span>.</p>
                 {settings.githubAppAvailable ? (
                   <>
-                    <div className="block max-w-sm space-y-2">
+                    <div className="grid max-w-sm gap-2">
                       <span className="block text-sm font-medium text-slate-700">Repository</span>
                       <MenuSelect
                         className="w-full"
@@ -3063,6 +3064,7 @@ function SettingsPage({ session }: { session: Session }) {
                       />
                 </div>
                     <Toggle data-testid="auto-create-github-issues"
+                    className="grid w-fit"
                     label="Automatically create GitHub issues"
                     description="Create an issue for every finding after it is published."
                     checked={settings.autoCreateGitHubIssues}
