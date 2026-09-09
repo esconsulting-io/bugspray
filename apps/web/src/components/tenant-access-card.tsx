@@ -176,7 +176,7 @@ export function TenantAccessCard({
           {user?.role && <Badge className="border-slate-200 bg-slate-50 text-slate-700">{roleLabel(user.role)}</Badge>}
         </div>
       </CardHeader>
-      <CardContent className="space-y-4">
+      <CardContent className="gap-4">
         <p className="text-sm text-slate-600">
           Signed in as <span className="font-medium text-slate-900">{user?.email}</span> through Cloudflare Access.
         </p>
@@ -192,7 +192,7 @@ export function TenantAccessCard({
                 <span className="block text-sm font-medium text-slate-700">Member email</span>
                 <Input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
               </label>
-              <div className="space-y-2">
+              <div className="grid content-start gap-2">
                 <span className="block text-sm font-medium text-slate-700">Role</span>
                 <MenuSelect
                   className="w-full"
