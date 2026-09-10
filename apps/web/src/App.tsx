@@ -1004,6 +1004,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   const [reproStarting, setReproStarting] = useState(false);
   const [reproStopping, setReproStopping] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
+  const [pullRequestStatuses, setPullRequestStatuses] = useState<Record<string, GitHubPullRequestStatus | null>>({});
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
   const [activeReproStep, setActiveReproStep] = useState<number | null>(null);
   const [reproStepHighlight, setReproStepHighlight] = useState<{ top: number; height: number } | null>(null);
@@ -1136,6 +1137,28 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     const timer = window.setInterval(() => setDurationNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [id, detail?.latestReproRun?.id, detail?.latestReproRun?.finishedAt]);
+
+  const pullRequestRunKey = detail?.reproRuns
+    .filter((run) => run.verificationPullRequestUrl)
+    .map((run) => `${run.id}:${run.verificationPullRequestUrl}`)
+    .join("\n") || "";
+  useEffect(() => {
+    let active = true;
+    const linkedRuns = detail?.reproRuns.filter((run) => run.verificationPullRequestUrl) || [];
+    void Promise.all(linkedRuns.map(async (run) => {
+      try {
+        const result = await api<{ status: GitHubPullRequestStatus | null }>(
+          `/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-status`
+        );
+        return [run.id, result.status] as const;
+      } catch {
+        return [run.id, null] as const;
+      }
+    })).then((statuses) => {
+      if (active) setPullRequestStatuses(Object.fromEntries(statuses));
+    });
+    return () => { active = false; };
+  }, [id, pullRequestRunKey]);
 
   if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
   if (!detail) {
@@ -1400,7 +1423,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 <ExternalLink className="h-3.5 w-3.5" />
               </a>
             )}
-            {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} header />}
+            {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} status={pullRequestStatuses[linkedPullRequestRun.id] ?? null} header />}
           </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
@@ -1540,7 +1563,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               {visibleReproRuns.length === 0 ? (
                 <EmptyState>No repro runs yet.</EmptyState>
               ) : (
-                <ReproHistoryTable runs={visibleReproRuns} showFixVerifications={showFixVerifications} now={durationNow} />
+                <ReproHistoryTable runs={visibleReproRuns} showFixVerifications={showFixVerifications} pullRequestStatuses={pullRequestStatuses} now={durationNow} />
               )}
             </CardContent>
           </Card>
@@ -2339,14 +2362,14 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
   );
 }
 
-export function ReproHistoryTable({ runs, showFixVerifications, now }: { runs: ReproRun[]; showFixVerifications: boolean; now: number }) {
+export function ReproHistoryTable({ runs, showFixVerifications, pullRequestStatuses = {}, now }: { runs: ReproRun[]; showFixVerifications: boolean; pullRequestStatuses?: Record<string, GitHubPullRequestStatus | null>; now: number }) {
   return (
       <Table
         columns={[{ key: "started", label: "Started", width: "12rem" }, { key: "outcome", label: "Outcome", width: "10rem" }, ...(showFixVerifications ? [{ key: "fix", label: "Fix", width: "10rem" }] : []), { key: "summary", label: "Summary" }, { key: "duration", label: "Duration", width: "7rem" }]}
         rows={runs.map((run) => ({
           started: <>{!run.startedAt && "Queued "}<RelativeTimestamp timestamp={run.startedAt || run.queuedAt} now={now} /></>,
           outcome: run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />,
-          fix: run.verificationPullRequestUrl ? <PullRequestLink run={run} /> : "—",
+          fix: run.verificationPullRequestUrl ? <PullRequestLink run={run} status={pullRequestStatuses[run.id] ?? null} /> : "—",
           summary: <InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText>,
           duration: duration(run.startedAt || run.queuedAt, run.finishedAt, now)
         }))}
@@ -2421,18 +2444,8 @@ function CommitSha({ sha }: { sha: string }) {
   return <code className="mt-1 block text-xs" title={sha}>{sha.slice(0, 7)}</code>;
 }
 
-function PullRequestLink({ run, header = false }: { run: ReproRun; header?: boolean }) {
-  const [status, setStatus] = useState<GitHubPullRequestStatus | null>(null);
+function PullRequestLink({ run, status, header = false }: { run: ReproRun; status: GitHubPullRequestStatus | null; header?: boolean }) {
   const url = run.verificationPullRequestUrl!;
-  useEffect(() => {
-    let active = true;
-    void api<{ status: GitHubPullRequestStatus | null }>(
-      `/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-status`
-    ).then((result) => {
-      if (active) setStatus(result.status);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [run.id]);
   const color = status && {
     draft: "border-slate-200 bg-slate-50 text-slate-700",
     open: "border-emerald-200 bg-emerald-50 text-emerald-800",
