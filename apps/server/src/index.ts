@@ -50,6 +50,7 @@ import {
   asFindingActivity,
   findingActivityActor,
   findingActivityValues,
+  findingStatusAfterCanonicalRepro,
   identityDisplayName,
   type FindingActivityInput,
   parseFindingAssigneeEmail,
@@ -3780,30 +3781,52 @@ function finishRepro(
   const finished = Number(result.changes) > 0;
   if (finished) {
     if (input.outcome === "reproduced" || input.outcome === "not_reproduced") {
-      const row = db.prepare(`SELECT findings.id, findings.status
+      const row = db.prepare(`SELECT findings.id, findings.status,
+          EXISTS (
+            SELECT 1
+            FROM finding_activity status_activity
+            JOIN repro_runs verification
+              ON status_activity.dedupe_key = 'repro-status:' || verification.id || ':fixed'
+            WHERE status_activity.id = (
+              SELECT latest.id FROM finding_activity latest
+              WHERE latest.finding_id = findings.id AND latest.kind = 'status_changed'
+              ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1
+            )
+              AND verification.verification_pull_request_url IS NOT NULL
+              AND verification.outcome = 'not_reproduced'
+          ) AS verified_remediation
         FROM findings JOIN repro_runs ON repro_runs.finding_id = findings.id
         WHERE repro_runs.id = ? AND repro_runs.validation_purpose IS NULL
-          AND findings.last_repro_run_id = ?`).get(reproRunId, reproRunId) as { id: string; status: FindingStatus } | undefined;
-      const nextStatus = input.outcome === "reproduced" ? "open" : "fixed";
-      const statusChanges = row && !(row.status === "in_progress" && input.outcome === "reproduced") && row.status !== nextStatus;
-      if (row && statusChanges) {
-        const timestamp = nowIso();
-        inImmediateTransaction(() => {
-          const update = db.prepare(
-            "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND status = ? AND last_repro_run_id = ?"
-          ).run(nextStatus, timestamp, row.id, row.status, reproRunId);
-          if (Number(update.changes)) {
-            insertFindingActivity({
-              findingId: row.id,
-              kind: "status_changed",
-              actor: reproActivityActor,
-              fromValue: row.status,
-              toValue: nextStatus,
-              dedupeKey: `repro-status:${reproRunId}:${nextStatus}`,
-              createdAt: timestamp
-            });
-          }
-        });
+          AND findings.last_repro_run_id = ?`).get(reproRunId, reproRunId) as {
+            id: string;
+            status: FindingStatus;
+            verified_remediation: number;
+          } | undefined;
+      if (row) {
+        const nextStatus = findingStatusAfterCanonicalRepro(
+          row.status,
+          input.outcome,
+          Boolean(row.verified_remediation)
+        );
+        if (nextStatus !== row.status) {
+          const timestamp = nowIso();
+          inImmediateTransaction(() => {
+            const update = db.prepare(
+              "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND status = ? AND last_repro_run_id = ?"
+            ).run(nextStatus, timestamp, row.id, row.status, reproRunId);
+            if (Number(update.changes)) {
+              insertFindingActivity({
+                findingId: row.id,
+                kind: "status_changed",
+                actor: reproActivityActor,
+                fromValue: row.status,
+                toValue: nextStatus,
+                dedupeKey: `repro-status:${reproRunId}:${nextStatus}`,
+                createdAt: timestamp
+              });
+            }
+          });
+        }
       }
     }
     completeLocalReproValidation(reproRunId, input.outcome, input.videoProduced);

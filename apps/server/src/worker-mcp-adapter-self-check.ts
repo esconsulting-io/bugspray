@@ -1793,6 +1793,35 @@ try {
     from_value: "in_progress",
     to_value: "fixed"
   });
+  database.prepare("UPDATE findings SET status = 'in_progress' WHERE id = ?").run(validationDraft.id);
+  const verifiedRemediation = await api(`/findings/${validationDraft.id}/fix-verifications`, {
+    method: "POST",
+    body: JSON.stringify({
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/125",
+      commitSha: "3123456789abcdef0123456789abcdef01234567",
+      targetUrl: "https://pr-125.example.com"
+    })
+  }) as { reproRunId: string };
+  await completeRepeatedRun(
+    verifiedRemediation.reproRunId,
+    queuedJobs.at(-1)!,
+    "artifact_verified_remediation_video",
+    "not_reproduced"
+  );
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status, "fixed");
+  const postVerificationRepro = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
+    reproRunId: string;
+  };
+  await completeRepeatedRun(
+    postVerificationRepro.reproRunId,
+    queuedJobs.at(-1)!,
+    "artifact_post_verification_repro_video"
+  );
+  assert.equal(
+    database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status,
+    "in_progress",
+    "a canonical repro returns a successfully verified PR to active remediation"
+  );
 
   const loginResponse = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
     method: "POST",

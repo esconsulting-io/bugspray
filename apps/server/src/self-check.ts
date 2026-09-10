@@ -11,6 +11,7 @@ import {
   videoShortcut
 } from "../../shared/video.js";
 import { FINDING_ANALYSIS_CONFIDENCES } from "../../shared/types.js";
+import { findingStatusAfterCanonicalRepro } from "./finding-activity.js";
 import { escapeLikePattern, findingSearchPattern, findingSearchPatterns } from "./utils.js";
 import { parseFindingMetadata } from "./validation.js";
 
@@ -34,6 +35,9 @@ assert.deepEqual(findingSearchPatterns("one two three four five six seven eight 
   tokens: []
 });
 assert.equal(findingSearchPatterns("a".repeat(49)), null);
+assert.equal(findingStatusAfterCanonicalRepro("fixed", "reproduced", true), "in_progress");
+assert.equal(findingStatusAfterCanonicalRepro("fixed", "reproduced", false), "open");
+assert.equal(findingStatusAfterCanonicalRepro("open", "not_reproduced", false), "fixed");
 assert.equal(issueDescription({
   description: "Save opens an empty modal",
   reproSteps: ["Click Save"],
