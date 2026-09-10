@@ -81,7 +81,7 @@ ${missingFeaturePolicy(reportMissingFeatures)}
 - Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport. If the only discrepancy is non-visible metadata and it does not materially impair assistive-technology use or a normal workflow, do not submit it. A passing locator assertion does not establish the reporting bar; the finding title and description must match what the retained video visibly demonstrates.
 - Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
 const remediationLifecycleGuidance =
-  "Reading or triaging a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, then call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready. A conclusive canonical repro updates status automatically: not_reproduced sets fixed; reproduced preserves in_progress and returns a finding fixed by successful pull-request verification to in_progress, otherwise setting open. Inconclusive, failed_to_run, and cancelled runs leave status unchanged. Submitting the fix without a target URL links the PR as not verified without requiring a deployment and leaves status unchanged.";
+  "Reading or triaging a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, then call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready. A conclusive canonical repro updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress, which preserves active ownership. Inconclusive, failed_to_run, and cancelled runs leave status unchanged. Submitting the fix without a target URL links the PR as not verified without requiring a deployment and leaves status unchanged.";
 const severityImpact: Record<FindingSeverityLevel, string> = {
   Negligible: "cosmetic or minor usability problem; the task still succeeds.",
   Low: "non-core behavior is broken or causes significant friction; an easy workaround exists.",
@@ -733,7 +733,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Run a finding's canonical repro",
       description:
-        'Run the finding\'s existing canonical Playwright repro in Bugspray. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced preserves active remediation, including a successfully verified pull request, and otherwise sets open; other outcomes leave status unchanged.',
+        'Run the finding\'s existing canonical Playwright repro in Bugspray. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress; other outcomes leave status unchanged.',
       inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -747,7 +747,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Submit fix PR",
       description:
-        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed. A later canonical reproduced result returns that verified remediation to in_progress instead of dropping it back into the open backlog. An open finding returns a structured recommendation to mark it in progress.",
+        "Link a proposed fix PR without requiring a deployment, or optionally run Playwright verification against an exact reachable build. With only the PR URL and commit SHA, Bugspray records the fix as not verified and leaves status unchanged. With a target URL, Bugspray reuses the finding's canonical repro unless a replacement script is supplied; not_reproduced sets the finding fixed, while reproduced preserves in_progress remediation and otherwise sets it open. An open finding returns a structured recommendation to mark it in progress.",
       inputSchema: fixVerificationSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -795,7 +795,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         } : {}),
         interpretation: resultRecord.status === "not_run"
           ? "The PR is linked but not verified. Add a reachable target URL later to run the canonical repro. Finding status is unchanged."
-          : 'Call wait_for_findings. not_reproduced means the fix passed and sets fixed; reproduced means the bug persists and preserves active remediation, including a successfully verified pull request, otherwise setting open.'
+          : 'Call wait_for_findings. not_reproduced means the fix passed and sets fixed; reproduced means the bug persists and preserves in_progress remediation, otherwise setting open.'
       });
     }
   );

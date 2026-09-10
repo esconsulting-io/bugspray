@@ -595,7 +595,7 @@ try {
     /30_000/,
     /Readiness and precondition proof \(required\)/,
     /Shared-state restoration \(required when mutating existing data\)/,
-    /in_progress when work starts.*submit_fix_verification.*automatically.*not_reproduced sets fixed.*returns a finding fixed by successful pull-request verification to in_progress/is,
+    /in_progress when work starts.*submit_fix_verification.*automatically.*not_reproduced sets fixed.*reproduced sets open unless remediation is already in_progress/is,
     /links the PR as not verified without requiring a deployment/,
     /reuses the finding's canonical attached script/,
     /replace_repro_script/,
