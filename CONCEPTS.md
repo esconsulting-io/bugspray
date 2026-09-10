@@ -4,7 +4,7 @@ Shared domain vocabulary for this project — entities, named processes, and sta
 
 ## Remediation status
 
-`open`, `in_progress`, and `fixed` describe a finding's remediation lifecycle. `in_progress` means remediation is actively owned, so a latest canonical `reproduced` outcome confirms the bug remains without cancelling that ownership. A latest canonical `not_reproduced` outcome sets the finding to `fixed`; `reproduced` otherwise sets it to `open`, including reopening a previously fixed finding.
+`open`, `in_progress`, and `fixed` describe a finding's remediation lifecycle. `in_progress` means remediation is actively owned, so a latest canonical `reproduced` outcome confirms the bug remains without cancelling that ownership. A latest canonical `not_reproduced` outcome sets the finding to `fixed`. When that fixed state came from successful verification of a linked pull request, a subsequent canonical `reproduced` outcome returns the finding to `in_progress`; `reproduced` otherwise sets it to `open`.
 
 ## Canonical outcome vs. hypothetical replay
 

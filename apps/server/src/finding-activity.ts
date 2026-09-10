@@ -1,7 +1,9 @@
 import type {
   FindingActivity,
   FindingActivityActor,
-  FindingActivityKind
+  FindingActivityKind,
+  FindingStatus,
+  ReproOutcome
 } from "../../shared/types.js";
 import { badRequest } from "./validation.js";
 import { makeId, nowIso } from "./utils.js";
@@ -75,6 +77,17 @@ export function requireAssignableMember(email: string | null, role: unknown) {
     throw badRequest("Assignee must be an active owner, admin, or reviewer.");
   }
   return email;
+}
+
+export function findingStatusAfterCanonicalRepro(
+  status: FindingStatus,
+  outcome: Extract<ReproOutcome, "reproduced" | "not_reproduced">,
+  hasVerifiedRemediation: boolean
+): FindingStatus {
+  if (outcome === "not_reproduced") return "fixed";
+  return status === "in_progress" || (status === "fixed" && hasVerifiedRemediation)
+    ? "in_progress"
+    : "open";
 }
 
 export function findingActivityActor(locals: Record<string, unknown>): FindingActivityActor {

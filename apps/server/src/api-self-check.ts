@@ -1351,6 +1351,42 @@ test("verify proposed fix", async ({ page }) => {
   }
   assert.equal(completedReproducedRun.outcome, "reproduced");
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "in_progress");
+  const verifiedRemediation = await json<{ reproRunId: string }>(
+    `${baseUrl}/api/findings/${created.id}/fix-verifications`,
+    jsonRequest("POST", {
+      pullRequestUrl: "https://github.com/SynclyUS/bugspray/pull/125",
+      commitSha: "3123456789abcdef0123456789abcdef01234567",
+      targetUrl: baseUrl,
+      reproScript: {
+        filename: "verified-remediation.spec.ts",
+        dataBase64: Buffer.from(fixScript).toString("base64")
+      }
+    }),
+    202
+  );
+  let completedRemediation = await json<ReproRun>(`${baseUrl}/api/repro-runs/${verifiedRemediation.reproRunId}`);
+  for (let attempt = 0; attempt < 200 && !completedRemediation.finishedAt; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    completedRemediation = await json<ReproRun>(`${baseUrl}/api/repro-runs/${verifiedRemediation.reproRunId}`);
+  }
+  assert.equal(completedRemediation.outcome, "not_reproduced");
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
+  const postVerificationRepro = await json<{ reproRunId: string }>(
+    `${baseUrl}/api/findings/${created.id}/repro`,
+    { method: "POST" },
+    202
+  );
+  let completedPostVerificationRepro = await json<ReproRun>(`${baseUrl}/api/repro-runs/${postVerificationRepro.reproRunId}`);
+  for (let attempt = 0; attempt < 200 && !completedPostVerificationRepro.finishedAt; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    completedPostVerificationRepro = await json<ReproRun>(`${baseUrl}/api/repro-runs/${postVerificationRepro.reproRunId}`);
+  }
+  assert.equal(completedPostVerificationRepro.outcome, "reproduced");
+  assert.equal(
+    (await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status,
+    "in_progress",
+    "a canonical repro returns a successfully verified PR to active remediation"
+  );
 
   const oppositeOutcomeReplacement = await json<{
     candidateReproScriptArtifactId: string;

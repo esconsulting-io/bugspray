@@ -60,6 +60,7 @@ import {
   findingActivityActor,
   findingActivityActorValues,
   findingActivityValues,
+  findingStatusAfterCanonicalRepro,
   identityDisplayName,
   type FindingActivityInput,
   parseFindingAssigneeEmail,
@@ -5676,55 +5677,75 @@ function registerInternalRunnerRoutes(
         // A pull request gate replay is excluded twice over: it never became the finding's
         // last_repro_run_id, and it is named here explicitly. It asks what a candidate diff
         // would do, and answering that must not rewrite what is true of the product.
-        const nextStatus = completedOutcome === "reproduced" ? "open" : "fixed";
-        const statusTimestamp = nowIso();
-        updates.push(statement(
-          env.DB,
-          `INSERT INTO finding_activity
-            (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
-           SELECT ?, findings.id, 'status_changed', ?, ?, ?, findings.status, ?, ?, ?
-           FROM findings
-           WHERE findings.id = ? AND findings.last_repro_run_id = ?
-             AND findings.status != ?
-             AND NOT (findings.status = 'in_progress' AND ? = 'reproduced')
-             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
-             AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)
-           ON CONFLICT(dedupe_key) DO NOTHING`,
-          [
-            makeId("activity"),
-            reproActivityActor.type,
-            reproActivityActor.id,
-            reproActivityActor.name,
-            nextStatus,
-            `repro-status:${String(job.repro_run_id)}:${nextStatus}`,
-            statusTimestamp,
-            String(runRow.finding_id),
-            String(job.repro_run_id),
-            nextStatus,
+        const lifecycle = await first<{ status: FindingStatus; verified_remediation: number }>(env.DB, `
+          SELECT findings.status,
+            EXISTS (
+              SELECT 1
+              FROM finding_activity status_activity
+              JOIN repro_runs verification
+                ON status_activity.dedupe_key = 'repro-status:' || verification.id || ':fixed'
+              WHERE status_activity.id = (
+                SELECT latest.id FROM finding_activity latest
+                WHERE latest.finding_id = findings.id AND latest.kind = 'status_changed'
+                ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1
+              )
+                AND verification.verification_pull_request_url IS NOT NULL
+                AND verification.outcome = 'not_reproduced'
+            ) AS verified_remediation
+          FROM findings
+          WHERE findings.id = ? AND findings.last_repro_run_id = ?`,
+        [String(runRow.finding_id), String(job.repro_run_id)]);
+        if (lifecycle) {
+          const nextStatus = findingStatusAfterCanonicalRepro(
+            lifecycle.status,
             completedOutcome,
-            job.id,
-            String(job.repro_run_id)
-          ]
-        ));
-        updates.push(statement(
-          env.DB,
-          `UPDATE findings SET status = CASE
-             WHEN status = 'in_progress' AND ? = 'reproduced' THEN status
-             ELSE ?
-           END, updated_at = ?
-           WHERE id = ? AND last_repro_run_id = ?
-             AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
-             AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)`,
-          [
-            completedOutcome,
-            nextStatus,
-            statusTimestamp,
-            String(runRow.finding_id),
-            String(job.repro_run_id),
-            job.id,
-            String(job.repro_run_id)
-          ]
-        ));
+            Boolean(lifecycle.verified_remediation)
+          );
+          const statusTimestamp = nowIso();
+          if (nextStatus !== lifecycle.status) {
+            const statusUpdateGuards = [
+              String(runRow.finding_id),
+              String(job.repro_run_id),
+              lifecycle.status,
+              job.id,
+              String(job.repro_run_id)
+            ];
+            updates.push(statement(
+              env.DB,
+              `INSERT INTO finding_activity
+                (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
+               SELECT ?, findings.id, 'status_changed', ?, ?, ?, findings.status, ?, ?, ?
+               FROM findings
+               WHERE findings.id = ? AND findings.last_repro_run_id = ?
+                 AND findings.status = ?
+                 AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
+                 AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)
+               ON CONFLICT(dedupe_key) DO NOTHING`,
+              [
+                makeId("activity"),
+                reproActivityActor.type,
+                reproActivityActor.id,
+                reproActivityActor.name,
+                nextStatus,
+                `repro-status:${String(job.repro_run_id)}:${nextStatus}`,
+                statusTimestamp,
+                ...statusUpdateGuards
+              ]
+            ));
+            updates.push(statement(
+              env.DB,
+              `UPDATE findings SET status = ?, updated_at = ?
+               WHERE id = ? AND last_repro_run_id = ? AND status = ?
+                 AND EXISTS (SELECT 1 FROM runner_jobs WHERE id = ? AND status != 'finished')
+                 AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)`,
+              [
+                nextStatus,
+                statusTimestamp,
+                ...statusUpdateGuards
+              ]
+            ));
+          }
+        }
       }
       updates.push(statement(
         env.DB,
