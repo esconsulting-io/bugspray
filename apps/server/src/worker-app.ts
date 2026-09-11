@@ -150,7 +150,6 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
-import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
 import {
   createLinearAppIssue,
   DEFAULT_LINEAR_API_URL,
@@ -163,6 +162,7 @@ import {
   revokeLinearTokens
 } from "./linear.js";
 import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
+import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
 import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
@@ -4008,25 +4008,26 @@ async function tryNotifyWorkerSlackFinding(
        ORDER BY a.created_at DESC LIMIT 1`,
       [findingId, findingId]
     );
+    const video = videoRow?.object_key
+      ? {
+          filename: String(videoRow.filename),
+          sizeBytes: Number(videoRow.size_bytes),
+          mimeType: videoRow.mime_type ? String(videoRow.mime_type) : null,
+          reproSummary: String(videoRow.repro_summary || ""),
+          body: async () => {
+            const videoObject = await env.ARTIFACTS.get(String(videoRow.object_key));
+            if (!videoObject) throw new Error("The finding video is missing from artifact storage.");
+            return videoObject.body as unknown as BodyInit;
+          }
+        }
+      : undefined;
     await postFindingToSlack(
       slackApiUrl(env),
       accessToken,
       channelId,
       finding,
       `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
-      videoRow?.object_key
-        ? {
-            filename: String(videoRow.filename),
-            sizeBytes: Number(videoRow.size_bytes),
-            mimeType: videoRow.mime_type ? String(videoRow.mime_type) : null,
-            reproSummary: String(videoRow.repro_summary || ""),
-            body: async () => {
-              const videoObject = await env.ARTIFACTS.get(String(videoRow.object_key));
-              if (!videoObject) throw new Error("The finding video is missing from artifact storage.");
-              return videoObject.body as unknown as BodyInit;
-            }
-          }
-        : undefined,
+      video,
       notificationKind
     );
   } catch (error) {

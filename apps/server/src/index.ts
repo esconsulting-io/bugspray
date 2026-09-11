@@ -931,7 +931,8 @@ async function tryNotifySlackFinding(
       notificationKind
     );
   } catch (error) {
-    console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
+    const message = error instanceof Error ? error.message : error;
+    console.error(`Could not notify Slack for finding ${findingId}:`, message);
   }
 }
 
