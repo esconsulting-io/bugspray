@@ -1432,16 +1432,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               </Button>
             </span>
             <div className="flex flex-wrap gap-2">
-              <MenuSelect
-                data-testid="finding-assignee-select"
-                aria-label="Finding assignee"
-                className="w-64 max-w-full"
-                value={detail.assigneeEmail || ""}
-                disabled={!canContribute || assigneeBusy}
-                onValueChange={(value) => void updateAssignee(value)}
-                options={assigneeOptions}
-                align="right"
-              />
               <SeveritySelect
                 severity={detail.severity}
                 onChange={(severity) => {
@@ -1459,6 +1449,16 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                   else void patch({ status: nextStatus });
                 }}
                 aria-label="Update finding status"
+              />
+              <MenuSelect
+                data-testid="finding-assignee-select"
+                aria-label="Finding assignee"
+                className="w-48 max-w-full"
+                value={detail.assigneeEmail || ""}
+                disabled={!canContribute || assigneeBusy}
+                onValueChange={(value) => void updateAssignee(value)}
+                options={assigneeOptions}
+                align="right"
               />
             </div>
           </div>
@@ -1598,7 +1598,8 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                     options={authenticationOptions}
                     onValueChange={(value) => void updateAuthentication(value)}
                     align="right"
-                    triggerContent={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
+                    className="w-48"
+                    triggerContent={<span className="inline-flex min-w-0 items-center gap-2 whitespace-nowrap"><CircleUserRound className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="truncate">{authenticationLabel}</span></span>}
                     aria-label={`Authentication: ${authenticationLabel}`}
                   />
                   <Button
