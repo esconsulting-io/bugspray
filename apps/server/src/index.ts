@@ -110,7 +110,8 @@ import {
   listSlackChannels,
   postFindingToSlack,
   readSlackAppConfig,
-  slackAuthorizationUrl
+  slackAuthorizationUrl,
+  type SlackFindingNotificationKind
 } from "./slack.js";
 import {
   createLinearAppIssue,
@@ -893,7 +894,8 @@ const responseAttribution = (res: express.Response) => {
 async function tryNotifySlackFinding(
   findingId: string,
   finding: Pick<Finding, "title" | "severity" | "agentName" | "url" | "notifySlack">,
-  bugsprayUrl: string
+  bugsprayUrl: string,
+  notificationKind: SlackFindingNotificationKind = "new"
 ) {
   if (finding.notifySlack === false) return;
   try {
@@ -925,7 +927,8 @@ async function tryNotifySlackFinding(
             body: () =>
               Readable.toWeb(fs.createReadStream(resolveStoragePath(video.storagePath))) as unknown as BodyInit
           }
-        : undefined
+        : undefined,
+      notificationKind
     );
   } catch (error) {
     console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
@@ -3810,7 +3813,7 @@ function finishRepro(
         );
         if (nextStatus !== row.status) {
           const timestamp = nowIso();
-          inImmediateTransaction(() => {
+          const statusChanged = inImmediateTransaction(() => {
             const update = db.prepare(
               "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND status = ? AND last_repro_run_id = ?"
             ).run(nextStatus, timestamp, row.id, row.status, reproRunId);
@@ -3825,7 +3828,15 @@ function finishRepro(
                 createdAt: timestamp
               });
             }
+            return Number(update.changes) > 0;
           });
+          if (statusChanged && row.status === "fixed" && input.outcome === "reproduced") {
+            const finding = getFinding(row.id);
+            if (finding) {
+              const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}${findingPath(finding.publicNumber)}`;
+              void tryNotifySlackFinding(row.id, finding, bugsprayUrl, "regression");
+            }
+          }
         }
       }
     }

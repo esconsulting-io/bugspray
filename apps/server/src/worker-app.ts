@@ -150,6 +150,7 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
+import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
 import {
   createLinearAppIssue,
   DEFAULT_LINEAR_API_URL,
@@ -3986,7 +3987,8 @@ async function createFinding(
 async function tryNotifyWorkerSlackFinding(
   env: BugsprayBindings,
   findingId: string,
-  finding: Pick<Finding, "publicNumber" | "title" | "severity" | "agentName" | "url" | "notifySlack">
+  finding: Pick<Finding, "publicNumber" | "title" | "severity" | "agentName" | "url" | "notifySlack">,
+  notificationKind: WorkerSlackFindingNotificationKind = "new"
 ) {
   if (finding.notifySlack === false) return;
   try {
@@ -4024,7 +4026,8 @@ async function tryNotifyWorkerSlackFinding(
               return videoObject.body as unknown as BodyInit;
             }
           }
-        : undefined
+        : undefined,
+      notificationKind
     );
   } catch (error) {
     console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
@@ -5672,6 +5675,7 @@ function registerInternalRunnerRoutes(
           ));
         }
       }
+      let regressionStatusUpdateIndex: number | null = null;
       if (!runRow.validation_purpose &&
         (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")) {
         // A pull request gate replay is excluded twice over: it never became the finding's
@@ -5732,6 +5736,9 @@ function registerInternalRunnerRoutes(
                 ...statusUpdateGuards
               ]
             ));
+            if (lifecycle.status === "fixed" && completedOutcome === "reproduced") {
+              regressionStatusUpdateIndex = updates.length;
+            }
             updates.push(statement(
               env.DB,
               `UPDATE findings SET status = ?, updated_at = ?
@@ -5752,8 +5759,14 @@ function registerInternalRunnerRoutes(
         "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
         [nowIso(), completedError, job.id]
       ));
-      const [completed] = await env.DB.batch(updates);
+      const results = await env.DB.batch(updates);
+      const [completed] = results;
       if (!Number(completed.meta.changes || 0)) return res.json({ completed: true });
+      if (regressionStatusUpdateIndex !== null &&
+        Number(results[regressionStatusUpdateIndex]?.meta.changes || 0)) {
+        const finding = await getWorkerFinding(env, String(runRow.finding_id));
+        if (finding) await tryNotifyWorkerSlackFinding(env, finding.id, finding, "regression");
+      }
       if (runRow.validation_purpose) {
         await completeWorkerReproValidation(env, runRow, completedOutcome, completedError, validationVideoProduced);
       } else if (Number(runRow.platform_retry || 0) === 0 &&

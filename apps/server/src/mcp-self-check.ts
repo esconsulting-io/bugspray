@@ -493,6 +493,7 @@ try {
   const replacementTool = tools.tools.find((tool) => tool.name === "replace_repro_script");
   assert.match(replacementTool?.description || "", /current script and latest canonical result stay unchanged/i);
   assert.match(replacementTool?.description || "", /exactly two matching conclusive outcomes/i);
+  assert.match(replacementTool?.description || "", /fixed regression candidate.*run_finding_repro/i);
   assert.match(JSON.stringify(replacementTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
   const preflightTool = tools.tools.find((tool) => tool.name === "validate_repro_script");
   assert.match(preflightTool?.description || "", /does not create a finding or queue a browser run/i);
@@ -622,6 +623,10 @@ try {
   assert.match(JSON.stringify(search.content), /finding_1/);
   assert.match(JSON.stringify(search.content), /retry_repro_validation/);
   assert.match(JSON.stringify(search.content), /withdraw_validation_draft/);
+  assert.match(JSON.stringify(search.content), /exact match in fixed status is a regression candidate/i);
+  assert.match(JSON.stringify(search.content), /exact original user-visible claim/i);
+  assert.match(JSON.stringify(search.content), /after.*activates.*run_finding_repro/i);
+  assert.match(JSON.stringify(search.content), /similar but different.*separate finding/i);
   assert.match(
     JSON.stringify(search.content),
     /Reading or triaging a finding does not change its status.*submit_fix_verification/is
@@ -846,6 +851,7 @@ try {
   assert.equal((reportingGuide.structuredContent as { reproStepStyle?: string }).reproStepStyle, "interaction");
   assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
   assert.match(JSON.stringify(reportingGuide.content), /submit_finding\.duplicateCheck/);
+  assert.match(JSON.stringify(reportingGuide.content), /exact match in fixed status is a regression candidate/i);
   assert.match(JSON.stringify(reportingGuide.content), /Unless the current user explicitly requests a Slack override/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never suppress Slack merely because the user did not request a notification/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
@@ -1074,6 +1080,7 @@ try {
   assert.match(JSON.stringify(replacement.content), /repro_replacement/);
   assert.match(JSON.stringify(replacement.content), /current canonical script and latest result remain active/i);
   assert.match(JSON.stringify(replacement.content), /exactly two matching conclusive outcomes with non-empty video/i);
+  assert.match(JSON.stringify(replacement.content), /after it activates.*run_finding_repro/i);
   assert.deepEqual(JSON.parse(replacementBodies[0]), {
     reproScript: {
       filename: "repro.spec.ts",

@@ -11,6 +11,8 @@ export type SlackAppConfig = {
   apiUrl: string;
 };
 
+export type SlackFindingNotificationKind = "new" | "regression";
+
 export function readSlackAppConfig(values: {
   clientId?: string;
   clientSecret?: string;
@@ -104,11 +106,14 @@ export async function postFindingToSlack(
     mimeType: string | null;
     reproSummary?: string | null;
     body: () => BodyInit | Promise<BodyInit>;
-  }
+  },
+  notificationKind: SlackFindingNotificationKind = "new"
 ) {
   const reproSummary = video?.reproSummary?.trim();
   const text = [
-    ":beetle: *New Bugspray finding*",
+    notificationKind === "regression"
+      ? ":repeat: *Bugspray regression detected*"
+      : ":beetle: *New Bugspray finding*",
     `*${escapeSlack(finding.title)}*`,
     `Severity: *${findingSeverityScoreLabel(finding.severity)}/10*`,
     `<${bugsprayUrl}|Open finding>`,

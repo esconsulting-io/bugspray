@@ -1371,6 +1371,7 @@ test("verify proposed fix", async ({ page }) => {
   }
   assert.equal(completedRemediation.outcome, "not_reproduced");
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
+  const slackRequestsBeforeRegression = slackRequests.length;
   const postVerificationRepro = await json<{ reproRunId: string }>(
     `${baseUrl}/api/findings/${created.id}/repro`,
     { method: "POST" },
@@ -1387,6 +1388,16 @@ test("verify proposed fix", async ({ page }) => {
     "in_progress",
     "a canonical repro returns a successfully verified PR to active remediation"
   );
+  const regressionNotifications = () => slackRequests.slice(slackRequestsBeforeRegression).filter(({ pathname, body }) =>
+    pathname === "/files.completeUploadExternal" && /Bugspray regression detected/i.test(String(body.initial_comment))
+  );
+  for (let attempt = 0; attempt < 100 && regressionNotifications().length === 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const [regressionNotification] = regressionNotifications();
+  assert.equal(regressionNotifications().length, 1);
+  assert.match(String(regressionNotification?.body.initial_comment), /Bugspray regression detected/i);
+  assert.match(String(regressionNotification?.body.initial_comment), new RegExp(`findings/${created.publicNumber}`));
 
   const oppositeOutcomeReplacement = await json<{
     candidateReproScriptArtifactId: string;
@@ -1474,9 +1485,16 @@ test("verify proposed fix", async ({ page }) => {
     { method: "POST", body: videoForm },
     201
   );
-  const uploadTicket = slackRequests.find(({ pathname }) => pathname === "/files.getUploadURLExternal");
-  const videoUpload = slackRequests.find(({ pathname }) => pathname === "/upload/v1/video");
-  const completedUpload = slackRequests.find(({ pathname }) => pathname === "/files.completeUploadExternal");
+  const uploadTicket = slackRequests.find(({ pathname, body }) =>
+    pathname === "/files.getUploadURLExternal" && body.filename === "capture.webm"
+  );
+  const videoUpload = slackRequests.find(({ pathname, body }) =>
+    pathname === "/upload/v1/video" && body.content === "webm source"
+  );
+  const completedUpload = slackRequests.find(({ pathname, body }) =>
+    pathname === "/files.completeUploadExternal" &&
+    String(body.initial_comment).includes(`findings/${videoFinding.publicNumber}`)
+  );
   assert.deepEqual(uploadTicket?.body, { filename: "capture.webm", length: "11" });
   assert.equal(videoUpload?.body.content, "webm source");
   assert.deepEqual(completedUpload?.body.files, [{ id: "FVIDEO" }]);
