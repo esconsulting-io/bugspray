@@ -995,8 +995,11 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   const detailRequestVersion = useRef(0);
   const detailTransitionVersion = useRef(0);
   const findingsRequestVersion = useRef(0);
+  const assigneeUpdateInFlightRef = useRef(false);
   const [linearBusy, setLinearBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
+  const [assigneeBusy, setAssigneeBusy] = useState(false);
+  const [assigneeError, setAssigneeError] = useState("");
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
   const [members, setMembers] = useState<TenantMember[]>([]);
@@ -1089,6 +1092,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
 
   useEffect(() => {
     setReproStarting(false);
+    setAssigneeError("");
     setSelectedEvidenceId("");
     setActiveReproStep(null);
     void load();
@@ -1212,6 +1216,16 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     }))
   ];
   const authenticationLabel = authenticationOptions.find(({ value }) => value === authenticationValue)?.label || authenticationValue;
+  const assignableMembers = members.filter(({ role }) => role !== "read_only");
+  const unavailableAssignee = detail.assigneeEmail &&
+    !assignableMembers.some(({ email }) => email.toLowerCase() === detail.assigneeEmail?.toLowerCase())
+    ? detail.assigneeEmail
+    : null;
+  const assigneeOptions = [
+    { value: "", label: "Unassigned" },
+    ...(unavailableAssignee ? [{ value: unavailableAssignee, label: `${unavailableAssignee} (not assignable)` }] : []),
+    ...assignableMembers.map(({ email }) => ({ value: email, label: email }))
+  ];
   const agentHandoff = buildAgentHandoff({
     findingNumber: detail.publicNumber,
     findingTitle: detail.title,
@@ -1283,6 +1297,20 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     } catch (err) {
       setActionError(errorMessage(err));
     }
+  }
+
+  async function updateAssignee(value: string) {
+    await runFormSubmissionOnce(assigneeUpdateInFlightRef, async () => {
+      setAssigneeBusy(true);
+      setAssigneeError("");
+      try {
+        await patch({ assigneeEmail: value || null });
+      } catch (err) {
+        setAssigneeError(errorMessage(err));
+      } finally {
+        setAssigneeBusy(false);
+      }
+    });
   }
 
   async function openIssue(provider: "github" | "linear") {
@@ -1375,14 +1403,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               <ChevronRight className="h-4 w-4" aria-hidden="true" />
             </Button>
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
-            <MenuSelect
-              value={authenticationValue}
-              options={authenticationOptions}
-              onValueChange={(value) => void updateAuthentication(value)}
-              align="right"
-              triggerContent={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
-              aria-label={`Authentication: ${authenticationLabel}`}
-            />
             <span title={linearIssueActionLabel}>
               <Button
                 variant="secondary"
@@ -1411,7 +1431,17 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 {githubBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.githubIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
               </Button>
             </span>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              <MenuSelect
+                data-testid="finding-assignee-select"
+                aria-label="Finding assignee"
+                className="w-64 max-w-full"
+                value={detail.assigneeEmail || ""}
+                disabled={!canContribute || assigneeBusy}
+                onValueChange={(value) => void updateAssignee(value)}
+                options={assigneeOptions}
+                align="right"
+              />
               <SeveritySelect
                 severity={detail.severity}
                 onChange={(severity) => {
@@ -1444,7 +1474,8 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
             {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} status={pullRequestStatuses[linkedPullRequestRun.id] ?? null} header />}
           </div>
         </div>
-        {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
+        {actionError && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
+        {assigneeError && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{assigneeError}</div>}
         {detail.falsePositiveFeedback && (
           <Card>
             <CardHeader className="flex items-center justify-between gap-3">
@@ -1561,20 +1592,30 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
             <CardHeader>
               <div className="flex items-center justify-between gap-3">
                 <CardTitle>Repro History</CardTitle>
-                <Button
-                  className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
-                  disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
-                  title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
-                  aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
-                  onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
-                >
-                  {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
-                    : activeReproRun ? <>
-                      <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
-                      <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
-                    </>
-                    : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run"}</>}
-                </Button>
+                <div className="flex items-center gap-2">
+                  <MenuSelect
+                    value={authenticationValue}
+                    options={authenticationOptions}
+                    onValueChange={(value) => void updateAuthentication(value)}
+                    align="right"
+                    triggerContent={<CircleUserRound className="h-4 w-4" aria-hidden="true" />}
+                    aria-label={`Authentication: ${authenticationLabel}`}
+                  />
+                  <Button
+                    className={cn(activeReproRun && "group relative hover:!border-red-700 hover:!bg-red-700")}
+                    disabled={reproStarting || reproStopping || (!activeReproRun && (!reproScript || Boolean(authUnavailableReason)))}
+                    title={activeReproRun ? "Stop repro" : !reproScript ? "No Playwright test attached" : authUnavailableReason || undefined}
+                    aria-label={reproStopping ? "Stopping repro" : activeReproRun ? "Stop repro" : !reproScript ? "Run repro unavailable: No Playwright test attached" : authUnavailableReason ? `Run repro unavailable: ${authUnavailableReason}` : reproStarting ? "Repro starting" : "Run repro"}
+                    onClick={() => void (activeReproRun ? stopRepro() : runRepro())}
+                  >
+                    {reproStopping ? <><span className="repro-running-dot" aria-hidden="true" /> Stopping repro</>
+                      : activeReproRun ? <>
+                        <span className="inline-flex items-center gap-2 group-hover:invisible group-focus:invisible"><span className="repro-running-dot" aria-hidden="true" /> {pendingReproLabel(activeReproRun.runnerStatus)} repro</span>
+                        <span className="absolute hidden items-center gap-2 group-hover:inline-flex group-focus:inline-flex"><Square className="h-3.5 w-3.5 fill-current" /> Stop repro</span>
+                      </>
+                      : <><Play className="h-4 w-4" /> {reproStarting ? "Starting repro" : "Run"}</>}
+                  </Button>
+                </div>
               </div>
             </CardHeader>
             <CardContent className="bugspray-repro-history-table">
@@ -1588,10 +1629,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
         </div>
         <FindingCollaborationCard
           activity={detail.activity}
-          members={members}
-          assigneeEmail={detail.assigneeEmail}
           canContribute={canContribute}
-          onAssign={(assigneeEmail) => patch({ assigneeEmail })}
           onComment={addComment}
         />
       </div>
