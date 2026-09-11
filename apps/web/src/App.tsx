@@ -87,6 +87,7 @@ import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitl
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
+import { findingMetadataFits } from "./finding-header-layout";
 
 const statuses: readonly FindingStatus[] = findingStatuses;
 const theaterModeStorageKey = "bugspray:theater-mode";
@@ -1014,6 +1015,9 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   const [controlsRequest, setControlsRequest] = useState(0);
   const findingVideoRef = useRef<HTMLVideoElement | null>(null);
   const reproStepsListRef = useRef<HTMLOListElement | null>(null);
+  const findingHeaderRef = useRef<HTMLDivElement | null>(null);
+  const findingHeaderControlsRef = useRef<HTMLDivElement | null>(null);
+  const findingMetadataRef = useRef<HTMLDivElement | null>(null);
 
   async function load() {
     if (!id) return;
@@ -1113,6 +1117,32 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   useEffect(() => {
     localStorage.setItem(theaterModeStorageKey, String(theaterMode));
   }, [theaterMode]);
+
+  useLayoutEffect(() => {
+    const header = findingHeaderRef.current;
+    const controls = findingHeaderControlsRef.current;
+    const metadata = findingMetadataRef.current;
+    if (!header || !controls || !metadata) return;
+    const update = () => {
+      metadata.style.maxWidth = "";
+      metadata.style.transform = "";
+      if (controls.offsetTop <= header.offsetTop) return;
+      const availableWidth = controls.offsetLeft - metadata.offsetLeft - (Number.parseFloat(getComputedStyle(header).columnGap) || 0);
+      if (availableWidth <= 0) return;
+      const metadataHeight = metadata.offsetHeight;
+      metadata.style.maxWidth = `${availableWidth}px`;
+      if (!findingMetadataFits(availableWidth, metadata.scrollWidth, metadataHeight, metadata.offsetHeight)) {
+        metadata.style.maxWidth = "";
+        return;
+      }
+      const lift = metadata.offsetTop - controls.offsetTop;
+      metadata.style.transform = lift > 0 ? `translateY(-${lift}px)` : "";
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, [detail, pullRequestStatuses]);
 
   useLayoutEffect(() => {
     const list = reproStepsListRef.current;
@@ -1376,8 +1406,8 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
         />
       )}
       <div className="finding-detail-panel content-reveal min-w-0 space-y-4">
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-start justify-end gap-2">
+        <div className="relative space-y-2">
+          <div ref={findingHeaderRef} className="flex flex-wrap items-start justify-end gap-2">
             <h1
               id="finding-detail-title"
               className={cn("min-w-0 flex-auto text-2xl font-semibold tracking-normal text-slate-950", transitionTitle && "finding-transition-target")}
@@ -1413,7 +1443,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 {githubBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.githubIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
               </Button>
             </span>
-            <div className="flex flex-wrap gap-2">
+            <div ref={findingHeaderControlsRef} className="flex flex-wrap gap-2">
               <SeveritySelect
                 severity={detail.severity}
                 onChange={(severity) => {
@@ -1444,16 +1474,18 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               />
             </div>
           </div>
-          <FindingTags tags={detail.tags} />
-          <div className="flex flex-wrap gap-3 text-sm text-slate-500">
-            <span>{formatDate(detail.createdAt)}</span>
-            {detail.url && (
-              <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
-                {detail.url}
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            )}
-            {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} status={pullRequestStatuses[linkedPullRequestRun.id] ?? null} header />}
+          <div ref={findingMetadataRef} className="space-y-2">
+            <FindingTags tags={detail.tags} />
+            <div className="flex flex-wrap gap-3 text-sm text-slate-500">
+              <span>{formatDate(detail.createdAt)}</span>
+              {detail.url && (
+                <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                  {detail.url}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              )}
+              {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} status={pullRequestStatuses[linkedPullRequestRun.id] ?? null} header />}
+            </div>
           </div>
         </div>
         {actionError && <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
