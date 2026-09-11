@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { FindingActivity, TenantMember } from "@shared/types";
+import type { FindingActivity } from "@shared/types";
 import {
   FindingCollaborationCard,
   findingActivityDescription,
@@ -56,10 +56,6 @@ assert.equal(submissionCount, 2);
 await assert.rejects(runFormSubmissionOnce(submissionLock, async () => { throw new Error("expected"); }));
 assert.equal(submissionLock.current, false);
 
-const members: TenantMember[] = [
-  { email: "owner@example.com", role: "owner", createdAt: "2026-01-01", updatedAt: "2026-01-01" },
-  { email: "reader@example.com", role: "read_only", createdAt: "2026-01-01", updatedAt: "2026-01-01" }
-];
 const activity: FindingActivity[] = [
   {
     id: "activity_comment",
@@ -161,13 +157,9 @@ const activity: FindingActivity[] = [
 
 const interactive = renderToStaticMarkup(<FindingCollaborationCard
   activity={activity}
-  members={members}
-  assigneeEmail="owner@example.com"
   canContribute
-  onAssign={async () => {}}
   onComment={async () => {}}
 />);
-assert.match(interactive, /data-testid="finding-assignee-select"/);
 assert.match(interactive, /data-testid="finding-comment-input"/);
 assert.match(interactive, /aria-keyshortcuts="Control\+Enter Meta\+Enter"/);
 assert.match(interactive, /Tenant Owner/);
@@ -207,7 +199,6 @@ assert.match(interactive, /aria-label="Tenant Owner changed severity from Medium
 assert.match(interactive, /aria-label="Tenant Owner assigned owner@example.com"/);
 assert.match(interactive, /aria-label="Tenant Owner unassigned owner@example.com"/);
 assert.match(interactive, /aria-label="Tenant Owner reassigned from owner@example.com to shane@example.com"/);
-assert.doesNotMatch(interactive, /reader@example.com/);
 assert.equal(findingActivityDescription(activity[1]), "changed status from In progress to Fixed");
 assert.equal(findingActivityDescription(activity[4]), "changed severity from Medium (6.0) to High (8.0)");
 assert.deepEqual(findingStatusPresentation("legacy_status"), {
@@ -227,14 +218,10 @@ assert.equal(formatActivityTime("not-a-date", Date.parse("2026-01-01T12:05:00.00
 
 const readOnly = renderToStaticMarkup(<FindingCollaborationCard
   activity={[]}
-  members={members}
-  assigneeEmail={null}
   canContribute={false}
-  onAssign={async () => {}}
   onComment={async () => {}}
 />);
 assert.match(readOnly, /No activity yet/);
-assert.match(readOnly, /disabled=""/);
 assert.doesNotMatch(readOnly, /finding-comment-input/);
 
 console.log("finding collaboration self-check passed");
