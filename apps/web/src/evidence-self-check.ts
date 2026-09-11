@@ -117,15 +117,18 @@ newerRun.verificationPullRequestUrl = "https://github.com/SynclyUS/bugspray/pull
 newerRun.verificationCommitSha = "0123456789abcdef0123456789abcdef01234567";
 newerRun.verificationTargetUrl = "https://pr-123.example.com";
 assert.equal(hasFixVerifications(detail.reproRuns), true);
+const verificationHistoryMarkup = renderToStaticMarkup(createElement(ReproHistoryTable, {
+  runs: [newerRun],
+  showFixVerifications: true,
+  pullRequestStatuses: { [newerRun.id]: "merged" },
+  now: Date.parse(newerRun.startedAt!)
+}));
 assert.match(
-  renderToStaticMarkup(createElement(ReproHistoryTable, {
-    runs: [newerRun],
-    showFixVerifications: true,
-    pullRequestStatuses: { [newerRun.id]: "merged" },
-    now: Date.parse(newerRun.startedAt!)
-  })),
+  verificationHistoryMarkup,
   />Merged</
 );
+assert.match(verificationHistoryMarkup, /class="inline-flex items-center gap-2 whitespace-nowrap"/);
+assert.match(verificationHistoryMarkup, /<col style="width:12rem"\/><col style="width:10rem"\/><col style="width:10.5rem"\/>/);
 const verificationGroups = evidenceGroups(detail);
 assert.deepEqual(verificationGroups.map((group) => group.id), ["run:newer", "run:healthy", "run:newest"]);
 assert.equal(evidenceGroupLabel(verificationGroups[0]!), "Fix verification for PR #123");

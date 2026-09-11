@@ -2365,7 +2365,7 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
 export function ReproHistoryTable({ runs, showFixVerifications, pullRequestStatuses = {}, now }: { runs: ReproRun[]; showFixVerifications: boolean; pullRequestStatuses?: Record<string, GitHubPullRequestStatus | null>; now: number }) {
   return (
       <Table
-        columns={[{ key: "started", label: "Started", width: "12rem" }, { key: "outcome", label: "Outcome", width: "10rem" }, ...(showFixVerifications ? [{ key: "fix", label: "Fix", width: "10rem" }] : []), { key: "summary", label: "Summary" }, { key: "duration", label: "Duration", width: "7rem" }]}
+        columns={[{ key: "started", label: "Started", width: "12rem" }, { key: "outcome", label: "Outcome", width: "10rem" }, ...(showFixVerifications ? [{ key: "fix", label: "Fix", width: "10.5rem" }] : []), { key: "summary", label: "Summary" }, { key: "duration", label: "Duration", width: "7rem" }]}
         rows={runs.map((run) => ({
           started: <>{!run.startedAt && "Queued "}<RelativeTimestamp timestamp={run.startedAt || run.queuedAt} now={now} /></>,
           outcome: run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />,
@@ -2454,7 +2454,7 @@ function PullRequestLink({ run, status, header = false }: { run: ReproRun; statu
   }[status];
   return (
     <>
-      <span className="inline-flex items-center gap-2">
+      <span className="inline-flex items-center gap-2 whitespace-nowrap">
         <a
           className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
           href={url}
