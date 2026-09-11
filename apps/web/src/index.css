@@ -465,3 +465,7 @@ pre {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+
+.bugspray-repro-history-table .afui-data-table__row:hover {
+  background: transparent;
+}

@@ -1559,7 +1559,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 </Button>
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="bugspray-repro-history-table">
               {visibleReproRuns.length === 0 ? (
                 <EmptyState>No repro runs yet.</EmptyState>
               ) : (
