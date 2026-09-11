@@ -4150,7 +4150,7 @@ function TagFilter({
 
   return (
     <div className="menu-select-root relative">
-      <Button {...triggerProps}
+      <Button {...triggerProps} className="menu-select-trigger pr-12"
         aria-label={label}
       >
         <span>{label}</span>
