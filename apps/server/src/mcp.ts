@@ -81,7 +81,7 @@ ${missingFeaturePolicy(reportMissingFeatures)}
 - Do not treat an accessible name, aria-label, title, or automation locator text as a visible product label unless it is rendered and readable in the recorded viewport. If the only discrepancy is non-visible metadata and it does not materially impair assistive-technology use or a normal workflow, do not submit it. A passing locator assertion does not establish the reporting bar; the finding title and description must match what the retained video visibly demonstrates.
 - Accessibility remains in scope when it prevents or materially impairs completing a workflow, hides critical information, or creates security or privacy risk.`;
 const remediationLifecycleGuidance =
-  "Reading or triaging a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, then call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready. A conclusive canonical repro updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress, which preserves active ownership. Inconclusive, failed_to_run, and cancelled runs leave status unchanged. Submitting the fix without a target URL links the PR as not verified without requiring a deployment and leaves status unchanged. An exact match in fixed status is a regression candidate, not a new finding: run_finding_repro instead of submitting a duplicate. If the canonical script is inconclusive because it drifted, use replace_repro_script only when the revision still proves the exact original user-visible claim; after the candidate activates, call run_finding_repro so a reproduced result reopens the original finding. Treat similar but different behavior as a separate finding, and leave an ambiguous match for human review instead of reopening it.";
+  "Reading or triaging a finding does not change its status. Remediation lifecycle: call update_finding_status with in_progress when work starts on remediation, then call submit_fix_verification with the pull request URL and full commit SHA when the proposed fix is ready. A conclusive canonical repro updates status automatically: not_reproduced sets fixed; reproduced preserves active in_progress ownership and otherwise sets open. A finding fixed by successful pull request verification remains fixed until its linked pull request is confirmed merged; only a reproduced canonical run after merge returns it to in_progress as a regression. Inconclusive, failed_to_run, and cancelled runs leave status unchanged. Submitting the fix without a target URL links the PR as not verified without requiring a deployment and leaves status unchanged. An exact match in fixed status is a regression candidate, not a new finding: run_finding_repro instead of submitting a duplicate. If the canonical script is inconclusive because it drifted, use replace_repro_script only when the revision still proves the exact original user-visible claim; after the candidate activates, call run_finding_repro so a reproduced result can reopen the original finding after merge. Treat similar but different behavior as a separate finding, and leave an ambiguous match for human review instead of reopening it.";
 const severityImpact: Record<FindingSeverityLevel, string> = {
   Negligible: "cosmetic or minor usability problem; the task still succeeds.",
   Low: "non-core behavior is broken or causes significant friction; an easy workaround exists.",
@@ -556,7 +556,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "search_findings",
     {
       title: "Search bugspray findings",
-      description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. An exact fixed match is a regression candidate; call run_finding_repro instead of submitting it again. Matches title, description, URL, and tags with up to eight unique query terms in any order; exact phrases rank first. Longer valid queries use exact-phrase matching.",
+      description: "Search published findings and validation drafts before submission to prevent duplicates. Inspect and repair action_required matches instead of creating replacements. An exact fixed match is a regression candidate; call run_finding_repro instead of submitting it again. A pull-request-verified fix remains fixed until the linked pull request is confirmed merged. Matches title, description, URL, and tags with up to eight unique query terms in any order; exact phrases rank first. Longer valid queries use exact-phrase matching.",
       inputSchema: z.object({
         query: z.string().trim().optional(),
         status: z.enum(["open", "in_progress", "fixed", "dismissed", "duplicate", "needs_review"]).optional(),
@@ -733,9 +733,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Run a finding's canonical repro",
       description:
-        'Run the finding\'s existing canonical Playwright repro in Bugspray. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced sets open unless remediation is already in_progress; other outcomes leave status unchanged.',
-      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict(),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+        'Queue the canonical Playwright script already attached to this finding. Call wait_for_findings for the outcome, then fetch the full finding for runner-recorded evidence. A conclusive outcome updates status automatically: not_reproduced sets fixed; reproduced preserves in_progress, leaves a pull-request-verified fixed finding fixed until its PR is confirmed merged, then reopens it to in_progress; otherwise reproduced sets open. Other outcomes leave status unchanged.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      inputSchema: z.object({ findingId: z.string().trim().min(1) }).strict()
     },
     async ({ findingId }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}/repro`, {
       method: "POST"
@@ -1238,7 +1238,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Replace a published finding's repro script",
       description:
-        'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video. For a fixed regression candidate, call run_finding_repro after activation to decide whether to reopen it.',
+        'Live-validate a revised canonical Playwright script before attaching it to a published finding. Run validate_repro_script first. The current script and latest canonical result stay unchanged while the candidate runs. Call wait_for_findings until reproReplacementStatus is terminal; activation requires exactly two matching conclusive outcomes with non-empty runner video. For a fixed regression candidate, call run_finding_repro after activation; a pull-request-verified fix reopens only after that pull request is confirmed merged.',
       inputSchema: retrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
@@ -1263,7 +1263,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       return toolResult(withReproPreflight({
         ...queued,
         requiredAction:
-          `The candidate is in live pre-attach validation; the current canonical script and latest result remain active. Call wait_for_findings for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates only after exactly two matching conclusive outcomes with non-empty video; updating it never changes the finding status. If this repairs a fixed regression candidate, after it activates call run_finding_repro to decide whether to reopen the finding.`
+          `The candidate is in live pre-attach validation; the current canonical script and latest result remain active. Call wait_for_findings for repro run ${String(queued.reproRunId || "that was queued")} until reproReplacementStatus is terminal. The candidate activates only after exactly two matching conclusive outcomes with non-empty video; updating it never changes the finding status. If this repairs a fixed regression candidate, after it activates call run_finding_repro; a pull-request-verified fix reopens only after that pull request is confirmed merged.`
       }, preflight));
     }
   );

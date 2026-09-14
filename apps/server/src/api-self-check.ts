@@ -48,6 +48,8 @@ const linearRequests: Array<{
 }> = [];
 let failSlackPosts = false;
 let failSlackUploads = false;
+let regressionPullRequestAvailable = true;
+let regressionPullRequestMerged = false;
 const githubServer = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -72,6 +74,14 @@ const githubServer = createServer(async (req, res) => {
   }
   if (pathname === "/repos/acme/widgets/pulls/7" && req.headers.authorization === "Bearer installation-token") {
     return sendJson(res, 200, { state: "open", draft: true, merged_at: null });
+  }
+  if (pathname === "/repos/SynclyUS/bugspray/pulls/125" && req.headers.authorization === "Bearer installation-token") {
+    if (!regressionPullRequestAvailable) return sendJson(res, 503, { message: "Unavailable" });
+    return sendJson(res, 200, {
+      state: regressionPullRequestMerged ? "closed" : "open",
+      draft: false,
+      merged_at: regressionPullRequestMerged ? "2026-09-14T12:00:00Z" : null
+    });
   }
   sendJson(res, 401, { message: "Bad test GitHub request" });
 });
@@ -1351,6 +1361,9 @@ test("verify proposed fix", async ({ page }) => {
   }
   assert.equal(completedReproducedRun.outcome, "reproduced");
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "in_progress");
+  const regressionGithubDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  regressionGithubDb.prepare("UPDATE settings SET github_installation_id = 123 WHERE id = 1").run();
+  regressionGithubDb.close();
   const verifiedRemediation = await json<{ reproRunId: string }>(
     `${baseUrl}/api/findings/${created.id}/fix-verifications`,
     jsonRequest("POST", {
@@ -1372,6 +1385,9 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(completedRemediation.outcome, "not_reproduced");
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
   const slackRequestsBeforeRegression = slackRequests.length;
+  const regressionNotifications = () => slackRequests.slice(slackRequestsBeforeRegression).filter(({ pathname, body }) =>
+    pathname === "/files.completeUploadExternal" && /Bugspray regression detected/i.test(String(body.initial_comment))
+  );
   const postVerificationRepro = await json<{ reproRunId: string }>(
     `${baseUrl}/api/findings/${created.id}/repro`,
     { method: "POST" },
@@ -1385,11 +1401,53 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(completedPostVerificationRepro.outcome, "reproduced");
   assert.equal(
     (await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status,
-    "in_progress",
-    "a canonical repro returns a successfully verified PR to active remediation"
+    "fixed",
+    "a canonical repro does not reopen a fix whose pull request is still open"
   );
-  const regressionNotifications = () => slackRequests.slice(slackRequestsBeforeRegression).filter(({ pathname, body }) =>
-    pathname === "/files.completeUploadExternal" && /Bugspray regression detected/i.test(String(body.initial_comment))
+  assert.equal(regressionNotifications().length, 0);
+  regressionPullRequestAvailable = false;
+  const unavailableRegressionRepro = await json<{ reproRunId: string }>(
+    `${baseUrl}/api/findings/${created.id}/repro`,
+    { method: "POST" },
+    202
+  );
+  let completedUnavailableRegression = await json<ReproRun>(
+    `${baseUrl}/api/repro-runs/${unavailableRegressionRepro.reproRunId}`
+  );
+  for (let attempt = 0; attempt < 200 && !completedUnavailableRegression.finishedAt; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    completedUnavailableRegression = await json<ReproRun>(
+      `${baseUrl}/api/repro-runs/${unavailableRegressionRepro.reproRunId}`
+    );
+  }
+  assert.equal(completedUnavailableRegression.outcome, "reproduced");
+  assert.equal(
+    (await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status,
+    "fixed",
+    "an unavailable merge check does not reopen a verified fix"
+  );
+  assert.equal(regressionNotifications().length, 0);
+  regressionPullRequestAvailable = true;
+  regressionPullRequestMerged = true;
+  const mergedRegressionRepro = await json<{ reproRunId: string }>(
+    `${baseUrl}/api/findings/${created.id}/repro`,
+    { method: "POST" },
+    202
+  );
+  let completedMergedRegression = await json<ReproRun>(
+    `${baseUrl}/api/repro-runs/${mergedRegressionRepro.reproRunId}`
+  );
+  for (let attempt = 0; attempt < 200 && !completedMergedRegression.finishedAt; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    completedMergedRegression = await json<ReproRun>(
+      `${baseUrl}/api/repro-runs/${mergedRegressionRepro.reproRunId}`
+    );
+  }
+  assert.equal(completedMergedRegression.outcome, "reproduced");
+  assert.equal(
+    (await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status,
+    "in_progress",
+    "a canonical repro reopens a verified fix after its pull request merges"
   );
   for (let attempt = 0; attempt < 100 && regressionNotifications().length === 0; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 10));

@@ -82,12 +82,13 @@ export function requireAssignableMember(email: string | null, role: unknown) {
 export function findingStatusAfterCanonicalRepro(
   status: FindingStatus,
   outcome: Extract<ReproOutcome, "reproduced" | "not_reproduced">,
-  hasVerifiedRemediation: boolean
+  remediationMergeState: "none" | "unconfirmed" | "merged"
 ): FindingStatus {
   if (outcome === "not_reproduced") return "fixed";
-  return status === "in_progress" || (status === "fixed" && hasVerifiedRemediation)
-    ? "in_progress"
-    : "open";
+  if (status === "fixed" && remediationMergeState !== "none") {
+    return remediationMergeState === "merged" ? "in_progress" : "fixed";
+  }
+  return status === "in_progress" ? "in_progress" : "open";
 }
 
 export function findingActivityActor(locals: Record<string, unknown>): FindingActivityActor {

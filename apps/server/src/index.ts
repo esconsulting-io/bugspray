@@ -3173,7 +3173,7 @@ function queueLocalValidationRun(
   return reproRunId;
 }
 
-app.delete("/api/repro-runs/:id", (req, res, next) => {
+app.delete("/api/repro-runs/:id", async (req, res, next) => {
   try {
     const row = db.prepare("SELECT * FROM repro_runs WHERE id = ?").get(req.params.id) as Record<string, unknown> | undefined;
     if (!row) return res.status(404).json({ error: "Repro run not found." });
@@ -3182,7 +3182,7 @@ app.delete("/api/repro-runs/:id", (req, res, next) => {
       if (run.outcome === "cancelled") return res.json({ cancelled: true });
       throw new HttpError(409, "The repro run has already finished.");
     }
-    finishRepro(run.id, {
+    await finishRepro(run.id, {
       outcome: "cancelled",
       summary: "Stopped by user.",
       exitCode: null,
@@ -3216,19 +3216,20 @@ app.get("/api/repro-runs/:id/pull-request-status", async (req, res) => {
     "SELECT verification_pull_request_url FROM repro_runs WHERE id = ?"
   ).get(req.params.id) as Record<string, unknown> | undefined;
   if (!row) return res.status(404).json({ error: "Repro run not found." });
-  const pullRequestUrl = String(row.verification_pull_request_url || "");
+  res.json({ status: await localGitHubPullRequestStatus(String(row.verification_pull_request_url || "")) });
+});
+
+async function localGitHubPullRequestStatus(pullRequestUrl: string) {
   const settings = db.prepare("SELECT github_installation_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
   const installationId = Number(settings.github_installation_id);
   if (!pullRequestUrl || !GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1) {
-    return res.json({ status: null });
+    return null;
   }
-  try {
-    res.json({ status: await getGitHubPullRequestStatus(GITHUB_CONFIG, installationId, pullRequestUrl) });
-  } catch (error) {
+  return getGitHubPullRequestStatus(GITHUB_CONFIG, installationId, pullRequestUrl).catch((error) => {
     console.warn("Could not read GitHub pull request status", error);
-    res.json({ status: null });
-  }
-});
+    return null;
+  });
+}
 
 app.get("/api/artifacts/:id", sendArtifact);
 
@@ -3417,7 +3418,7 @@ async function runRepro(reproRunId: string) {
     const finding = getFinding(run.findingId);
     const settings = getSettings();
     if (!finding) {
-      finishRepro(reproRunId, {
+      await finishRepro(reproRunId, {
         outcome: "failed_to_run",
         summary: "Finding no longer exists.",
         exitCode: null,
@@ -3427,7 +3428,7 @@ async function runRepro(reproRunId: string) {
       return;
     }
     if (!REPRO_EXECUTION_AVAILABLE) {
-      finishRepro(reproRunId, {
+      await finishRepro(reproRunId, {
         outcome: "failed_to_run",
         summary: "Repro execution is disabled.",
         exitCode: null,
@@ -3442,7 +3443,7 @@ async function runRepro(reproRunId: string) {
         .get(selectedScriptArtifactId) as Record<string, unknown> | undefined
       : undefined;
     if (!script) {
-      finishRepro(reproRunId, {
+      await finishRepro(reproRunId, {
         outcome: "failed_to_run",
         summary: "No repro script is attached to this finding.",
         exitCode: null,
@@ -3455,7 +3456,7 @@ async function runRepro(reproRunId: string) {
     let storageState = "";
     if (finding.requiresAuth) {
       if (!finding.authProfileId) {
-        finishRepro(reproRunId, {
+        await finishRepro(reproRunId, {
           outcome: "failed_to_run",
           summary: "Authentication is required but no profile is assigned.",
           exitCode: null,
@@ -3466,7 +3467,7 @@ async function runRepro(reproRunId: string) {
       }
       const profile = getAuthProfile(finding.authProfileId);
       if (!profile) {
-        finishRepro(reproRunId, {
+        await finishRepro(reproRunId, {
           outcome: "failed_to_run",
           summary: "The assigned authentication profile no longer exists.",
           exitCode: null,
@@ -3476,7 +3477,7 @@ async function runRepro(reproRunId: string) {
         return;
       }
       if (authProcesses.has(profile.id)) {
-        finishRepro(reproRunId, {
+        await finishRepro(reproRunId, {
           outcome: "failed_to_run",
           summary: "Authentication is still in progress.",
           exitCode: null,
@@ -3487,7 +3488,7 @@ async function runRepro(reproRunId: string) {
       }
       const validatedProfile = await validateAuthProfile(profile);
       if (validatedProfile.status !== "ready") {
-        finishRepro(reproRunId, {
+        await finishRepro(reproRunId, {
           outcome: "failed_to_run",
           summary: validatedProfile.status === "expired" ? "Authentication has expired." : "Authentication is not ready.",
           exitCode: null,
@@ -3625,7 +3626,7 @@ async function runRepro(reproRunId: string) {
         error: "A conclusive fix verification must include a non-empty runner video."
       };
     }
-    const finished = finishRepro(reproRunId, {
+    const finished = await finishRepro(reproRunId, {
       outcome: result.outcome,
       summary: result.summary,
       exitCode,
@@ -3638,7 +3639,7 @@ async function runRepro(reproRunId: string) {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    finishRepro(reproRunId, {
+    await finishRepro(reproRunId, {
       outcome: "failed_to_run",
       summary: "The repro runner crashed.",
       exitCode: null,
@@ -3758,7 +3759,7 @@ function walkFiles(dir: string): string[] {
   return files;
 }
 
-function finishRepro(
+async function finishRepro(
   reproRunId: string,
   input: {
     outcome: ReproOutcome;
@@ -3769,6 +3770,38 @@ function finishRepro(
     videoProduced?: boolean;
   }
 ) {
+  const conclusiveOutcome = input.outcome === "reproduced" || input.outcome === "not_reproduced"
+    ? input.outcome
+    : null;
+  const lifecycle = conclusiveOutcome ? db.prepare(`SELECT findings.id, findings.status,
+      (
+        SELECT verification.verification_pull_request_url
+        FROM finding_activity status_activity
+        JOIN repro_runs verification
+          ON status_activity.dedupe_key = 'repro-status:' || verification.id || ':fixed'
+        WHERE status_activity.id = (
+          SELECT latest.id FROM finding_activity latest
+          WHERE latest.finding_id = findings.id AND latest.kind = 'status_changed'
+          ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1
+        )
+          AND verification.verification_pull_request_url IS NOT NULL
+          AND verification.outcome = 'not_reproduced'
+        LIMIT 1
+      ) AS verified_remediation_pull_request_url
+    FROM findings JOIN repro_runs ON repro_runs.finding_id = findings.id
+    WHERE repro_runs.id = ? AND repro_runs.validation_purpose IS NULL
+      AND findings.last_repro_run_id = ?`).get(reproRunId, reproRunId) as {
+        id: string;
+        status: FindingStatus;
+        verified_remediation_pull_request_url: string | null;
+      } | undefined : undefined;
+  const remediationPullRequestUrl = String(lifecycle?.verified_remediation_pull_request_url || "");
+  const remediationMergeState = !remediationPullRequestUrl
+    ? "none"
+    : lifecycle?.status === "fixed" && conclusiveOutcome === "reproduced" &&
+        await localGitHubPullRequestStatus(remediationPullRequestUrl) === "merged"
+      ? "merged"
+      : "unconfirmed";
   const result = db.prepare(
     `UPDATE repro_runs
      SET finished_at = ?, outcome = ?, summary = ?, exit_code = ?, error = ?, created_artifacts = ?, runner_status = 'finished'
@@ -3784,59 +3817,36 @@ function finishRepro(
   );
   const finished = Number(result.changes) > 0;
   if (finished) {
-    if (input.outcome === "reproduced" || input.outcome === "not_reproduced") {
-      const row = db.prepare(`SELECT findings.id, findings.status,
-          EXISTS (
-            SELECT 1
-            FROM finding_activity status_activity
-            JOIN repro_runs verification
-              ON status_activity.dedupe_key = 'repro-status:' || verification.id || ':fixed'
-            WHERE status_activity.id = (
-              SELECT latest.id FROM finding_activity latest
-              WHERE latest.finding_id = findings.id AND latest.kind = 'status_changed'
-              ORDER BY latest.created_at DESC, latest.rowid DESC LIMIT 1
-            )
-              AND verification.verification_pull_request_url IS NOT NULL
-              AND verification.outcome = 'not_reproduced'
-          ) AS verified_remediation
-        FROM findings JOIN repro_runs ON repro_runs.finding_id = findings.id
-        WHERE repro_runs.id = ? AND repro_runs.validation_purpose IS NULL
-          AND findings.last_repro_run_id = ?`).get(reproRunId, reproRunId) as {
-            id: string;
-            status: FindingStatus;
-            verified_remediation: number;
-          } | undefined;
-      if (row) {
-        const nextStatus = findingStatusAfterCanonicalRepro(
-          row.status,
-          input.outcome,
-          Boolean(row.verified_remediation)
-        );
-        if (nextStatus !== row.status) {
-          const timestamp = nowIso();
-          const statusChanged = inImmediateTransaction(() => {
-            const update = db.prepare(
-              "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND status = ? AND last_repro_run_id = ?"
-            ).run(nextStatus, timestamp, row.id, row.status, reproRunId);
-            if (Number(update.changes)) {
-              insertFindingActivity({
-                findingId: row.id,
-                kind: "status_changed",
-                actor: reproActivityActor,
-                fromValue: row.status,
-                toValue: nextStatus,
-                dedupeKey: `repro-status:${reproRunId}:${nextStatus}`,
-                createdAt: timestamp
-              });
-            }
-            return Number(update.changes) > 0;
-          });
-          if (statusChanged && row.status === "fixed" && input.outcome === "reproduced") {
-            const finding = getFinding(row.id);
-            if (finding) {
-              const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}${findingPath(finding.publicNumber)}`;
-              void tryNotifySlackFinding(row.id, finding, bugsprayUrl, "regression");
-            }
+    if (lifecycle && conclusiveOutcome) {
+      const nextStatus = findingStatusAfterCanonicalRepro(
+        lifecycle.status,
+        conclusiveOutcome,
+        remediationMergeState
+      );
+      if (nextStatus !== lifecycle.status) {
+        const timestamp = nowIso();
+        const statusChanged = inImmediateTransaction(() => {
+          const update = db.prepare(
+            "UPDATE findings SET status = ?, updated_at = ? WHERE id = ? AND status = ? AND last_repro_run_id = ?"
+          ).run(nextStatus, timestamp, lifecycle.id, lifecycle.status, reproRunId);
+          if (Number(update.changes)) {
+            insertFindingActivity({
+              findingId: lifecycle.id,
+              kind: "status_changed",
+              actor: reproActivityActor,
+              fromValue: lifecycle.status,
+              toValue: nextStatus,
+              dedupeKey: `repro-status:${reproRunId}:${nextStatus}`,
+              createdAt: timestamp
+            });
+          }
+          return Number(update.changes) > 0;
+        });
+        if (statusChanged && lifecycle.status === "fixed" && conclusiveOutcome === "reproduced") {
+          const finding = getFinding(lifecycle.id);
+          if (finding) {
+            const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}${findingPath(finding.publicNumber)}`;
+            void tryNotifySlackFinding(lifecycle.id, finding, bugsprayUrl, "regression");
           }
         }
       }
