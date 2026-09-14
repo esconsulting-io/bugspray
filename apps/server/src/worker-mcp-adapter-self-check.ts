@@ -1815,9 +1815,36 @@ try {
   const regressionSlackRequests: Array<{ url: string; body: string }> = [];
   const fetchBeforeRegression = globalThis.fetch;
   const postVerificationMessage = queuedJobs.at(-1)!;
+  const regressionGitHubKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
+    .export({ type: "pkcs8", format: "pem" }).toString();
+  let regressionPullRequestAvailable = true;
+  let regressionPullRequestMerged = false;
   bindings.SLACK_API_URL = "https://slack.test/api";
+  bindings.GITHUB_API_URL = "https://github.test";
+  bindings.BUGSPRAY_GITHUB_APP_ID = "321";
+  bindings.BUGSPRAY_GITHUB_APP_SLUG = "bugspray-test";
+  bindings.BUGSPRAY_GITHUB_APP_PRIVATE_KEY = regressionGitHubKey;
+  database.prepare("UPDATE settings SET github_installation_id = 123 WHERE id = 1").run();
   globalThis.fetch = async (input, init) => {
     const url = String(input);
+    if (url === "https://github.test/app/installations/123/access_tokens") {
+      return new Response(JSON.stringify({ token: "installation-token" }), {
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+    if (url === "https://github.test/repos/SynclyUS/bugspray/pulls/125") {
+      if (!regressionPullRequestAvailable) {
+        return new Response(JSON.stringify({ message: "Unavailable" }), {
+          status: 503,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+      return new Response(JSON.stringify({
+        state: regressionPullRequestMerged ? "closed" : "open",
+        draft: false,
+        merged_at: regressionPullRequestMerged ? "2026-09-14T12:00:00Z" : null
+      }), { headers: { "Content-Type": "application/json" } });
+    }
     if (!url.startsWith("https://slack.test/") && !url.startsWith("https://files.slack.test/")) {
       return fetchBeforeRegression(input, init);
     }
@@ -1841,12 +1868,44 @@ try {
       postVerificationMessage,
       "artifact_post_verification_repro_video"
     );
+    assert.equal(
+      database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status,
+      "fixed",
+      "a canonical repro does not reopen a fix whose pull request is still open"
+    );
+    assert.equal(regressionSlackRequests.some(({ body }) => /Bugspray regression detected/i.test(body)), false);
+    regressionPullRequestAvailable = false;
+    const unavailableRegressionRepro = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
+      reproRunId: string;
+    };
+    await completeRepeatedRun(
+      unavailableRegressionRepro.reproRunId,
+      queuedJobs.at(-1)!,
+      "artifact_unavailable_regression_video"
+    );
+    assert.equal(
+      database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status,
+      "fixed",
+      "an unavailable merge check does not reopen a verified fix"
+    );
+    assert.equal(regressionSlackRequests.some(({ body }) => /Bugspray regression detected/i.test(body)), false);
+    regressionPullRequestAvailable = true;
+    regressionPullRequestMerged = true;
+    const mergedRegressionRepro = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
+      reproRunId: string;
+    };
+    const mergedRegressionMessage = queuedJobs.at(-1)!;
+    await completeRepeatedRun(
+      mergedRegressionRepro.reproRunId,
+      mergedRegressionMessage,
+      "artifact_merged_regression_video"
+    );
     const duplicateCompletion = await fetch(
-      `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${postVerificationMessage.jobId}/complete`,
+      `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${mergedRegressionMessage.jobId}/complete`,
       {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${postVerificationMessage.token}`,
+          Authorization: `Bearer ${mergedRegressionMessage.token}`,
           "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
           "Content-Type": "application/json"
         },
@@ -1857,11 +1916,16 @@ try {
   } finally {
     globalThis.fetch = fetchBeforeRegression;
     delete bindings.SLACK_API_URL;
+    delete bindings.GITHUB_API_URL;
+    delete bindings.BUGSPRAY_GITHUB_APP_ID;
+    delete bindings.BUGSPRAY_GITHUB_APP_SLUG;
+    delete bindings.BUGSPRAY_GITHUB_APP_PRIVATE_KEY;
+    database.prepare("UPDATE settings SET github_installation_id = NULL WHERE id = 1").run();
   }
   assert.equal(
     database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status,
     "in_progress",
-    "a canonical repro returns a successfully verified PR to active remediation"
+    "a canonical repro reopens a verified fix after its pull request merges"
   );
   const regressionNotifications = regressionSlackRequests.filter(({ url, body }) =>
     url.endsWith("/files.completeUploadExternal") && /Bugspray regression detected/i.test(body)

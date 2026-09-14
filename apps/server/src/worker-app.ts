@@ -4537,12 +4537,13 @@ async function archiveWorkerFinding(env: BugsprayBindings, findingId: string) {
 }
 
 async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestUrl: string) {
-  const settings = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
-  const installationId = Number(settings?.github_installation_id);
-  const broker = await readIntegrationBrokerConfig(env);
-  const config = githubAppConfig(env);
-  if (!pullRequestUrl || (!broker && !config) || !Number.isSafeInteger(installationId) || installationId < 1) return null;
+  if (!pullRequestUrl) return null;
   try {
+    const settings = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
+    const installationId = Number(settings?.github_installation_id);
+    const broker = await readIntegrationBrokerConfig(env);
+    const config = githubAppConfig(env);
+    if ((!broker && !config) || !Number.isSafeInteger(installationId) || installationId < 1) return null;
     if (broker) {
       const result = await brokerRequest<{ status: GitHubPullRequestStatus | null }>(
         broker,
@@ -5682,10 +5683,13 @@ function registerInternalRunnerRoutes(
         // A pull request gate replay is excluded twice over: it never became the finding's
         // last_repro_run_id, and it is named here explicitly. It asks what a candidate diff
         // would do, and answering that must not rewrite what is true of the product.
-        const lifecycle = await first<{ status: FindingStatus; verified_remediation: number }>(env.DB, `
+        const lifecycle = await first<{
+          status: FindingStatus;
+          verified_remediation_pull_request_url: string | null;
+        }>(env.DB, `
           SELECT findings.status,
-            EXISTS (
-              SELECT 1
+            (
+              SELECT verification.verification_pull_request_url
               FROM finding_activity status_activity
               JOIN repro_runs verification
                 ON status_activity.dedupe_key = 'repro-status:' || verification.id || ':fixed'
@@ -5696,15 +5700,23 @@ function registerInternalRunnerRoutes(
               )
                 AND verification.verification_pull_request_url IS NOT NULL
                 AND verification.outcome = 'not_reproduced'
-            ) AS verified_remediation
+              LIMIT 1
+            ) AS verified_remediation_pull_request_url
           FROM findings
           WHERE findings.id = ? AND findings.last_repro_run_id = ?`,
         [String(runRow.finding_id), String(job.repro_run_id)]);
         if (lifecycle) {
+          const remediationPullRequestUrl = String(lifecycle.verified_remediation_pull_request_url || "");
+          const remediationMergeState = !remediationPullRequestUrl
+            ? "none"
+            : lifecycle.status === "fixed" && completedOutcome === "reproduced" &&
+                await workerGitHubPullRequestStatus(env, remediationPullRequestUrl) === "merged"
+              ? "merged"
+              : "unconfirmed";
           const nextStatus = findingStatusAfterCanonicalRepro(
             lifecycle.status,
             completedOutcome,
-            Boolean(lifecycle.verified_remediation)
+            remediationMergeState
           );
           const statusTimestamp = nowIso();
           if (nextStatus !== lifecycle.status) {

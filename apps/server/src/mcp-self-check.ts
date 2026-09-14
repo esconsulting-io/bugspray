@@ -490,6 +490,8 @@ try {
   assert.match(JSON.stringify(retryTool?.inputSchema), /Readiness and precondition proof \(required\)/);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Shared-state restoration \(required when mutating existing data\)/);
   assert.match(JSON.stringify(retryTool?.inputSchema), /Never hardcode amounts, counts, dates, or timestamps/);
+  const runReproTool = tools.tools.find((tool) => tool.name === "run_finding_repro");
+  assert.match(runReproTool?.description || "", /pull-request-verified fixed finding fixed until.*confirmed merged/i);
   const replacementTool = tools.tools.find((tool) => tool.name === "replace_repro_script");
   assert.match(replacementTool?.description || "", /current script and latest canonical result stay unchanged/i);
   assert.match(replacementTool?.description || "", /exactly two matching conclusive outcomes/i);
@@ -596,7 +598,7 @@ try {
     /30_000/,
     /Readiness and precondition proof \(required\)/,
     /Shared-state restoration \(required when mutating existing data\)/,
-    /in_progress when work starts.*submit_fix_verification.*automatically.*not_reproduced sets fixed.*reproduced sets open unless remediation is already in_progress/is,
+    /in_progress when work starts.*submit_fix_verification.*not_reproduced sets fixed.*preserves active in_progress ownership.*remains fixed until.*confirmed merged/is,
     /links the PR as not verified without requiring a deployment/,
     /reuses the finding's canonical attached script/,
     /replace_repro_script/,
@@ -624,6 +626,7 @@ try {
   assert.match(JSON.stringify(search.content), /retry_repro_validation/);
   assert.match(JSON.stringify(search.content), /withdraw_validation_draft/);
   assert.match(JSON.stringify(search.content), /exact match in fixed status is a regression candidate/i);
+  assert.match(JSON.stringify(search.content), /remains fixed until.*pull request.*confirmed merged/i);
   assert.match(JSON.stringify(search.content), /exact original user-visible claim/i);
   assert.match(JSON.stringify(search.content), /after.*activates.*run_finding_repro/i);
   assert.match(JSON.stringify(search.content), /similar but different.*separate finding/i);
@@ -852,6 +855,7 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /exactly one required visible user action/);
   assert.match(JSON.stringify(reportingGuide.content), /submit_finding\.duplicateCheck/);
   assert.match(JSON.stringify(reportingGuide.content), /exact match in fixed status is a regression candidate/i);
+  assert.match(JSON.stringify(reportingGuide.content), /remains fixed until.*pull request.*confirmed merged/i);
   assert.match(JSON.stringify(reportingGuide.content), /Unless the current user explicitly requests a Slack override/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never suppress Slack merely because the user did not request a notification/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
