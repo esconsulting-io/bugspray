@@ -71,7 +71,8 @@ const VIDEO_CURSOR_CONFIG = {
     layer: 1
   },
   typing: {
-    durationMs: 2000,
+    durationPerCharacterMs: 80,
+    maximumDurationMs: 2000,
     startDelayMs: 500,
     endDelayMs: 500,
     pastedTextMinimumCharacters: 2,
@@ -85,28 +86,51 @@ const VIDEO_CURSOR_CONFIG = {
   finalHoldDurationMs: 3000
 };
 
-const smoothScrollIntoView = (target) => target.evaluate(async (element, settleDelayMs) => {
+const smoothScrollIntoView = (target) => target.evaluate(async (element, config) => {
   await element.ownerDocument.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
   const rect = element.getBoundingClientRect();
   const view = element.ownerDocument.defaultView;
   if (!view || rect.top >= 0 && rect.left >= 0 && rect.bottom <= view.innerHeight && rect.right <= view.innerWidth) return;
 
-  return new Promise((resolve) => {
-    let settleTimer;
-    const finish = () => {
-      clearTimeout(settleTimer);
-      element.ownerDocument.removeEventListener("scroll", onScroll, true);
-      resolve();
-    };
-    const onScroll = () => {
-      clearTimeout(settleTimer);
-      settleTimer = setTimeout(finish, settleDelayMs);
-    };
-    element.ownerDocument.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    element.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
-    settleTimer = setTimeout(finish, settleDelayMs);
+  const parentOf = (node) => node.parentElement || node.getRootNode()?.host;
+  const scrollingElements = [];
+  for (let parent = parentOf(element); parent; parent = parentOf(parent)) {
+    if (parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth) scrollingElements.push(parent);
+  }
+  const scrollingElement = element.ownerDocument.scrollingElement;
+  if (scrollingElement && !scrollingElements.includes(scrollingElement)) scrollingElements.push(scrollingElement);
+  const positions = scrollingElements.map((scroller) => ({ scroller, left: scroller.scrollLeft, top: scroller.scrollTop }));
+  element.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" });
+  const movements = positions.map(({ scroller, left, top }) => ({
+    scroller,
+    fromLeft: left,
+    fromTop: top,
+    toLeft: scroller.scrollLeft,
+    toTop: scroller.scrollTop
+  }));
+  if (!movements.some(({ fromLeft, fromTop, toLeft, toTop }) => fromLeft !== toLeft || fromTop !== toTop)) return;
+  const moveTo = (progress) => movements.forEach(({ scroller, fromLeft, fromTop, toLeft, toTop }) => {
+    scroller.scrollLeft = fromLeft + (toLeft - fromLeft) * progress;
+    scroller.scrollTop = fromTop + (toTop - fromTop) * progress;
   });
-}, VIDEO_CURSOR_CONFIG.scrollSettleDelayMs);
+  moveTo(0);
+
+  await new Promise((resolve) => {
+    const startedAt = performance.now();
+    const animateScroll = (now) => {
+      const progress = Math.min(1, (now - startedAt) / config.durationMs);
+      const eased = 1 - (1 - progress) ** 3;
+      moveTo(eased);
+      if (progress < 1) requestAnimationFrame(animateScroll);
+      else resolve();
+    };
+    requestAnimationFrame(animateScroll);
+  });
+  await new Promise((resolve) => setTimeout(resolve, config.settleDelayMs));
+}, {
+  durationMs: VIDEO_CURSOR_CONFIG.cursor.glideDurationMs,
+  settleDelayMs: VIDEO_CURSOR_CONFIG.scrollSettleDelayMs
+});
 
 const installSmoothScrollActions = async (page) => {
   const patch = (prototype, targetForAction, pageForAction) => {
@@ -415,6 +439,7 @@ const installVideoCursor = (config) => {
       shadow.appendChild(overlay);
 
       const characters = Array.from(text);
+      const durationMs = Math.min(config.typing.maximumDurationMs, characters.length * config.typing.durationPerCharacterMs);
       let index = 0;
       let frame;
       let startTimer;
@@ -434,7 +459,7 @@ const installVideoCursor = (config) => {
         finishTyping();
       };
       const typeNext = (now) => {
-        const nextIndex = Math.min(characters.length, Math.max(config.typing.minimumVisibleCharacters, Math.ceil(characters.length * (now - startedAt) / config.typing.durationMs)));
+        const nextIndex = Math.min(characters.length, Math.max(config.typing.minimumVisibleCharacters, Math.ceil(characters.length * (now - startedAt) / durationMs)));
         if (nextIndex !== index) {
           index = nextIndex;
           overlay.textContent = characters.slice(0, index).join("");

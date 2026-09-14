@@ -296,7 +296,7 @@ try {
   assert.match(preparedCursorSource, /bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /const VIDEO_CURSOR_CONFIG =/);
   assert.match(preparedCursorSource, /glideDurationMs: 1200/);
-  assert.match(preparedCursorSource, /typing: \{\s+durationMs: 2000/);
+  assert.match(preparedCursorSource, /typing: \{\s+durationPerCharacterMs: 80,\s+maximumDurationMs: 2000/);
   assert.match(preparedCursorSource, /stroke-width="\$\{config\.cursor\.strokeWidth\}"/);
   assert.match(preparedCursorSource, /host\.popover = "manual"/);
   assert.match(preparedCursorSource, /host\.showPopover\(\)/);
@@ -328,13 +328,15 @@ try {
   assert.match(preparedCursorSource, /host\.dataset\.bugsprayVideoTyping = String\(\+\+typingCount\)/);
   assert.match(preparedCursorSource, /document\.addEventListener\("beforeinput"/);
   assert.match(preparedCursorSource, /overlay\.textContent = previousText/);
-  assert.match(preparedCursorSource, /scrollIntoView\(\{ behavior: "smooth"/);
+  assert.match(preparedCursorSource, /requestAnimationFrame\(animateScroll\)/);
+  assert.doesNotMatch(preparedCursorSource, /scrollIntoView\(\{ behavior: "smooth"/);
   assert.match(preparedCursorSource, /visualActions\.then\(\(\) => scrollFinished\)/);
   assert.match(preparedCursorSource, /activateCursor\(\);\s+clearTimeout\(idleTimer\);\s+host\.dataset\.bugsprayVideoRipple/);
   assert.match(preparedCursorSource, /setTimeout\(resolve, config\.ripple\.durationMs\)/);
   assert.match(preparedCursorSource, /return runAction\(\)/);
   assert.match(preparedCursorSource, /return new Promise\(\(resolve\) => setTimeout\(resolve, config\.ripple\.durationMs\)\)/);
   assert.match(preparedCursorSource, /return typingFinished/);
+  assert.match(preparedCursorSource, /Math\.min\(config\.typing\.maximumDurationMs, characters\.length \* config\.typing\.durationPerCharacterMs\)/);
   assert.match(preparedCursorSource, /will-change: transform, opacity/);
   assert.match(preparedCursorSource, /scale\(\$\{config\.ripple\.startSizePx \/ config\.ripple\.endSizePx\}\)/);
   assert.doesNotMatch(preparedCursorSource, /to \{ width: \$\{config\.ripple\.endSizePx\}px/);

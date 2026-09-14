@@ -102,7 +102,7 @@ test("keeps native browser zoom, synthetic actions, and real clicks synchronized
     expect(point.y).toBeLessThanOrEqual(bounds.y + bounds.height);
   };
 
-  await page.getByLabel("Maximum attempts").fill("21");
+  await page.getByLabel("Maximum attempts").fill("touchpoints");
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-ripple")).toBe("1");
   await expect.poll(() => cursor.getAttribute("data-bugspray-video-typing")).toBe("1");
 
@@ -146,8 +146,15 @@ test("keeps native browser zoom, synthetic actions, and real clicks synchronized
 
   await page.evaluate(() => {
     document.documentElement.dataset.bugsprayScrollSamples = "0";
+    document.documentElement.dataset.bugsprayScrollStartedAt = "";
+    document.documentElement.dataset.bugsprayScrollFinishedAt = "";
     document.documentElement.dataset.bugsprayTypingAtFirstScroll = "";
     document.addEventListener("scroll", () => {
+      const now = String(performance.now());
+      if (!document.documentElement.dataset.bugsprayScrollStartedAt) {
+        document.documentElement.dataset.bugsprayScrollStartedAt = now;
+      }
+      document.documentElement.dataset.bugsprayScrollFinishedAt = now;
       if (!document.documentElement.dataset.bugsprayTypingAtFirstScroll) {
         document.documentElement.dataset.bugsprayTypingAtFirstScroll =
           document.querySelector("[data-bugspray-video-cursor]")?.getAttribute("data-bugspray-video-typing") || "0";
@@ -162,6 +169,10 @@ test("keeps native browser zoom, synthetic actions, and real clicks synchronized
   await belowFoldButton.click();
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.bugsprayTypingAtFirstScroll)).toBe("3");
   await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.bugsprayScrollSamples))).toBeGreaterThan(1);
+  await expect.poll(() => page.evaluate(() =>
+    Number(document.documentElement.dataset.bugsprayScrollFinishedAt) -
+    Number(document.documentElement.dataset.bugsprayScrollStartedAt)
+  )).toBeGreaterThan(900);
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("7");
   await expect.poll(() => actionTargets.length).toBeGreaterThan(belowFoldTargetCount);
   await expectLastVisualTargetInside(belowFoldButton);
