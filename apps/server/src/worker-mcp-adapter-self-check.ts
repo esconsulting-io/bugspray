@@ -1812,16 +1812,62 @@ try {
   const postVerificationRepro = await api(`/findings/${validationDraft.id}/repro`, { method: "POST" }) as {
     reproRunId: string;
   };
-  await completeRepeatedRun(
-    postVerificationRepro.reproRunId,
-    queuedJobs.at(-1)!,
-    "artifact_post_verification_repro_video"
-  );
+  const regressionSlackRequests: Array<{ url: string; body: string }> = [];
+  const fetchBeforeRegression = globalThis.fetch;
+  const postVerificationMessage = queuedJobs.at(-1)!;
+  bindings.SLACK_API_URL = "https://slack.test/api";
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith("https://slack.test/") && !url.startsWith("https://files.slack.test/")) {
+      return fetchBeforeRegression(input, init);
+    }
+    const body = await new Response(init?.body).text();
+    regressionSlackRequests.push({ url, body });
+    if (url.endsWith("/files.getUploadURLExternal")) {
+      return new Response(JSON.stringify({
+        ok: true,
+        upload_url: "https://files.slack.test/upload/v1/regression",
+        file_id: "FREGRESSION"
+      }), { headers: { "Content-Type": "application/json" } });
+    }
+    if (url === "https://files.slack.test/upload/v1/regression") return new Response("OK");
+    return new Response(JSON.stringify({ ok: true, files: [{ id: "FREGRESSION" }] }), {
+      headers: { "Content-Type": "application/json" }
+    });
+  };
+  try {
+    await completeRepeatedRun(
+      postVerificationRepro.reproRunId,
+      postVerificationMessage,
+      "artifact_post_verification_repro_video"
+    );
+    const duplicateCompletion = await fetch(
+      `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${postVerificationMessage.jobId}/complete`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${postVerificationMessage.token}`,
+          "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ outcome: "reproduced", summary: "The bug remains.", exitCode: 0 })
+      }
+    );
+    assert.equal(duplicateCompletion.status, 200, await duplicateCompletion.text());
+  } finally {
+    globalThis.fetch = fetchBeforeRegression;
+    delete bindings.SLACK_API_URL;
+  }
   assert.equal(
     database.prepare("SELECT status FROM findings WHERE id = ?").get(validationDraft.id)?.status,
     "in_progress",
     "a canonical repro returns a successfully verified PR to active remediation"
   );
+  const regressionNotifications = regressionSlackRequests.filter(({ url, body }) =>
+    url.endsWith("/files.completeUploadExternal") && /Bugspray regression detected/i.test(body)
+  );
+  assert.equal(regressionNotifications.length, 1);
+  assert.match(regressionNotifications[0].body, new RegExp(`findings/${validationDraft.publicNumber}`));
 
   const loginResponse = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
     method: "POST",
