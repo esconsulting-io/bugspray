@@ -1224,6 +1224,8 @@ try {
   assert.match(JSON.stringify(reportingGuide.structuredContent), /Filter accounts/);
   assert.match(JSON.stringify(reportingGuide.content), /observed means seen/);
   assert.match(JSON.stringify(reportingGuide.content), /record_surface_coverage/);
+  assert.match(JSON.stringify(reportingGuide.content), /record IDs are normalized automatically/);
+  assert.match(JSON.stringify(reportingGuide.content), /hard safety limit/);
   surfaceCoverageUnavailable = true;
   const guideWithoutCoverage = await discoveryClient.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.match(JSON.stringify(guideWithoutCoverage.structuredContent), /Surface coverage unavailable/);

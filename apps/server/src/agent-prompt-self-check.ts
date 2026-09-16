@@ -62,6 +62,8 @@ assert.match(cloudPrompt, /returned `surfaceCoverage`/);
 assert.match(cloudPrompt, /observed-only and least recently verified workflows/i);
 assert.match(cloudPrompt, /record_surface_coverage/);
 assert.match(cloudPrompt, /stable route templates/);
+assert.match(cloudPrompt, /record IDs are normalized automatically/);
+assert.match(cloudPrompt, /hard safety limit/);
 assert.match(cloudPrompt, /without overstating the evidence/i);
 assert.match(cloudPrompt, /at least three non-trivial workflows/i);
 assert.match(cloudPrompt, /at least 10 minutes actively testing/i);

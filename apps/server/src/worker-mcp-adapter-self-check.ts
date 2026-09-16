@@ -391,9 +391,9 @@ database.prepare(`INSERT INTO discovery_sessions
   VALUES ('discovery_prior_coverage', 'profile_discovery', 'finished', 'prior-hash', ?, ?, ?, ?, ?, ?, NULL)`
 ).run(...Array(6).fill("2026-01-01T00:00:00.000Z"));
 database.prepare(`INSERT INTO surface_coverage
-  (id, discovery_session_id, auth_profile_id, application_origin, route, workflow, depth, outcome,
+  (id, discovery_session_id, auth_profile_id, application_origin, route_family, route, workflow, depth, outcome,
    finding_ids, covered_at)
-  VALUES ('coverage_prior', 'discovery_prior_coverage', 'profile_discovery', 'https://app.example.com',
+  VALUES ('coverage_prior', 'discovery_prior_coverage', 'profile_discovery', 'https://app.example.com', '/accounts',
     '/accounts', 'Change account scope', 'observed', 'inconclusive', '[]', '2026-01-01T00:00:00.000Z')`
 ).run();
 const surfaceCoverage = await api(
@@ -409,13 +409,56 @@ assert.equal(surfaceCoverage.recent.length, 3);
 assert.equal(surfaceCoverage.recent[0]?.profileId, "profile_discovery");
 assert.equal(surfaceCoverage.recent[0]?.applicationOrigin, "https://app.example.com");
 assert.deepEqual(surfaceCoverage.recent[0]?.findingIds, []);
-assert.equal(surfaceCoverage.nextTargets[0]?.route, "/accounts/:accountId");
+assert.equal(surfaceCoverage.nextTargets[0]?.route, "/accounts/:id");
 assert.equal(surfaceCoverage.nextTargets[0]?.depth, "observed");
 assert.equal(surfaceCoverage.nextTargets[1]?.depth, "verified");
 assert.match(surfaceCoverage.guidance, /observed-only and least recently verified/i);
 assert.equal(
   database.prepare("SELECT COUNT(*) AS count FROM surface_coverage").get()?.count,
   3
+);
+assert.deepEqual(await api("/surface-coverage", {
+  method: "POST",
+  body: JSON.stringify({
+    sessionId: discovery.id,
+    entries: [
+      { route: "/orders/123", workflow: "Open order", depth: "observed", outcome: "healthy" },
+      { route: "/orders/456", workflow: "Open order", depth: "verified", outcome: "healthy" }
+    ]
+  })
+}), { recorded: 1, sessionId: discovery.id });
+const canonicalCoverage = await api(
+  "/surface-coverage?profileId=profile_discovery&routePrefix=%2Forders&limit=10"
+) as { knownSurfaceCount: number; recent: Array<Record<string, unknown>> };
+assert.equal(canonicalCoverage.knownSurfaceCount, 1);
+assert.equal(canonicalCoverage.recent[0]?.route, "/orders/:id");
+assert.equal(canonicalCoverage.recent[0]?.depth, "verified");
+await api("/surface-coverage", {
+  method: "POST",
+  body: JSON.stringify({
+    sessionId: discovery.id,
+    entries: Array.from({ length: 50 }, (_, index) => ({
+      route: `/customers/customer-${index}`,
+      workflow: "Open customer",
+      depth: "observed",
+      outcome: "healthy"
+    }))
+  })
+});
+await assert.rejects(
+  () => api("/surface-coverage", {
+    method: "POST",
+    body: JSON.stringify({
+      sessionId: discovery.id,
+      entries: [{
+        route: "/customers/customer-overflow",
+        workflow: "Open customer",
+        depth: "observed",
+        outcome: "healthy"
+      }]
+    })
+  }),
+  /route family limit.*canonical route template/i
 );
 await assert.rejects(
   () => api("/surface-coverage", {

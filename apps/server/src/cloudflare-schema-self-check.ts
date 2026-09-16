@@ -98,6 +98,10 @@ const surfaceCoverageMigration = await readFile(
   path.join(rootDir, "migrations/0040_surface_coverage.sql"),
   "utf8"
 );
+const surfaceCoverageFamilyLimitMigration = await readFile(
+  path.join(rootDir, "migrations/0041_surface_coverage_family_limit.sql"),
+  "utf8"
+);
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -189,6 +193,15 @@ database.prepare(`INSERT INTO runner_jobs
 database.prepare("UPDATE discovery_sessions SET status = 'starting' WHERE id = 'discovery_legacy'").run();
 database.exec(runnerClaimLeaseMigration);
 database.exec(surfaceCoverageMigration);
+database.prepare(`INSERT INTO surface_coverage
+  (id, discovery_session_id, auth_profile_id, application_origin, route, workflow, depth, outcome,
+   finding_ids, covered_at)
+  VALUES ('coverage_before_family_limit', 'discovery_legacy', 'auth_legacy', 'https://app.example.com',
+    '/accounts/123', 'Open account', 'observed', 'healthy', '[]', '2026-01-01')`).run();
+database.exec(surfaceCoverageFamilyLimitMigration);
+assert.equal(database.prepare(
+  "SELECT route_family FROM surface_coverage WHERE id = 'coverage_before_family_limit'"
+).get()?.route_family, "/accounts");
 assert.equal(
   database.prepare("SELECT claim_expires_at FROM runner_jobs WHERE id = 'job_claim_legacy'")
     .get()?.claim_expires_at,
@@ -385,10 +398,15 @@ const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));
 const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").all().map((row) => String(row.name));
 const agentFeedbackColumns = database.prepare("PRAGMA table_info(agent_feedback)").all().map((row) => String(row.name));
+const surfaceCoverageColumns = database.prepare("PRAGMA table_info(surface_coverage)").all().map((row) => String(row.name));
 assert.ok(findingColumns.includes("repro_validation_status"));
 assert.ok(findingColumns.includes("active_repro_script_artifact_id"));
 assert.ok(findingColumns.includes("notify_slack"));
 assert.ok(findingColumns.includes("assignee_email"));
+assert.ok(surfaceCoverageColumns.includes("route_family"));
+assert.ok(database.prepare(
+  "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'surface_coverage_family_limit'"
+).get());
 
 database.prepare(`INSERT INTO finding_activity
   (id, finding_id, kind, actor_type, actor_id, actor_name, body, created_at)

@@ -117,7 +117,7 @@ const reportingGuide = (reportMissingFeatures = false) => `# Reporting findings 
 
 ${findingBar(reportMissingFeatures)}
 
-When authenticated discovery is available, use the returned surfaceCoverage and get_surface_coverage to prioritize observed-only and least recently verified workflows while still mapping newly visible routes. Before stopping discovery, call record_surface_coverage for every route and workflow actually covered. Use stable route templates such as /accounts/:accountId, and report depth accurately: observed means seen, exercised means interacted with, and verified means the expected outcome was asserted.
+When authenticated discovery is available, use the returned surfaceCoverage and get_surface_coverage to prioritize observed-only and least recently verified workflows while still mapping newly visible routes. Before stopping discovery, call record_surface_coverage for every route and workflow actually covered. Use stable route templates such as /accounts/:id; record IDs are normalized automatically and each route family has a hard safety limit. Report depth accurately: observed means seen, exercised means interacted with, and verified means the expected outcome was asserted.
 
 Use this sequence:
 
@@ -383,7 +383,7 @@ const surfaceRouteSchema = z.string().trim().min(1).max(240).regex(
   "Use a stable route template beginning with / and omit query strings and hashes."
 );
 const surfaceCoverageEntrySchema = z.object({
-  route: surfaceRouteSchema.describe("Stable route template; replace record IDs with parameters such as /accounts/:accountId."),
+  route: surfaceRouteSchema.describe("Stable route template such as /accounts/:id; recognizable record IDs are normalized automatically."),
   workflow: z.string().trim().min(1).max(200).describe("Short user workflow covered on this route."),
   depth: z.enum(["observed", "exercised", "verified"]).describe(
     "observed = page seen; exercised = meaningful interaction completed; verified = expected outcome asserted."

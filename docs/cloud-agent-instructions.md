@@ -64,7 +64,8 @@ finishes with an error, or the first post-recovery snapshot fails. Include the s
 exact error, and final session status in the feedback.
 
 Before cleanup, call `record_surface_coverage` with every route and workflow actually covered in this run.
-Use stable route templates such as `/accounts/:accountId`, choose `observed`, `exercised`, or `verified`
+Use stable route templates such as `/accounts/:id`; recognizable record IDs are normalized automatically and
+each top-level route family has a hard safety limit. Choose `observed`, `exercised`, or `verified`
 without overstating the evidence, and include any submitted finding IDs. Always call `stop_discovery_session`
 with that same discovery session ID in the `sessionId` argument when the sweep finishes or becomes blocked.
 If coverage recording or cleanup cannot be confirmed, state that in the run summary.

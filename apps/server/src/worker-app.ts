@@ -201,6 +201,7 @@ const REPRO_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;
 const SURFACE_COVERAGE_LIMIT = 20;
 const MAX_SURFACE_COVERAGE_LIMIT = 100;
+const SURFACE_COVERAGE_FAMILY_LIMIT_ERROR = "surface coverage route family limit reached";
 const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
 const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
 const STORAGE_STATE_BODY_LIMIT = "6mb";
@@ -1551,6 +1552,14 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
 
 const coverageDepths = new Set(["observed", "exercised", "verified"]);
 const coverageOutcomes = new Set(["healthy", "finding", "blocked", "inconclusive"]);
+const surfaceIdSegmentPatterns = [
+  /^:[A-Za-z][A-Za-z0-9_]*$/,
+  /^\d+$/,
+  /^[0-9a-f]{24}$/i,
+  /^[0-9A-HJKMNP-TV-Z]{26}$/i,
+  /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,
+  /^[a-z][a-z0-9]*_[a-z0-9]{8,}$/i
+];
 
 function asSurfaceCoverage(row: Record<string, unknown>) {
   return {
@@ -1573,7 +1582,13 @@ function surfaceRoute(value: unknown, name: string) {
     !value.trim().startsWith("/") || /[?#]/.test(value)) {
     throw badRequest(`${name} must be a stable route template beginning with /, without a query or hash.`);
   }
-  return value.trim();
+  const segments = value.trim().split("/").filter(Boolean).map((segment) =>
+    surfaceIdSegmentPatterns.some((pattern) => pattern.test(segment)) ? ":id" : segment);
+  return segments.length ? `/${segments.join("/")}` : "/";
+}
+
+function surfaceRouteFamily(route: string) {
+  return route === "/" ? "/" : `/${route.split("/")[1]}`;
 }
 
 function surfaceCoverageEntry(value: unknown) {
@@ -1625,15 +1640,19 @@ async function recordSurfaceCoverage(env: BugsprayBindings, raw: Record<string, 
   if (!["running", "finished"].includes(String(session.status))) {
     throw badRequest("Surface coverage can only be recorded for a running or finished discovery session.");
   }
-  const entries = raw.entries.map(surfaceCoverageEntry);
+  const entries = [...new Map(raw.entries.map((value) => {
+    const entry = surfaceCoverageEntry(value);
+    return [JSON.stringify([entry.route, entry.workflow]), entry] as const;
+  })).values()];
   const applicationOrigin = session.application_origin
     ? String(session.application_origin)
     : new URL(String(session.verify_url)).origin;
   const coveredAt = nowIso();
-  await env.DB.batch(entries.map((entry) => statement(env.DB, `INSERT INTO surface_coverage
-      (id, discovery_session_id, auth_profile_id, application_origin, route, workflow, depth, outcome,
+  try {
+    await env.DB.batch(entries.map((entry) => statement(env.DB, `INSERT INTO surface_coverage
+      (id, discovery_session_id, auth_profile_id, application_origin, route_family, route, workflow, depth, outcome,
        finding_ids, notes, covered_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (discovery_session_id, route, workflow) DO UPDATE SET
        depth = excluded.depth, outcome = excluded.outcome, finding_ids = excluded.finding_ids,
        notes = excluded.notes, covered_at = excluded.covered_at`, [
@@ -1641,6 +1660,7 @@ async function recordSurfaceCoverage(env: BugsprayBindings, raw: Record<string, 
     sessionId,
     String(session.auth_profile_id),
     applicationOrigin,
+    surfaceRouteFamily(entry.route),
     entry.route,
     entry.workflow,
     entry.depth,
@@ -1648,7 +1668,13 @@ async function recordSurfaceCoverage(env: BugsprayBindings, raw: Record<string, 
     JSON.stringify(entry.findingIds),
     entry.notes,
     coveredAt
-  ])));
+    ])));
+  } catch (error) {
+    if (error instanceof Error && error.message.toLowerCase().includes(SURFACE_COVERAGE_FAMILY_LIMIT_ERROR)) {
+      throw badRequest("Surface coverage route family limit reached; use a canonical route template instead of record-specific routes or workflows.");
+    }
+    throw error;
+  }
   return { recorded: entries.length, sessionId };
 }
 
