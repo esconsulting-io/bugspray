@@ -897,10 +897,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         title: "Record discovery surface coverage",
         description:
           "Persist the routes and workflows actually covered in one discovery session so future runs can prioritize gaps and avoid repetition. Call before stopping the session.",
-        inputSchema: z.object({
-          sessionId: z.string().trim().min(1),
-          entries: z.array(surfaceCoverageEntrySchema).min(1).max(50)
-        }).strict(),
+        inputSchema: z.object({ sessionId: z.string().trim().min(1), entries: z.array(surfaceCoverageEntrySchema).min(1).max(50) }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
       },
       async (input) => toolResult(await postJson("/surface-coverage", input))
