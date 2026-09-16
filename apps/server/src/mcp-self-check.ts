@@ -1143,6 +1143,7 @@ try {
 }
 
 const inlineApiRequests: Array<{ pathname: string; init?: RequestInit }> = [];
+let surfaceCoverageUnavailable = false;
 const [discoveryClientTransport, discoveryServerTransport] = linkedTransports();
 const discoveryServer = createBugsprayMcpServer({
   apiToken: "",
@@ -1156,6 +1157,25 @@ const discoveryServer = createBugsprayMcpServer({
     }
     if (pathname === "/discovery-sessions/discovery_inline" && init?.method === "DELETE") {
       return { id: "discovery_inline", status: "finished", ready: false };
+    }
+    if (pathname.startsWith("/surface-coverage") && !init?.method) {
+      if (surfaceCoverageUnavailable) throw new Error("Surface coverage unavailable");
+      return {
+        profileId: "auth_member",
+        knownSurfaceCount: 1,
+        recent: [{
+          route: "/accounts",
+          workflow: "Filter accounts",
+          depth: "verified",
+          outcome: "healthy",
+          coveredAt: "2026-09-16T00:00:00.000Z"
+        }],
+        nextTargets: [],
+        guidance: "Prioritize observed-only and least recently verified workflows."
+      };
+    }
+    if (pathname === "/surface-coverage" && init?.method === "POST") {
+      return { recorded: 1, sessionId: "discovery_inline" };
     }
     if (pathname === "/findings") return { id: "finding_inline", reproValidationStatus: "pending" };
     if (pathname === "/findings/finding_inline") {
@@ -1195,8 +1215,25 @@ try {
     "browser_take_screenshot",
     "browser_start_recording",
     "browser_stop_recording",
+    "get_surface_coverage",
+    "record_surface_coverage",
     "stop_discovery_session"
   ]) assert.ok(discoveryTools.tools.some((candidate) => candidate.name === tool), `${tool} is missing`);
+  const reportingGuide = await discoveryClient.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.match(JSON.stringify(reportingGuide.structuredContent), /surfaceCoverage/);
+  assert.match(JSON.stringify(reportingGuide.structuredContent), /Filter accounts/);
+  assert.match(JSON.stringify(reportingGuide.content), /observed means seen/);
+  assert.match(JSON.stringify(reportingGuide.content), /record_surface_coverage/);
+  surfaceCoverageUnavailable = true;
+  const guideWithoutCoverage = await discoveryClient.callTool({ name: "get_reporting_guide", arguments: {} });
+  assert.match(JSON.stringify(guideWithoutCoverage.structuredContent), /Surface coverage unavailable/);
+  assert.doesNotMatch(JSON.stringify(guideWithoutCoverage.structuredContent), /connectionError/);
+  surfaceCoverageUnavailable = false;
+  const priorCoverage = await discoveryClient.callTool({
+    name: "get_surface_coverage",
+    arguments: { profileId: "auth_member", routePrefix: "/accounts", limit: 10 }
+  });
+  assert.equal((priorCoverage.structuredContent as Record<string, unknown>).knownSurfaceCount, 1);
   const startedDiscovery = await discoveryClient.callTool({
     name: "start_authenticated_discovery",
     arguments: {
@@ -1230,6 +1267,32 @@ try {
     target: { by: "testId", value: "dashboard-grid" },
     sourcePosition: { x: 12, y: 8 },
     targetPosition: { x: 320, y: 180 }
+  });
+  const recordedCoverage = await discoveryClient.callTool({
+    name: "record_surface_coverage",
+    arguments: {
+      sessionId: discoveryId,
+      entries: [{
+        route: "/accounts",
+        workflow: "Filter accounts",
+        depth: "verified",
+        outcome: "healthy",
+        findingIds: []
+      }]
+    }
+  });
+  assert.equal((recordedCoverage.structuredContent as Record<string, unknown>).recorded, 1);
+  const coverageRequest = inlineApiRequests.find(({ pathname, init }) =>
+    pathname === "/surface-coverage" && init?.method === "POST");
+  assert.deepEqual(JSON.parse(String(coverageRequest?.init?.body)), {
+    sessionId: discoveryId,
+    entries: [{
+      route: "/accounts",
+      workflow: "Filter accounts",
+      depth: "verified",
+      outcome: "healthy",
+      findingIds: []
+    }]
   });
   const stoppedDiscovery = await discoveryClient.callTool({
     name: "stop_discovery_session",

@@ -13,6 +13,9 @@ assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro-validation"), true);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro-script"), true);
 assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/findings/finding_1/repro-script"), false);
+assert.equal(tenantRoleAllowsRequest("read_only", "GET", "/api/surface-coverage"), true);
+assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/surface-coverage"), true);
+assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/surface-coverage"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "DELETE", "/api/findings/finding_1/validation-draft"), true);
 assert.equal(tenantRoleAllowsRequest("read_only", "DELETE", "/api/findings/finding_1/validation-draft"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro"), false);

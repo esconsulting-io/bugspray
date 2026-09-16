@@ -32,7 +32,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
   ) return "admin";
   if (
     (method === "PATCH" && /^\/api\/agent-feedback\/[^/]+$/.test(routePath)) ||
-    (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(routePath)) ||
+    (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/surface-coverage", "/api/uploads"].includes(routePath)) ||
     (method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(routePath)) ||
     (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(routePath)) ||
     (method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(routePath)) ||

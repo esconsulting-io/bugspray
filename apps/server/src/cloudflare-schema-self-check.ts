@@ -94,6 +94,10 @@ const findingActivitySeverityMigration = await readFile(
   path.join(rootDir, "migrations/0039_finding_activity_severity.sql"),
   "utf8"
 );
+const surfaceCoverageMigration = await readFile(
+  path.join(rootDir, "migrations/0040_surface_coverage.sql"),
+  "utf8"
+);
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -184,6 +188,7 @@ database.prepare(`INSERT INTO runner_jobs
           '2026-01-02T00:15:00.000Z', '2026-01-02T00:00:00.000Z')`).run();
 database.prepare("UPDATE discovery_sessions SET status = 'starting' WHERE id = 'discovery_legacy'").run();
 database.exec(runnerClaimLeaseMigration);
+database.exec(surfaceCoverageMigration);
 assert.equal(
   database.prepare("SELECT claim_expires_at FROM runner_jobs WHERE id = 'job_claim_legacy'")
     .get()?.claim_expires_at,
@@ -341,6 +346,7 @@ for (const table of [
   "settings",
   "staged_upload_parts",
   "staged_uploads",
+  "surface_coverage",
   "tenant_memberships"
 ]) assert.ok(tables.includes(table), `${table} table is missing`);
 

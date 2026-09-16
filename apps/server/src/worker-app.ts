@@ -199,6 +199,8 @@ const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
 const REPRO_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_DISCOVERY_SESSIONS = 3;
+const SURFACE_COVERAGE_LIMIT = 20;
+const MAX_SURFACE_COVERAGE_LIMIT = 100;
 const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
 const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
 const STORAGE_STATE_BODY_LIMIT = "6mb";
@@ -1547,6 +1549,162 @@ function asDiscoverySession(row: Record<string, unknown>, containerReady = true)
   };
 }
 
+const coverageDepths = new Set(["observed", "exercised", "verified"]);
+const coverageOutcomes = new Set(["healthy", "finding", "blocked", "inconclusive"]);
+
+function asSurfaceCoverage(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    sessionId: String(row.discovery_session_id),
+    profileId: String(row.auth_profile_id),
+    applicationOrigin: String(row.application_origin),
+    route: String(row.route),
+    workflow: String(row.workflow),
+    depth: String(row.depth),
+    outcome: String(row.outcome),
+    findingIds: parseJson<string[]>(row.finding_ids, []),
+    notes: row.notes ? String(row.notes) : null,
+    coveredAt: String(row.covered_at)
+  };
+}
+
+function surfaceRoute(value: unknown, name: string) {
+  if (typeof value !== "string" || !value.trim() || value.length > 240 ||
+    !value.trim().startsWith("/") || /[?#]/.test(value)) {
+    throw badRequest(`${name} must be a stable route template beginning with /, without a query or hash.`);
+  }
+  return value.trim();
+}
+
+function surfaceCoverageEntry(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw badRequest("Each surface coverage entry must be an object.");
+  }
+  const entry = value as Record<string, unknown>;
+  const route = surfaceRoute(entry.route, "route");
+  const workflow = typeof entry.workflow === "string" ? entry.workflow.trim() : "";
+  if (!workflow || workflow.length > 200) {
+    throw badRequest("workflow must be a non-empty string of 200 characters or fewer.");
+  }
+  if (typeof entry.depth !== "string" || !coverageDepths.has(entry.depth)) {
+    throw badRequest("depth must be observed, exercised, or verified.");
+  }
+  if (typeof entry.outcome !== "string" || !coverageOutcomes.has(entry.outcome)) {
+    throw badRequest("outcome must be healthy, finding, blocked, or inconclusive.");
+  }
+  const findingIds = entry.findingIds === undefined ? [] : entry.findingIds;
+  if (!Array.isArray(findingIds) || findingIds.length > 10 || findingIds.some((id) =>
+    typeof id !== "string" || !id.trim() || id.length > 200)) {
+    throw badRequest("findingIds must contain at most 10 non-empty finding IDs.");
+  }
+  const normalizedFindingIds = [...new Set(findingIds.map((id) => String(id).trim()))];
+  if (entry.notes !== undefined && (typeof entry.notes !== "string" || entry.notes.length > 1000)) {
+    throw badRequest("notes must be a string of 1000 characters or fewer.");
+  }
+  return {
+    route,
+    workflow,
+    depth: entry.depth,
+    outcome: entry.outcome,
+    findingIds: normalizedFindingIds,
+    notes: typeof entry.notes === "string" && entry.notes.trim() ? entry.notes.trim() : null
+  };
+}
+
+async function recordSurfaceCoverage(env: BugsprayBindings, raw: Record<string, unknown>) {
+  const sessionId = typeof raw.sessionId === "string" ? raw.sessionId.trim() : "";
+  if (!sessionId) throw badRequest("sessionId is required.");
+  if (!Array.isArray(raw.entries) || !raw.entries.length || raw.entries.length > 50) {
+    throw badRequest("entries must contain between 1 and 50 surface coverage entries.");
+  }
+  const session = await first(env.DB, `SELECT discovery_sessions.*, auth_profiles.verify_url
+    FROM discovery_sessions
+    JOIN auth_profiles ON auth_profiles.id = discovery_sessions.auth_profile_id
+    WHERE discovery_sessions.id = ?`, [sessionId]);
+  if (!session) throw new HttpError(404, "Discovery session not found.");
+  if (!["running", "finished"].includes(String(session.status))) {
+    throw badRequest("Surface coverage can only be recorded for a running or finished discovery session.");
+  }
+  const entries = raw.entries.map(surfaceCoverageEntry);
+  const applicationOrigin = session.application_origin
+    ? String(session.application_origin)
+    : new URL(String(session.verify_url)).origin;
+  const coveredAt = nowIso();
+  await env.DB.batch(entries.map((entry) => statement(env.DB, `INSERT INTO surface_coverage
+      (id, discovery_session_id, auth_profile_id, application_origin, route, workflow, depth, outcome,
+       finding_ids, notes, covered_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (discovery_session_id, route, workflow) DO UPDATE SET
+       depth = excluded.depth, outcome = excluded.outcome, finding_ids = excluded.finding_ids,
+       notes = excluded.notes, covered_at = excluded.covered_at`, [
+    makeId("coverage"),
+    sessionId,
+    String(session.auth_profile_id),
+    applicationOrigin,
+    entry.route,
+    entry.workflow,
+    entry.depth,
+    entry.outcome,
+    JSON.stringify(entry.findingIds),
+    entry.notes,
+    coveredAt
+  ])));
+  return { recorded: entries.length, sessionId };
+}
+
+async function listSurfaceCoverage(env: BugsprayBindings, params: URLSearchParams) {
+  const profileId = params.get("profileId")?.trim() || null;
+  if (profileId && profileId.length > 200) throw badRequest("profileId must be 200 characters or fewer.");
+  const routePrefix = params.has("routePrefix")
+    ? surfaceRoute(params.get("routePrefix"), "routePrefix")
+    : null;
+  const rawLimit = params.get("limit");
+  const limit = rawLimit === null ? SURFACE_COVERAGE_LIMIT : Number(rawLimit);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SURFACE_COVERAGE_LIMIT) {
+    throw badRequest(`limit must be an integer from 1 to ${MAX_SURFACE_COVERAGE_LIMIT}.`);
+  }
+  const filters: string[] = [];
+  const values: SqlValue[] = [];
+  if (profileId) {
+    filters.push("auth_profile_id = ?");
+    values.push(profileId);
+  }
+  if (routePrefix) {
+    filters.push("substr(route, 1, length(?)) = ?");
+    values.push(routePrefix, routePrefix);
+  }
+  const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+  const latestCoverage = `WITH ranked AS (
+      SELECT *, ROW_NUMBER() OVER (
+        PARTITION BY auth_profile_id, application_origin, route, workflow
+        ORDER BY covered_at DESC, id DESC
+      ) AS coverage_rank
+      FROM surface_coverage ${where}
+    )`;
+  const [recentRows, targetRows, countRow] = await Promise.all([
+    all(env.DB, `SELECT * FROM surface_coverage ${where}
+      ORDER BY covered_at DESC, id DESC LIMIT ?`, [...values, limit]),
+    all(env.DB, `${latestCoverage}
+      SELECT * FROM ranked WHERE coverage_rank = 1
+      ORDER BY CASE depth WHEN 'observed' THEN 0 WHEN 'exercised' THEN 1 ELSE 2 END,
+        CASE outcome WHEN 'blocked' THEN 0 WHEN 'inconclusive' THEN 1 WHEN 'finding' THEN 2 ELSE 3 END,
+        covered_at, route, workflow
+      LIMIT ?`, [...values, limit]),
+    first<{ count: number }>(env.DB, `${latestCoverage}
+      SELECT COUNT(*) AS count FROM ranked WHERE coverage_rank = 1`, values)
+  ]);
+  const knownSurfaceCount = Number(countRow?.count || 0);
+  return {
+    profileId,
+    knownSurfaceCount,
+    recent: recentRows.map(asSurfaceCoverage),
+    nextTargets: targetRows.map(asSurfaceCoverage),
+    guidance: knownSurfaceCount
+      ? "Prioritize observed-only and least recently verified workflows, while still mapping newly visible routes."
+      : "No surface coverage has been recorded for this scope. Map visible routes, exercise meaningful workflows, and record the results."
+  };
+}
+
 export async function markDiscoverySessionRunning(
   env: Pick<BugsprayBindings, "DB">,
   sessionId: string,
@@ -2224,6 +2382,12 @@ export function createWorkerMcpApiRequest(
       const profile = await getWorkerAuthProfile(env, decodeRouteSegment(url.pathname.slice("/api/auth-profiles/".length)));
       if (!profile) throw new HttpError(404, "Authentication profile not found.");
       return profile;
+    }
+    if (method === "GET" && url.pathname === "/api/surface-coverage") {
+      return listSurfaceCoverage(env, url.searchParams);
+    }
+    if (method === "POST" && url.pathname === "/api/surface-coverage") {
+      return recordSurfaceCoverage(env, parseMcpJsonBody(init?.body));
     }
     if (method === "POST" && url.pathname === "/api/discovery-sessions") {
       if (!discoveryControl) throw new HttpError(501, "Authenticated discovery is unavailable in this deployment.");

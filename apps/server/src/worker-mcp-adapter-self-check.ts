@@ -279,6 +279,16 @@ assert.equal(queuedJobs[0]?.jobId, discovery.id);
 assert.equal(queuedJobs[0]?.tenantId, "self-check");
 assert.ok(queuedJobs[0]?.token);
 await assert.rejects(
+  () => api("/surface-coverage", {
+    method: "POST",
+    body: JSON.stringify({
+      sessionId: discovery.id,
+      entries: [{ route: "/accounts", workflow: "Queued session", depth: "observed", outcome: "inconclusive" }]
+    })
+  }),
+  /running or finished discovery session/
+);
+await assert.rejects(
   () => api("/discovery-sessions", {
     method: "POST",
     body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_duplicate" })
@@ -344,6 +354,78 @@ assert.equal(discoveryScreenshot.dataBase64, Buffer.from([137, 80, 78, 71]).toSt
 assert.equal(
   database.prepare("SELECT status FROM staged_uploads WHERE id = ?").get(discoveryScreenshot.uploadId)?.status,
   "completed"
+);
+assert.deepEqual(await api("/surface-coverage?profileId=profile_discovery&routePrefix=%2Faccounts&limit=10"), {
+  profileId: "profile_discovery",
+  knownSurfaceCount: 0,
+  recent: [],
+  nextTargets: [],
+  guidance: "No surface coverage has been recorded for this scope. Map visible routes, exercise meaningful workflows, and record the results."
+});
+assert.deepEqual(await api("/surface-coverage", {
+  method: "POST",
+  body: JSON.stringify({
+    sessionId: discovery.id,
+    entries: [
+      {
+        route: "/accounts",
+        workflow: "Change account scope",
+        depth: "verified",
+        outcome: "healthy",
+        findingIds: [],
+        notes: "Restored the original scope after fresh navigation."
+      },
+      {
+        route: "/accounts/:accountId",
+        workflow: "Review saved views",
+        depth: "observed",
+        outcome: "inconclusive",
+        findingIds: []
+      }
+    ]
+  })
+}), { recorded: 2, sessionId: discovery.id });
+database.prepare(`INSERT INTO discovery_sessions
+  (id, auth_profile_id, status, token_hash, token_expires_at, created_at, last_active_at,
+   idle_expires_at, hard_expires_at, finished_at, application_origin)
+  VALUES ('discovery_prior_coverage', 'profile_discovery', 'finished', 'prior-hash', ?, ?, ?, ?, ?, ?, NULL)`
+).run(...Array(6).fill("2026-01-01T00:00:00.000Z"));
+database.prepare(`INSERT INTO surface_coverage
+  (id, discovery_session_id, auth_profile_id, application_origin, route, workflow, depth, outcome,
+   finding_ids, covered_at)
+  VALUES ('coverage_prior', 'discovery_prior_coverage', 'profile_discovery', 'https://app.example.com',
+    '/accounts', 'Change account scope', 'observed', 'inconclusive', '[]', '2026-01-01T00:00:00.000Z')`
+).run();
+const surfaceCoverage = await api(
+  "/surface-coverage?profileId=profile_discovery&routePrefix=%2Faccounts&limit=10"
+) as {
+  knownSurfaceCount: number;
+  recent: Array<Record<string, unknown>>;
+  nextTargets: Array<Record<string, unknown>>;
+  guidance: string;
+};
+assert.equal(surfaceCoverage.knownSurfaceCount, 2);
+assert.equal(surfaceCoverage.recent.length, 3);
+assert.equal(surfaceCoverage.recent[0]?.profileId, "profile_discovery");
+assert.equal(surfaceCoverage.recent[0]?.applicationOrigin, "https://app.example.com");
+assert.deepEqual(surfaceCoverage.recent[0]?.findingIds, []);
+assert.equal(surfaceCoverage.nextTargets[0]?.route, "/accounts/:accountId");
+assert.equal(surfaceCoverage.nextTargets[0]?.depth, "observed");
+assert.equal(surfaceCoverage.nextTargets[1]?.depth, "verified");
+assert.match(surfaceCoverage.guidance, /observed-only and least recently verified/i);
+assert.equal(
+  database.prepare("SELECT COUNT(*) AS count FROM surface_coverage").get()?.count,
+  3
+);
+await assert.rejects(
+  () => api("/surface-coverage", {
+    method: "POST",
+    body: JSON.stringify({
+      sessionId: "discovery_missing",
+      entries: [{ route: "/accounts", workflow: "Missing session", depth: "observed", outcome: "inconclusive" }]
+    })
+  }),
+  /Discovery session not found/
 );
 assert.deepEqual(await api(`/discovery-sessions/${discovery.id}`, { method: "DELETE" }), {
   stopped: true,

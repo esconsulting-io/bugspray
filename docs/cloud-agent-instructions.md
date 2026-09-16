@@ -10,8 +10,10 @@ Before discovery, call Bugspray's `get_reporting_guide` tool and follow its live
 If the tool returns `connectionError` or the guide cannot be loaded, treat that as a tooling blocker,
 submit no finding, and report it in the run summary. Handle validation drafts as the guide directs before
 new discovery. If a pending draft outlives the practical preflight budget, record its ID as unresolved for
-the next run instead of waiting indefinitely. Review Memories and any available prior run summaries, then
-rotate coverage.
+the next run instead of waiting indefinitely. Review Memories and any available prior run summaries, then use
+them with the returned `surfaceCoverage` to rotate coverage. Call
+`get_surface_coverage` with the selected profile or route prefix when a narrower view helps. Prioritize
+observed-only and least recently verified workflows while still mapping newly visible routes.
 
 Call `list_auth_profiles`, select “Syncly next test user” when it is ready or automatic reauthentication
 is configured, and start authenticated discovery with its profile ID. Preserve the exact `id` returned by
@@ -61,8 +63,11 @@ after 60 seconds,
 finishes with an error, or the first post-recovery snapshot fails. Include the session ID, failed tool,
 exact error, and final session status in the feedback.
 
-Always call `stop_discovery_session` with that same discovery session ID in the `sessionId` argument when
-the sweep finishes or becomes blocked. If cleanup cannot be confirmed, state that in the run summary.
+Before cleanup, call `record_surface_coverage` with every route and workflow actually covered in this run.
+Use stable route templates such as `/accounts/:accountId`, choose `observed`, `exercised`, or `verified`
+without overstating the evidence, and include any submitted finding IDs. Always call `stop_discovery_session`
+with that same discovery session ID in the `sessionId` argument when the sweep finishes or becomes blocked.
+If coverage recording or cleanup cannot be confirmed, state that in the run summary.
 
 If authentication is unavailable, discovery fails, tooling blocks verification after the recovery
 attempt, or the application cannot settle, submit no finding and explain the blocker. If no qualifying

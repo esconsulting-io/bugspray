@@ -117,6 +117,8 @@ const reportingGuide = (reportMissingFeatures = false) => `# Reporting findings 
 
 ${findingBar(reportMissingFeatures)}
 
+When authenticated discovery is available, use the returned surfaceCoverage and get_surface_coverage to prioritize observed-only and least recently verified workflows while still mapping newly visible routes. Before stopping discovery, call record_surface_coverage for every route and workflow actually covered. Use stable route templates such as /accounts/:accountId, and report depth accurately: observed means seen, exercised means interacted with, and verified means the expected outcome was asserted.
+
 Use this sequence:
 
 1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. Retry platform_error with retry_repro_validation without supplying a script so Bugspray reuses the submitted script. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. A validation draft is not a submitted finding.
@@ -376,6 +378,20 @@ const discoveryPositionSchema = z.object({
   x: z.number().finite().nonnegative(),
   y: z.number().finite().nonnegative()
 }).strict().describe("A position in CSS pixels relative to the element's top-left padding corner.");
+const surfaceRouteSchema = z.string().trim().min(1).max(240).regex(
+  /^\/[^?#]*$/,
+  "Use a stable route template beginning with / and omit query strings and hashes."
+);
+const surfaceCoverageEntrySchema = z.object({
+  route: surfaceRouteSchema.describe("Stable route template; replace record IDs with parameters such as /accounts/:accountId."),
+  workflow: z.string().trim().min(1).max(200).describe("Short user workflow covered on this route."),
+  depth: z.enum(["observed", "exercised", "verified"]).describe(
+    "observed = page seen; exercised = meaningful interaction completed; verified = expected outcome asserted."
+  ),
+  outcome: z.enum(["healthy", "finding", "blocked", "inconclusive"]),
+  findingIds: z.array(z.string().trim().min(1).max(200)).max(10).optional(),
+  notes: z.string().trim().max(1000).optional()
+}).strict();
 
 function withSubmitValidation<T extends z.ZodObject>(schema: T) {
   return schema.superRefine((value, context) => {
@@ -528,17 +544,23 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     },
     async () => {
       try {
-        const [policy, schema, findings] = await Promise.all([
+        const [policy, schema, findings, surfaceCoverage] = await Promise.all([
           currentReportingPolicy(),
           api("/findings/schema"),
-          api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc")
+          api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc"),
+          authenticatedDiscovery
+            ? api("/surface-coverage?limit=20").catch((error) => ({
+                unavailable: error instanceof Error ? error.message : String(error)
+              }))
+            : Promise.resolve(undefined)
         ]);
         return toolResult({
           ...policy,
           reproStepStyle,
           schema,
           validationDrafts: unresolvedValidationDrafts(findings),
-          bugsprayUrl: publicBugsprayUrl.href
+          bugsprayUrl: publicBugsprayUrl.href,
+          ...(surfaceCoverage ? { surfaceCoverage } : {})
         });
       } catch (error) {
         return toolResult({
@@ -839,9 +861,49 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
   if (authenticatedDiscovery) {
     const sessionSchema = { sessionId: z.string().trim().min(1) };
-    const action = (sessionId: string, body: Record<string, unknown>) => api(
-      `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
+    const postJson = (pathname: string, body: Record<string, unknown>) => api(
+      pathname,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+    );
+    const action = (sessionId: string, body: Record<string, unknown>) => postJson(
+      `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
+      body
+    );
+
+    server.registerTool(
+      "get_surface_coverage",
+      {
+        title: "Get recent surface coverage",
+        description:
+          "Return recently covered workflows and recommended next targets so repeated QA runs rotate across the application instead of rediscovering the same surfaces.",
+        inputSchema: z.object({
+          profileId: z.string().trim().min(1).max(200).optional(),
+          routePrefix: surfaceRouteSchema.optional(),
+          limit: z.number().int().min(1).max(100).default(20)
+        }).strict(),
+        annotations: readOnlyAnnotations
+      },
+      async ({ profileId, routePrefix, limit }) => {
+        const params = new URLSearchParams({ limit: String(limit) });
+        if (profileId) params.set("profileId", profileId);
+        if (routePrefix) params.set("routePrefix", routePrefix);
+        return toolResult(await api(`/surface-coverage?${params}`));
+      }
+    );
+
+    server.registerTool(
+      "record_surface_coverage",
+      {
+        title: "Record discovery surface coverage",
+        description:
+          "Persist the routes and workflows actually covered in one discovery session so future runs can prioritize gaps and avoid repetition. Call before stopping the session.",
+        inputSchema: z.object({
+          sessionId: z.string().trim().min(1),
+          entries: z.array(surfaceCoverageEntrySchema).min(1).max(50)
+        }).strict(),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      },
+      async (input) => toolResult(await postJson("/surface-coverage", input))
     );
 
     server.registerTool(
@@ -859,11 +921,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       },
-      async (input) => toolResult(await api("/discovery-sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input)
-      }))
+      async (input) => toolResult(await postJson("/discovery-sessions", input))
     );
 
     server.registerTool(
