@@ -1,5 +1,9 @@
 import { strict as assert } from "node:assert";
-import { descriptionSectionLabel, missingDescriptionSections } from "../../shared/descriptions.js";
+import {
+  descriptionDisplayLines,
+  descriptionSectionLabel,
+  missingDescriptionSections
+} from "../../shared/descriptions.js";
 import { issueDescription } from "../../shared/issues.js";
 import {
   activeReproStepIndex,
@@ -147,6 +151,21 @@ const fixVerification = { ...repeatedRepro, verificationPullRequestUrl: "https:/
 assert.equal(shouldRetainReproVideo(fixVerification, fixVerification), true);
 assert.equal(shouldRetainReproVideo(repeatedRepro, null), true);
 assert.equal(descriptionSectionLabel("  ACTUAL BEHAVIOR: The modal is empty."), "Actual behavior");
+assert.deepEqual(descriptionDisplayLines("What happened:\n \t\nSave opens an empty modal."), [
+  "What happened:",
+  "Save opens an empty modal."
+]);
+assert.deepEqual(descriptionDisplayLines("What happened: Save opens an empty modal.\n\nExpected behavior:"), [
+  "What happened: Save opens an empty modal.",
+  "",
+  "Expected behavior:"
+]);
+assert.deepEqual(descriptionDisplayLines("What happened:\nFirst paragraph.\n\nSecond paragraph."), [
+  "What happened:",
+  "First paragraph.",
+  "",
+  "Second paragraph."
+]);
 
 const validDescription = [
   "What happened:\nSave opens an empty modal.",

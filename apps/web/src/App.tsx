@@ -27,7 +27,7 @@ import type {
   TenantMember,
   TenantRole
 } from "@shared/types";
-import { descriptionSectionLabel } from "@shared/descriptions";
+import { descriptionDisplayLines, descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
@@ -1591,7 +1591,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
 function FindingDescription({ description }: { description: string }) {
   return (
     <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">
-      {description.split(/\r?\n/).map((line, index) => {
+      {descriptionDisplayLines(description).map((line, index) => {
         const label = descriptionSectionLabel(line);
         const sectionStart = line.length - line.trimStart().length;
         const sectionEnd = sectionStart + (label?.length || 0) + 1;
