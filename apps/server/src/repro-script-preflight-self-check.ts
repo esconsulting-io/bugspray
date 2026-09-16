@@ -95,6 +95,58 @@ assert.ok(
     .errors.some(({ ruleId }) => ruleId === "repro-step-count")
 );
 assert.ok(validateReproScript(valid, 1).errors.some(({ ruleId }) => ruleId === "repro-step-count"));
+const cleanupScript = valid.replace(
+  "  const bug = page.getByText(\"Bug\");",
+  `  try {
+    const bug = page.getByText("Bug");`
+).replace(
+  "\n});",
+  `
+  } finally {
+    await page.getByRole("button", { name: "Delete" }).click();
+  }
+});`
+);
+const unmarkedCleanup = validateReproScript(cleanupScript);
+assert.ok(unmarkedCleanup.errors.some(({ ruleId }) => ruleId === "missing-cleanup-step"));
+const misplacedCleanup = validateReproScript(cleanupScript.replace(
+  "  }\n});",
+  `  }
+  await test.step("Cleanup", async () => {});
+});`
+));
+assert.ok(misplacedCleanup.errors.some(({ ruleId }) => ruleId === "missing-cleanup-step"));
+const fakeCleanup = validateReproScript(cleanupScript.replace(
+  '    await page.getByRole("button", { name: "Delete" }).click();',
+  `    'await test.step("Cleanup", async () => {})';
+    await page.getByRole("button", { name: "Delete" }).click();`
+));
+assert.ok(fakeCleanup.errors.some(({ ruleId }) => ruleId === "missing-cleanup-step"));
+const eagerCleanup = validateReproScript(cleanupScript.replace(
+  '    await page.getByRole("button", { name: "Delete" }).click();',
+  '    await test.step("Cleanup", page.getByRole("button", { name: "Delete" }).click());'
+));
+assert.ok(eagerCleanup.errors.some(({ ruleId }) => ruleId === "missing-cleanup-step"));
+const trailingCleanupArgument = validateReproScript(cleanupScript.replace(
+  '    await page.getByRole("button", { name: "Delete" }).click();',
+  '    await test.step("Cleanup", async () => {}, await page.getByRole("button", { name: "Delete" }).click());'
+));
+assert.ok(trailingCleanupArgument.errors.some(({ ruleId }) => ruleId === "missing-cleanup-step"));
+const markedCleanupScript = cleanupScript.replace(
+  '    await page.getByRole("button", { name: "Delete" }).click();',
+  `    await test.step("Cleanup", async () => {
+      await page.getByRole("button", { name: "Delete" }).click();
+    });`
+);
+const partialCleanup = validateReproScript(markedCleanupScript.replace(
+  "    });\n  }",
+  `    });
+    await page.getByRole("button", { name: "Delete again" }).click();
+  }`
+));
+assert.ok(partialCleanup.errors.some(({ ruleId }) => ruleId === "missing-cleanup-step"));
+const markedCleanup = validateReproScript(markedCleanupScript);
+assert.equal(markedCleanup.errors.some(({ ruleId }) => ruleId === "missing-cleanup-step"), false);
 const prematureOutcome = validateReproScript(chaptered.replace(
   '  await test.step("Repro 2", async () => {',
   '  writeFileSync(resultPath, JSON.stringify({ outcome: "not_reproduced" }));\n  await test.step("Repro 2", async () => {'
