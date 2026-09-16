@@ -49,6 +49,8 @@ const fixture = encodeURIComponent(\`
       <button type="button" style="margin:40px;width:300px;height:80px;font-size:32px">Save</button>
       <div style="height:1400px"></div>
       <button type="button" style="margin:40px;width:400px;height:80px;font-size:32px">Save below fold</button>
+      <div style="height:1400px"></div>
+      <p data-testid="evidence" style="margin:40px">Expected result</p>
     </body>
   </html>
 \`);
@@ -176,6 +178,20 @@ test("keeps native browser zoom, synthetic actions, and real clicks synchronized
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("7");
   await expect.poll(() => actionTargets.length).toBeGreaterThan(belowFoldTargetCount);
   await expectLastVisualTargetInside(belowFoldButton);
+
+  await page.evaluate(() => {
+    document.documentElement.dataset.bugsprayScrollSamples = "0";
+    document.documentElement.dataset.bugsprayScrollStartedAt = "";
+    document.documentElement.dataset.bugsprayScrollFinishedAt = "";
+  });
+  const evidence = page.getByTestId("evidence");
+  await evidence.scrollIntoViewIfNeeded();
+  await expect.poll(() => page.evaluate(() => Number(document.documentElement.dataset.bugsprayScrollSamples))).toBeGreaterThan(1);
+  await expect.poll(() => page.evaluate(() =>
+    Number(document.documentElement.dataset.bugsprayScrollFinishedAt) -
+    Number(document.documentElement.dataset.bugsprayScrollStartedAt)
+  )).toBeGreaterThan(900);
+  await expect(evidence).toBeInViewport({ ratio: 1 });
   expect(pageErrors).toEqual([]);
 
   await test.step("Cleanup", async () => {

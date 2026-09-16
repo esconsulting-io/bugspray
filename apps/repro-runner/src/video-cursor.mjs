@@ -7,7 +7,7 @@ const FIRST_CAPTURE_GROUP_INDEX = 1;
 const NEXT_TASK_DELAY_MS = 0;
 const NATIVE_ANNOTATION_OVERLAY_HTML = "<span></span>";
 const NATIVE_ANNOTATION_MASK_CSS = "x-pw-title,x-pw-highlight,x-pw-action-point,x-pw-action-cursor{display:none!important}";
-const SMOOTH_SCROLL_ACTIONS = ["check", "click", "dblclick", "hover", "setChecked", "tap", "uncheck"];
+const SMOOTH_SCROLL_ACTIONS = ["check", "click", "dblclick", "hover", "scrollIntoViewIfNeeded", "setChecked", "tap", "uncheck"];
 const NON_VISUAL_KEYS = {
   Escape: "Esc",
   Enter: "↵ Enter",
