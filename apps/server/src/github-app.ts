@@ -1,9 +1,11 @@
 import type {
+  FindingStatus,
   GitHubCheckRun,
   GitHubCheckRunConclusion,
   GitHubCheckRunStatus,
   GitHubPullRequestStatus
 } from "../../shared/types.js";
+import { findingSeverityLevel } from "../../shared/severity.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
@@ -186,6 +188,95 @@ export async function createGitHubAppIssue(
     throw new GitHubApiError("GitHub did not return a created issue.");
   }
   return { number: result.number!, url: result.html_url };
+}
+
+const GITHUB_PRIORITY_LABELS = {
+  Negligible: { name: "priority: negligible", color: "c5def5" },
+  Low: { name: "priority: low", color: "0e8a16" },
+  Medium: { name: "priority: medium", color: "fbca04" },
+  High: { name: "priority: high", color: "d93f0b" },
+  Critical: { name: "priority: critical", color: "b60205" }
+} as const;
+
+export function githubPriorityLabel(severity: number) {
+  return GITHUB_PRIORITY_LABELS[findingSeverityLevel(severity)].name;
+}
+
+export function githubIssueState(status: FindingStatus) {
+  if (status === "needs_review") return null;
+  if (status === "open" || status === "in_progress") {
+    return { state: "open" as const, state_reason: "reopened" as const };
+  }
+  return {
+    state: "closed" as const,
+    state_reason: status === "fixed" ? "completed" as const : "not_planned" as const
+  };
+}
+
+export async function convergeGitHubFindingIssue<T extends {
+  githubIssueNumber: number | null;
+  severity: number;
+  status: FindingStatus;
+}>(load: () => Promise<T> | T, sync: (finding: T) => Promise<void>) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const target = await load();
+    await sync(target);
+    const current = await load();
+    if (current.githubIssueNumber === target.githubIssueNumber &&
+      current.severity === target.severity && current.status === target.status) return true;
+  }
+  return false;
+}
+
+/** Reconciles a linked GitHub issue's state and Bugspray-managed priority label. */
+export async function updateGitHubFindingIssue(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  finding: { issueNumber: number; severity: number; status: FindingStatus }
+) {
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id,
+    permissions: { issues: "write" }
+  });
+  const repositoryUrl = repositoryPath(repository.fullName);
+  const issueUrl = `${repositoryUrl}/issues/${finding.issueNumber}`;
+  const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+  const issue = await githubFetch(config, issueUrl, { headers });
+  const current = await issue.json() as { labels?: Array<string | { name?: string }> };
+  const label = GITHUB_PRIORITY_LABELS[findingSeverityLevel(finding.severity)];
+  await ensureGitHubLabel(config, repositoryUrl, headers, label);
+  const labels = (current.labels || [])
+    .map((candidate) => typeof candidate === "string" ? candidate : candidate.name || "")
+    .filter((name) => name && !Object.values(GITHUB_PRIORITY_LABELS).some((priority) => priority.name === name));
+  await githubFetch(config, issueUrl, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ ...githubIssueState(finding.status), labels: [...labels, label.name] })
+  });
+}
+
+async function ensureGitHubLabel(
+  config: GitHubAppConfig,
+  repositoryUrl: string,
+  headers: Record<string, string>,
+  label: { name: string; color: string }
+) {
+  const existing = await githubFetch(
+    config,
+    `${repositoryUrl}/labels/${encodeURIComponent(label.name)}`,
+    { headers },
+    true
+  );
+  if (existing.ok) return;
+  await githubFetch(config, `${repositoryUrl}/labels`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      ...label,
+      description: "Managed by Bugspray from finding severity."
+    })
+  });
 }
 
 export async function getGitHubPullRequestStatus(
@@ -614,7 +705,12 @@ async function createGitHubAppJwt(config: GitHubAppConfig) {
   return `${input}.${base64Url(new Uint8Array(signature))}`;
 }
 
-async function githubFetch(config: GitHubAppConfig, pathname: string, init: RequestInit) {
+async function githubFetch(
+  config: GitHubAppConfig,
+  pathname: string,
+  init: RequestInit,
+  allowNotFound = false
+) {
   const response = await fetch(`${config.apiUrl}${pathname}`, {
     ...init,
     headers: {
@@ -629,7 +725,8 @@ async function githubFetch(config: GitHubAppConfig, pathname: string, init: Requ
   });
   // A caller that opted out of automatic redirects asked for the 3xx itself; handing it the
   // "GitHub rejected the request" path instead would turn a normal redirect into an error.
-  if (response.ok || (init.redirect === "manual" && response.status >= 300 && response.status < 400)) return response;
+  if (response.ok || (allowNotFound && response.status === 404) ||
+    (init.redirect === "manual" && response.status >= 300 && response.status < 400)) return response;
   throw await githubApiError(response, pathname);
 }
 

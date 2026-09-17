@@ -69,6 +69,7 @@ let heldLinearIssueCreation: {
   started: () => void;
   release: Promise<void>;
 } | null = null;
+const githubIssueLabels = new Set<string>();
 const githubServer = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -90,6 +91,27 @@ const githubServer = createServer(async (req, res) => {
   }
   if (pathname === "/repos/acme/widgets/issues" && req.headers.authorization === "Bearer installation-token") {
     return sendJson(res, 201, { number: 42, html_url: "https://github.com/acme/widgets/issues/42" });
+  }
+  if (pathname === "/repos/acme/widgets/issues/42" && req.method === "GET" &&
+      req.headers.authorization === "Bearer installation-token") {
+    return sendJson(res, 200, { labels: [...githubIssueLabels].map((name) => ({ name })) });
+  }
+  const githubLabel = pathname.match(/^\/repos\/acme\/widgets\/labels\/(.+)$/);
+  if (githubLabel && req.method === "GET" && req.headers.authorization === "Bearer installation-token") {
+    const name = decodeURIComponent(githubLabel[1]!);
+    return githubIssueLabels.has(name)
+      ? sendJson(res, 200, { name })
+      : sendJson(res, 404, { message: "Not Found" });
+  }
+  if (pathname === "/repos/acme/widgets/labels" && req.method === "POST" &&
+      req.headers.authorization === "Bearer installation-token") {
+    githubIssueLabels.add(String(body.name));
+    return sendJson(res, 201, body);
+  }
+  if (pathname === "/repos/acme/widgets/issues/42" && req.method === "PATCH" &&
+      req.headers.authorization === "Bearer installation-token") {
+    for (const name of body.labels || []) githubIssueLabels.add(String(name));
+    return sendJson(res, 200, { number: 42 });
   }
   if (pathname === "/repos/acme/widgets/pulls/7" && req.headers.authorization === "Bearer installation-token") {
     return sendJson(res, 200, { state: "open", draft: true, merged_at: null });
@@ -784,6 +806,14 @@ try {
     method: "POST"
   });
   assert.equal(existingGithub.created, false);
+  const githubIssueUpdate = githubRequests.filter(({ pathname, method }) =>
+    pathname === "/repos/acme/widgets/issues/42" && method === "PATCH"
+  ).at(-1);
+  assert.deepEqual(githubIssueUpdate?.body, {
+    state: "open",
+    state_reason: "reopened",
+    labels: ["priority: medium"]
+  });
   const issueRequest = githubRequests.find(({ pathname, body }) =>
     pathname === "/repos/acme/widgets/issues" && (body as { title?: string })?.title === "Legacy finding"
   );

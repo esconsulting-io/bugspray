@@ -106,9 +106,9 @@ import {
   parseJson
 } from "./utils.js";
 import {
+  HttpError,
   badRequest,
   enforceReproScriptPreflight,
-  HttpError,
   parseAgentFeedback,
   parseAgentFeedbackUpdate,
   parseFindingMetadata,
@@ -125,6 +125,7 @@ import {
   listGitHubRepositories,
   readGitHubWebhookSecret
 } from "./github-app.js";
+import { convergeGitHubFindingIssue, updateGitHubFindingIssue, type GitHubRepositoryRef } from "./github-app.js";
 import {
   GITHUB_WEBHOOK_BODY_LIMIT,
   GITHUB_WEBHOOK_PATH,
@@ -2348,6 +2349,7 @@ export function createWorkerMcpApiRequest(
         const severity = parseFindingFieldUpdates(body, finding, timestamp).severityUpdate!;
         try {
           await syncWorkerLinearIssuePriority(env, { ...finding, severity });
+          await syncWorkerGitHubFindingIssue(env, { ...finding, severity });
           await env.DB.batch([
             findingChangeActivityStatement(env, {
               findingId: finding.id,
@@ -2361,10 +2363,16 @@ export function createWorkerMcpApiRequest(
             ])
           ]);
         } catch (error) {
-          await reconcileWorkerLinearIssuePriority(env, finding.id);
+          await Promise.all([
+            reconcileWorkerLinearIssuePriority(env, finding.id),
+            reconcileWorkerGitHubFindingIssue(env, finding.id)
+          ]);
           throw error;
         }
-        await reconcileWorkerLinearIssuePriority(env, finding.id);
+        await Promise.all([
+          reconcileWorkerLinearIssuePriority(env, finding.id),
+          reconcileWorkerGitHubFindingIssue(env, finding.id)
+        ]);
         return getWorkerFinding(env, finding.id);
       }
       if (status === "in_progress" && activityActor.type === "user" && activityActor.email) {
@@ -2372,13 +2380,16 @@ export function createWorkerMcpApiRequest(
       }
       const requestedStatus = status as FindingStatus;
       let statusCompensation: LinearIssueStatusCompensation | undefined;
-      const recoverStatus = (error: unknown) => recoverWorkerLinearIssueChanges(
-        env, finding.id, false, false, true, statusCompensation, error
-      );
-      statusCompensation = await withWorkerLinearIssueRecovery(
-        () => syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus }),
-        recoverStatus
-      );
+      const recoverStatus = async (error: unknown) => {
+        await Promise.all([
+          recoverWorkerLinearIssueChanges(env, finding.id, false, false, true, statusCompensation, error),
+          reconcileWorkerGitHubFindingIssue(env, finding.id)
+        ]);
+      };
+      await withWorkerLinearIssueRecovery(async () => {
+        statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
+        await syncWorkerGitHubFindingIssue(env, { ...finding, status: requestedStatus });
+      }, recoverStatus);
       const updates = ["status = ?"];
       const values: SqlValue[] = [status];
       if (typeof falsePositiveFeedback === "string") {
@@ -2407,7 +2418,10 @@ export function createWorkerMcpApiRequest(
       const results = await withWorkerLinearIssueRecovery(() => env.DB.batch(statements), recoverStatus);
       const result = results.at(-1)!;
       if (!result.meta.changes) await throwWorkerStatusConflict(env, finding.id, statusCompensation);
-      await reconcileWorkerLinearIssueStatus(env, finding.id);
+      await Promise.all([
+        reconcileWorkerLinearIssueStatus(env, finding.id),
+        reconcileWorkerGitHubFindingIssue(env, finding.id)
+      ]);
       const current = await getWorkerFinding(env, finding.id);
       requireExpectedFindingStatus(current?.status, requestedStatus);
       return current;
@@ -4498,15 +4512,21 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const assignmentRequested = req.body.assigneeEmail !== undefined;
     const requestedStatus = req.body.status as FindingStatus | undefined;
     const priorityRequested = parsedUpdate.severityUpdate !== null;
+    const githubUpdateRequested = priorityRequested || requestedStatus !== undefined;
     const assigneeEmail = !assignmentRequested
       ? undefined
       : await workerAssigneeEmail(env, req.body.assigneeEmail);
     const assignmentChanged = assigneeEmail !== undefined && assigneeEmail !== finding.assigneeEmail;
     let statusCompensation: LinearIssueStatusCompensation | undefined;
-    const recoverChanges = (error: unknown) => recoverWorkerLinearIssueChanges(
-      env, finding.id, assignmentChanged, priorityRequested,
-      requestedStatus !== undefined, statusCompensation, error
-    );
+    const recoverChanges = async (error: unknown) => {
+      await Promise.all([
+        recoverWorkerLinearIssueChanges(
+          env, finding.id, assignmentChanged, priorityRequested,
+          requestedStatus !== undefined, statusCompensation, error
+        ),
+        ...(githubUpdateRequested ? [reconcileWorkerGitHubFindingIssue(env, finding.id)] : [])
+      ]);
+    };
     await withWorkerLinearIssueRecovery(async () => {
       if (assignmentChanged) await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
       if (priorityRequested) {
@@ -4514,6 +4534,13 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       }
       if (requestedStatus !== undefined) {
         statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
+      }
+      if (githubUpdateRequested) {
+        await syncWorkerGitHubFindingIssue(env, {
+          ...finding,
+          severity: parsedUpdate.severityUpdate ?? finding.severity,
+          status: requestedStatus ?? finding.status
+        });
       }
     }, recoverChanges);
     const updateGuards = {
@@ -4574,12 +4601,14 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         env, finding.id, assignmentRequested, priorityRequested,
         requestedStatus !== undefined, statusCompensation
       );
+      if (githubUpdateRequested) await reconcileWorkerGitHubFindingIssue(env, finding.id);
       if (!await getWorkerFinding(env, finding.id)) throw new HttpError(404, "Finding not found.");
       throw new HttpError(409, "Finding changed concurrently. Retry the update.");
     }
     if (assignmentRequested) await reconcileWorkerLinearIssueAssignee(env, finding.id);
     if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
     if (requestedStatus !== undefined) await reconcileWorkerLinearIssueStatus(env, finding.id);
+    if (githubUpdateRequested) await reconcileWorkerGitHubFindingIssue(env, finding.id);
     const current = await getFinding(finding.id);
     if (assignmentRequested) requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
     if (requestedStatus !== undefined) requireExpectedFindingStatus(current?.status, requestedStatus);
@@ -4645,10 +4674,13 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
   app.post("/api/findings/:id/github", asyncRoute(async (req, res) => {
     const finding = await getFinding(routeParam(req.params.id));
     if (!finding) return res.status(404).json({ error: "Finding not found." });
-    if (finding.githubIssueUrl) return res.json({ created: false, issue: {
-      number: finding.githubIssueNumber || 0,
-      url: finding.githubIssueUrl
-    } });
+    if (finding.githubIssueUrl) {
+      await reconcileWorkerGitHubFindingIssue(env, finding.id);
+      return res.json({ created: false, issue: {
+        number: finding.githubIssueNumber || 0,
+        url: finding.githubIssueUrl
+      } });
+    }
     const created = await createAndLinkWorkerGitHubIssue(
       env,
       finding,
@@ -5393,7 +5425,10 @@ async function throwWorkerStatusConflict(
   findingId: string,
   compensation?: LinearIssueStatusCompensation
 ): Promise<never> {
-  await recoverWorkerLinearIssueStatus(env, findingId, compensation);
+  await Promise.all([
+    recoverWorkerLinearIssueStatus(env, findingId, compensation),
+    reconcileWorkerGitHubFindingIssue(env, findingId)
+  ]);
   throw new HttpError(409, "Finding status changed concurrently. Retry the status update.");
 }
 
@@ -5413,37 +5448,75 @@ async function refreshWorkerFindingAfterLinkChange(
   return current;
 }
 
-async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
+async function workerGitHubIssueTarget(env: BugsprayBindings, required = true) {
   const settings = await first(
     env.DB,
     "SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
   );
   const installationId = Number(settings?.github_installation_id);
-  const repositoryId = Number(settings?.github_repository_id);
-  const repository = String(settings?.github_repository || "");
+  const repository: GitHubRepositoryRef = {
+    id: Number(settings?.github_repository_id),
+    fullName: String(settings?.github_repository || "")
+  };
   const broker = await readIntegrationBrokerConfig(env);
   const config = githubAppConfig(env);
-  if (
-    (!config && !broker) ||
-    !Number.isSafeInteger(installationId) || installationId < 1 ||
-    !Number.isSafeInteger(repositoryId) || repositoryId < 1 ||
-    !repository
-  ) {
-    throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
+  if ((!config && !broker) || !Number.isSafeInteger(installationId) || installationId < 1 ||
+    !Number.isSafeInteger(repository.id) || repository.id < 1 || !repository.fullName) {
+    if (required) {
+      throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
+    }
+    return null;
   }
-  if (broker) {
-    return brokerRequest<GitHubIssueLink>(broker, "/internal/github/issues", env.BUGSPRAY_TENANT_ID, {
-      installationId,
-      repositoryId,
-      repository,
+  return { broker, config, installationId, repository };
+}
+
+async function syncWorkerGitHubFindingIssue(env: BugsprayBindings, finding: Finding) {
+  if (!finding.githubIssueNumber) return;
+  const target = await workerGitHubIssueTarget(env, false);
+  if (!target) return;
+  if (target.broker) {
+    await brokerRequest(target.broker, "/internal/github/issues/update", env.BUGSPRAY_TENANT_ID, {
+      installationId: target.installationId,
+      repositoryId: target.repository.id,
+      repository: target.repository.fullName,
+      issueNumber: finding.githubIssueNumber,
+      severity: finding.severity,
+      status: finding.status
+    });
+    return;
+  }
+  await updateGitHubFindingIssue(target.config!, target.installationId, target.repository, {
+    issueNumber: finding.githubIssueNumber,
+    severity: finding.severity,
+    status: finding.status
+  });
+}
+
+async function reconcileWorkerGitHubFindingIssue(env: BugsprayBindings, findingId: string) {
+  await requireStableWorkerLinearIssue(
+    convergeGitHubFindingIssue(
+      () => requireWorkerFinding(env, findingId),
+      (finding) => syncWorkerGitHubFindingIssue(env, finding)
+    ),
+    "Finding kept changing. Retry the GitHub issue update."
+  );
+}
+
+async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
+  const target = (await workerGitHubIssueTarget(env))!;
+  if (target.broker) {
+    return brokerRequest<GitHubIssueLink>(target.broker, "/internal/github/issues", env.BUGSPRAY_TENANT_ID, {
+      installationId: target.installationId,
+      repositoryId: target.repository.id,
+      repository: target.repository.fullName,
       title: finding.title,
       body: issueDescription(finding, bugsprayUrl)
     });
   }
   return createGitHubAppIssue(
-    config!,
-    installationId,
-    { id: repositoryId, fullName: repository, private: false },
+    target.config!,
+    target.installationId,
+    { ...target.repository, private: false },
     finding.title,
     issueDescription(finding, bugsprayUrl)
   );
@@ -5479,6 +5552,7 @@ async function createAndLinkWorkerGitHubIssue(env: BugsprayBindings, finding: Fi
     "UPDATE findings SET github_issue_number = ?, github_issue_url = ?, updated_at = ? WHERE id = ?",
     [issue.number, issue.url, nowIso(), finding.id]
   );
+  await reconcileWorkerGitHubFindingIssue(env, finding.id);
   return issue;
 }
 
@@ -6094,18 +6168,25 @@ function registerInternalRunnerRoutes(
       try {
         if (canonicalStatusFinding) {
           statusCompensation = await syncWorkerLinearIssueStatus(env, canonicalStatusFinding);
+          await syncWorkerGitHubFindingIssue(env, canonicalStatusFinding);
         }
         results = await env.DB.batch(updates);
       } catch (error) {
         if (canonicalStatusFindingId) {
-          await recoverWorkerLinearIssueStatus(env, canonicalStatusFindingId, statusCompensation);
+          await Promise.all([
+            recoverWorkerLinearIssueStatus(env, canonicalStatusFindingId, statusCompensation),
+            reconcileWorkerGitHubFindingIssue(env, canonicalStatusFindingId)
+          ]);
         }
         throw error;
       }
       const [completed] = results;
       if (canonicalStatusFindingId && canonicalStatusUpdateIndex !== null &&
         !Number(results[canonicalStatusUpdateIndex]?.meta.changes || 0)) {
-        await recoverWorkerLinearIssueStatus(env, canonicalStatusFindingId, statusCompensation);
+        await Promise.all([
+          recoverWorkerLinearIssueStatus(env, canonicalStatusFindingId, statusCompensation),
+          reconcileWorkerGitHubFindingIssue(env, canonicalStatusFindingId)
+        ]);
       }
       const claimedValidationRetry = Boolean(runRow.validation_purpose) &&
         String(job.error || "") === VALIDATION_DELIVERY_RETRY_ERROR &&
@@ -6241,7 +6322,10 @@ export async function completeWorkerReproValidation(
         ]);
       }
     }
-    await reconcileWorkerLinearIssueStatus(env, findingId);
+    await Promise.all([
+      reconcileWorkerLinearIssueStatus(env, findingId),
+      reconcileWorkerGitHubFindingIssue(env, findingId)
+    ]);
     return;
   }
   if ((outcome === "failed_to_run" || (outcome === "inconclusive" && isPlaywrightReadinessTimeout(error))) &&
