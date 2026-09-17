@@ -886,13 +886,13 @@ function Dashboard() {
             searchable={false}
             rows={findings as unknown as Record<string, unknown>[]}
             getRowId={(row) => String(row.id)}
-            loading={loading}
+            loading={loading && findings.length === 0}
             loadingRowCount={8}
             emptyTitle="No findings match the current filters."
             emptyLabel="Try another search or clear a filter."
+            sorting={[{ id: sortField, desc: sortDirection === "desc" }]}
             onSortChange={(sorting) => {
-              const field = sorting[0]?.id as FindingSortField | undefined;
-              if (field) changeSort(field);
+              changeSort((sorting.at(-1)?.id || sortField) as FindingSortField);
             }}
             selectedRowIds={selectionMode ? [...selectedFindingIds] : undefined}
             onSelectionChange={selectionMode ? (ids) => setSelectedFindingIds(new Set(ids)) : undefined}

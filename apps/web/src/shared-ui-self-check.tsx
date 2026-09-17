@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AFTable } from "@useagentflow/ui/react/primitives";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Button, MenuSelect, Table, Toggle } from "./components/ui.js";
 
@@ -9,6 +10,13 @@ const table = renderToStaticMarkup(<Table
 assert.equal((table.match(/<tr class=/g) || []).length, 12);
 assert.match(table, /href="\/findings\/12"/);
 assert.doesNotMatch(table, /afui-data-table__pagination|type="search"/);
+const sortedTable = renderToStaticMarkup(<AFTable
+  columns={[{ key: "title", label: "Title" }]}
+  rows={[{ title: "Finding" }]}
+  sorting={[{ id: "title", desc: true }]}
+  onSortChange={() => {}}
+/>);
+assert.match(sortedTable, /aria-sort="descending"/);
 assert.match(renderToStaticMarkup(<Button>Run</Button>), /type="button"/);
 const select = renderToStaticMarkup(<MenuSelect aria-label="Finding status" value="open" options={[{ value: "open", label: "Open" }]} onValueChange={() => {}} />);
 assert.match(select, /aria-label="Finding status"/);
