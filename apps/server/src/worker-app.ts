@@ -67,7 +67,8 @@ import {
   parseFindingComment,
   reproActivityActor,
   requireAssignableMember,
-  requireExpectedFindingAssignee
+  requireExpectedFindingAssignee,
+  requireExpectedFindingStatus
 } from "./finding-activity.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { asTenantMember } from "./tenant-row.js";
@@ -151,8 +152,19 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
-import { configuredLinearTeamId, createLinearFindingIssue, updateLinearFindingAssignee } from "./linear.js";
-import { convergeLinearIssueAssignee, linearIssueReference } from "./linear.js";
+import {
+  configuredLinearTeamId,
+  convergeLinearIssueAssignee,
+  convergeLinearIssuePriority,
+  convergeLinearIssueStatus,
+  createLinearFindingIssue,
+  linearIssueReference,
+  type LinearIssueStatusCompensation,
+  restoreLinearIssueStatus,
+  updateLinearFindingAssignee,
+  updateLinearFindingPriority,
+  updateLinearFindingStatus
+} from "./linear.js";
 import { DEFAULT_LINEAR_API_URL, exchangeLinearCode, linearAuthorizationUrl } from "./linear.js";
 import { listLinearTeams, readLinearOAuthConfig, refreshLinearTokens, revokeLinearTokens } from "./linear.js";
 import type { LinearOAuthTokens } from "./linear.js";
@@ -199,6 +211,7 @@ const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
 const STORAGE_STATE_BODY_LIMIT = "6mb";
 export const AUTOMATIC_REAUTH_ERROR_PREFIX = "Automatic reauthentication failed: ";
 const APPLICATION_UNAVAILABLE_ERROR_PREFIX = "Application unavailable during authentication validation: ";
+const VALIDATION_DELIVERY_RETRY_ERROR = "Validation publication delivery must be retried.";
 const LINEAR_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const GITHUB_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
 const SLACK_SETUP_STATE_TTL_MS = 10 * 60 * 1000;
@@ -2299,14 +2312,20 @@ export function createWorkerMcpApiRequest(
     if (method === "PATCH" && findingUpdateMatch) {
       const body = parseMcpJsonBody(init?.body);
       const assignmentUpdate = Object.hasOwn(body, "assigneeEmail");
-      const status = assignmentUpdate ? "" : String(body.status);
-      const hasFalsePositiveFeedback = !assignmentUpdate && Object.hasOwn(body, "falsePositiveFeedback");
+      const severityUpdate = Object.hasOwn(body, "severity");
+      const status = assignmentUpdate || severityUpdate ? "" : String(body.status);
+      const hasFalsePositiveFeedback = !assignmentUpdate && !severityUpdate &&
+        Object.hasOwn(body, "falsePositiveFeedback");
       const falsePositiveFeedback = typeof body.falsePositiveFeedback === "string"
         ? body.falsePositiveFeedback.trim()
         : body.falsePositiveFeedback;
       if (assignmentUpdate) {
         if (Object.keys(body).length !== 1) {
           throw badRequest("MCP agents must update a finding assignment separately from other fields.");
+        }
+      } else if (severityUpdate) {
+        if (Object.keys(body).length !== 1) {
+          throw badRequest("MCP agents must update finding severity separately from other fields.");
         }
       } else if (!MCP_SETTABLE_FINDING_STATUSES.some((candidate) => candidate === status) ||
           Object.keys(body).length !== (hasFalsePositiveFeedback ? 2 : 1) ||
@@ -2321,8 +2340,40 @@ export function createWorkerMcpApiRequest(
       if (assignmentUpdate) {
         return assignWorkerFinding(env, finding, body.assigneeEmail, activityActor);
       }
+      if (severityUpdate) {
+        const timestamp = nowIso();
+        const severity = parseFindingFieldUpdates(body, finding, timestamp).severityUpdate!;
+        try {
+          await syncWorkerLinearIssuePriority(env, { ...finding, severity });
+          await env.DB.batch([
+            findingChangeActivityStatement(env, {
+              findingId: finding.id,
+              kind: "severity_changed",
+              actor: activityActor,
+              toValue: severity,
+              createdAt: timestamp
+            }),
+            statement(env.DB, "UPDATE findings SET severity = ?, updated_at = ? WHERE id = ?", [
+              severity, timestamp, finding.id
+            ])
+          ]);
+        } catch (error) {
+          await reconcileWorkerLinearIssuePriority(env, finding.id);
+          throw error;
+        }
+        await reconcileWorkerLinearIssuePriority(env, finding.id);
+        return getWorkerFinding(env, finding.id);
+      }
       if (status === "in_progress" && activityActor.type === "user" && activityActor.email) {
         finding = await assignWorkerFinding(env, finding, activityActor.email, activityActor);
+      }
+      const requestedStatus = status as FindingStatus;
+      let statusCompensation: LinearIssueStatusCompensation | undefined;
+      try {
+        statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
+      } catch (error) {
+        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
+        throw error;
       }
       const updates = ["status = ?"];
       const values: SqlValue[] = [status];
@@ -2341,14 +2392,27 @@ export function createWorkerMcpApiRequest(
         findingId: finding.id,
         kind: "status_changed",
         actor: activityActor,
-        toValue: status,
-        createdAt: timestamp
+        toValue: requestedStatus,
+        createdAt: timestamp,
+        expectedStatus: finding.status
       }));
-      statements.push(statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`, values));
-      const results = await env.DB.batch(statements);
+      statements.push(statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ? AND status = ?`, [
+        ...values,
+        finding.status
+      ]));
+      let results;
+      try {
+        results = await env.DB.batch(statements);
+      } catch (error) {
+        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
+        throw error;
+      }
       const result = results.at(-1)!;
-      if (!result.meta.changes) throw new HttpError(404, "Finding not found.");
-      return getWorkerFinding(env, finding.id);
+      if (!result.meta.changes) await throwWorkerStatusConflict(env, finding.id, statusCompensation);
+      await reconcileWorkerLinearIssueStatus(env, finding.id);
+      const current = await getWorkerFinding(env, finding.id);
+      requireExpectedFindingStatus(current?.status, requestedStatus);
+      return current;
     }
     const draftWithdrawalMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/validation-draft$/);
     if (method === "DELETE" && draftWithdrawalMatch) {
@@ -3528,6 +3592,7 @@ function findingChangeActivityStatement(
   env: BugsprayBindings,
   input: Omit<FindingActivityInput, "body" | "fromValue" | "kind" | "toValue"> & {
     expectedAssigneeEmail?: string | null;
+    expectedStatus?: FindingStatus;
   } & (
     | { kind: "severity_changed"; toValue: number }
     | { kind: "status_changed" | "assignee_changed"; toValue: string | null }
@@ -3545,11 +3610,14 @@ function findingChangeActivityStatement(
   const assignmentGuard = Object.hasOwn(input, "expectedAssigneeEmail")
     ? " AND findings.assignee_email IS ?"
     : "";
+  const statusGuard = Object.hasOwn(input, "expectedStatus")
+    ? " AND findings.status = ?"
+    : "";
   return statement(env.DB, `INSERT INTO finding_activity
     (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
     SELECT ?, findings.id, ?, ?, ?, ?, ${fromValue}, ?, ?, ?
     FROM findings
-    WHERE findings.id = ? AND findings.${column} IS NOT ?${assignmentGuard}
+    WHERE findings.id = ? AND findings.${column} IS NOT ?${assignmentGuard}${statusGuard}
     ON CONFLICT(dedupe_key) DO NOTHING`, [
     makeId("activity"),
     input.kind,
@@ -3559,7 +3627,8 @@ function findingChangeActivityStatement(
     input.createdAt || nowIso(),
     input.findingId,
     input.toValue,
-    ...(assignmentGuard ? [input.expectedAssigneeEmail ?? null] : [])
+    ...(assignmentGuard ? [input.expectedAssigneeEmail ?? null] : []),
+    ...(statusGuard ? [input.expectedStatus!] : [])
   ]);
 }
 
@@ -4429,16 +4498,33 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       await validateAuthSelection(parsedUpdate.authUpdate.requiresAuth, parsedUpdate.authUpdate.authProfileId);
     }
     const assignmentRequested = req.body.assigneeEmail !== undefined;
+    const requestedStatus = req.body.status as FindingStatus | undefined;
+    const priorityRequested = parsedUpdate.severityUpdate !== null;
     const assigneeEmail = !assignmentRequested
       ? undefined
       : await workerAssigneeEmail(env, req.body.assigneeEmail);
     const assignmentChanged = assigneeEmail !== undefined && assigneeEmail !== finding.assigneeEmail;
-    if (assignmentChanged) {
-      await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
+    let statusCompensation: LinearIssueStatusCompensation | undefined;
+    try {
+      if (assignmentChanged) await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
+      if (priorityRequested) {
+        await syncWorkerLinearIssuePriority(env, { ...finding, severity: parsedUpdate.severityUpdate! });
+      }
+      if (requestedStatus !== undefined) {
+        statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
+      }
+    } catch (error) {
+      if (requestedStatus !== undefined) {
+        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
+      }
+      if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
+      if (assignmentChanged) await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      throw error;
     }
-    const assignmentGuard = assignmentRequested
-      ? { expectedAssigneeEmail: finding.assigneeEmail }
-      : {};
+    const updateGuards = {
+      ...(assignmentRequested ? { expectedAssigneeEmail: finding.assigneeEmail } : {}),
+      ...(requestedStatus !== undefined ? { expectedStatus: finding.status } : {})
+    };
     if (req.body.status !== undefined) {
       activityStatements.push(findingChangeActivityStatement(env, {
         findingId: finding.id,
@@ -4446,7 +4532,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         actor,
         toValue: String(req.body.status),
         createdAt: timestamp,
-        ...assignmentGuard
+        ...updateGuards
       }));
     }
     if (parsedUpdate.severityUpdate !== null) {
@@ -4456,7 +4542,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         actor,
         toValue: parsedUpdate.severityUpdate,
         createdAt: timestamp,
-        ...assignmentGuard
+        ...updateGuards
       }));
     }
     if (assignmentChanged) {
@@ -4468,7 +4554,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         actor,
         toValue: assigneeEmail,
         createdAt: timestamp,
-        ...assignmentGuard
+        ...updateGuards
       }));
     }
     if (!updates.length && assignmentRequested) {
@@ -4479,25 +4565,45 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     }
     if (!updates.length) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
-    values.push(timestamp, finding.id, ...(assignmentRequested ? [finding.assigneeEmail] : []));
+    values.push(
+      timestamp,
+      finding.id,
+      ...(assignmentRequested ? [finding.assigneeEmail] : []),
+      ...(requestedStatus !== undefined ? [finding.status] : [])
+    );
     let results;
     try {
       results = await env.DB.batch([
         ...activityStatements,
         statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
           assignmentRequested ? " AND assignee_email IS ?" : ""
+        }${
+          requestedStatus !== undefined ? " AND status = ?" : ""
         }`, values)
       ]);
     } catch (error) {
+      if (requestedStatus !== undefined) {
+        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
+      }
+      if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
       if (assignmentChanged) await reconcileWorkerLinearIssueAssignee(env, finding.id);
       throw error;
     }
-    if (!results.at(-1)?.meta.changes && assignmentRequested) {
-      await throwWorkerAssignmentConflict(env, finding.id);
+    if (!results.at(-1)?.meta.changes && (assignmentRequested || requestedStatus !== undefined)) {
+      if (requestedStatus !== undefined) {
+        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
+      }
+      if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
+      if (assignmentRequested) await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      if (!await getWorkerFinding(env, finding.id)) throw new HttpError(404, "Finding not found.");
+      throw new HttpError(409, "Finding changed concurrently. Retry the update.");
     }
     if (assignmentRequested) await reconcileWorkerLinearIssueAssignee(env, finding.id);
+    if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
+    if (requestedStatus !== undefined) await reconcileWorkerLinearIssueStatus(env, finding.id);
     const current = await getFinding(finding.id);
     if (assignmentRequested) requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
+    if (requestedStatus !== undefined) requireExpectedFindingStatus(current?.status, requestedStatus);
     res.json(current);
   }));
 
@@ -4540,11 +4646,18 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
   app.post("/api/findings/:id/linear", asyncRoute(async (req, res) => {
     const finding = await getFinding(routeParam(req.params.id));
     if (!finding) return res.status(404).json({ error: "Finding not found." });
-    if (finding.linearIssueUrl) return res.json({ created: false, issue: {
-      id: finding.linearIssueId || "",
-      identifier: finding.linearIssueIdentifier || "",
-      url: finding.linearIssueUrl
-    } });
+    if (finding.linearIssueUrl) {
+      await Promise.all([
+        reconcileWorkerLinearIssueAssignee(env, finding.id),
+        reconcileWorkerLinearIssuePriority(env, finding.id),
+        reconcileWorkerLinearIssueStatus(env, finding.id)
+      ]);
+      return res.json({ created: false, issue: {
+        id: finding.linearIssueId || "",
+        identifier: finding.linearIssueIdentifier || "",
+        url: finding.linearIssueUrl
+      } });
+    }
     const actor = responseActor(res);
     const created = await createAndLinkWorkerLinearIssue(
       env,
@@ -5209,13 +5322,65 @@ async function syncWorkerLinearIssueAssignee(
   );
 }
 
+async function requireWorkerFinding(env: BugsprayBindings, findingId: string) {
+  const finding = await getWorkerFinding(env, findingId);
+  if (!finding) throw new HttpError(404, "Finding not found.");
+  return finding;
+}
+
 async function reconcileWorkerLinearIssueAssignee(env: BugsprayBindings, findingId: string) {
-  const stable = await convergeLinearIssueAssignee(async () => {
-    const finding = await getWorkerFinding(env, findingId);
-    if (!finding) throw new HttpError(404, "Finding not found.");
-    return finding;
-  }, (finding) => syncWorkerLinearIssueAssignee(env, finding));
+  const stable = await convergeLinearIssueAssignee(
+    () => requireWorkerFinding(env, findingId),
+    (finding) => syncWorkerLinearIssueAssignee(env, finding)
+  );
   if (!stable) throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
+}
+
+async function syncWorkerLinearIssuePriority(env: BugsprayBindings, finding: Finding) {
+  await updateLinearFindingPriority(
+    linearApiUrl(env),
+    async () => `Bearer ${await linearAccessToken(env)}`,
+    finding
+  );
+}
+
+async function reconcileWorkerLinearIssuePriority(env: BugsprayBindings, findingId: string) {
+  const stable = await convergeLinearIssuePriority(
+    () => requireWorkerFinding(env, findingId),
+    (finding) => syncWorkerLinearIssuePriority(env, finding)
+  );
+  if (!stable) throw new HttpError(409, "Finding severity kept changing. Retry the severity update.");
+}
+
+async function syncWorkerLinearIssueStatus(env: BugsprayBindings, finding: Finding) {
+  return updateLinearFindingStatus(
+    linearApiUrl(env),
+    async () => `Bearer ${await linearAccessToken(env)}`,
+    finding
+  );
+}
+
+async function reconcileWorkerLinearIssueStatus(env: BugsprayBindings, findingId: string) {
+  const stable = await convergeLinearIssueStatus(
+    () => requireWorkerFinding(env, findingId),
+    (finding) => syncWorkerLinearIssueStatus(env, finding)
+  );
+  if (!stable) throw new HttpError(409, "Finding status kept changing. Retry the status update.");
+}
+
+async function recoverWorkerLinearIssueStatus(
+  env: BugsprayBindings,
+  findingId: string,
+  compensation?: LinearIssueStatusCompensation
+) {
+  if (compensation) {
+    await restoreLinearIssueStatus(
+      linearApiUrl(env),
+      `Bearer ${await linearAccessToken(env)}`,
+      compensation
+    );
+  }
+  await reconcileWorkerLinearIssueStatus(env, findingId);
 }
 
 async function throwWorkerAssignmentConflict(env: BugsprayBindings, findingId: string): Promise<never> {
@@ -5224,13 +5389,26 @@ async function throwWorkerAssignmentConflict(env: BugsprayBindings, findingId: s
   throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
 }
 
+async function throwWorkerStatusConflict(
+  env: BugsprayBindings,
+  findingId: string,
+  compensation?: LinearIssueStatusCompensation
+): Promise<never> {
+  await recoverWorkerLinearIssueStatus(env, findingId, compensation);
+  throw new HttpError(409, "Finding status changed concurrently. Retry the status update.");
+}
+
 async function refreshWorkerFindingAfterLinkChange(
   env: BugsprayBindings,
   previous: Finding,
   current: Finding | null
 ) {
   if (current && linearIssueReference(current) !== linearIssueReference(previous)) {
-    await reconcileWorkerLinearIssueAssignee(env, previous.id);
+    await Promise.all([
+      reconcileWorkerLinearIssueAssignee(env, previous.id),
+      reconcileWorkerLinearIssuePriority(env, previous.id),
+      reconcileWorkerLinearIssueStatus(env, previous.id)
+    ]);
     return getWorkerFinding(env, previous.id);
   }
   return current;
@@ -5288,6 +5466,10 @@ async function createAndLinkWorkerLinearIssue(
   if (linkedFinding && linkedFinding.assigneeEmail !== finding.assigneeEmail) {
     await reconcileWorkerLinearIssueAssignee(env, finding.id);
   }
+  if (linkedFinding?.severity !== finding.severity) {
+    await reconcileWorkerLinearIssuePriority(env, finding.id);
+  }
+  if (linkedFinding) await reconcileWorkerLinearIssueStatus(env, finding.id);
   return issue;
 }
 
@@ -5802,8 +5984,13 @@ function registerInternalRunnerRoutes(
         }
       }
       let regressionStatusUpdateIndex: number | null = null;
-      if (!runRow.validation_purpose &&
-        (completedOutcome === "reproduced" || completedOutcome === "not_reproduced")) {
+      let canonicalStatusUpdateIndex: number | null = null;
+      const canonicalOutcome = completedOutcome === "reproduced" || completedOutcome === "not_reproduced"
+        ? completedOutcome
+        : null;
+      let canonicalStatusFindingId: string | null = null;
+      let canonicalStatusFinding: Finding | null = null;
+      if (!runRow.validation_purpose && canonicalOutcome) {
         // A pull request gate replay is excluded twice over: it never became the finding's
         // last_repro_run_id, and it is named here explicitly. It asks what a candidate diff
         // would do, and answering that must not rewrite what is true of the product.
@@ -5827,21 +6014,25 @@ function registerInternalRunnerRoutes(
               LIMIT 1
             ) AS verified_remediation_pull_request_url
           FROM findings
-          WHERE findings.id = ? AND findings.last_repro_run_id = ?`,
-        [String(runRow.finding_id), String(job.repro_run_id)]);
+          WHERE findings.id = ? AND findings.last_repro_run_id = ?
+            AND NOT EXISTS (SELECT 1 FROM pr_run_replays WHERE repro_run_id = ?)`,
+        [String(runRow.finding_id), String(job.repro_run_id), String(job.repro_run_id)]);
         if (lifecycle) {
+          canonicalStatusFindingId = String(runRow.finding_id);
           const remediationPullRequestUrl = String(lifecycle.verified_remediation_pull_request_url || "");
           const remediationMergeState = !remediationPullRequestUrl
             ? "none"
-            : lifecycle.status === "fixed" && completedOutcome === "reproduced" &&
+            : lifecycle.status === "fixed" && canonicalOutcome === "reproduced" &&
                 await workerGitHubPullRequestStatus(env, remediationPullRequestUrl) === "merged"
               ? "merged"
               : "unconfirmed";
           const nextStatus = findingStatusAfterCanonicalRepro(
             lifecycle.status,
-            completedOutcome,
+            canonicalOutcome,
             remediationMergeState
           );
+          const finding = await getWorkerFinding(env, canonicalStatusFindingId);
+          if (finding) canonicalStatusFinding = { ...finding, status: nextStatus };
           const statusTimestamp = nowIso();
           if (nextStatus !== lifecycle.status) {
             const statusUpdateGuards = [
@@ -5873,9 +6064,10 @@ function registerInternalRunnerRoutes(
                 ...statusUpdateGuards
               ]
             ));
-            if (lifecycle.status === "fixed" && completedOutcome === "reproduced") {
+            if (lifecycle.status === "fixed" && canonicalOutcome === "reproduced") {
               regressionStatusUpdateIndex = updates.length;
             }
+            canonicalStatusUpdateIndex = updates.length;
             updates.push(statement(
               env.DB,
               `UPDATE findings SET status = ?, updated_at = ?
@@ -5891,21 +6083,51 @@ function registerInternalRunnerRoutes(
           }
         }
       }
+      const runnerJobUpdateIndex = updates.length;
       updates.push(statement(
         env.DB,
-        "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
-        [nowIso(), completedError, job.id]
+        `UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ?
+         WHERE id = ? AND status = ? AND COALESCE(error, '') = ?`,
+        [nowIso(), completedError, job.id, job.status, String(job.error || "")]
       ));
-      const results = await env.DB.batch(updates);
+      let statusCompensation: LinearIssueStatusCompensation | undefined;
+      let results;
+      try {
+        if (canonicalStatusFinding) {
+          statusCompensation = await syncWorkerLinearIssueStatus(env, canonicalStatusFinding);
+        }
+        results = await env.DB.batch(updates);
+      } catch (error) {
+        if (canonicalStatusFindingId) {
+          await recoverWorkerLinearIssueStatus(env, canonicalStatusFindingId, statusCompensation);
+        }
+        throw error;
+      }
       const [completed] = results;
-      if (!Number(completed.meta.changes || 0)) return res.json({ completed: true });
+      if (canonicalStatusFindingId && canonicalStatusUpdateIndex !== null &&
+        !Number(results[canonicalStatusUpdateIndex]?.meta.changes || 0)) {
+        await recoverWorkerLinearIssueStatus(env, canonicalStatusFindingId, statusCompensation);
+      }
+      const claimedValidationRetry = Boolean(runRow.validation_purpose) &&
+        String(job.error || "") === VALIDATION_DELIVERY_RETRY_ERROR &&
+        Number(results[runnerJobUpdateIndex]?.meta.changes || 0);
+      if (!Number(completed.meta.changes || 0) && !claimedValidationRetry) {
+        return res.json({ completed: true });
+      }
       if (regressionStatusUpdateIndex !== null &&
         Number(results[regressionStatusUpdateIndex]?.meta.changes || 0)) {
         const finding = await getWorkerFinding(env, String(runRow.finding_id));
         if (finding) await tryNotifyWorkerSlackFinding(env, finding.id, finding, "regression");
       }
       if (runRow.validation_purpose) {
-        await completeWorkerReproValidation(env, runRow, completedOutcome, completedError, validationVideoProduced);
+        try {
+          await completeWorkerReproValidation(env, runRow, completedOutcome, completedError, validationVideoProduced);
+        } catch (error) {
+          await run(env.DB, `UPDATE runner_jobs
+            SET status = 'running', finished_at = NULL, error = ?
+            WHERE id = ? AND status = 'finished'`, [VALIDATION_DELIVERY_RETRY_ERROR, job.id]);
+          throw error;
+        }
       } else if (Number(runRow.platform_retry || 0) === 0 &&
         ((completedOutcome === "failed_to_run" && completedError?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX)) ||
           (completedOutcome === "inconclusive" && isPlaywrightReadinessTimeout(completedError)))) {
@@ -6020,6 +6242,7 @@ export async function completeWorkerReproValidation(
         ]);
       }
     }
+    await reconcileWorkerLinearIssueStatus(env, findingId);
     return;
   }
   if ((outcome === "failed_to_run" || (outcome === "inconclusive" && isPlaywrightReadinessTimeout(error))) &&

@@ -57,6 +57,7 @@ import {
   parseFindingComment,
   requireAssignableMember,
   requireExpectedFindingAssignee,
+  requireExpectedFindingStatus,
   reproActivityActor
 } from "./finding-activity.js";
 import { asTenantMember } from "./tenant-row.js";
@@ -117,17 +118,24 @@ import {
 import {
   configuredLinearTeamId,
   convergeLinearIssueAssignee,
+  convergeLinearIssuePriority,
+  convergeLinearIssueStatus,
   createLinearFindingIssue,
   DEFAULT_LINEAR_API_URL,
   exchangeLinearCode,
   linearAuthorizationUrl,
+  linearIssueStatusCompensation,
   linearIssueReference,
   listLinearTeams,
+  type LinearIssueStatusCompensation,
   type LinearOAuthTokens,
   readLinearOAuthConfig,
   refreshLinearTokens,
+  restoreLinearIssueStatus,
   revokeLinearTokens,
-  updateLinearFindingAssignee
+  updateLinearFindingAssignee,
+  updateLinearFindingPriority,
+  updateLinearFindingStatus
 } from "./linear.js";
 
 const execFileAsync = promisify(execFile);
@@ -521,6 +529,13 @@ db.exec(`
     validation_errors TEXT NOT NULL DEFAULT '[]',
     validation_warnings TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS linear_status_sync_queue (
+    finding_id TEXT PRIMARY KEY,
+    queued_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (finding_id) REFERENCES findings(id) ON DELETE CASCADE
   );
 
   CREATE INDEX IF NOT EXISTS findings_status_idx ON findings(status);
@@ -993,6 +1008,81 @@ async function reconcileLinearIssueAssignee(findingId: string) {
   if (!stable) throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
 }
 
+async function syncLinearIssuePriority(finding: Finding) {
+  await updateLinearFindingPriority(LINEAR_API_URL, async () => `Bearer ${await linearAccessToken()}`, finding);
+}
+
+async function reconcileLinearIssuePriority(findingId: string) {
+  const stable = await convergeLinearIssuePriority(
+    () => requireFinding(findingId),
+    syncLinearIssuePriority
+  );
+  if (!stable) throw new HttpError(409, "Finding severity kept changing. Retry the severity update.");
+}
+
+async function syncLinearIssueStatus(finding: Finding) {
+  return updateLinearFindingStatus(LINEAR_API_URL, async () => `Bearer ${await linearAccessToken()}`, finding);
+}
+
+async function reconcileLinearIssueStatus(findingId: string) {
+  const stable = await convergeLinearIssueStatus(
+    () => requireFinding(findingId),
+    syncLinearIssueStatus
+  );
+  if (!stable) throw new HttpError(409, "Finding status kept changing. Retry the status update.");
+}
+
+function enqueueLinearIssueStatus(findingId: string, queuedAt = nowIso()) {
+  db.prepare(`INSERT INTO linear_status_sync_queue (finding_id, queued_at)
+    VALUES (?, ?)
+    ON CONFLICT(finding_id) DO UPDATE SET queued_at = excluded.queued_at, revision = revision + 1`)
+    .run(findingId, queuedAt);
+}
+
+let linearStatusSyncDrain: Promise<void> | undefined;
+
+function drainLinearIssueStatuses() {
+  if (linearStatusSyncDrain) return linearStatusSyncDrain;
+  linearStatusSyncDrain = (async () => {
+    const queued = db.prepare("SELECT finding_id, revision FROM linear_status_sync_queue ORDER BY queued_at")
+      .all() as Array<{ finding_id: string; revision: number }>;
+    for (const item of queued) {
+      try {
+        await reconcileLinearIssueStatus(item.finding_id);
+        db.prepare("DELETE FROM linear_status_sync_queue WHERE finding_id = ? AND revision = ?")
+          .run(item.finding_id, item.revision);
+      } catch (error) {
+        console.error(`Could not sync Linear status for finding ${item.finding_id}:`,
+          error instanceof Error ? error.message : error);
+      }
+    }
+  })().finally(() => {
+    linearStatusSyncDrain = undefined;
+  });
+  return linearStatusSyncDrain;
+}
+
+function scheduleLinearIssueStatusDrain() {
+  void drainLinearIssueStatuses().catch((error) => {
+    console.error("Could not drain queued Linear statuses:", error instanceof Error ? error.message : error);
+  });
+}
+
+async function recoverLinearIssueStatus(
+  findingId: string,
+  compensation?: LinearIssueStatusCompensation
+) {
+  if (compensation) {
+    try {
+      await restoreLinearIssueStatus(LINEAR_API_URL, `Bearer ${await linearAccessToken()}`, compensation);
+    } catch (error) {
+      console.error(`Could not restore Linear status for finding ${findingId}:`,
+        error instanceof Error ? error.message : error);
+    }
+  }
+  await reconcileLinearIssueStatus(findingId);
+}
+
 async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
   const row = db.prepare(
     "SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
@@ -1028,6 +1118,8 @@ async function createAndLinkLinearIssue(finding: Finding, bugsprayUrl: string, c
   if (linkedFinding.assigneeEmail !== finding.assigneeEmail) {
     await reconcileLinearIssueAssignee(finding.id);
   }
+  if (linkedFinding.severity !== finding.severity) await reconcileLinearIssuePriority(finding.id);
+  await reconcileLinearIssueStatus(finding.id);
   return issue;
 }
 
@@ -2681,16 +2773,32 @@ app.patch("/api/findings/:id", async (req, res) => {
     }
     const actor = findingActivityActor(res.locals);
     const assignmentRequested = req.body.assigneeEmail !== undefined;
+    const requestedStatus = req.body.status as FindingStatus | undefined;
+    const priorityRequested = severityUpdate !== null;
     let assignmentChanged = false;
     let assigneeEmail: string | null | undefined;
     if (assignmentRequested) {
       assigneeEmail = validAssigneeEmail(req.body.assigneeEmail);
       assignmentChanged = assigneeEmail !== finding.assigneeEmail;
       if (assignmentChanged) {
-        await syncLinearIssueAssignee({ ...finding, assigneeEmail });
         updates.push("assignee_email = ?");
         params.push(assigneeEmail);
       }
+    }
+    let statusCompensation: LinearIssueStatusCompensation | undefined;
+    try {
+      if (assignmentChanged) await syncLinearIssueAssignee({ ...finding, assigneeEmail: assigneeEmail! });
+      if (priorityRequested) await syncLinearIssuePriority({ ...finding, severity: severityUpdate! });
+      if (requestedStatus !== undefined) {
+        statusCompensation = await syncLinearIssueStatus({ ...finding, status: requestedStatus });
+      }
+    } catch (error) {
+      if (requestedStatus !== undefined) {
+        await recoverLinearIssueStatus(finding.id, statusCompensation || linearIssueStatusCompensation(error));
+      }
+      if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
+      if (assignmentChanged) await reconcileLinearIssueAssignee(finding.id);
+      throw error;
     }
     if (updates.length === 0) {
       if (!assignmentRequested) throw badRequest("No supported updates provided.");
@@ -2700,12 +2808,18 @@ app.patch("/api/findings/:id", async (req, res) => {
       return res.json(current);
     }
     updates.push("updated_at = ?");
-    params.push(timestamp, finding.id, ...(assignmentRequested ? [finding.assigneeEmail] : []));
+    params.push(
+      timestamp,
+      finding.id,
+      ...(assignmentRequested ? [finding.assigneeEmail] : []),
+      ...(requestedStatus !== undefined ? [finding.status] : [])
+    );
     let updated: boolean;
     try {
       updated = inImmediateTransaction(() => {
         const current = requireFinding(finding.id);
         if (assignmentRequested && current.assigneeEmail !== finding.assigneeEmail) return false;
+        if (requestedStatus !== undefined && current.status !== finding.status) return false;
         const activity: Array<Parameters<typeof insertFindingActivity>[0]> = [];
         if (req.body.status !== undefined && req.body.status !== current.status) {
           activity.push({
@@ -2739,22 +2853,33 @@ app.patch("/api/findings/:id", async (req, res) => {
         }
         const result = db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
           assignmentRequested ? " AND assignee_email IS ?" : ""
+        }${
+          requestedStatus !== undefined ? " AND status = ?" : ""
         }`).run(...params);
         if (!result.changes) return false;
         for (const event of activity) insertFindingActivity(event);
         return true;
       });
     } catch (error) {
+      if (requestedStatus !== undefined) {
+        await recoverLinearIssueStatus(finding.id, statusCompensation || linearIssueStatusCompensation(error));
+      }
+      if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
       if (assignmentChanged) await reconcileLinearIssueAssignee(finding.id);
       throw error;
     }
-    if (!updated && assignmentRequested) {
-      await reconcileLinearIssueAssignee(finding.id);
-      throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+    if (!updated && (assignmentRequested || requestedStatus !== undefined)) {
+      if (requestedStatus !== undefined) await recoverLinearIssueStatus(finding.id, statusCompensation);
+      if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
+      if (assignmentRequested) await reconcileLinearIssueAssignee(finding.id);
+      throw new HttpError(409, "Finding changed concurrently. Retry the update.");
     }
     if (assignmentRequested) await reconcileLinearIssueAssignee(finding.id);
+    if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
+    if (requestedStatus !== undefined) await reconcileLinearIssueStatus(finding.id);
     const current = requireFinding(finding.id);
     if (assignmentRequested) requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
+    if (requestedStatus !== undefined) requireExpectedFindingStatus(current.status, requestedStatus);
     res.json(current);
 });
 
@@ -2811,6 +2936,11 @@ app.post("/api/findings/:id/linear", async (req, res, next) => {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
     if (finding.linearIssueUrl) {
+      await Promise.all([
+        reconcileLinearIssueAssignee(finding.id),
+        reconcileLinearIssuePriority(finding.id),
+        reconcileLinearIssueStatus(finding.id)
+      ]);
       return res.json({
         created: false,
         issue: {
@@ -3889,9 +4019,11 @@ async function finishRepro(
               dedupeKey: `repro-status:${reproRunId}:${nextStatus}`,
               createdAt: timestamp
             });
+            enqueueLinearIssueStatus(lifecycle.id, timestamp);
           }
           return Number(update.changes) > 0;
         });
+        if (statusChanged) scheduleLinearIssueStatusDrain();
         if (statusChanged && lifecycle.status === "fixed" && conclusiveOutcome === "reproduced") {
           const finding = getFinding(lifecycle.id);
           if (finding) {
@@ -3986,9 +4118,11 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
           createdAt: publishedAt
         });
       }
+      if (Number(result.changes)) enqueueLinearIssueStatus(findingId, publishedAt);
       return result;
     });
     if (Number(published.changes)) {
+      scheduleLinearIssueStatusDrain();
       const finding = getFinding(findingId);
       if (finding) {
         const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}${findingPath(finding.publicNumber)}`;
@@ -4050,6 +4184,10 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
   app.use(vite.middlewares);
 }
 
+scheduleLinearIssueStatusDrain();
+const linearStatusSyncInterval = setInterval(scheduleLinearIssueStatusDrain, 30_000);
+linearStatusSyncInterval.unref();
+
 const httpServer = app.listen(PORT, HOST, () => {
   console.log(`Agent QA listening at http://${HOST}:${PORT}`);
   console.log(`Ingestion API: http://${HOST}:${PORT}/api`);
@@ -4057,6 +4195,7 @@ const httpServer = app.listen(PORT, HOST, () => {
 
 function shutdown(signal: string) {
   console.log(`Received ${signal}; shutting down.`);
+  clearInterval(linearStatusSyncInterval);
   for (const child of authProcesses.values()) child.kill("SIGTERM");
   for (const child of reproProcesses.values()) stopReproProcess(child);
   const deadline = setTimeout(() => process.exit(1), 10_000);

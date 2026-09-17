@@ -13,6 +13,7 @@ export const expectedRemoteMcpToolNames = [
   "submit_feedback",
   "submit_finding",
   "submit_fix_verification",
+  "update_finding_severity",
   "update_finding_status",
   "validate_repro_script",
   "wait_for_findings",
