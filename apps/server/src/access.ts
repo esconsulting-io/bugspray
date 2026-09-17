@@ -255,7 +255,11 @@ function serviceTokenRoute(req: express.Request) {
   if (req.method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) return true;
   if (req.method === "PATCH" && /^\/api\/findings\/[^/]+$/.test(pathname)) {
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
-    return Object.keys(body).length === 1 && ["open", "in_progress", "fixed"].includes(String(body.status));
+    if (Object.keys(body).length !== 1) return false;
+    if (Object.hasOwn(body, "assigneeEmail")) {
+      return body.assigneeEmail === null || typeof body.assigneeEmail === "string";
+    }
+    return ["open", "in_progress", "fixed"].includes(String(body.status));
   }
   if (req.method === "POST" && pathname === "/api/uploads") return true;
   if (req.method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(pathname)) return true;

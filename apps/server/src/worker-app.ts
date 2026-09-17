@@ -159,7 +159,8 @@ import {
   type LinearOAuthTokens,
   readLinearOAuthConfig,
   refreshLinearTokens,
-  revokeLinearTokens
+  revokeLinearTokens,
+  updateLinearIssueAssignee as updateWorkerLinearIssueAssignee
 } from "./linear.js";
 import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
@@ -2301,12 +2302,17 @@ export function createWorkerMcpApiRequest(
     const findingUpdateMatch = url.pathname.match(/^\/api\/findings\/([^/]+)$/);
     if (method === "PATCH" && findingUpdateMatch) {
       const body = parseMcpJsonBody(init?.body);
-      const status = String(body.status);
-      const hasFalsePositiveFeedback = Object.hasOwn(body, "falsePositiveFeedback");
+      const assignmentUpdate = Object.hasOwn(body, "assigneeEmail");
+      const status = assignmentUpdate ? "" : String(body.status);
+      const hasFalsePositiveFeedback = !assignmentUpdate && Object.hasOwn(body, "falsePositiveFeedback");
       const falsePositiveFeedback = typeof body.falsePositiveFeedback === "string"
         ? body.falsePositiveFeedback.trim()
         : body.falsePositiveFeedback;
-      if (!MCP_SETTABLE_FINDING_STATUSES.some((candidate) => candidate === status) ||
+      if (assignmentUpdate) {
+        if (Object.keys(body).length !== 1) {
+          throw badRequest("MCP agents must update a finding assignment separately from other fields.");
+        }
+      } else if (!MCP_SETTABLE_FINDING_STATUSES.some((candidate) => candidate === status) ||
           Object.keys(body).length !== (hasFalsePositiveFeedback ? 2 : 1) ||
           (hasFalsePositiveFeedback && falsePositiveFeedback !== null &&
             (typeof falsePositiveFeedback !== "string" || !falsePositiveFeedback)) ||
@@ -2316,6 +2322,41 @@ export function createWorkerMcpApiRequest(
       const findingIdentifier = decodeRouteSegment(findingUpdateMatch[1]);
       const finding = await getWorkerFinding(env, findingIdentifier);
       if (!finding) throw new HttpError(404, "Finding not found.");
+      if (assignmentUpdate) {
+        const assigneeEmail = await prepareWorkerAssigneeUpdate(env, finding, body.assigneeEmail);
+        if (assigneeEmail === finding.assigneeEmail) return finding;
+        const timestamp = nowIso();
+        const results = await env.DB.batch([
+          findingChangeActivityStatement(env, {
+            findingId: finding.id,
+            kind: "assignee_changed",
+            actor: activityActor,
+            toValue: assigneeEmail,
+            createdAt: timestamp,
+            expectedAssigneeEmail: finding.assigneeEmail
+          }),
+          statement(env.DB, "UPDATE findings SET assignee_email = ?, updated_at = ? WHERE id = ? AND assignee_email IS ?", [
+            assigneeEmail,
+            timestamp,
+            finding.id,
+            finding.assigneeEmail
+          ])
+        ]);
+        if (!results.at(-1)?.meta.changes) {
+          const current = await getWorkerFinding(env, finding.id);
+          if (!current) throw new HttpError(404, "Finding not found.");
+          await reconcileWorkerLinearIssueAssignee(env, finding.id);
+          throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+        }
+        let current = await getWorkerFinding(env, finding.id);
+        if (current &&
+            (current.linearIssueId || current.linearIssueIdentifier) !==
+              (finding.linearIssueId || finding.linearIssueIdentifier)) {
+          await reconcileWorkerLinearIssueAssignee(env, finding.id);
+          current = await getWorkerFinding(env, finding.id);
+        }
+        return current;
+      }
       const updates = ["status = ?"];
       const values: SqlValue[] = [status];
       if (typeof falsePositiveFeedback === "string") {
@@ -3518,7 +3559,9 @@ function findingActivityStatement(
 
 function findingChangeActivityStatement(
   env: BugsprayBindings,
-  input: Omit<FindingActivityInput, "body" | "fromValue" | "kind" | "toValue"> & (
+  input: Omit<FindingActivityInput, "body" | "fromValue" | "kind" | "toValue"> & {
+    expectedAssigneeEmail?: string | null;
+  } & (
     | { kind: "severity_changed"; toValue: number }
     | { kind: "status_changed" | "assignee_changed"; toValue: string | null }
   )
@@ -3532,11 +3575,14 @@ function findingChangeActivityStatement(
     ? `CASE WHEN findings.severity = CAST(findings.severity AS INTEGER)
         THEN printf('%.1f', findings.severity) ELSE printf('%.17g', findings.severity) END`
     : `findings.${column}`;
+  const assignmentGuard = Object.hasOwn(input, "expectedAssigneeEmail")
+    ? " AND findings.assignee_email IS ?"
+    : "";
   return statement(env.DB, `INSERT INTO finding_activity
     (id, finding_id, kind, actor_type, actor_id, actor_name, from_value, to_value, dedupe_key, created_at)
     SELECT ?, findings.id, ?, ?, ?, ?, ${fromValue}, ?, ?, ?
     FROM findings
-    WHERE findings.id = ? AND findings.${column} IS NOT ?
+    WHERE findings.id = ? AND findings.${column} IS NOT ?${assignmentGuard}
     ON CONFLICT(dedupe_key) DO NOTHING`, [
     makeId("activity"),
     input.kind,
@@ -3545,7 +3591,8 @@ function findingChangeActivityStatement(
     input.dedupeKey ?? null,
     input.createdAt || nowIso(),
     input.findingId,
-    input.toValue
+    input.toValue,
+    ...(assignmentGuard ? [input.expectedAssigneeEmail ?? null] : [])
   ]);
 }
 
@@ -3557,6 +3604,14 @@ async function workerAssigneeEmail(env: BugsprayBindings, value: unknown) {
     [email]
   );
   return requireAssignableMember(email, member?.role);
+}
+
+async function prepareWorkerAssigneeUpdate(env: BugsprayBindings, finding: Finding, value: unknown) {
+  const assigneeEmail = await workerAssigneeEmail(env, value);
+  if (assigneeEmail !== finding.assigneeEmail) {
+    await syncWorkerLinearIssueAssignee(env, finding, assigneeEmail);
+  }
+  return assigneeEmail;
 }
 
 function responseAttribution(res: express.Response) {
@@ -4373,13 +4428,21 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     if (parsedUpdate.authUpdate) {
       await validateAuthSelection(parsedUpdate.authUpdate.requiresAuth, parsedUpdate.authUpdate.authProfileId);
     }
+    const assigneeEmail = req.body.assigneeEmail === undefined
+      ? undefined
+      : await prepareWorkerAssigneeUpdate(env, finding, req.body.assigneeEmail);
+    const assignmentChanged = assigneeEmail !== undefined && assigneeEmail !== finding.assigneeEmail;
+    const assignmentGuard = assignmentChanged
+      ? { expectedAssigneeEmail: finding.assigneeEmail }
+      : {};
     if (req.body.status !== undefined) {
       activityStatements.push(findingChangeActivityStatement(env, {
         findingId: finding.id,
         kind: "status_changed",
         actor,
         toValue: String(req.body.status),
-        createdAt: timestamp
+        createdAt: timestamp,
+        ...assignmentGuard
       }));
     }
     if (parsedUpdate.severityUpdate !== null) {
@@ -4388,11 +4451,11 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         kind: "severity_changed",
         actor,
         toValue: parsedUpdate.severityUpdate,
-        createdAt: timestamp
+        createdAt: timestamp,
+        ...assignmentGuard
       }));
     }
-    if (req.body.assigneeEmail !== undefined) {
-      const assigneeEmail = await workerAssigneeEmail(env, req.body.assigneeEmail);
+    if (assigneeEmail !== undefined) {
       updates.push("assignee_email = ?");
       values.push(assigneeEmail);
       activityStatements.push(findingChangeActivityStatement(env, {
@@ -4400,17 +4463,33 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         kind: "assignee_changed",
         actor,
         toValue: assigneeEmail,
-        createdAt: timestamp
+        createdAt: timestamp,
+        ...assignmentGuard
       }));
     }
     if (!updates.length) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
-    values.push(timestamp, finding.id);
-    await env.DB.batch([
+    values.push(timestamp, finding.id, ...(assignmentChanged ? [finding.assigneeEmail] : []));
+    const results = await env.DB.batch([
       ...activityStatements,
-      statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?`, values)
+      statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
+        assignmentChanged ? " AND assignee_email IS ?" : ""
+      }`, values)
     ]);
-    res.json(await getFinding(finding.id));
+    if (!results.at(-1)?.meta.changes && assignmentChanged) {
+      const current = await getFinding(finding.id);
+      if (!current) return res.status(404).json({ error: "Finding not found." });
+      await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+    }
+    let current = await getFinding(finding.id);
+    if (current && assignmentChanged &&
+        (current.linearIssueId || current.linearIssueIdentifier) !==
+          (finding.linearIssueId || finding.linearIssueIdentifier)) {
+      await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      current = await getFinding(finding.id);
+    }
+    res.json(current);
   }));
 
   app.post("/api/findings/:id/comments", asyncRoute(async (req, res) => {
@@ -5112,8 +5191,38 @@ async function createLinearIssue(
     teamId,
     title: finding.title,
     description: issueDescription(finding, bugsprayUrl, createdBy),
+    assigneeEmail: finding.assigneeEmail,
     ...(createdBy ? { createdBy } : {})
   });
+}
+
+async function syncWorkerLinearIssueAssignee(
+  env: BugsprayBindings,
+  finding: Finding,
+  assigneeEmail: string | null
+) {
+  const issueId = finding.linearIssueId || finding.linearIssueIdentifier;
+  if (!issueId) return;
+  await updateWorkerLinearIssueAssignee(
+    linearApiUrl(env),
+    `Bearer ${await linearAccessToken(env)}`,
+    { issueId, assigneeEmail }
+  );
+}
+
+async function reconcileWorkerLinearIssueAssignee(env: BugsprayBindings, findingId: string) {
+  let target = await getWorkerFinding(env, findingId);
+  if (!target) throw new HttpError(404, "Finding not found.");
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await syncWorkerLinearIssueAssignee(env, target, target.assigneeEmail);
+    const current = await getWorkerFinding(env, findingId);
+    if (!current) throw new HttpError(404, "Finding not found.");
+    if (current.assigneeEmail === target.assigneeEmail &&
+        (current.linearIssueId || current.linearIssueIdentifier) ===
+          (target.linearIssueId || target.linearIssueIdentifier)) return;
+    target = current;
+  }
+  throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
 }
 
 async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
@@ -5164,6 +5273,10 @@ async function createAndLinkWorkerLinearIssue(
     `UPDATE findings SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ? WHERE id = ?`,
     [issue.id, issue.identifier, issue.url, nowIso(), finding.id]
   );
+  const linkedFinding = await getWorkerFinding(env, finding.id);
+  if (linkedFinding && linkedFinding.assigneeEmail !== finding.assigneeEmail) {
+    await reconcileWorkerLinearIssueAssignee(env, finding.id);
+  }
   return issue;
 }
 

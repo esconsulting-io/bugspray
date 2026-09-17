@@ -44,12 +44,28 @@ const slackRequests: Array<{
 }> = [];
 const linearRequests: Array<{
   authorization: string | undefined;
-  body: { query?: string; variables?: { input?: { title?: string } } };
+  body: {
+    query?: string;
+    variables?: {
+      email?: string;
+      id?: string;
+      input?: { assigneeId?: string | null; title?: string };
+    };
+  };
 }> = [];
 let failSlackPosts = false;
 let failSlackUploads = false;
 let regressionPullRequestAvailable = true;
 let regressionPullRequestMerged = false;
+let heldLinearAssignment: {
+  assigneeId: string;
+  started: () => void;
+  release: Promise<void>;
+} | null = null;
+let heldLinearIssueCreation: {
+  started: () => void;
+  release: Promise<void>;
+} | null = null;
 const githubServer = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -146,10 +162,19 @@ const linearServer = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
   const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as {
     query?: string;
-    variables?: { input?: { title?: string } };
+    variables?: {
+      email?: string;
+      id?: string;
+      input?: { assigneeId?: string | null; title?: string };
+    };
   };
   linearRequests.push({ authorization: req.headers.authorization, body });
   if (String(body.query).includes("BugsprayCreateIssue")) {
+    const heldCreation = heldLinearIssueCreation;
+    if (heldCreation) {
+      heldCreation.started();
+      await heldCreation.release;
+    }
     return sendJson(res, 200, { data: { issueCreate: {
       success: true,
       issue: { id: "issue-1", identifier: "APP-1", url: "https://linear.app/acme/issue/APP-1" }
@@ -160,6 +185,26 @@ const linearServer = createServer(async (req, res) => {
       nodes: [{ id: "team-1", key: "APP", name: "App" }],
       pageInfo: { hasNextPage: false, endCursor: null }
     } } });
+  }
+  if (String(body.query).includes("BugsprayLinearUser")) {
+    const linearUsers: Record<string, string> = {
+      "reviewer@example.com": "linear-user-reviewer",
+      "second-reviewer@example.com": "linear-user-second-reviewer"
+    };
+    const email = body.variables?.email || "";
+    return sendJson(res, 200, { data: { users: {
+      nodes: linearUsers[email]
+        ? [{ id: linearUsers[email], email }]
+        : []
+    } } });
+  }
+  if (String(body.query).includes("BugsprayAssignIssue")) {
+    const heldAssignment = heldLinearAssignment;
+    if (heldAssignment && heldAssignment.assigneeId === body.variables?.input?.assigneeId) {
+      heldAssignment.started();
+      await heldAssignment.release;
+    }
+    return sendJson(res, 200, { data: { issueUpdate: { success: true } } });
   }
   sendJson(res, 400, { errors: [{ message: "Bad test Linear request" }] });
 });
@@ -885,13 +930,134 @@ test("wait for cancellation", async () => {
   ).run("reviewer@example.com", "reviewer", memberTimestamp, memberTimestamp);
   collaborationDb.prepare(
     "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)"
+  ).run("second-reviewer@example.com", "reviewer", memberTimestamp, memberTimestamp);
+  collaborationDb.prepare(
+    "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)"
   ).run("reader@example.com", "read_only", memberTimestamp, memberTimestamp);
+  collaborationDb.prepare(
+    "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)"
+  ).run("linear-missing@example.com", "reviewer", memberTimestamp, memberTimestamp);
   collaborationDb.close();
   const memberResponse = await json<{ members: Array<{ email: string; role: string }> }>(`${baseUrl}/api/members`);
   assert.deepEqual(memberResponse.members.map(({ email, role }) => ({ email, role })), [
+    { email: "linear-missing@example.com", role: "reviewer" },
     { email: "reader@example.com", role: "read_only" },
-    { email: "reviewer@example.com", role: "reviewer" }
+    { email: "reviewer@example.com", role: "reviewer" },
+    { email: "second-reviewer@example.com", role: "reviewer" }
   ]);
+  await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateLinearIssues: true }));
+  let markIssueCreationStarted!: () => void;
+  let releaseIssueCreation!: () => void;
+  const issueCreationStarted = new Promise<void>((resolve) => { markIssueCreationStarted = resolve; });
+  const issueCreationRelease = new Promise<void>((resolve) => { releaseIssueCreation = resolve; });
+  heldLinearIssueCreation = { started: markIssueCreationStarted, release: issueCreationRelease };
+  const linkedRaceForm = new FormData();
+  linkedRaceForm.set("metadata", JSON.stringify({
+    title: "Assignment during Linear issue creation",
+    description: validDescription,
+    ...validAnalysisMetadata,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Open settings", "Observe the finding"]
+  }));
+  const linkedRaceCreation = fetch(`${baseUrl}/api/findings`, { method: "POST", body: linkedRaceForm });
+  await issueCreationStarted;
+  const linkedRaceDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const linkedRaceFindingId = String(linkedRaceDb.prepare(
+    "SELECT id FROM findings WHERE title = 'Assignment during Linear issue creation'"
+  ).get()?.id);
+  linkedRaceDb.close();
+  await json(`${baseUrl}/api/findings/${linkedRaceFindingId}`,
+    jsonRequest("PATCH", { assigneeEmail: "reviewer@example.com" }));
+  releaseIssueCreation();
+  const linkedRaceResponse = await linkedRaceCreation;
+  assert.equal(linkedRaceResponse.status, 201, await linkedRaceResponse.text());
+  heldLinearIssueCreation = null;
+  assert.equal(
+    (await json<{ assigneeEmail: string }>(`${baseUrl}/api/findings/${linkedRaceFindingId}`)).assigneeEmail,
+    "reviewer@example.com"
+  );
+  const linkedRaceAssignment = linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayAssignIssue")
+  ).at(-1);
+  assert.equal(linkedRaceAssignment?.body.variables?.id, "issue-1");
+  assert.equal(linkedRaceAssignment?.body.variables?.input?.assigneeId, "linear-user-reviewer");
+  await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateLinearIssues: false }));
+  const assignedLinearFinding = await json<{ assigneeEmail: string }>(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { assigneeEmail: "reviewer@example.com" })
+  );
+  assert.equal(assignedLinearFinding.assigneeEmail, "reviewer@example.com");
+  assert.ok(linearRequests.some(({ body }) =>
+    String(body.query).includes("BugsprayLinearUser") && body.variables?.email === "reviewer@example.com"
+  ));
+  assert.ok(linearRequests.some(({ body }) =>
+    String(body.query).includes("BugsprayAssignIssue") &&
+    body.variables?.id === "issue-1" &&
+    body.variables?.input?.assigneeId === "linear-user-reviewer"
+  ));
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { assigneeEmail: null }));
+  assert.ok(linearRequests.some(({ body }) =>
+    String(body.query).includes("BugsprayAssignIssue") && body.variables?.input?.assigneeId === null
+  ));
+  await json(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { assigneeEmail: "linear-missing@example.com" }),
+    502
+  );
+  assert.equal(
+    (await json<{ assigneeEmail: string | null }>(`${baseUrl}/api/findings/${automaticFinding.id}`)).assigneeEmail,
+    null
+  );
+  const heldCombinedUpdate = linearAssignmentGate("linear-user-reviewer");
+  heldLinearAssignment = heldCombinedUpdate.gate;
+  const combinedUpdate = fetch(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { assigneeEmail: "reviewer@example.com", severity: 8 })
+  );
+  await heldCombinedUpdate.started;
+  await json(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { severity: 7 })
+  );
+  heldCombinedUpdate.release();
+  const combinedUpdateResponse = await combinedUpdate;
+  const combinedUpdateBody = await combinedUpdateResponse.json() as { severity: number };
+  assert.equal(combinedUpdateResponse.status, 200, JSON.stringify(combinedUpdateBody));
+  assert.equal(combinedUpdateBody.severity, 8);
+  heldLinearAssignment = null;
+  const activityDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  assert.deepEqual(activityDb.prepare(`SELECT from_value, to_value FROM finding_activity
+    WHERE finding_id = ? AND kind = 'severity_changed' ORDER BY rowid DESC LIMIT 2`)
+    .all(automaticFinding.id).map((row) => ({ ...row })), [
+    { from_value: "7.0", to_value: "8.0" },
+    { from_value: "6.0", to_value: "7.0" }
+  ]);
+  activityDb.close();
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { assigneeEmail: null }));
+  const heldAssignment = linearAssignmentGate("linear-user-reviewer");
+  heldLinearAssignment = heldAssignment.gate;
+  const firstConcurrentAssignment = fetch(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { assigneeEmail: "reviewer@example.com" })
+  );
+  await heldAssignment.started;
+  const winningAssignment = await json<{ assigneeEmail: string }>(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { assigneeEmail: "second-reviewer@example.com" })
+  );
+  assert.equal(winningAssignment.assigneeEmail, "second-reviewer@example.com");
+  heldAssignment.release();
+  assert.equal((await firstConcurrentAssignment).status, 409);
+  heldLinearAssignment = null;
+  assert.equal(
+    (await json<{ assigneeEmail: string }>(`${baseUrl}/api/findings/${automaticFinding.id}`)).assigneeEmail,
+    "second-reviewer@example.com"
+  );
+  const lastLinearAssignment = linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayAssignIssue")
+  ).at(-1);
+  assert.equal(lastLinearAssignment?.body.variables?.input?.assigneeId, "linear-user-second-reviewer");
   const assigned = await json<{ assigneeEmail: string }>(`${baseUrl}/api/findings/${created.id}`,
     jsonRequest("PATCH", { assigneeEmail: "REVIEWER@example.com" })
   );
@@ -1755,6 +1921,18 @@ test("verify proposed fix", async ({ page }) => {
   await new Promise<void>((resolve, reject) => slackServer.close((error) => error ? reject(error) : resolve()));
   await new Promise<void>((resolve, reject) => linearServer.close((error) => error ? reject(error) : resolve()));
   await rm(dataDir, { recursive: true, force: true });
+}
+
+function linearAssignmentGate(assigneeId: string) {
+  let markStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const releasePromise = new Promise<void>((resolve) => { release = resolve; });
+  return {
+    gate: { assigneeId, started: markStarted, release: releasePromise },
+    release,
+    started
+  };
 }
 
 function replacementScript(outcome?: "reproduced" | "not_reproduced") {

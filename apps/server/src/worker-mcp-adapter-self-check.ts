@@ -159,6 +159,9 @@ await assert.rejects(() => resolveTenantMember(bindings, {
 database.prepare(
   "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, 'reviewer', ?, ?)"
 ).run("reviewer@example.com", new Date().toISOString(), new Date().toISOString());
+database.prepare(
+  "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, 'reviewer', ?, ?)"
+).run("second-reviewer@example.com", new Date().toISOString(), new Date().toISOString());
 assert.equal((await resolveTenantMember(bindings, {
   id: "access-reviewer",
   email: "reviewer@example.com",
@@ -623,6 +626,110 @@ assert.equal(
   1,
   "a no-op MCP status update does not create duplicate activity"
 );
+database.prepare(
+  `UPDATE settings SET linear_oauth_tokens = ?, linear_workspace_id = 'workspace-1' WHERE id = 1`
+).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, {
+  accessToken: "linear-access",
+  refreshToken: "linear-refresh",
+  expiresAt: Date.now() + 3_600_000
+}));
+database.prepare("UPDATE findings SET linear_issue_id = 'issue-1' WHERE id = ?").run(created.id);
+bindings.LINEAR_API_URL = "https://linear.test/graphql";
+const linearAssignmentRequests: Array<{
+  query: string;
+  variables?: { email?: string; id?: string; input?: { assigneeId?: string | null } };
+}> = [];
+let heldLinearAssignment: {
+  assigneeId: string;
+  started: () => void;
+  release: Promise<void>;
+} | null = null;
+const fetchBeforeLinearAssignment = globalThis.fetch;
+globalThis.fetch = async (_input, init) => {
+  const request = JSON.parse(String(init?.body)) as (typeof linearAssignmentRequests)[number];
+  linearAssignmentRequests.push(request);
+  if (request.query.includes("BugsprayLinearUser")) {
+    const email = request.variables?.email || "";
+    return Response.json({ data: { users: {
+      nodes: [{
+        id: email === "second-reviewer@example.com" ? "linear-user-second-reviewer" : "linear-user-reviewer",
+        email
+      }]
+    } } });
+  }
+  if (request.query.includes("BugsprayAssignIssue")) {
+    const heldAssignment = heldLinearAssignment;
+    if (heldAssignment && heldAssignment.assigneeId === request.variables?.input?.assigneeId) {
+      heldAssignment.started();
+      await heldAssignment.release;
+    }
+    return Response.json({ data: { issueUpdate: { success: true } } });
+  }
+  return Response.json({ errors: [{ message: "Unexpected Linear request" }] }, { status: 400 });
+};
+try {
+  const assignedByAgent = await api(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ assigneeEmail: "REVIEWER@example.com" })
+  }) as { assigneeEmail: string };
+  assert.equal(assignedByAgent.assigneeEmail, "reviewer@example.com");
+  const unassignedByAgent = await api(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ assigneeEmail: null })
+  }) as { assigneeEmail: string | null };
+  assert.equal(unassignedByAgent.assigneeEmail, null);
+  const assigneeActivityCountBeforeRace = Number(database.prepare(
+    "SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = ? AND kind = 'assignee_changed'"
+  ).get(created.id)?.count || 0);
+  let markHeldAssignmentStarted!: () => void;
+  let releaseHeldAssignment!: () => void;
+  const heldAssignmentStarted = new Promise<void>((resolve) => { markHeldAssignmentStarted = resolve; });
+  const heldAssignmentRelease = new Promise<void>((resolve) => { releaseHeldAssignment = resolve; });
+  heldLinearAssignment = {
+    assigneeId: "linear-user-reviewer",
+    started: markHeldAssignmentStarted,
+    release: heldAssignmentRelease
+  };
+  const firstConcurrentAssignment = assert.rejects(api(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ assigneeEmail: "reviewer@example.com" })
+  }), /changed concurrently/);
+  await heldAssignmentStarted;
+  const winningAssignment = await api(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ assigneeEmail: "second-reviewer@example.com" })
+  }) as { assigneeEmail: string };
+  assert.equal(winningAssignment.assigneeEmail, "second-reviewer@example.com");
+  releaseHeldAssignment();
+  await firstConcurrentAssignment;
+  heldLinearAssignment = null;
+  assert.equal(
+    database.prepare("SELECT assignee_email FROM findings WHERE id = ?").get(created.id)?.assignee_email,
+    "second-reviewer@example.com"
+  );
+  assert.equal(Number(database.prepare(
+    "SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = ? AND kind = 'assignee_changed'"
+  ).get(created.id)?.count || 0), assigneeActivityCountBeforeRace + 1);
+  assert.deepEqual({ ...database.prepare(`SELECT from_value, to_value FROM finding_activity
+    WHERE finding_id = ? AND kind = 'assignee_changed' ORDER BY rowid DESC LIMIT 1`).get(created.id) }, {
+    from_value: null,
+    to_value: "second-reviewer@example.com"
+  });
+} finally {
+  globalThis.fetch = fetchBeforeLinearAssignment;
+}
+assert.deepEqual(linearAssignmentRequests.map(({ variables }) => variables), [
+  { email: "reviewer@example.com" },
+  { id: "issue-1", input: { assigneeId: "linear-user-reviewer" } },
+  { id: "issue-1", input: { assigneeId: null } },
+  { email: "reviewer@example.com" },
+  { id: "issue-1", input: { assigneeId: "linear-user-reviewer" } },
+  { email: "second-reviewer@example.com" },
+  { id: "issue-1", input: { assigneeId: "linear-user-second-reviewer" } },
+  { email: "second-reviewer@example.com" },
+  { id: "issue-1", input: { assigneeId: "linear-user-second-reviewer" } }
+]);
+database.prepare("UPDATE findings SET linear_issue_id = NULL WHERE id = ?").run(created.id);
 await assert.rejects(() => api(`/findings/${created.id}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "dismissed" })

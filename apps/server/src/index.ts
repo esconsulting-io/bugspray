@@ -122,7 +122,8 @@ import {
   type LinearOAuthTokens,
   readLinearOAuthConfig,
   refreshLinearTokens,
-  revokeLinearTokens
+  revokeLinearTokens,
+  updateLinearIssueAssignee
 } from "./linear.js";
 
 const execFileAsync = promisify(execFile);
@@ -975,8 +976,32 @@ async function createLinearIssue(
     teamId,
     title: finding.title,
     description: issueDescription(finding, bugsprayUrl, createdBy),
+    assigneeEmail: finding.assigneeEmail,
     ...(createdBy ? { createdBy } : {})
   });
+}
+
+async function syncLinearIssueAssignee(finding: Finding, assigneeEmail: string | null) {
+  const issueId = finding.linearIssueId || finding.linearIssueIdentifier;
+  if (!issueId) return;
+  await updateLinearIssueAssignee(
+    LINEAR_API_URL,
+    `Bearer ${await linearAccessToken()}`,
+    { issueId, assigneeEmail }
+  );
+}
+
+async function reconcileLinearIssueAssignee(findingId: string) {
+  let target = requireFinding(findingId);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await syncLinearIssueAssignee(target, target.assigneeEmail);
+    const current = requireFinding(findingId);
+    if (current.assigneeEmail === target.assigneeEmail &&
+        (current.linearIssueId || current.linearIssueIdentifier) ===
+          (target.linearIssueId || target.linearIssueIdentifier)) return;
+    target = current;
+  }
+  throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
 }
 
 async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
@@ -1010,6 +1035,10 @@ async function createAndLinkLinearIssue(finding: Finding, bugsprayUrl: string, c
      SET linear_issue_id = ?, linear_issue_identifier = ?, linear_issue_url = ?, updated_at = ?
      WHERE id = ?`
   ).run(issue.id, issue.identifier, issue.url, nowIso(), finding.id);
+  const linkedFinding = requireFinding(finding.id);
+  if (linkedFinding.assigneeEmail !== finding.assigneeEmail) {
+    await reconcileLinearIssueAssignee(finding.id);
+  }
   return issue;
 }
 
@@ -2653,59 +2682,82 @@ function replacementStatus(
   return "rejected";
 }
 
-app.patch("/api/findings/:id", (req, res) => {
+app.patch("/api/findings/:id", async (req, res) => {
     const finding = requireFinding(req.params.id);
     const timestamp = nowIso();
-    const { updates, values, authUpdate, statusChange, severityChange } = parseFindingFieldUpdates(req.body, finding, timestamp);
+    const { updates, values, authUpdate, severityUpdate } = parseFindingFieldUpdates(req.body, finding, timestamp);
     const params: SQLInputValue[] = values;
-    const activity: Array<Parameters<typeof insertFindingActivity>[0]> = [];
     if (authUpdate) {
       validateAuthSelection(authUpdate.requiresAuth, authUpdate.authProfileId);
     }
     const actor = findingActivityActor(res.locals);
-    if (statusChange) {
-      activity.push({
-        findingId: finding.id,
-        kind: "status_changed",
-        actor,
-        fromValue: statusChange.from,
-        toValue: statusChange.to,
-        createdAt: timestamp
-      });
-    }
-    if (severityChange) {
-      activity.push({
-        findingId: finding.id,
-        kind: "severity_changed",
-        actor,
-        fromValue: findingSeverityScoreLabel(severityChange.from),
-        toValue: findingSeverityScoreLabel(severityChange.to),
-        createdAt: timestamp
-      });
-    }
+    let assignmentChanged = false;
+    let assigneeEmail: string | null | undefined;
     if (req.body.assigneeEmail !== undefined) {
-      const assigneeEmail = validAssigneeEmail(req.body.assigneeEmail);
+      assigneeEmail = validAssigneeEmail(req.body.assigneeEmail);
+      assignmentChanged = assigneeEmail !== finding.assigneeEmail;
+      if (assignmentChanged) {
+        await syncLinearIssueAssignee(finding, assigneeEmail);
+      }
       updates.push("assignee_email = ?");
       params.push(assigneeEmail);
-      if (assigneeEmail !== finding.assigneeEmail) {
+    }
+    if (updates.length === 0) throw badRequest("No supported updates provided.");
+    updates.push("updated_at = ?");
+    params.push(timestamp, finding.id, ...(assignmentChanged ? [finding.assigneeEmail] : []));
+    const updated = inImmediateTransaction(() => {
+      const current = requireFinding(finding.id);
+      if (assignmentChanged && current.assigneeEmail !== finding.assigneeEmail) return false;
+      const activity: Array<Parameters<typeof insertFindingActivity>[0]> = [];
+      if (req.body.status !== undefined && req.body.status !== current.status) {
+        activity.push({
+          findingId: finding.id,
+          kind: "status_changed",
+          actor,
+          fromValue: current.status,
+          toValue: String(req.body.status),
+          createdAt: timestamp
+        });
+      }
+      if (severityUpdate !== null && severityUpdate !== current.severity) {
+        activity.push({
+          findingId: finding.id,
+          kind: "severity_changed",
+          actor,
+          fromValue: findingSeverityScoreLabel(current.severity),
+          toValue: findingSeverityScoreLabel(severityUpdate),
+          createdAt: timestamp
+        });
+      }
+      if (assignmentChanged) {
         activity.push({
           findingId: finding.id,
           kind: "assignee_changed",
           actor,
-          fromValue: finding.assigneeEmail,
-          toValue: assigneeEmail,
+          fromValue: current.assigneeEmail,
+          toValue: assigneeEmail ?? null,
           createdAt: timestamp
         });
       }
-    }
-    if (updates.length === 0) throw badRequest("No supported updates provided.");
-    updates.push("updated_at = ?");
-    params.push(timestamp, finding.id);
-    inImmediateTransaction(() => {
-      db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?`).run(...params);
+      const result = db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
+        assignmentChanged ? " AND assignee_email IS ?" : ""
+      }`).run(...params);
+      if (!result.changes) return false;
       for (const event of activity) insertFindingActivity(event);
+      return true;
     });
-    res.json(getFinding(finding.id));
+    if (!updated && assignmentChanged) {
+      await reconcileLinearIssueAssignee(finding.id);
+      throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+    }
+    let current = requireFinding(finding.id);
+    if (assignmentChanged &&
+        (current.linearIssueId || current.linearIssueIdentifier) !==
+          (finding.linearIssueId || finding.linearIssueIdentifier)) {
+      await reconcileLinearIssueAssignee(finding.id);
+      current = requireFinding(finding.id);
+    }
+    res.json(current);
 });
 
 app.post("/api/findings/:id/comments", (req, res) => {

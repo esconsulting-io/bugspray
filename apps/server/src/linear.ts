@@ -53,7 +53,7 @@ export function linearAuthorizationUrl(config: LinearOAuthConfig, redirectUri: s
     prompt: "consent",
     redirect_uri: redirectUri,
     response_type: "code",
-    scope: "issues:create",
+    scope: "issues:create,write",
     state
   }).toString();
   return url.toString();
@@ -131,8 +131,11 @@ export async function listLinearTeams(apiUrl: string, authorization: string): Pr
 export async function createLinearAppIssue(
   apiUrl: string,
   authorization: string,
-  input: { teamId: string; title: string; description: string; createdBy?: string }
+  input: { teamId: string; title: string; description: string; createdBy?: string; assigneeEmail?: string | null }
 ): Promise<LinearIssueLink> {
+  const assigneeId = input.assigneeEmail
+    ? await linearUserIdByEmail(apiUrl, authorization, input.assigneeEmail)
+    : undefined;
   const result = await linearGraphql<{
     issueCreate?: { success?: boolean; issue?: LinearIssueLink };
   }>(apiUrl, authorization, `mutation BugsprayCreateIssue($input: IssueCreateInput!) {
@@ -142,12 +145,44 @@ export async function createLinearAppIssue(
       teamId: input.teamId,
       title: input.title,
       description: input.description,
+      ...(assigneeId ? { assigneeId } : {}),
       ...(input.createdBy ? { createAsUser: input.createdBy } : {})
     }
   });
   const issue = result.issueCreate?.issue;
   if (!result.issueCreate?.success || !issue?.url) throw new LinearApiError("Linear did not return a created issue.");
   return issue;
+}
+
+export async function updateLinearIssueAssignee(
+  apiUrl: string,
+  authorization: string,
+  input: { issueId: string; assigneeEmail: string | null }
+) {
+  const assigneeId = input.assigneeEmail
+    ? await linearUserIdByEmail(apiUrl, authorization, input.assigneeEmail)
+    : null;
+  const result = await linearGraphql<{
+    issueUpdate?: { success?: boolean };
+  }>(apiUrl, authorization, `mutation BugsprayAssignIssue($id: String!, $input: IssueUpdateInput!) {
+    issueUpdate(id: $id, input: $input) { success }
+  }`, { id: input.issueId, input: { assigneeId } });
+  if (!result.issueUpdate?.success) throw new LinearApiError("Linear did not update the issue assignee.");
+}
+
+async function linearUserIdByEmail(apiUrl: string, authorization: string, email: string) {
+  const result = await linearGraphql<{
+    users?: { nodes?: Array<{ id?: string; email?: string }> };
+  }>(apiUrl, authorization, `query BugsprayLinearUser($email: String!) {
+    users(first: 2, filter: { email: { eq: $email } }) { nodes { id email } }
+  }`, { email });
+  const user = result.users?.nodes?.find((candidate) =>
+    candidate.id && candidate.email?.toLowerCase() === email.toLowerCase()
+  );
+  if (!user?.id) {
+    throw new LinearApiError(`${email} does not match a Linear workspace member.`);
+  }
+  return user.id;
 }
 
 async function linearTokenRequest(config: LinearOAuthConfig, body: URLSearchParams): Promise<LinearOAuthTokens> {

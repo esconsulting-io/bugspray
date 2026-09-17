@@ -687,6 +687,25 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   );
 
   server.registerTool(
+    "assign_finding",
+    {
+      title: "Assign a bugspray finding",
+      description:
+        "Assign a finding to an active Bugspray owner, admin, or reviewer by email, or pass null to unassign it. If the finding has a linked Linear issue, Bugspray updates its assignee too.",
+      inputSchema: z.object({
+        findingId: z.string().trim().min(1),
+        assigneeEmail: z.string().trim().email().transform((email) => email.toLowerCase()).nullable()
+      }).strict(),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+    },
+    async ({ findingId, assigneeEmail }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ assigneeEmail })
+    }))
+  );
+
+  server.registerTool(
     "update_finding_status",
     {
       title: "Update bugspray finding status",

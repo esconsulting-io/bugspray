@@ -5,6 +5,7 @@ import { strict as assert } from "node:assert";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import type { Settings } from "../../shared/types.js";
 import {
@@ -127,6 +128,12 @@ try {
     headers: { Authorization: `Bearer ${apiToken}` },
     body: seededForm
   }, 201);
+  const accessDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const memberTimestamp = new Date().toISOString();
+  accessDb.prepare(
+    "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, ?, ?)"
+  ).run("reviewer@example.com", "reviewer", memberTimestamp, memberTimestamp);
+  accessDb.close();
   const invalidFeedback = await responseJson<{ details: string[] }>(`${baseUrl}/api/agent-feedback`, {
     ...jsonRequest("POST", { feedback: "" }),
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` }
@@ -226,6 +233,11 @@ try {
 
     const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: seededFinding.id } });
     assert.match(JSON.stringify(stored.content), /final-state\.png/);
+    const assigned = await mcpClient.callTool({
+      name: "assign_finding",
+      arguments: { findingId: seededFinding.id, assigneeEmail: "REVIEWER@example.com" }
+    });
+    assert.match(JSON.stringify(assigned.content), /reviewer@example\.com/);
     const artifactId = String((stored.structuredContent as {
       artifacts: Array<{ id: string }>;
     }).artifacts[0].id);
@@ -478,6 +490,11 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` },
       body: JSON.stringify({ status: "in_progress" })
     })).status, 200);
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/findings/finding_1`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` },
+      body: JSON.stringify({ assigneeEmail: "reviewer@example.com", status: "in_progress" })
+    })).status, 403);
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/findings/finding_1`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` },
