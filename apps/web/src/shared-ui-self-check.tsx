@@ -17,6 +17,8 @@ const sortedTable = renderToStaticMarkup(<AFTable
   onSortChange={() => {}}
 />);
 assert.match(sortedTable, /aria-sort="descending"/);
+assert.equal((sortedTable.match(/data-name="arrow-up"/g) || []).length, 1);
+assert.doesNotMatch(sortedTable, /data-name="chevron-down"/);
 assert.match(renderToStaticMarkup(<Button>Run</Button>), /type="button"/);
 const select = renderToStaticMarkup(<MenuSelect aria-label="Finding status" value="open" options={[{ value: "open", label: "Open" }]} onValueChange={() => {}} />);
 assert.match(select, /aria-label="Finding status"/);

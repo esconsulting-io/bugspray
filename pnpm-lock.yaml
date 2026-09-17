@@ -1304,7 +1304,7 @@ packages:
     hasBin: true
 
   '@useagentflow/ui@file:vendor/useagentflow-ui-1.4.10-host-controls.tgz':
-    resolution: {integrity: sha512-9SKQRqBHsVILhoMpRPE7+uHtjfOJGbkc/U8pPfcx8DMH16Nq2DPdSe0LmLIsIjMCLOT3gTkoMyIL4ZBWvR/n8g==, tarball: file:vendor/useagentflow-ui-1.4.10-host-controls.tgz}
+    resolution: {integrity: sha512-7nyDmyUr3SDf2FGplC0+YhD8GYtCQFBK5Ip7nMHQ+33zIGRKCS9IHOa3I2aCByob//jG3MYUtkaFhgPTc2kHfg==, tarball: file:vendor/useagentflow-ui-1.4.10-host-controls.tgz}
     version: 1.4.10
     engines: {node: '>=20 <25'}
     peerDependencies:
