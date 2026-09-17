@@ -3,6 +3,15 @@ import { badRequest, validateTags } from "./validation.js";
 
 const findingStatuses = new Set<FindingStatus>(["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"]);
 
+/** Parses and validates the severity accepted by finding update boundaries. */
+export function parseFindingSeverity(value: unknown) {
+  const severity = Number(value);
+  if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
+    throw badRequest("severity must be between 1.0 and 10.0.");
+  }
+  return severity;
+}
+
 export function optimisticFindingUpdateGuard(
   finding: Pick<Finding, "assigneeEmail" | "status">,
   includeAssignee: boolean,
@@ -55,10 +64,7 @@ export function parseFindingFieldUpdates(body: Record<string, unknown>, finding:
   let severityUpdate: number | null = null;
   let severityChange: { from: number; to: number } | null = null;
   if (body.severity !== undefined) {
-    const severity = Number(body.severity);
-    if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
-      throw badRequest("severity must be between 1.0 and 10.0.");
-    }
+    const severity = parseFindingSeverity(body.severity);
     updates.push("severity = ?");
     values.push(severity);
     severityUpdate = severity;

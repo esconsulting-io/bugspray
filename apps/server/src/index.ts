@@ -89,16 +89,9 @@ import { reproStepNumbers } from "./repro-script-preflight.js";
 import { parsePrGatePreviewUrlTemplate } from "./pr-gate-replay.js";
 import { badRequest, enforceReproScriptPreflight, HttpError, parseAgentFeedback, parseAgentFeedbackUpdate,
   parseFindingMetadata, parseMcpActivity, validateTags } from "./validation.js";
-import {
-  createGitHubAppIssue,
-  getGitHubInstallation,
-  getGitHubPullRequestStatus,
-  githubInstallationUrl,
-  hashGitHubState,
-  listGitHubRepositories,
-  readGitHubAppConfig
-} from "./github-app.js";
-import { convergeGitHubFindingIssue, updateGitHubFindingIssue, type GitHubRepositoryRef } from "./github-app.js";
+import { convergeGitHubFindingIssue, createGitHubAppIssue, getGitHubInstallation, getGitHubPullRequestStatus,
+  githubInstallationUrl, githubRepositoryTarget, hashGitHubState, linkedGitHubIssue, listGitHubRepositories,
+  readGitHubAppConfig, updateGitHubIssueFromFinding } from "./github-app.js";
 import {
   DEFAULT_SLACK_API_URL,
   exchangeSlackCode,
@@ -1038,19 +1031,10 @@ function localGitHubIssueTarget(required = true) {
   const row = db.prepare(
     "SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
   ).get() as Record<string, unknown>;
-  const installationId = Number(row.github_installation_id);
-  const repository: GitHubRepositoryRef = {
-    id: Number(row.github_repository_id),
-    fullName: String(row.github_repository || "").trim()
-  };
-  if (!GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1 ||
-    !Number.isSafeInteger(repository.id) || repository.id < 1 || !repository.fullName) {
-    if (required) {
-      throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
-    }
-    return null;
-  }
-  return { installationId, repository };
+  const target = githubRepositoryTarget(row);
+  if (GITHUB_CONFIG && target) return target;
+  if (!required) return null;
+  throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
 }
 
 async function syncGitHubFindingIssue(finding: Finding) {
@@ -1058,11 +1042,7 @@ async function syncGitHubFindingIssue(finding: Finding) {
   const target = localGitHubIssueTarget(false);
   if (!target) return;
   const { installationId, repository } = target;
-  await updateGitHubFindingIssue(GITHUB_CONFIG!, installationId, repository, {
-    issueNumber: finding.githubIssueNumber,
-    severity: finding.severity,
-    status: finding.status
-  });
+  await updateGitHubIssueFromFinding(GITHUB_CONFIG!, installationId, repository, finding);
 }
 
 async function reconcileGitHubFindingIssue(findingId: string) {
@@ -1181,13 +1161,9 @@ async function recoverLinearIssueChanges(
 
 async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
   const { installationId, repository } = localGitHubIssueTarget()!;
-  return createGitHubAppIssue(
-    GITHUB_CONFIG!,
-    installationId,
-    { ...repository, private: false },
-    finding.title,
-    issueDescription(finding, bugsprayUrl)
-  );
+  const selectedRepository = { ...repository, private: false };
+  const body = issueDescription(finding, bugsprayUrl);
+  return createGitHubAppIssue(GITHUB_CONFIG!, installationId, selectedRepository, finding.title, body);
 }
 
 async function createAndLinkLinearIssue(finding: Finding, bugsprayUrl: string, createdBy?: string) {
@@ -3044,10 +3020,7 @@ app.post("/api/findings/:id/github", async (req, res, next) => {
     if (!finding) return res.status(404).json({ error: "Finding not found." });
     if (finding.githubIssueUrl) {
       await reconcileGitHubFindingIssue(finding.id);
-      return res.json({
-        created: false,
-        issue: { number: finding.githubIssueNumber || 0, url: finding.githubIssueUrl }
-      });
+      return res.json({ issue: linkedGitHubIssue(finding), created: false });
     }
     const issue = await createAndLinkGitHubIssue(finding, findingPublicUrl(req, finding.publicNumber));
     res.status(201).json({ created: true, issue });

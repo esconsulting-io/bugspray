@@ -3,7 +3,8 @@ import type {
   GitHubCheckRun,
   GitHubCheckRunConclusion,
   GitHubCheckRunStatus,
-  GitHubPullRequestStatus
+  GitHubPullRequestStatus,
+  GitHubIssueLink
 } from "../../shared/types.js";
 import { findingSeverityLevel } from "../../shared/severity.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
@@ -45,6 +46,27 @@ export type GitHubRepositoryRef = {
   id: number;
   fullName: string;
 };
+
+/** Resolves the selected repository from the settings row shared by Node and Worker deployments. */
+export function githubRepositoryTarget(settings: Record<string, unknown>) {
+  const installationId = Number(settings.github_installation_id);
+  const repository = {
+    id: Number(settings.github_repository_id),
+    fullName: String(settings.github_repository || "").trim()
+  };
+  return Number.isSafeInteger(installationId) && installationId > 0 &&
+    Number.isSafeInteger(repository.id) && repository.id > 0 && repository.fullName
+    ? { installationId, repository }
+    : null;
+}
+
+/** Returns the linked issue identity already stored on a finding. */
+export function linkedGitHubIssue(finding: {
+  githubIssueNumber: number | null;
+  githubIssueUrl: string | null;
+}): GitHubIssueLink {
+  return { number: finding.githubIssueNumber || 0, url: finding.githubIssueUrl || "" };
+}
 
 export type GitHubAppConfig = {
   appId: string;
@@ -171,10 +193,7 @@ export async function createGitHubAppIssue(
   title: string,
   body: string
 ) {
-  const token = await createInstallationToken(config, installationId, {
-    repositoryId: repository.id,
-    permissions: { issues: "write" }
-  });
+  const token = await githubIssueWriteToken(config, installationId, repository.id);
   const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/issues`, {
     method: "POST",
     headers: {
@@ -235,10 +254,7 @@ export async function updateGitHubFindingIssue(
   repository: GitHubRepositoryRef,
   finding: { issueNumber: number; severity: number; status: FindingStatus }
 ) {
-  const token = await createInstallationToken(config, installationId, {
-    repositoryId: repository.id,
-    permissions: { issues: "write" }
-  });
+  const token = await githubIssueWriteToken(config, installationId, repository.id);
   const repositoryUrl = repositoryPath(repository.fullName);
   const issueUrl = `${repositoryUrl}/issues/${finding.issueNumber}`;
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
@@ -253,6 +269,28 @@ export async function updateGitHubFindingIssue(
     method: "PATCH",
     headers,
     body: JSON.stringify({ ...githubIssueState(finding.status), labels: [...labels, label.name] })
+  });
+}
+
+/** Updates a linked GitHub issue directly from the finding fields used by both runtimes. */
+export async function updateGitHubIssueFromFinding(
+  config: GitHubAppConfig,
+  installationId: number,
+  repository: GitHubRepositoryRef,
+  finding: { githubIssueNumber: number | null; severity: number; status: FindingStatus }
+) {
+  if (!finding.githubIssueNumber) return;
+  await updateGitHubFindingIssue(config, installationId, repository, {
+    issueNumber: finding.githubIssueNumber,
+    severity: finding.severity,
+    status: finding.status
+  });
+}
+
+function githubIssueWriteToken(config: GitHubAppConfig, installationId: number, repositoryId: number) {
+  return createInstallationToken(config, installationId, {
+    repositoryId,
+    permissions: { issues: "write" }
   });
 }
 

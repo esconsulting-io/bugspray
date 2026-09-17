@@ -21,6 +21,7 @@ import {
   type GitHubRepositoryRef
 } from "../apps/server/src/github-app.js";
 import { first, hashToken, run } from "../apps/server/src/cloudflare-storage.js";
+import { parseFindingSeverity } from "../apps/server/src/finding-update.js";
 import {
   exchangeLinearCode,
   linearAuthorizationUrl,
@@ -285,10 +286,7 @@ async function githubIssueUpdate(env: BrokerBindings, tenant: BrokerTenant, body
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
   const repository = githubRepositoryRef(body);
   const issueNumber = requiredPositiveInteger(body.issueNumber, "issueNumber");
-  const severity = Number(body.severity);
-  if (!Number.isFinite(severity) || severity < 1 || severity > 10) {
-    throw badRequest("severity must be between 1.0 and 10.0.");
-  }
+  const severity = parseFindingSeverity(body.severity);
   const status = body.status;
   if (!isFindingStatus(status)) throw badRequest("status is invalid.");
   await updateGitHubFindingIssue(githubConfig(env), installationId, repository, { issueNumber, severity, status });
