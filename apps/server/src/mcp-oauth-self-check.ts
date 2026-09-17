@@ -301,6 +301,7 @@ try {
 
   const passwordIdentity = await authenticateMcpOAuthToken(bindings, String(token.access_token));
   assert.match(passwordIdentity?.id || "", new RegExp(`^oauth:${client.client_id}:password-admin:`));
+  assert.equal(passwordIdentity?.email, "");
   assert.equal(passwordIdentity?.name, "password-admin via Codex");
   assert.equal(passwordIdentity?.role, "owner");
 
@@ -401,6 +402,7 @@ try {
   const memberIdentity = await authenticateMcpOAuthToken(bindings, memberAccessToken);
   assert.deepEqual(memberIdentity, {
     id: `oauth:${client.client_id}:access-reviewer`,
+    email: "reviewer@example.com",
     name: "Review User via Codex",
     role: "reviewer"
   });

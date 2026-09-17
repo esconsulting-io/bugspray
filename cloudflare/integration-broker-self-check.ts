@@ -288,7 +288,7 @@ try {
   assert.equal(linearAuthorize.status, 200);
   const linearUrl = new URL((await linearAuthorize.json() as { url: string }).url);
   assert.equal(linearUrl.searchParams.get("actor"), "app");
-  assert.equal(linearUrl.searchParams.get("scope"), "issues:create");
+  assert.equal(linearUrl.searchParams.get("scope"), "issues:create,write");
   const linearState = linearUrl.searchParams.get("state");
   assert.ok(linearState);
   const linearCallback = await broker.fetch!(new Request(

@@ -75,11 +75,7 @@ type OAuthAccessRow = Omit<OAuthRefreshRow, "access_token_hash"> & {
   last_used_at: string | null;
 };
 
-export type McpOAuthIdentity = {
-  id: string;
-  name: string;
-  role: TenantRole;
-};
+export type McpOAuthIdentity = McpOAuthActor;
 
 export function isMcpOAuthPath(pathname: string) {
   return pathname === "/.well-known/oauth-protected-resource" ||
@@ -420,6 +416,7 @@ export async function authenticateMcpOAuthToken(
   }
   return {
     id: `oauth:${row.client_id}:${row.actor_id}`,
+    email: row.actor_email,
     name: `${row.actor_name} via ${row.client_name}`.slice(0, 200),
     role
   };

@@ -5,7 +5,7 @@ import type {
   FindingStatus,
   ReproOutcome
 } from "../../shared/types.js";
-import { badRequest } from "./validation.js";
+import { badRequest, HttpError } from "./validation.js";
 import { makeId, nowIso } from "./utils.js";
 
 const COMMENT_LIMIT = 10_000;
@@ -77,6 +77,13 @@ export function requireAssignableMember(email: string | null, role: unknown) {
     throw badRequest("Assignee must be an active owner, admin, or reviewer.");
   }
   return email;
+}
+
+/** Ensures an assignment request still owns the finding after concurrent work. */
+export function requireExpectedFindingAssignee(actual: string | null | undefined, expected: string | null | undefined) {
+  if (actual !== expected) {
+    throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+  }
 }
 
 export function findingStatusAfterCanonicalRepro(

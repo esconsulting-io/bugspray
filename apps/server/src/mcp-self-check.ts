@@ -298,7 +298,7 @@ const apiServer = createServer((request, response) => {
     request.on("data", (chunk) => { submittedBody += chunk; });
     request.on("end", () => {
       updatedFindingBodies.push(submittedBody);
-      response.end(JSON.stringify({ id: "finding_1", status: JSON.parse(submittedBody).status }));
+      response.end(JSON.stringify({ id: "finding_1", ...JSON.parse(submittedBody) }));
     });
     return;
   }
@@ -402,7 +402,10 @@ try {
   );
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   const reportingGuideTool = tools.tools.find((tool) => tool.name === "get_reporting_guide");
+  const assignTool = tools.tools.find((tool) => tool.name === "assign_finding");
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
+  assert.match(JSON.stringify(assignTool?.inputSchema), /assigneeEmail/);
+  assert.match(JSON.stringify(assignTool?.inputSchema), /null/);
   assert.match(reportingGuideTool?.description || "", /call this before new discovery/i);
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /dismissed/);
@@ -795,6 +798,17 @@ try {
   });
   assert.match(JSON.stringify(duplicateFinding.content), /duplicate/);
   assert.deepEqual(JSON.parse(updatedFindingBodies[3]), { status: "duplicate" });
+  const assignedFinding = await client.callTool({
+    name: "assign_finding",
+    arguments: { findingId: "finding_1", assigneeEmail: "REVIEWER@example.com" }
+  });
+  assert.match(JSON.stringify(assignedFinding.content), /reviewer@example.com/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[4]), { assigneeEmail: "reviewer@example.com" });
+  await client.callTool({
+    name: "assign_finding",
+    arguments: { findingId: "finding_1", assigneeEmail: null }
+  });
+  assert.deepEqual(JSON.parse(updatedFindingBodies[5]), { assigneeEmail: null });
   const canonicalRepro = await client.callTool({
     name: "run_finding_repro",
     arguments: { findingId: "finding_1" }

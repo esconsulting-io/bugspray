@@ -6,7 +6,8 @@ import {
   listLinearTeams,
   readLinearOAuthConfig,
   refreshLinearTokens,
-  revokeLinearTokens
+  revokeLinearTokens,
+  updateLinearIssueAssignee
 } from "./linear.js";
 
 assert.equal(readLinearOAuthConfig({}), null);
@@ -21,12 +22,14 @@ assert.ok(config);
 
 const authorizationUrl = new URL(linearAuthorizationUrl(config, "https://bugspray.test/callback", "state-value"));
 assert.equal(authorizationUrl.searchParams.get("actor"), "app");
-assert.equal(authorizationUrl.searchParams.get("scope"), "issues:create");
+assert.equal(authorizationUrl.searchParams.get("scope"), "issues:create,write");
 assert.equal(authorizationUrl.searchParams.get("state"), "state-value");
 
 const originalFetch = globalThis.fetch;
 let teamPage = 0;
 let createdBy = "";
+let createdAssigneeId = "";
+const updatedAssignees: Array<{ issueId: string; assigneeId: string | null }> = [];
 const revokedTokens: string[] = [];
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
@@ -47,7 +50,12 @@ globalThis.fetch = async (input, init) => {
   }
   const request = JSON.parse(String(init?.body)) as {
     query: string;
-    variables?: { after?: string | null; input?: { createAsUser?: string } };
+    variables?: {
+      after?: string | null;
+      email?: string;
+      id?: string;
+      input?: { assigneeId?: string | null; createAsUser?: string };
+    };
   };
   assert.match(String(new Headers(init?.headers).get("authorization")), /^(Bearer |lin_api_)/);
   if (request.query.includes("BugsprayLinearConnection")) {
@@ -68,10 +76,25 @@ globalThis.fetch = async (input, init) => {
   }
   if (request.query.includes("BugsprayCreateIssue")) {
     createdBy = request.variables?.input?.createAsUser || "";
+    createdAssigneeId = request.variables?.input?.assigneeId || "";
     return Response.json({ data: { issueCreate: {
       success: true,
       issue: { id: "issue-1", identifier: "APP-1", url: "https://linear.app/acme/issue/APP-1" }
     } } });
+  }
+  if (request.query.includes("BugsprayLinearUser")) {
+    return Response.json({ data: { users: {
+      nodes: request.variables?.email === "missing@example.com"
+        ? []
+        : [{ id: "user-1", email: request.variables?.email }]
+    } } });
+  }
+  if (request.query.includes("BugsprayAssignIssue")) {
+    updatedAssignees.push({
+      issueId: request.variables?.id || "",
+      assigneeId: request.variables?.input?.assigneeId ?? null
+    });
+    return Response.json({ data: { issueUpdate: { success: true } } });
   }
   throw new Error(`Unexpected Linear self-check request: ${request.query}`);
 };
@@ -89,10 +112,32 @@ try {
     teamId: "team-1",
     title: "Broken flow",
     description: "Details",
-    createdBy: "Alice Example"
+    createdBy: "Alice Example",
+    assigneeEmail: "reviewer@example.com"
   });
   assert.equal(issue.identifier, "APP-1");
   assert.equal(createdBy, "Alice Example");
+  assert.equal(createdAssigneeId, "user-1");
+
+  await updateLinearIssueAssignee(config.apiUrl, "Bearer access-initial", {
+    issueId: "issue-1",
+    assigneeEmail: "reviewer@example.com"
+  });
+  await updateLinearIssueAssignee(config.apiUrl, "Bearer access-initial", {
+    issueId: "issue-1",
+    assigneeEmail: null
+  });
+  assert.deepEqual(updatedAssignees, [
+    { issueId: "issue-1", assigneeId: "user-1" },
+    { issueId: "issue-1", assigneeId: null }
+  ]);
+  await assert.rejects(
+    () => updateLinearIssueAssignee(config.apiUrl, "Bearer access-initial", {
+      issueId: "issue-1",
+      assigneeEmail: "missing@example.com"
+    }),
+    /does not match a Linear workspace member/
+  );
 
   const refreshed = await refreshLinearTokens(config, "refresh-initial");
   assert.equal(refreshed.accessToken, "access-refreshed");

@@ -1,4 +1,5 @@
-import type { LinearIssueLink, LinearTeam } from "../../shared/types.js";
+import type { Finding, LinearIssueLink, LinearTeam } from "../../shared/types.js";
+import { urlWithSearchParams } from "./utils.js";
 
 export const DEFAULT_LINEAR_API_URL = "https://api.linear.app/graphql";
 export const DEFAULT_LINEAR_OAUTH_URL = "https://api.linear.app/oauth";
@@ -46,17 +47,61 @@ export function readLinearOAuthConfig(values: {
 }
 
 export function linearAuthorizationUrl(config: LinearOAuthConfig, redirectUri: string, state: string) {
-  const url = new URL(LINEAR_AUTHORIZE_URL);
-  url.search = new URLSearchParams({
+  return urlWithSearchParams(LINEAR_AUTHORIZE_URL, {
     actor: "app",
     client_id: config.clientId,
     prompt: "consent",
     redirect_uri: redirectUri,
     response_type: "code",
-    scope: "issues:create",
+    scope: "issues:create,write",
     state
-  }).toString();
-  return url.toString();
+  });
+}
+
+type LinearFinding = Pick<Finding,
+  "assigneeEmail" | "linearIssueId" | "linearIssueIdentifier" | "title"
+>;
+
+type LinearFindingIssueInput = {
+  teamId: string;
+  finding: LinearFinding;
+  description: string;
+  createdBy?: string;
+};
+
+export function linearIssueReference(finding: LinearFinding) {
+  return finding.linearIssueId || finding.linearIssueIdentifier;
+}
+
+function linearIssueCreateInput(input: LinearFindingIssueInput) {
+  return {
+    teamId: input.teamId,
+    title: input.finding.title,
+    description: input.description,
+    assigneeEmail: input.finding.assigneeEmail,
+    ...(input.createdBy ? { createdBy: input.createdBy } : {})
+  };
+}
+
+export function configuredLinearTeamId(oauthTokens: unknown, teamId: unknown) {
+  const value = String(teamId || "").trim();
+  return oauthTokens && value ? value : null;
+}
+
+/** Repeats a Linear assignee update until the finding state stays unchanged across the request. */
+export async function convergeLinearIssueAssignee<T extends LinearFinding>(
+  readFinding: () => T | Promise<T>,
+  syncAssignee: (finding: T) => Promise<void>
+) {
+  let target = await readFinding();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await syncAssignee(target);
+    const current = await readFinding();
+    if (current.assigneeEmail === target.assigneeEmail &&
+        linearIssueReference(current) === linearIssueReference(target)) return true;
+    target = current;
+  }
+  return false;
 }
 
 export async function exchangeLinearCode(config: LinearOAuthConfig, redirectUri: string, code: string): Promise<LinearConnection> {
@@ -131,8 +176,11 @@ export async function listLinearTeams(apiUrl: string, authorization: string): Pr
 export async function createLinearAppIssue(
   apiUrl: string,
   authorization: string,
-  input: { teamId: string; title: string; description: string; createdBy?: string }
+  input: { teamId: string; title: string; description: string; createdBy?: string; assigneeEmail?: string | null }
 ): Promise<LinearIssueLink> {
+  const assigneeId = input.assigneeEmail
+    ? await linearUserIdByEmail(apiUrl, authorization, input.assigneeEmail)
+    : undefined;
   const result = await linearGraphql<{
     issueCreate?: { success?: boolean; issue?: LinearIssueLink };
   }>(apiUrl, authorization, `mutation BugsprayCreateIssue($input: IssueCreateInput!) {
@@ -142,12 +190,73 @@ export async function createLinearAppIssue(
       teamId: input.teamId,
       title: input.title,
       description: input.description,
+      ...(assigneeId ? { assigneeId } : {}),
       ...(input.createdBy ? { createAsUser: input.createdBy } : {})
     }
   });
   const issue = result.issueCreate?.issue;
   if (!result.issueCreate?.success || !issue?.url) throw new LinearApiError("Linear did not return a created issue.");
   return issue;
+}
+
+export function createLinearFindingIssue(
+  apiUrl: string,
+  authorization: string,
+  input: LinearFindingIssueInput
+) {
+  return createLinearAppIssue(apiUrl, authorization, linearIssueCreateInput(input));
+}
+
+/**
+ * Updates a Linear issue owner, resolving a member email or clearing ownership for null.
+ * Propagates Linear lookup and mutation failures.
+ */
+export async function updateLinearIssueAssignee(
+  apiUrl: string,
+  authorization: string,
+  input: { issueId: string; assigneeEmail: string | null }
+) {
+  const assigneeId = input.assigneeEmail
+    ? await linearUserIdByEmail(apiUrl, authorization, input.assigneeEmail)
+    : null;
+  const result = await linearGraphql<{
+    issueUpdate?: { success?: boolean };
+  }>(apiUrl, authorization, `mutation BugsprayAssignIssue($id: String!, $input: IssueUpdateInput!) {
+    issueUpdate(id: $id, input: $input) { success }
+  }`, { id: input.issueId, input: { assigneeId } });
+  if (!result.issueUpdate?.success) throw new LinearApiError("Linear did not update the issue assignee.");
+}
+
+/**
+ * Synchronizes a linked Linear issue to the finding owner and skips unlinked findings without authorizing.
+ * Propagates Linear lookup and mutation failures.
+ */
+export async function updateLinearFindingAssignee(
+  apiUrl: string,
+  authorization: () => string | Promise<string>,
+  finding: LinearFinding
+) {
+  const issueId = linearIssueReference(finding);
+  if (!issueId) return;
+  await updateLinearIssueAssignee(apiUrl, await authorization(), {
+    issueId,
+    assigneeEmail: finding.assigneeEmail
+  });
+}
+
+async function linearUserIdByEmail(apiUrl: string, authorization: string, email: string) {
+  const result = await linearGraphql<{
+    users?: { nodes?: Array<{ id?: string; email?: string }> };
+  }>(apiUrl, authorization, `query BugsprayLinearUser($email: String!) {
+    users(first: 2, filter: { email: { eq: $email } }) { nodes { id email } }
+  }`, { email });
+  const user = result.users?.nodes?.find((candidate) =>
+    candidate.id && candidate.email?.toLowerCase() === email.toLowerCase()
+  );
+  if (!user?.id) {
+    throw new LinearApiError(`${email} does not match a Linear workspace member.`);
+  }
+  return user.id;
 }
 
 async function linearTokenRequest(config: LinearOAuthConfig, body: URLSearchParams): Promise<LinearOAuthTokens> {

@@ -1,4 +1,5 @@
 export const expectedRemoteMcpToolNames = [
+  "assign_finding",
   "get_feedback",
   "get_finding",
   "get_finding_video_download",
