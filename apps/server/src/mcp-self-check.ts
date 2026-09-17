@@ -403,9 +403,12 @@ try {
   const submitTool = tools.tools.find((tool) => tool.name === "submit_finding");
   const reportingGuideTool = tools.tools.find((tool) => tool.name === "get_reporting_guide");
   const assignTool = tools.tools.find((tool) => tool.name === "assign_finding");
+  const severityTool = tools.tools.find((tool) => tool.name === "update_finding_severity");
   const updateTool = tools.tools.find((tool) => tool.name === "update_finding_status");
   assert.match(JSON.stringify(assignTool?.inputSchema), /assigneeEmail/);
   assert.match(JSON.stringify(assignTool?.inputSchema), /null/);
+  assert.match(JSON.stringify(severityTool?.inputSchema), /severity/);
+  assert.match(severityTool?.description || "", /Critical to Urgent/);
   assert.match(reportingGuideTool?.description || "", /call this before new discovery/i);
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /dismissed/);
@@ -809,6 +812,12 @@ try {
     arguments: { findingId: "finding_1", assigneeEmail: null }
   });
   assert.deepEqual(JSON.parse(updatedFindingBodies[5]), { assigneeEmail: null });
+  const reprioritizedFinding = await client.callTool({
+    name: "update_finding_severity",
+    arguments: { findingId: "finding_1", severity: 9 }
+  });
+  assert.match(JSON.stringify(reprioritizedFinding.content), /severity/);
+  assert.deepEqual(JSON.parse(updatedFindingBodies[6]), { severity: 9 });
   const canonicalRepro = await client.callTool({
     name: "run_finding_repro",
     arguments: { findingId: "finding_1" }

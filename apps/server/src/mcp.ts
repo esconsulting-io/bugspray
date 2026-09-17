@@ -93,6 +93,10 @@ const severityRubric = `Severity rubric: Choose a one-decimal score from 1.0-10.
 ${FINDING_SEVERITY_BUCKETS.map(({ level, rangeLabel }) => `- ${level} (${rangeLabel}): ${severityImpact[level]}`).join("\n")}
 
 Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
+const findingSeverityUpdateSchema = z.object({
+  findingId: z.string().trim().min(1),
+  severity: z.number().min(1).max(10).describe(severityRubric)
+}).strict();
 const sharedFixtureGuidance =
   "For existing shared data, locate records by stable identity and assert behavioral preconditions instead of mutable displayed values. A hard-coded workflow must verify those preconditions before Repro 1 and report fixture_changed: when they no longer hold. Never hardcode amounts, counts, dates, or timestamps unless that exact value is the symptom. Read current values at runtime and continue when the required preconditions still hold; use inconclusive only when the stable identity or required preconditions are absent. Explicitly set every stateful filter, scope, period, and sort that affects the result instead of inheriting browser-profile state.";
 const generatedContentInvariantGuidance =
@@ -711,7 +715,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. Use in_progress only while actively working on it; when connected as a Bugspray user, this also assigns the finding to that user. Use fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
+        "Move a published finding through the remediation workflow. A linked Linear issue moves with it: open to Backlog, in_progress to Started, fixed to Completed, and dismissed or duplicate to Canceled; needs_review leaves Linear unchanged. Use in_progress only while actively working on it; when connected as a Bugspray user, this also assigns the finding to that user. Use fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
         status: z.enum(MCP_SETTABLE_FINDING_STATUSES),
@@ -732,6 +736,22 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status, falsePositiveFeedback })
     })))
+  );
+
+  server.registerTool(
+    "update_finding_severity",
+    {
+      title: "Update bugspray finding severity",
+      description:
+        "Update a finding's 1.0–10.0 severity. A linked Linear issue priority moves with it: Critical to Urgent, High to High, Medium to Normal, Low to Low, and Negligible to No priority.",
+      inputSchema: findingSeverityUpdateSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+    },
+    async ({ findingId, severity }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ severity })
+    }))
   );
 
   server.registerTool(

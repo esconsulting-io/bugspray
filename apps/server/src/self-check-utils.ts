@@ -48,3 +48,20 @@ export function jsonRequest(method: string, body: unknown): RequestInit {
     body: JSON.stringify(body)
   };
 }
+
+export function linearWorkflowStates(currentStateId: string) {
+  return { data: { issue: { state: { id: currentStateId }, team: { states: { nodes: [
+    { id: "state-backlog", type: "backlog", position: 0 },
+    { id: "state-started", type: "started", position: 0 },
+    { id: "state-completed", type: "completed", position: 0 },
+    { id: "state-canceled", type: "canceled", position: 0 }
+  ] } } } } };
+}
+
+export function isLinearAssigneeOrPriorityMutation(query: string) {
+  return query.includes("BugsprayAssignIssue") || query.includes("BugsprayUpdateIssuePriority");
+}
+
+export function linearIssueUpdateSucceeded() {
+  return { data: { issueUpdate: { success: true } } };
+}
