@@ -90,7 +90,7 @@ import { findingStatuses, statusColor as findingStatusColor, statusLabel } from 
 
 const statuses: readonly FindingStatus[] = findingStatuses;
 const theaterModeStorageKey = "bugspray:theater-mode";
-type FindingSortField = "status" | "severity" | "title" | "url" | "createdAt" | "updatedAt" | "agent" | "lastResult" | "lastRepro";
+type FindingSortField = "status" | "severity" | "title" | "createdAt" | "updatedAt" | "lastResult" | "lastRepro";
 type SortDirection = "asc" | "desc";
 const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortField; direction: SortDirection }> = [
   { value: "newest", label: "Newest", sort: "createdAt", direction: "desc" },
@@ -99,15 +99,7 @@ const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortFi
   { value: "severity_asc", label: "Severity low to high", sort: "severity", direction: "asc" },
   { value: "status", label: "Status", sort: "status", direction: "asc" }
 ];
-const findingSortFields: FindingSortField[] = ["status", "severity", "title", "url", "createdAt", "updatedAt", "agent", "lastResult", "lastRepro"];
-const findingSortLabels: Record<FindingSortField, string> = {
-  status: "Status", severity: "Severity", title: "Title", url: "URL", createdAt: "Found at",
-  updatedAt: "Updated", agent: "Agent", lastResult: "Last repro result", lastRepro: "Last repro run"
-};
-const findingSortOptions = findingSortFields.flatMap((field) => (["desc", "asc"] as const).map((direction) => ({
-  value: `${field}:${direction}`,
-  label: `${findingSortLabels[field]} · ${direction === "asc" ? "ascending" : "descending"}`
-})));
+const findingSortFields: FindingSortField[] = ["status", "severity", "title", "createdAt", "updatedAt", "lastResult", "lastRepro"];
 
 /** Returns the server sort requested by a findings-table header click. */
 export function nextFindingsSort(field: FindingSortField, currentField: FindingSortField, currentDirection: SortDirection) {
@@ -779,17 +771,6 @@ function Dashboard() {
             options={lastReproFilterOptions}
             onValueChange={(value) => updateParam("lastRepro", value)}
             aria-label="Filter by last repro"
-          />
-          <MenuSelect
-            className="w-64"
-            value={`${sortField}:${sortDirection}`}
-            options={findingSortOptions}
-            aria-label="Sort findings"
-            onValueChange={(value) => updateUrl((params) => {
-              const [field, direction] = value.split(":");
-              params.set("sort", field);
-              params.set("direction", direction);
-            })}
           />
           <Button
             className="ml-auto"
