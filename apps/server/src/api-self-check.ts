@@ -1000,6 +1000,22 @@ test("wait for cancellation", async () => {
   assert.ok(linearRequests.some(({ body }) =>
     String(body.query).includes("BugsprayAssignIssue") && body.variables?.input?.assigneeId === null
   ));
+  const assignmentFailureDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  assignmentFailureDb.exec(`CREATE TRIGGER fail_assignment_update
+    BEFORE UPDATE OF assignee_email ON findings
+    BEGIN SELECT RAISE(ABORT, 'Injected assignment write failure'); END`);
+  await json(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { assigneeEmail: "reviewer@example.com" }),
+    500
+  );
+  assignmentFailureDb.exec("DROP TRIGGER fail_assignment_update");
+  assert.equal(assignmentFailureDb.prepare("SELECT assignee_email FROM findings WHERE id = ?")
+    .get(automaticFinding.id)?.assignee_email, null);
+  assignmentFailureDb.close();
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayAssignIssue")
+  ).at(-1)?.body.variables?.input?.assigneeId, null, "a failed local write restores Linear ownership");
   await json(
     `${baseUrl}/api/findings/${automaticFinding.id}`,
     jsonRequest("PATCH", { assigneeEmail: "linear-missing@example.com" }),
@@ -1034,7 +1050,6 @@ test("wait for cancellation", async () => {
     { from_value: "6.0", to_value: "7.0" }
   ]);
   activityDb.close();
-  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { assigneeEmail: null }));
   const heldAssignment = linearAssignmentGate("linear-user-reviewer");
   heldLinearAssignment = heldAssignment.gate;
   const firstConcurrentAssignment = fetch(

@@ -66,7 +66,8 @@ import {
   parseFindingAssigneeEmail,
   parseFindingComment,
   reproActivityActor,
-  requireAssignableMember
+  requireAssignableMember,
+  requireExpectedFindingAssignee
 } from "./finding-activity.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { asTenantMember } from "./tenant-row.js";
@@ -2176,11 +2177,13 @@ async function mcpFindingUploads(
   return uploads;
 }
 
+type WorkerMcpActivityActor = FindingActivityActor & { email?: string };
+
 export function createWorkerMcpApiRequest(
   env: BugsprayBindings,
   discoveryControl?: DiscoveryContainerControl,
   actorRole?: TenantRole,
-  activityActor: FindingActivityActor = { type: "service", id: "mcp-agent", name: "MCP agent" }
+  activityActor: WorkerMcpActivityActor = { type: "service", id: "mcp-agent", name: "MCP agent" }
 ) {
   validateBindings(env);
   return async (pathname: string, init?: RequestInit): Promise<unknown> => {
@@ -2313,37 +2316,13 @@ export function createWorkerMcpApiRequest(
         throw badRequest("MCP agents may set status to open, in_progress, fixed, duplicate, or dismissed with non-empty falsePositiveFeedback; pass null with a non-dismissed status to withdraw feedback.");
       }
       const findingIdentifier = decodeRouteSegment(findingUpdateMatch[1]);
-      const finding = await getWorkerFinding(env, findingIdentifier);
+      let finding = await getWorkerFinding(env, findingIdentifier);
       if (!finding) throw new HttpError(404, "Finding not found.");
       if (assignmentUpdate) {
-        const assigneeEmail = await prepareWorkerAssigneeUpdate(env, finding, body.assigneeEmail);
-        if (assigneeEmail === finding.assigneeEmail) return finding;
-        const timestamp = nowIso();
-        const results = await env.DB.batch([
-          findingChangeActivityStatement(env, {
-            findingId: finding.id,
-            kind: "assignee_changed",
-            actor: activityActor,
-            toValue: assigneeEmail,
-            createdAt: timestamp,
-            expectedAssigneeEmail: finding.assigneeEmail
-          }),
-          statement(env.DB, "UPDATE findings SET assignee_email = ?, updated_at = ? WHERE id = ? AND assignee_email IS ?", [
-            assigneeEmail,
-            timestamp,
-            finding.id,
-            finding.assigneeEmail
-          ])
-        ]);
-        if (!results.at(-1)?.meta.changes) {
-          await throwWorkerAssignmentConflict(env, finding.id);
-        }
-        const current = await refreshWorkerFindingAfterLinkChange(
-          env,
-          finding,
-          await getWorkerFinding(env, finding.id)
-        );
-        return current;
+        return assignWorkerFinding(env, finding, body.assigneeEmail, activityActor);
+      }
+      if (status === "in_progress" && activityActor.type === "user" && activityActor.email) {
+        finding = await assignWorkerFinding(env, finding, activityActor.email, activityActor);
       }
       const updates = ["status = ?"];
       const values: SqlValue[] = [status];
@@ -3594,12 +3573,45 @@ async function workerAssigneeEmail(env: BugsprayBindings, value: unknown) {
   return requireAssignableMember(email, member?.role);
 }
 
-async function prepareWorkerAssigneeUpdate(env: BugsprayBindings, finding: Finding, value: unknown) {
+async function assignWorkerFinding(
+  env: BugsprayBindings,
+  finding: Finding,
+  value: unknown,
+  actor: FindingActivityActor
+) {
   const assigneeEmail = await workerAssigneeEmail(env, value);
-  if (assigneeEmail !== finding.assigneeEmail) {
-    await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
+  if (assigneeEmail === finding.assigneeEmail) {
+    await reconcileWorkerLinearIssueAssignee(env, finding.id);
+    const current = await getWorkerFinding(env, finding.id);
+    if (!current) throw new HttpError(404, "Finding not found.");
+    requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
+    return current;
   }
-  return assigneeEmail;
+  await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
+  const timestamp = nowIso();
+  let results;
+  try {
+    results = await env.DB.batch([
+      findingChangeActivityStatement(env, {
+        findingId: finding.id, kind: "assignee_changed", actor, toValue: assigneeEmail, createdAt: timestamp,
+        expectedAssigneeEmail: finding.assigneeEmail
+      }),
+      statement(env.DB, "UPDATE findings SET assignee_email = ?, updated_at = ? WHERE id = ? AND assignee_email IS ?", [
+        assigneeEmail,
+        timestamp,
+        finding.id,
+        finding.assigneeEmail
+      ])
+    ]);
+  } catch (error) {
+    await reconcileWorkerLinearIssueAssignee(env, finding.id);
+    throw error;
+  }
+  if (!results.at(-1)?.meta.changes) await throwWorkerAssignmentConflict(env, finding.id);
+  await reconcileWorkerLinearIssueAssignee(env, finding.id);
+  const current = await getWorkerFinding(env, finding.id);
+  if (!current) throw new HttpError(404, "Finding not found.");
+  return current;
 }
 
 function responseAttribution(res: express.Response) {
@@ -4416,11 +4428,15 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     if (parsedUpdate.authUpdate) {
       await validateAuthSelection(parsedUpdate.authUpdate.requiresAuth, parsedUpdate.authUpdate.authProfileId);
     }
-    const assigneeEmail = req.body.assigneeEmail === undefined
+    const assignmentRequested = req.body.assigneeEmail !== undefined;
+    const assigneeEmail = !assignmentRequested
       ? undefined
-      : await prepareWorkerAssigneeUpdate(env, finding, req.body.assigneeEmail);
+      : await workerAssigneeEmail(env, req.body.assigneeEmail);
     const assignmentChanged = assigneeEmail !== undefined && assigneeEmail !== finding.assigneeEmail;
-    const assignmentGuard = assignmentChanged
+    if (assignmentChanged) {
+      await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
+    }
+    const assignmentGuard = assignmentRequested
       ? { expectedAssigneeEmail: finding.assigneeEmail }
       : {};
     if (req.body.status !== undefined) {
@@ -4443,7 +4459,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         ...assignmentGuard
       }));
     }
-    if (assigneeEmail !== undefined) {
+    if (assignmentChanged) {
       updates.push("assignee_email = ?");
       values.push(assigneeEmail);
       activityStatements.push(findingChangeActivityStatement(env, {
@@ -4455,21 +4471,33 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
         ...assignmentGuard
       }));
     }
+    if (!updates.length && assignmentRequested) {
+      await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      const current = await getFinding(finding.id);
+      requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
+      return res.json(current);
+    }
     if (!updates.length) throw badRequest("No supported updates provided.");
     updates.push("updated_at = ?");
-    values.push(timestamp, finding.id, ...(assignmentChanged ? [finding.assigneeEmail] : []));
-    const results = await env.DB.batch([
-      ...activityStatements,
-      statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
-        assignmentChanged ? " AND assignee_email IS ?" : ""
-      }`, values)
-    ]);
-    if (!results.at(-1)?.meta.changes && assignmentChanged) {
+    values.push(timestamp, finding.id, ...(assignmentRequested ? [finding.assigneeEmail] : []));
+    let results;
+    try {
+      results = await env.DB.batch([
+        ...activityStatements,
+        statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
+          assignmentRequested ? " AND assignee_email IS ?" : ""
+        }`, values)
+      ]);
+    } catch (error) {
+      if (assignmentChanged) await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      throw error;
+    }
+    if (!results.at(-1)?.meta.changes && assignmentRequested) {
       await throwWorkerAssignmentConflict(env, finding.id);
     }
-    const current = assignmentChanged
-      ? await refreshWorkerFindingAfterLinkChange(env, finding, await getFinding(finding.id))
-      : await getFinding(finding.id);
+    if (assignmentRequested) await reconcileWorkerLinearIssueAssignee(env, finding.id);
+    const current = await getFinding(finding.id);
+    if (assignmentRequested) requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
     res.json(current);
   }));
 

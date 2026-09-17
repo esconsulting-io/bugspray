@@ -235,6 +235,7 @@ async function assertion(overrides: Record<string, unknown> = {}) {
 const verifiedAssertion = await authenticateMcpGatewayAssertion(bindings, await assertion());
 assert.equal(verifiedAssertion?.identity.role, "reviewer",
   "the tenant recomputes the current role instead of trusting the assertion");
+assert.equal(verifiedAssertion?.identity.email, "reviewer@example.com");
 assert.equal(verifiedAssertion?.identity.name, "Current Reviewer via ChatGPT");
 assert.equal(
   await mcpGatewayRequestMatches(verifiedAssertion!.requestHash, new TextEncoder().encode(mcpBody)),

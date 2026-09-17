@@ -69,6 +69,7 @@ for (const file of (await readdir(path.join(rootDir, "migrations"))).filter((nam
 
 const sqliteD1 = createSqliteD1(database, { maxBindParameters: 100 });
 let assigneeLookupGate: { entered: () => void; release: Promise<void> } | null = null;
+let failNextBatch = false;
 const db = {
   prepare(sql: string) {
     const prepared = sqliteD1.prepare(sql);
@@ -90,7 +91,13 @@ const db = {
       }
     };
   },
-  batch: sqliteD1.batch
+  async batch(statements: Parameters<typeof sqliteD1.batch>[0]) {
+    if (failNextBatch) {
+      failNextBatch = false;
+      throw new Error("Injected assignment batch failure");
+    }
+    return sqliteD1.batch(statements);
+  }
 };
 
 const objects = new Map<string, Uint8Array>();
@@ -603,9 +610,10 @@ assert.equal(objects.size, 1);
 const inProgress = await api(`/findings/${created.publicNumber}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "in_progress" })
-}) as { id: string; status: string };
+}) as { assigneeEmail: string | null; id: string; status: string };
 assert.equal(inProgress.id, created.id);
 assert.equal(inProgress.status, "in_progress");
+assert.equal(inProgress.assigneeEmail, null, "service actors do not claim findings");
 assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(created.id)?.status, "in_progress");
 assert.deepEqual({ ...database.prepare(`SELECT kind, actor_type, actor_id, actor_name, from_value, to_value
   FROM finding_activity WHERE finding_id = ? ORDER BY created_at DESC LIMIT 1`).get(created.id) }, {
@@ -678,6 +686,23 @@ try {
     body: JSON.stringify({ assigneeEmail: null })
   }) as { assigneeEmail: string | null };
   assert.equal(unassignedByAgent.assigneeEmail, null);
+  failNextBatch = true;
+  await assert.rejects(api(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ assigneeEmail: "reviewer@example.com" })
+  }), /Injected assignment batch failure/);
+  assert.equal(
+    database.prepare("SELECT assignee_email FROM findings WHERE id = ?").get(created.id)?.assignee_email,
+    null
+  );
+  assert.deepEqual(linearAssignmentRequests.at(-1)?.variables, {
+    id: "issue-1",
+    input: { assigneeId: null }
+  }, "a failed local write restores Linear to the persisted owner");
+  await api(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ assigneeEmail: "reviewer@example.com" })
+  });
   const assigneeActivityCountBeforeRace = Number(database.prepare(
     "SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = ? AND kind = 'assignee_changed'"
   ).get(created.id)?.count || 0);
@@ -707,28 +732,39 @@ try {
     database.prepare("SELECT assignee_email FROM findings WHERE id = ?").get(created.id)?.assignee_email,
     "second-reviewer@example.com"
   );
+  assert.deepEqual(linearAssignmentRequests.at(-1)?.variables, {
+    id: "issue-1",
+    input: { assigneeId: "linear-user-second-reviewer" }
+  }, "a racing same-value repair leaves Linear on the persisted owner");
   assert.equal(Number(database.prepare(
     "SELECT COUNT(*) AS count FROM finding_activity WHERE finding_id = ? AND kind = 'assignee_changed'"
   ).get(created.id)?.count || 0), assigneeActivityCountBeforeRace + 1);
   assert.deepEqual({ ...database.prepare(`SELECT from_value, to_value FROM finding_activity
     WHERE finding_id = ? AND kind = 'assignee_changed' ORDER BY rowid DESC LIMIT 1`).get(created.id) }, {
-    from_value: null,
+    from_value: "reviewer@example.com",
     to_value: "second-reviewer@example.com"
   });
+  const reviewerApi = createWorkerMcpApiRequest(
+    bindings,
+    undefined,
+    "reviewer",
+    { type: "user", id: "reviewer@example.com", email: "reviewer@example.com", name: "Review User" }
+  );
+  const claimedByRequestingUser = await reviewerApi(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "in_progress" })
+  }) as { assigneeEmail: string; status: string };
+  assert.deepEqual(
+    { assigneeEmail: claimedByRequestingUser.assigneeEmail, status: claimedByRequestingUser.status },
+    { assigneeEmail: "reviewer@example.com", status: "in_progress" }
+  );
 } finally {
   globalThis.fetch = fetchBeforeLinearAssignment;
 }
-assert.deepEqual(linearAssignmentRequests.map(({ variables }) => variables), [
-  { email: "reviewer@example.com" },
-  { id: "issue-1", input: { assigneeId: "linear-user-reviewer" } },
-  { id: "issue-1", input: { assigneeId: null } },
-  { email: "reviewer@example.com" },
-  { id: "issue-1", input: { assigneeId: "linear-user-reviewer" } },
-  { email: "second-reviewer@example.com" },
-  { id: "issue-1", input: { assigneeId: "linear-user-second-reviewer" } },
-  { email: "second-reviewer@example.com" },
-  { id: "issue-1", input: { assigneeId: "linear-user-second-reviewer" } }
-]);
+assert.deepEqual(linearAssignmentRequests.at(-1)?.variables, {
+  id: "issue-1",
+  input: { assigneeId: "linear-user-reviewer" }
+});
 database.prepare("UPDATE findings SET linear_issue_id = NULL WHERE id = ?").run(created.id);
 await assert.rejects(() => api(`/findings/${created.id}`, {
   method: "PATCH",

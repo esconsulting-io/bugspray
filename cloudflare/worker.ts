@@ -469,7 +469,7 @@ async function handleMcpRequest(
       discoveryContainerControl(requestBindings),
       interactiveIdentity?.role,
       interactiveIdentity
-        ? { type: "user", id: interactiveIdentity.id, name: interactiveIdentity.name }
+        ? { type: "user", id: interactiveIdentity.id, email: interactiveIdentity.email, name: interactiveIdentity.name }
         : managedToken
           ? { type: "service", id: managedToken.id, name: managedToken.name }
           : { type: "service", id: "bootstrap-service-token", name: "Default service token" }

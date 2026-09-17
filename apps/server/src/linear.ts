@@ -207,6 +207,10 @@ export function createLinearFindingIssue(
   return createLinearAppIssue(apiUrl, authorization, linearIssueCreateInput(input));
 }
 
+/**
+ * Updates a Linear issue owner, resolving a member email or clearing ownership for null.
+ * Propagates Linear lookup and mutation failures.
+ */
 export async function updateLinearIssueAssignee(
   apiUrl: string,
   authorization: string,
@@ -223,6 +227,10 @@ export async function updateLinearIssueAssignee(
   if (!result.issueUpdate?.success) throw new LinearApiError("Linear did not update the issue assignee.");
 }
 
+/**
+ * Synchronizes a linked Linear issue to the finding owner and skips unlinked findings without authorizing.
+ * Propagates Linear lookup and mutation failures.
+ */
 export async function updateLinearFindingAssignee(
   apiUrl: string,
   authorization: () => string | Promise<string>,

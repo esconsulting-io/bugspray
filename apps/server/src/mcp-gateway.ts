@@ -110,6 +110,7 @@ export async function authenticateMcpGatewayAssertion(
   return {
     identity: {
       id: `gateway:${clientId}:${actorId}`,
+      email: actorEmail,
       name: `${actorName} via ${clientName}`.slice(0, 200),
       role: currentRole
     },
