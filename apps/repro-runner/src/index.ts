@@ -835,8 +835,12 @@ export async function trimVideo(videoPath: string, startMs: number, durationMs =
   }
 }
 
+function videoStartAt(timing: VideoTiming) {
+  return Number(timing.steps?.[0]?.startedAt ?? timing.firstActionAt);
+}
+
 export function videoStartOffset(recordingReadyAt: number, timing: VideoTiming) {
-  const startMs = Number(timing.firstActionAt) - recordingReadyAt;
+  const startMs = videoStartAt(timing) - recordingReadyAt;
   return Number.isFinite(startMs) && startMs > 0 ? startMs : 0;
 }
 
@@ -851,7 +855,7 @@ export function reproStepTimingArtifact(timing: VideoTiming, expectedStepCount: 
   if (steps.length !== expectedStepCount) {
     throw new Error(`Expected ${expectedStepCount} repro step marker${expectedStepCount === 1 ? "" : "s"} to execute, but recorded ${steps.length}.`);
   }
-  const baseAt = Number(trimmed ? timing.firstActionAt : timing.captureStartedAt);
+  const baseAt = trimmed ? videoStartAt(timing) : Number(timing.captureStartedAt);
   if (!Number.isFinite(baseAt)) throw new Error("The repro video start time was not recorded.");
   return {
     version: 1 as const,

@@ -138,13 +138,17 @@ assert.throws(() => parseBundle({
   script: { filename: "repro.spec.ts", contentBase64: Buffer.from("// repro").toString("base64") }
 }), /reproStepCount/);
 assert.equal(videoStartOffset(10_000, { firstActionAt: 15_000 }), 5_000);
+assert.equal(videoStartOffset(10_000, {
+  firstActionAt: 12_000,
+  steps: [{ index: 1, startedAt: 15_000 }]
+}), 5_000);
 assert.equal(videoStartOffset(20_000, { firstActionAt: 15_000 }), 0);
 assert.equal(videoTrimDuration(10_000, { firstActionAt: 15_000, videoEndedAt: 30_000 }), 15_000);
 assert.equal(videoTrimDuration(10_000, { videoEndedAt: 30_000 }), 20_000);
 assert.equal(videoTrimDuration(10_000, { firstActionAt: 15_000 }), 0);
 assert.deepEqual(reproStepTimingArtifact({
   captureStartedAt: 11_000,
-  firstActionAt: 12_000,
+  firstActionAt: 11_500,
   steps: [
     { index: 1, startedAt: 12_000 },
     { index: 2, startedAt: 15_250 },
