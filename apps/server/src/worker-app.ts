@@ -72,7 +72,7 @@ import {
 } from "./finding-activity.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { asTenantMember } from "./tenant-row.js";
-import { parseFindingFieldUpdates } from "./finding-update.js";
+import { optimisticFindingUpdateGuard, parseFindingFieldUpdates } from "./finding-update.js";
 import { auditStatement } from "./audit-events.js";
 import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
 import { registerMcpGatewayTenantRoutes } from "./mcp-gateway.js";
@@ -158,7 +158,10 @@ import {
   convergeLinearIssuePriority,
   convergeLinearIssueStatus,
   createLinearFindingIssue,
+  linkedLinearIssue,
+  linearIssueStatusCompensation,
   linearIssueReference,
+  recoverLinearIssueChanges,
   type LinearIssueStatusCompensation,
   restoreLinearIssueStatus,
   updateLinearFindingAssignee,
@@ -2369,12 +2372,13 @@ export function createWorkerMcpApiRequest(
       }
       const requestedStatus = status as FindingStatus;
       let statusCompensation: LinearIssueStatusCompensation | undefined;
-      try {
-        statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
-      } catch (error) {
-        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
-        throw error;
-      }
+      const recoverStatus = (error: unknown) => recoverWorkerLinearIssueChanges(
+        env, finding.id, false, false, true, statusCompensation, error
+      );
+      statusCompensation = await withWorkerLinearIssueRecovery(
+        () => syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus }),
+        recoverStatus
+      );
       const updates = ["status = ?"];
       const values: SqlValue[] = [status];
       if (typeof falsePositiveFeedback === "string") {
@@ -2400,13 +2404,7 @@ export function createWorkerMcpApiRequest(
         ...values,
         finding.status
       ]));
-      let results;
-      try {
-        results = await env.DB.batch(statements);
-      } catch (error) {
-        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
-        throw error;
-      }
+      const results = await withWorkerLinearIssueRecovery(() => env.DB.batch(statements), recoverStatus);
       const result = results.at(-1)!;
       if (!result.meta.changes) await throwWorkerStatusConflict(env, finding.id, statusCompensation);
       await reconcileWorkerLinearIssueStatus(env, finding.id);
@@ -4505,7 +4503,11 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       : await workerAssigneeEmail(env, req.body.assigneeEmail);
     const assignmentChanged = assigneeEmail !== undefined && assigneeEmail !== finding.assigneeEmail;
     let statusCompensation: LinearIssueStatusCompensation | undefined;
-    try {
+    const recoverChanges = (error: unknown) => recoverWorkerLinearIssueChanges(
+      env, finding.id, assignmentChanged, priorityRequested,
+      requestedStatus !== undefined, statusCompensation, error
+    );
+    await withWorkerLinearIssueRecovery(async () => {
       if (assignmentChanged) await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
       if (priorityRequested) {
         await syncWorkerLinearIssuePriority(env, { ...finding, severity: parsedUpdate.severityUpdate! });
@@ -4513,14 +4515,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       if (requestedStatus !== undefined) {
         statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
       }
-    } catch (error) {
-      if (requestedStatus !== undefined) {
-        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
-      }
-      if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
-      if (assignmentChanged) await reconcileWorkerLinearIssueAssignee(env, finding.id);
-      throw error;
-    }
+    }, recoverChanges);
     const updateGuards = {
       ...(assignmentRequested ? { expectedAssigneeEmail: finding.assigneeEmail } : {}),
       ...(requestedStatus !== undefined ? { expectedStatus: finding.status } : {})
@@ -4564,37 +4559,21 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       return res.json(current);
     }
     if (!updates.length) throw badRequest("No supported updates provided.");
+    const sqlGuard = optimisticFindingUpdateGuard(finding, assignmentRequested, requestedStatus !== undefined);
     updates.push("updated_at = ?");
-    values.push(
-      timestamp,
-      finding.id,
-      ...(assignmentRequested ? [finding.assigneeEmail] : []),
-      ...(requestedStatus !== undefined ? [finding.status] : [])
-    );
-    let results;
-    try {
-      results = await env.DB.batch([
+    values.push(timestamp, finding.id, ...sqlGuard.values);
+    const results = await withWorkerLinearIssueRecovery(
+      () => env.DB.batch([
         ...activityStatements,
-        statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
-          assignmentRequested ? " AND assignee_email IS ?" : ""
-        }${
-          requestedStatus !== undefined ? " AND status = ?" : ""
-        }`, values)
-      ]);
-    } catch (error) {
-      if (requestedStatus !== undefined) {
-        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
-      }
-      if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
-      if (assignmentChanged) await reconcileWorkerLinearIssueAssignee(env, finding.id);
-      throw error;
-    }
+        statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${sqlGuard.clause}`, values)
+      ]),
+      recoverChanges
+    );
     if (!results.at(-1)?.meta.changes && (assignmentRequested || requestedStatus !== undefined)) {
-      if (requestedStatus !== undefined) {
-        await recoverWorkerLinearIssueStatus(env, finding.id, statusCompensation);
-      }
-      if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
-      if (assignmentRequested) await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      await recoverWorkerLinearIssueChanges(
+        env, finding.id, assignmentRequested, priorityRequested,
+        requestedStatus !== undefined, statusCompensation
+      );
       if (!await getWorkerFinding(env, finding.id)) throw new HttpError(404, "Finding not found.");
       throw new HttpError(409, "Finding changed concurrently. Retry the update.");
     }
@@ -4647,16 +4626,10 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const finding = await getFinding(routeParam(req.params.id));
     if (!finding) return res.status(404).json({ error: "Finding not found." });
     if (finding.linearIssueUrl) {
-      await Promise.all([
-        reconcileWorkerLinearIssueAssignee(env, finding.id),
-        reconcileWorkerLinearIssuePriority(env, finding.id),
-        reconcileWorkerLinearIssueStatus(env, finding.id)
-      ]);
-      return res.json({ created: false, issue: {
-        id: finding.linearIssueId || "",
-        identifier: finding.linearIssueIdentifier || "",
-        url: finding.linearIssueUrl
-      } });
+      await reconcileWorkerLinearIssueAssignee(env, finding.id);
+      await reconcileWorkerLinearIssuePriority(env, finding.id);
+      await reconcileWorkerLinearIssueStatus(env, finding.id);
+      return res.json({ created: false, issue: linkedLinearIssue(finding) });
     }
     const actor = responseActor(res);
     const created = await createAndLinkWorkerLinearIssue(
@@ -5315,11 +5288,7 @@ async function syncWorkerLinearIssueAssignee(
   env: BugsprayBindings,
   finding: Finding
 ) {
-  await updateLinearFindingAssignee(
-    linearApiUrl(env),
-    async () => `Bearer ${await linearAccessToken(env)}`,
-    finding
-  );
+  await updateLinearFindingAssignee(linearApiUrl(env), workerLinearAuthorization(env), finding);
 }
 
 async function requireWorkerFinding(env: BugsprayBindings, findingId: string) {
@@ -5329,43 +5298,43 @@ async function requireWorkerFinding(env: BugsprayBindings, findingId: string) {
 }
 
 async function reconcileWorkerLinearIssueAssignee(env: BugsprayBindings, findingId: string) {
-  const stable = await convergeLinearIssueAssignee(
-    () => requireWorkerFinding(env, findingId),
-    (finding) => syncWorkerLinearIssueAssignee(env, finding)
+  await requireStableWorkerLinearIssue(
+    convergeLinearIssueAssignee(() => requireWorkerFinding(env, findingId),
+      (finding) => syncWorkerLinearIssueAssignee(env, finding)),
+    "Finding assignment kept changing. Retry the assignment."
   );
-  if (!stable) throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
 }
 
 async function syncWorkerLinearIssuePriority(env: BugsprayBindings, finding: Finding) {
-  await updateLinearFindingPriority(
-    linearApiUrl(env),
-    async () => `Bearer ${await linearAccessToken(env)}`,
-    finding
-  );
+  await updateLinearFindingPriority(linearApiUrl(env), workerLinearAuthorization(env), finding);
 }
 
 async function reconcileWorkerLinearIssuePriority(env: BugsprayBindings, findingId: string) {
-  const stable = await convergeLinearIssuePriority(
-    () => requireWorkerFinding(env, findingId),
-    (finding) => syncWorkerLinearIssuePriority(env, finding)
+  await requireStableWorkerLinearIssue(
+    convergeLinearIssuePriority(() => requireWorkerFinding(env, findingId),
+      (finding) => syncWorkerLinearIssuePriority(env, finding)),
+    "Finding severity kept changing. Retry the severity update."
   );
-  if (!stable) throw new HttpError(409, "Finding severity kept changing. Retry the severity update.");
 }
 
 async function syncWorkerLinearIssueStatus(env: BugsprayBindings, finding: Finding) {
-  return updateLinearFindingStatus(
-    linearApiUrl(env),
-    async () => `Bearer ${await linearAccessToken(env)}`,
-    finding
-  );
+  return updateLinearFindingStatus(linearApiUrl(env), workerLinearAuthorization(env), finding);
 }
 
 async function reconcileWorkerLinearIssueStatus(env: BugsprayBindings, findingId: string) {
-  const stable = await convergeLinearIssueStatus(
-    () => requireWorkerFinding(env, findingId),
-    (finding) => syncWorkerLinearIssueStatus(env, finding)
+  await requireStableWorkerLinearIssue(
+    convergeLinearIssueStatus(() => requireWorkerFinding(env, findingId),
+      (finding) => syncWorkerLinearIssueStatus(env, finding)),
+    "Finding status kept changing. Retry the status update."
   );
-  if (!stable) throw new HttpError(409, "Finding status kept changing. Retry the status update.");
+}
+
+function workerLinearAuthorization(env: BugsprayBindings) {
+  return async () => `Bearer ${await linearAccessToken(env)}`;
+}
+
+async function requireStableWorkerLinearIssue(stable: Promise<boolean>, message: string) {
+  if (!await stable) throw new HttpError(409, message);
 }
 
 async function recoverWorkerLinearIssueStatus(
@@ -5381,6 +5350,36 @@ async function recoverWorkerLinearIssueStatus(
     );
   }
   await reconcileWorkerLinearIssueStatus(env, findingId);
+}
+
+async function recoverWorkerLinearIssueChanges(
+  env: BugsprayBindings,
+  findingId: string,
+  ...changes: [boolean, boolean, boolean, LinearIssueStatusCompensation?, unknown?]
+) {
+  const [assignment, priority, status, statusCompensation, error] = changes;
+  await recoverLinearIssueChanges({
+    assignment,
+    priority,
+    status,
+    statusCompensation,
+    error,
+    recoverStatus: (compensation) => recoverWorkerLinearIssueStatus(env, findingId, compensation),
+    reconcilePriority: () => reconcileWorkerLinearIssuePriority(env, findingId),
+    reconcileAssignee: () => reconcileWorkerLinearIssueAssignee(env, findingId)
+  });
+}
+
+async function withWorkerLinearIssueRecovery<T>(
+  operation: () => Promise<T>,
+  recover: (error: unknown) => Promise<void>
+) {
+  try {
+    return await operation();
+  } catch (error) {
+    await recover(error);
+    throw error;
+  }
 }
 
 async function throwWorkerAssignmentConflict(env: BugsprayBindings, findingId: string): Promise<never> {

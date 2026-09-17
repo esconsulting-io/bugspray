@@ -61,7 +61,7 @@ import {
   reproActivityActor
 } from "./finding-activity.js";
 import { asTenantMember } from "./tenant-row.js";
-import { parseFindingFieldUpdates } from "./finding-update.js";
+import { optimisticFindingUpdateGuard, parseFindingFieldUpdates } from "./finding-update.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import {
   FINDING_LIST_COLUMNS,
@@ -123,6 +123,7 @@ import {
   createLinearFindingIssue,
   DEFAULT_LINEAR_API_URL,
   exchangeLinearCode,
+  linkedLinearIssue,
   linearAuthorizationUrl,
   linearIssueStatusCompensation,
   linearIssueReference,
@@ -131,6 +132,7 @@ import {
   type LinearOAuthTokens,
   readLinearOAuthConfig,
   refreshLinearTokens,
+  recoverLinearIssueChanges as recoverSyncedLinearIssueChanges,
   restoreLinearIssueStatus,
   revokeLinearTokens,
   updateLinearFindingAssignee,
@@ -1081,6 +1083,26 @@ async function recoverLinearIssueStatus(
     }
   }
   await reconcileLinearIssueStatus(findingId);
+}
+
+async function recoverLinearIssueChanges(
+  findingId: string,
+  assignment: boolean,
+  priority: boolean,
+  status: boolean,
+  statusCompensation?: LinearIssueStatusCompensation,
+  error?: unknown
+) {
+  await recoverSyncedLinearIssueChanges({
+    assignment,
+    priority,
+    status,
+    statusCompensation,
+    error,
+    recoverStatus: (compensation) => recoverLinearIssueStatus(findingId, compensation),
+    reconcilePriority: () => reconcileLinearIssuePriority(findingId),
+    reconcileAssignee: () => reconcileLinearIssueAssignee(findingId)
+  });
 }
 
 async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
@@ -2786,6 +2808,9 @@ app.patch("/api/findings/:id", async (req, res) => {
       }
     }
     let statusCompensation: LinearIssueStatusCompensation | undefined;
+    const recoverChanges = (error?: unknown, assignment = assignmentChanged) => recoverLinearIssueChanges(
+      finding.id, assignment, priorityRequested, requestedStatus !== undefined, statusCompensation, error
+    );
     try {
       if (assignmentChanged) await syncLinearIssueAssignee({ ...finding, assigneeEmail: assigneeEmail! });
       if (priorityRequested) await syncLinearIssuePriority({ ...finding, severity: severityUpdate! });
@@ -2793,11 +2818,7 @@ app.patch("/api/findings/:id", async (req, res) => {
         statusCompensation = await syncLinearIssueStatus({ ...finding, status: requestedStatus });
       }
     } catch (error) {
-      if (requestedStatus !== undefined) {
-        await recoverLinearIssueStatus(finding.id, statusCompensation || linearIssueStatusCompensation(error));
-      }
-      if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
-      if (assignmentChanged) await reconcileLinearIssueAssignee(finding.id);
+      await recoverChanges(error);
       throw error;
     }
     if (updates.length === 0) {
@@ -2807,13 +2828,9 @@ app.patch("/api/findings/:id", async (req, res) => {
       requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
       return res.json(current);
     }
+    const updateGuard = optimisticFindingUpdateGuard(finding, assignmentRequested, requestedStatus !== undefined);
     updates.push("updated_at = ?");
-    params.push(
-      timestamp,
-      finding.id,
-      ...(assignmentRequested ? [finding.assigneeEmail] : []),
-      ...(requestedStatus !== undefined ? [finding.status] : [])
-    );
+    params.push(timestamp, finding.id, ...updateGuard.values);
     let updated: boolean;
     try {
       updated = inImmediateTransaction(() => {
@@ -2851,27 +2868,18 @@ app.patch("/api/findings/:id", async (req, res) => {
             createdAt: timestamp
           });
         }
-        const result = db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?${
-          assignmentRequested ? " AND assignee_email IS ?" : ""
-        }${
-          requestedStatus !== undefined ? " AND status = ?" : ""
-        }`).run(...params);
+        const result = db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?${updateGuard.clause}`)
+          .run(...params);
         if (!result.changes) return false;
         for (const event of activity) insertFindingActivity(event);
         return true;
       });
     } catch (error) {
-      if (requestedStatus !== undefined) {
-        await recoverLinearIssueStatus(finding.id, statusCompensation || linearIssueStatusCompensation(error));
-      }
-      if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
-      if (assignmentChanged) await reconcileLinearIssueAssignee(finding.id);
+      await recoverChanges(error);
       throw error;
     }
     if (!updated && (assignmentRequested || requestedStatus !== undefined)) {
-      if (requestedStatus !== undefined) await recoverLinearIssueStatus(finding.id, statusCompensation);
-      if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
-      if (assignmentRequested) await reconcileLinearIssueAssignee(finding.id);
+      await recoverChanges(undefined, assignmentRequested);
       throw new HttpError(409, "Finding changed concurrently. Retry the update.");
     }
     if (assignmentRequested) await reconcileLinearIssueAssignee(finding.id);
@@ -2941,14 +2949,7 @@ app.post("/api/findings/:id/linear", async (req, res, next) => {
         reconcileLinearIssuePriority(finding.id),
         reconcileLinearIssueStatus(finding.id)
       ]);
-      return res.json({
-        created: false,
-        issue: {
-          id: finding.linearIssueId || "",
-          identifier: finding.linearIssueIdentifier || "",
-          url: finding.linearIssueUrl
-        }
-      });
+      return res.json({ created: false, issue: linkedLinearIssue(finding) });
     }
     const issue = await createAndLinkLinearIssue(
       finding,

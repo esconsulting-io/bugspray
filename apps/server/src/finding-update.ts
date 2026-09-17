@@ -3,6 +3,20 @@ import { badRequest, validateTags } from "./validation.js";
 
 const findingStatuses = new Set<FindingStatus>(["needs_review", "open", "in_progress", "fixed", "dismissed", "duplicate"]);
 
+export function optimisticFindingUpdateGuard(
+  finding: Pick<Finding, "assigneeEmail" | "status">,
+  includeAssignee: boolean,
+  includeStatus: boolean
+) {
+  return {
+    clause: `${includeAssignee ? " AND assignee_email IS ?" : ""}${includeStatus ? " AND status = ?" : ""}`,
+    values: [
+      ...(includeAssignee ? [finding.assigneeEmail] : []),
+      ...(includeStatus ? [finding.status] : [])
+    ]
+  };
+}
+
 export function parseFindingFieldUpdates(body: Record<string, unknown>, finding: Finding, timestamp: string) {
   if (body.bulkDismiss !== undefined && (body.bulkDismiss !== true || body.status !== "dismissed")) {
     throw badRequest("bulkDismiss is only supported when dismissing findings.");

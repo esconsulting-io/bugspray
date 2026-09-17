@@ -93,6 +93,10 @@ const severityRubric = `Severity rubric: Choose a one-decimal score from 1.0-10.
 ${FINDING_SEVERITY_BUCKETS.map(({ level, rangeLabel }) => `- ${level} (${rangeLabel}): ${severityImpact[level]}`).join("\n")}
 
 Choose the band from observed user impact first. Within that band, use the lower end for isolated, intermittent, or easily recoverable impact and the upper end for widespread, reliable, or costly-to-recover impact. Do not increase severity because the implementation looks complex, logs are noisy, or many artifacts were captured. If impact is uncertain, use the lowest score supported by the evidence.`;
+const findingSeverityUpdateSchema = z.object({
+  findingId: z.string().trim().min(1),
+  severity: z.number().min(1).max(10).describe(severityRubric)
+}).strict();
 const sharedFixtureGuidance =
   "For existing shared data, locate records by stable identity and assert behavioral preconditions instead of mutable displayed values. A hard-coded workflow must verify those preconditions before Repro 1 and report fixture_changed: when they no longer hold. Never hardcode amounts, counts, dates, or timestamps unless that exact value is the symptom. Read current values at runtime and continue when the required preconditions still hold; use inconclusive only when the stable identity or required preconditions are absent. Explicitly set every stateful filter, scope, period, and sort that affects the result instead of inheriting browser-profile state.";
 const generatedContentInvariantGuidance =
@@ -740,10 +744,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       title: "Update bugspray finding severity",
       description:
         "Update a finding's 1.0–10.0 severity. A linked Linear issue priority moves with it: Critical to Urgent, High to High, Medium to Normal, Low to Low, and Negligible to No priority.",
-      inputSchema: z.object({
-        findingId: z.string().trim().min(1),
-        severity: z.number().min(1).max(10).describe(severityRubric)
-      }).strict(),
+      inputSchema: findingSeverityUpdateSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
     },
     async ({ findingId, severity }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}`, {

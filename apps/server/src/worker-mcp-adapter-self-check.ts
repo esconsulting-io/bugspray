@@ -33,7 +33,11 @@ import {
   type RunnerQueueMessage
 } from "./cloudflare-storage.js";
 import { authenticateManagedServiceToken } from "./service-tokens.js";
-import { linearWorkflowStates } from "./self-check-utils.js";
+import {
+  isLinearAssigneeOrPriorityMutation,
+  linearIssueUpdateSucceeded,
+  linearWorkflowStates
+} from "./self-check-utils.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
@@ -676,17 +680,13 @@ globalThis.fetch = async (_input, init) => {
       heldAssignment.started();
       await heldAssignment.release;
     }
-    return Response.json({ data: { issueUpdate: { success: true } } });
+    return Response.json(linearIssueUpdateSucceeded());
   }
   if (request.query.includes("BugsprayIssueWorkflowStates")) {
     return Response.json(linearWorkflowStates("state-backlog"));
   }
-  if (request.query.includes("BugsprayUpdateIssueStatus")) {
-    return Response.json({ data: { issueUpdate: { success: true } } });
-  }
-  if (request.query.includes("BugsprayUpdateIssuePriority")) {
-    return Response.json({ data: { issueUpdate: { success: true } } });
-  }
+  if (request.query.includes("BugsprayUpdateIssueStatus")) return Response.json(linearIssueUpdateSucceeded());
+  if (request.query.includes("BugsprayUpdateIssuePriority")) return Response.json(linearIssueUpdateSucceeded());
   return Response.json({ errors: [{ message: "Unexpected Linear request" }] }, { status: 400 });
 };
 try {
@@ -1268,7 +1268,7 @@ globalThis.fetch = async (input, init) => {
       return Response.json(linearWorkflowStates("state-started"));
     }
     if (request.query.includes("BugsprayUpdateIssueStatus")) {
-      return Response.json({ data: { issueUpdate: { success: true } } });
+      return Response.json(linearIssueUpdateSucceeded());
     }
     return Response.json({ errors: [{ message: "Unexpected Linear request" }] }, { status: 400 });
   }
@@ -2209,11 +2209,8 @@ try {
       lifecycleLinearState = String(request.variables?.input?.stateId || "");
       return Response.json({ data: { issueUpdate: { success: true } } });
     }
-    if (request.query.includes("BugsprayAssignIssue")) {
-      return Response.json({ data: { issueUpdate: { success: true } } });
-    }
-    if (request.query.includes("BugsprayUpdateIssuePriority")) {
-      return Response.json({ data: { issueUpdate: { success: true } } });
+    if (isLinearAssigneeOrPriorityMutation(request.query)) {
+      return Response.json(linearIssueUpdateSucceeded());
     }
     return Response.json({ errors: [{ message: "Unexpected Linear request" }] }, { status: 400 });
   };

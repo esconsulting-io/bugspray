@@ -84,6 +84,14 @@ export function linearIssueReference(finding: LinearIssueFinding) {
   return finding.linearIssueId || finding.linearIssueIdentifier;
 }
 
+export function linkedLinearIssue(finding: LinearIssueFinding & Pick<Finding, "linearIssueUrl">): LinearIssueLink {
+  return {
+    id: finding.linearIssueId || "",
+    identifier: finding.linearIssueIdentifier || "",
+    url: finding.linearIssueUrl || ""
+  };
+}
+
 function linearIssueCreateInput(input: LinearFindingIssueInput) {
   return {
     teamId: input.teamId,
@@ -271,12 +279,8 @@ export async function updateLinearIssueAssignee(
   const assigneeId = input.assigneeEmail
     ? await linearUserIdByEmail(apiUrl, authorization, input.assigneeEmail)
     : null;
-  const result = await linearGraphql<{
-    issueUpdate?: { success?: boolean };
-  }>(apiUrl, authorization, `mutation BugsprayAssignIssue($id: String!, $input: IssueUpdateInput!) {
-    issueUpdate(id: $id, input: $input) { success }
-  }`, { id: input.issueId, input: { assigneeId } });
-  if (!result.issueUpdate?.success) throw new LinearApiError("Linear did not update the issue assignee.");
+  await updateLinearIssue(apiUrl, authorization, "BugsprayAssignIssue", input.issueId, { assigneeId },
+    "Linear did not update the issue assignee.");
 }
 
 /**
@@ -304,12 +308,8 @@ export async function updateLinearFindingPriority(
 ) {
   const issueId = linearIssueReference(finding);
   if (!issueId) return;
-  const result = await linearGraphql<{
-    issueUpdate?: { success?: boolean };
-  }>(apiUrl, await authorization(), `mutation BugsprayUpdateIssuePriority($id: String!, $input: IssueUpdateInput!) {
-    issueUpdate(id: $id, input: $input) { success }
-  }`, { id: issueId, input: { priority: linearPriority(finding.severity) } });
-  if (!result.issueUpdate?.success) throw new LinearApiError("Linear did not update the issue priority.");
+  await updateLinearIssue(apiUrl, await authorization(), "BugsprayUpdateIssuePriority", issueId,
+    { priority: linearPriority(finding.severity) }, "Linear did not update the issue priority.");
 }
 
 /** Maps Bugspray's five severity buckets to Linear's five native priority values. */
@@ -374,6 +374,23 @@ export function linearIssueStatusCompensation(error: unknown) {
     : undefined;
 }
 
+export async function recoverLinearIssueChanges(input: {
+  status: boolean;
+  priority: boolean;
+  assignment: boolean;
+  statusCompensation?: LinearIssueStatusCompensation;
+  error?: unknown;
+  recoverStatus: (compensation?: LinearIssueStatusCompensation) => Promise<void>;
+  reconcilePriority: () => Promise<void>;
+  reconcileAssignee: () => Promise<void>;
+}) {
+  if (input.status) {
+    await input.recoverStatus(input.statusCompensation || linearIssueStatusCompensation(input.error));
+  }
+  if (input.priority) await input.reconcilePriority();
+  if (input.assignment) await input.reconcileAssignee();
+}
+
 /** Restores the exact Linear workflow state captured before a speculative status update. */
 export async function restoreLinearIssueStatus(
   apiUrl: string,
@@ -384,12 +401,24 @@ export async function restoreLinearIssueStatus(
 }
 
 async function setLinearIssueState(apiUrl: string, authorization: string, issueId: string, stateId: string) {
+  await updateLinearIssue(apiUrl, authorization, "BugsprayUpdateIssueStatus", issueId, { stateId },
+    "Linear did not update the issue status.");
+}
+
+async function updateLinearIssue(
+  apiUrl: string,
+  authorization: string,
+  operation: string,
+  issueId: string,
+  input: { assigneeId?: string | null; priority?: number; stateId?: string },
+  errorMessage: string
+) {
   const updated = await linearGraphql<{
     issueUpdate?: { success?: boolean };
-  }>(apiUrl, authorization, `mutation BugsprayUpdateIssueStatus($id: String!, $input: IssueUpdateInput!) {
+  }>(apiUrl, authorization, `mutation ${operation}($id: String!, $input: IssueUpdateInput!) {
     issueUpdate(id: $id, input: $input) { success }
-  }`, { id: issueId, input: { stateId } });
-  if (!updated.issueUpdate?.success) throw new LinearApiError("Linear did not update the issue status.");
+  }`, { id: issueId, input });
+  if (!updated.issueUpdate?.success) throw new LinearApiError(errorMessage);
 }
 
 /**

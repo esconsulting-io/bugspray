@@ -57,3 +57,11 @@ export function linearWorkflowStates(currentStateId: string) {
     { id: "state-canceled", type: "canceled", position: 0 }
   ] } } } } };
 }
+
+export function isLinearAssigneeOrPriorityMutation(query: string) {
+  return query.includes("BugsprayAssignIssue") || query.includes("BugsprayUpdateIssuePriority");
+}
+
+export function linearIssueUpdateSucceeded() {
+  return { data: { issueUpdate: { success: true } } };
+}
