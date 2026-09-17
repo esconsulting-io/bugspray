@@ -150,18 +150,11 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
-import {
-  createLinearAppIssue,
-  DEFAULT_LINEAR_API_URL,
-  exchangeLinearCode,
-  linearAuthorizationUrl,
-  listLinearTeams,
-  type LinearOAuthTokens,
-  readLinearOAuthConfig,
-  refreshLinearTokens,
-  revokeLinearTokens,
-  updateLinearIssueAssignee as updateWorkerLinearIssueAssignee
-} from "./linear.js";
+import { configuredLinearTeamId, createLinearFindingIssue, updateLinearFindingAssignee } from "./linear.js";
+import { convergeLinearIssueAssignee, linearIssueReference } from "./linear.js";
+import { DEFAULT_LINEAR_API_URL, exchangeLinearCode, linearAuthorizationUrl } from "./linear.js";
+import { listLinearTeams, readLinearOAuthConfig, refreshLinearTokens, revokeLinearTokens } from "./linear.js";
+import type { LinearOAuthTokens } from "./linear.js";
 import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
 import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
@@ -2343,18 +2336,13 @@ export function createWorkerMcpApiRequest(
           ])
         ]);
         if (!results.at(-1)?.meta.changes) {
-          const current = await getWorkerFinding(env, finding.id);
-          if (!current) throw new HttpError(404, "Finding not found.");
-          await reconcileWorkerLinearIssueAssignee(env, finding.id);
-          throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+          await throwWorkerAssignmentConflict(env, finding.id);
         }
-        let current = await getWorkerFinding(env, finding.id);
-        if (current &&
-            (current.linearIssueId || current.linearIssueIdentifier) !==
-              (finding.linearIssueId || finding.linearIssueIdentifier)) {
-          await reconcileWorkerLinearIssueAssignee(env, finding.id);
-          current = await getWorkerFinding(env, finding.id);
-        }
+        const current = await refreshWorkerFindingAfterLinkChange(
+          env,
+          finding,
+          await getWorkerFinding(env, finding.id)
+        );
         return current;
       }
       const updates = ["status = ?"];
@@ -3609,7 +3597,7 @@ async function workerAssigneeEmail(env: BugsprayBindings, value: unknown) {
 async function prepareWorkerAssigneeUpdate(env: BugsprayBindings, finding: Finding, value: unknown) {
   const assigneeEmail = await workerAssigneeEmail(env, value);
   if (assigneeEmail !== finding.assigneeEmail) {
-    await syncWorkerLinearIssueAssignee(env, finding, assigneeEmail);
+    await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
   }
   return assigneeEmail;
 }
@@ -4477,18 +4465,11 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
       }`, values)
     ]);
     if (!results.at(-1)?.meta.changes && assignmentChanged) {
-      const current = await getFinding(finding.id);
-      if (!current) return res.status(404).json({ error: "Finding not found." });
-      await reconcileWorkerLinearIssueAssignee(env, finding.id);
-      throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+      await throwWorkerAssignmentConflict(env, finding.id);
     }
-    let current = await getFinding(finding.id);
-    if (current && assignmentChanged &&
-        (current.linearIssueId || current.linearIssueIdentifier) !==
-          (finding.linearIssueId || finding.linearIssueIdentifier)) {
-      await reconcileWorkerLinearIssueAssignee(env, finding.id);
-      current = await getFinding(finding.id);
-    }
+    const current = assignmentChanged
+      ? await refreshWorkerFindingAfterLinkChange(env, finding, await getFinding(finding.id))
+      : await getFinding(finding.id);
     res.json(current);
   }));
 
@@ -5182,47 +5163,49 @@ async function createLinearIssue(
   createdBy?: string
 ): Promise<LinearIssueLink> {
   const settings = await first(env.DB, "SELECT linear_oauth_tokens, linear_team_id FROM settings WHERE id = 1");
-  const teamId = String(settings?.linear_team_id || "");
-  const oauthConnected = Boolean(settings?.linear_oauth_tokens);
-  if (!oauthConnected || !teamId) {
-    throw badRequest("Linear is not configured. Connect Linear and select a team in Settings.");
-  }
-  return createLinearAppIssue(linearApiUrl(env), `Bearer ${await linearAccessToken(env)}`, {
-    teamId,
-    title: finding.title,
-    description: issueDescription(finding, bugsprayUrl, createdBy),
-    assigneeEmail: finding.assigneeEmail,
-    ...(createdBy ? { createdBy } : {})
-  });
+  const teamId = configuredLinearTeamId(settings?.linear_oauth_tokens, settings?.linear_team_id);
+  if (!teamId) throw badRequest("Linear is not configured. Connect Linear and select a team in Settings.");
+  const description = issueDescription(finding, bugsprayUrl, createdBy);
+  const authorization = `Bearer ${await linearAccessToken(env)}`;
+  return createLinearFindingIssue(linearApiUrl(env), authorization, { teamId, finding, description, createdBy });
 }
 
 async function syncWorkerLinearIssueAssignee(
   env: BugsprayBindings,
-  finding: Finding,
-  assigneeEmail: string | null
+  finding: Finding
 ) {
-  const issueId = finding.linearIssueId || finding.linearIssueIdentifier;
-  if (!issueId) return;
-  await updateWorkerLinearIssueAssignee(
+  await updateLinearFindingAssignee(
     linearApiUrl(env),
-    `Bearer ${await linearAccessToken(env)}`,
-    { issueId, assigneeEmail }
+    async () => `Bearer ${await linearAccessToken(env)}`,
+    finding
   );
 }
 
 async function reconcileWorkerLinearIssueAssignee(env: BugsprayBindings, findingId: string) {
-  let target = await getWorkerFinding(env, findingId);
-  if (!target) throw new HttpError(404, "Finding not found.");
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    await syncWorkerLinearIssueAssignee(env, target, target.assigneeEmail);
-    const current = await getWorkerFinding(env, findingId);
-    if (!current) throw new HttpError(404, "Finding not found.");
-    if (current.assigneeEmail === target.assigneeEmail &&
-        (current.linearIssueId || current.linearIssueIdentifier) ===
-          (target.linearIssueId || target.linearIssueIdentifier)) return;
-    target = current;
+  const stable = await convergeLinearIssueAssignee(async () => {
+    const finding = await getWorkerFinding(env, findingId);
+    if (!finding) throw new HttpError(404, "Finding not found.");
+    return finding;
+  }, (finding) => syncWorkerLinearIssueAssignee(env, finding));
+  if (!stable) throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
+}
+
+async function throwWorkerAssignmentConflict(env: BugsprayBindings, findingId: string): Promise<never> {
+  if (!await getWorkerFinding(env, findingId)) throw new HttpError(404, "Finding not found.");
+  await reconcileWorkerLinearIssueAssignee(env, findingId);
+  throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
+}
+
+async function refreshWorkerFindingAfterLinkChange(
+  env: BugsprayBindings,
+  previous: Finding,
+  current: Finding | null
+) {
+  if (current && linearIssueReference(current) !== linearIssueReference(previous)) {
+    await reconcileWorkerLinearIssueAssignee(env, previous.id);
+    return getWorkerFinding(env, previous.id);
   }
-  throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
+  return current;
 }
 
 async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {

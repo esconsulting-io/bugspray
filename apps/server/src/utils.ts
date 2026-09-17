@@ -17,6 +17,12 @@ export function nowIso() {
   return new Date().toISOString();
 }
 
+export function urlWithSearchParams(baseUrl: string, params: Record<string, string>) {
+  const url = new URL(baseUrl);
+  url.search = new URLSearchParams(params).toString();
+  return url.toString();
+}
+
 export function makeId(prefix: string) {
   return `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`;
 }

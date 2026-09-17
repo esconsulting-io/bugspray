@@ -1,4 +1,5 @@
-import type { LinearIssueLink, LinearTeam } from "../../shared/types.js";
+import type { Finding, LinearIssueLink, LinearTeam } from "../../shared/types.js";
+import { urlWithSearchParams } from "./utils.js";
 
 export const DEFAULT_LINEAR_API_URL = "https://api.linear.app/graphql";
 export const DEFAULT_LINEAR_OAUTH_URL = "https://api.linear.app/oauth";
@@ -46,8 +47,7 @@ export function readLinearOAuthConfig(values: {
 }
 
 export function linearAuthorizationUrl(config: LinearOAuthConfig, redirectUri: string, state: string) {
-  const url = new URL(LINEAR_AUTHORIZE_URL);
-  url.search = new URLSearchParams({
+  return urlWithSearchParams(LINEAR_AUTHORIZE_URL, {
     actor: "app",
     client_id: config.clientId,
     prompt: "consent",
@@ -55,8 +55,53 @@ export function linearAuthorizationUrl(config: LinearOAuthConfig, redirectUri: s
     response_type: "code",
     scope: "issues:create,write",
     state
-  }).toString();
-  return url.toString();
+  });
+}
+
+type LinearFinding = Pick<Finding,
+  "assigneeEmail" | "linearIssueId" | "linearIssueIdentifier" | "title"
+>;
+
+type LinearFindingIssueInput = {
+  teamId: string;
+  finding: LinearFinding;
+  description: string;
+  createdBy?: string;
+};
+
+export function linearIssueReference(finding: LinearFinding) {
+  return finding.linearIssueId || finding.linearIssueIdentifier;
+}
+
+function linearIssueCreateInput(input: LinearFindingIssueInput) {
+  return {
+    teamId: input.teamId,
+    title: input.finding.title,
+    description: input.description,
+    assigneeEmail: input.finding.assigneeEmail,
+    ...(input.createdBy ? { createdBy: input.createdBy } : {})
+  };
+}
+
+export function configuredLinearTeamId(oauthTokens: unknown, teamId: unknown) {
+  const value = String(teamId || "").trim();
+  return oauthTokens && value ? value : null;
+}
+
+/** Repeats a Linear assignee update until the finding state stays unchanged across the request. */
+export async function convergeLinearIssueAssignee<T extends LinearFinding>(
+  readFinding: () => T | Promise<T>,
+  syncAssignee: (finding: T) => Promise<void>
+) {
+  let target = await readFinding();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    await syncAssignee(target);
+    const current = await readFinding();
+    if (current.assigneeEmail === target.assigneeEmail &&
+        linearIssueReference(current) === linearIssueReference(target)) return true;
+    target = current;
+  }
+  return false;
 }
 
 export async function exchangeLinearCode(config: LinearOAuthConfig, redirectUri: string, code: string): Promise<LinearConnection> {
@@ -154,6 +199,14 @@ export async function createLinearAppIssue(
   return issue;
 }
 
+export function createLinearFindingIssue(
+  apiUrl: string,
+  authorization: string,
+  input: LinearFindingIssueInput
+) {
+  return createLinearAppIssue(apiUrl, authorization, linearIssueCreateInput(input));
+}
+
 export async function updateLinearIssueAssignee(
   apiUrl: string,
   authorization: string,
@@ -168,6 +221,19 @@ export async function updateLinearIssueAssignee(
     issueUpdate(id: $id, input: $input) { success }
   }`, { id: input.issueId, input: { assigneeId } });
   if (!result.issueUpdate?.success) throw new LinearApiError("Linear did not update the issue assignee.");
+}
+
+export async function updateLinearFindingAssignee(
+  apiUrl: string,
+  authorization: () => string | Promise<string>,
+  finding: LinearFinding
+) {
+  const issueId = linearIssueReference(finding);
+  if (!issueId) return;
+  await updateLinearIssueAssignee(apiUrl, await authorization(), {
+    issueId,
+    assigneeEmail: finding.assigneeEmail
+  });
 }
 
 async function linearUserIdByEmail(apiUrl: string, authorization: string, email: string) {

@@ -1,5 +1,6 @@
 import type { Finding, SlackChannel } from "../../shared/types.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
+import { urlWithSearchParams } from "./utils.js";
 
 export const DEFAULT_SLACK_API_URL = "https://slack.com/api";
 const SLACK_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize";
@@ -32,14 +33,12 @@ export function readSlackAppConfig(values: {
 }
 
 export function slackAuthorizationUrl(config: SlackAppConfig, redirectUri: string, state: string) {
-  const url = new URL(SLACK_AUTHORIZE_URL);
-  url.search = new URLSearchParams({
+  return urlWithSearchParams(SLACK_AUTHORIZE_URL, {
     client_id: config.clientId,
     scope: SLACK_SCOPES,
     redirect_uri: redirectUri,
     state
-  }).toString();
-  return url.toString();
+  });
 }
 
 export async function exchangeSlackCode(config: SlackAppConfig, redirectUri: string, code: string) {

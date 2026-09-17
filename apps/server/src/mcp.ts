@@ -452,6 +452,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       }).strict().refine((input) => input.reproScriptPath === undefined || input.targetUrl !== undefined, {
         message: "targetUrl is required when reproScriptPath is provided."
       });
+  const assignFindingInputSchema = z.object({
+    findingId: z.string().trim().min(1),
+    assigneeEmail: z.string().trim().email().transform((email) => email.toLowerCase()).nullable()
+  }).strict();
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
@@ -692,10 +696,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       title: "Assign a bugspray finding",
       description:
         "Assign a finding to an active Bugspray owner, admin, or reviewer by email, or pass null to unassign it. If the finding has a linked Linear issue, Bugspray updates its assignee too.",
-      inputSchema: z.object({
-        findingId: z.string().trim().min(1),
-        assigneeEmail: z.string().trim().email().transform((email) => email.toLowerCase()).nullable()
-      }).strict(),
+      inputSchema: assignFindingInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
     },
     async ({ findingId, assigneeEmail }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}`, {

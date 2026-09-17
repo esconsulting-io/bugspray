@@ -114,16 +114,19 @@ import {
   type SlackFindingNotificationKind
 } from "./slack.js";
 import {
-  createLinearAppIssue,
+  configuredLinearTeamId,
+  convergeLinearIssueAssignee,
+  createLinearFindingIssue,
   DEFAULT_LINEAR_API_URL,
   exchangeLinearCode,
   linearAuthorizationUrl,
+  linearIssueReference,
   listLinearTeams,
   type LinearOAuthTokens,
   readLinearOAuthConfig,
   refreshLinearTokens,
   revokeLinearTokens,
-  updateLinearIssueAssignee
+  updateLinearFindingAssignee
 } from "./linear.js";
 
 const execFileAsync = promisify(execFile);
@@ -967,41 +970,26 @@ async function createLinearIssue(
   createdBy?: string
 ): Promise<LinearIssueLink> {
   const row = db.prepare("SELECT linear_oauth_tokens, linear_team_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
-  const teamId = String(row.linear_team_id || "").trim();
-  const oauthConnected = Boolean(row.linear_oauth_tokens);
-  if (!oauthConnected || !teamId) {
+  const teamId = configuredLinearTeamId(row.linear_oauth_tokens, row.linear_team_id);
+  if (!teamId) {
     throw badRequest("Linear is not configured. Connect Linear and select a team in Settings.");
   }
-  return createLinearAppIssue(LINEAR_API_URL, `Bearer ${await linearAccessToken()}`, {
-    teamId,
-    title: finding.title,
-    description: issueDescription(finding, bugsprayUrl, createdBy),
-    assigneeEmail: finding.assigneeEmail,
-    ...(createdBy ? { createdBy } : {})
+  const description = issueDescription(finding, bugsprayUrl, createdBy);
+  return createLinearFindingIssue(LINEAR_API_URL, `Bearer ${await linearAccessToken()}`, {
+    teamId, finding, description, createdBy
   });
 }
 
-async function syncLinearIssueAssignee(finding: Finding, assigneeEmail: string | null) {
-  const issueId = finding.linearIssueId || finding.linearIssueIdentifier;
-  if (!issueId) return;
-  await updateLinearIssueAssignee(
-    LINEAR_API_URL,
-    `Bearer ${await linearAccessToken()}`,
-    { issueId, assigneeEmail }
-  );
+async function syncLinearIssueAssignee(finding: Finding) {
+  await updateLinearFindingAssignee(LINEAR_API_URL, async () => `Bearer ${await linearAccessToken()}`, finding);
 }
 
 async function reconcileLinearIssueAssignee(findingId: string) {
-  let target = requireFinding(findingId);
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    await syncLinearIssueAssignee(target, target.assigneeEmail);
-    const current = requireFinding(findingId);
-    if (current.assigneeEmail === target.assigneeEmail &&
-        (current.linearIssueId || current.linearIssueIdentifier) ===
-          (target.linearIssueId || target.linearIssueIdentifier)) return;
-    target = current;
-  }
-  throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
+  const stable = await convergeLinearIssueAssignee(
+    () => requireFinding(findingId),
+    syncLinearIssueAssignee
+  );
+  if (!stable) throw new HttpError(409, "Finding assignment kept changing. Retry the assignment.");
 }
 
 async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
@@ -2697,7 +2685,7 @@ app.patch("/api/findings/:id", async (req, res) => {
       assigneeEmail = validAssigneeEmail(req.body.assigneeEmail);
       assignmentChanged = assigneeEmail !== finding.assigneeEmail;
       if (assignmentChanged) {
-        await syncLinearIssueAssignee(finding, assigneeEmail);
+        await syncLinearIssueAssignee({ ...finding, assigneeEmail });
       }
       updates.push("assignee_email = ?");
       params.push(assigneeEmail);
@@ -2751,9 +2739,7 @@ app.patch("/api/findings/:id", async (req, res) => {
       throw new HttpError(409, "Finding assignment changed concurrently. Retry the assignment.");
     }
     let current = requireFinding(finding.id);
-    if (assignmentChanged &&
-        (current.linearIssueId || current.linearIssueIdentifier) !==
-          (finding.linearIssueId || finding.linearIssueIdentifier)) {
+    if (assignmentChanged && linearIssueReference(current) !== linearIssueReference(finding)) {
       await reconcileLinearIssueAssignee(finding.id);
       current = requireFinding(finding.id);
     }
