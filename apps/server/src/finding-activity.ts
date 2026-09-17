@@ -86,6 +86,13 @@ export function requireExpectedFindingAssignee(actual: string | null | undefined
   }
 }
 
+/** Ensures a status request still owns the finding after concurrent work. */
+export function requireExpectedFindingStatus(actual: FindingStatus | undefined, expected: FindingStatus | undefined) {
+  if (actual !== expected) {
+    throw new HttpError(409, "Finding status changed concurrently. Retry the status update.");
+  }
+}
+
 export function findingStatusAfterCanonicalRepro(
   status: FindingStatus,
   outcome: Extract<ReproOutcome, "reproduced" | "not_reproduced">,

@@ -14,7 +14,7 @@ import type {
   ReproRun,
   Settings
 } from "../../shared/types.js";
-import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
+import { availablePort, jsonRequest, linearWorkflowStates, startTestServer, waitForServer } from "./self-check-utils.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { postFindingToSlack } from "./slack.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
@@ -49,7 +49,7 @@ const linearRequests: Array<{
     variables?: {
       email?: string;
       id?: string;
-      input?: { assigneeId?: string | null; title?: string };
+      input?: { assigneeId?: string | null; priority?: number; stateId?: string; title?: string };
     };
   };
 }> = [];
@@ -57,6 +57,9 @@ let failSlackPosts = false;
 let failSlackUploads = false;
 let regressionPullRequestAvailable = true;
 let regressionPullRequestMerged = false;
+let linearIssueStateId = "state-backlog";
+let failedLinearStatusUpdates = 0;
+let lostLinearStatusMutationResponses = 0;
 let heldLinearAssignment: {
   assigneeId: string;
   started: () => void;
@@ -165,7 +168,7 @@ const linearServer = createServer(async (req, res) => {
     variables?: {
       email?: string;
       id?: string;
-      input?: { assigneeId?: string | null; title?: string };
+      input?: { assigneeId?: string | null; stateId?: string; title?: string };
     };
   };
   linearRequests.push({ authorization: req.headers.authorization, body });
@@ -204,6 +207,24 @@ const linearServer = createServer(async (req, res) => {
       heldAssignment.started();
       await heldAssignment.release;
     }
+    return sendJson(res, 200, { data: { issueUpdate: { success: true } } });
+  }
+  if (String(body.query).includes("BugsprayIssueWorkflowStates")) {
+    return sendJson(res, 200, linearWorkflowStates(linearIssueStateId));
+  }
+  if (String(body.query).includes("BugsprayUpdateIssueStatus")) {
+    if (failedLinearStatusUpdates > 0) {
+      failedLinearStatusUpdates -= 1;
+      return sendJson(res, 503, { errors: [{ message: "Temporarily unavailable" }] });
+    }
+    linearIssueStateId = body.variables?.input?.stateId || linearIssueStateId;
+    if (lostLinearStatusMutationResponses > 0) {
+      lostLinearStatusMutationResponses -= 1;
+      return res.destroy();
+    }
+    return sendJson(res, 200, { data: { issueUpdate: { success: true } } });
+  }
+  if (String(body.query).includes("BugsprayUpdateIssuePriority")) {
     return sendJson(res, 200, { data: { issueUpdate: { success: true } } });
   }
   sendJson(res, 400, { errors: [{ message: "Bad test Linear request" }] });
@@ -264,7 +285,7 @@ cp "$source" "$target"
 `, { mode: 0o755 });
 seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
-const testServer = startTestServer(rootDir, {
+const serverEnvironment = {
   BUGSPRAY_ADMIN_PASSWORD: "",
   BUGSPRAY_ENABLE_HOSTED_MCP_SETUP: "1",
   HOST: "127.0.0.1",
@@ -285,8 +306,9 @@ const testServer = startTestServer(rootDir, {
   BUGSPRAY_LINEAR_CLIENT_ID: "linear-client",
   BUGSPRAY_LINEAR_CLIENT_SECRET: "linear-secret",
   LINEAR_API_URL: `http://127.0.0.1:${linearPort}/graphql`
-});
-const server = testServer.child;
+};
+let testServer = startTestServer(rootDir, serverEnvironment);
+let server = testServer.child;
 
 try {
   await waitForServer(server, baseUrl, testServer.output);
@@ -507,8 +529,15 @@ try {
   }>(`${baseUrl}/api/findings/${automaticFinding.id}`);
   assert.equal(linkedAutomaticFinding.linearIssueIdentifier, "APP-1");
   assert.equal(linkedAutomaticFinding.githubIssueNumber, 42);
-  assert.equal(linearRequests.at(-1)?.authorization, "Bearer linear-access");
-  assert.equal(linearRequests.at(-1)?.body.variables?.input?.title, "Automatic issue finding");
+  const automaticLinearIssueRequest = linearRequests.find(({ body }) =>
+    String(body.query).includes("BugsprayCreateIssue") &&
+    body.variables?.input?.title === "Automatic issue finding"
+  );
+  assert.equal(automaticLinearIssueRequest?.authorization, "Bearer linear-access");
+  assert.equal(automaticLinearIssueRequest?.body.variables?.input?.priority, 3);
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).length, 0, "needs-review findings leave Linear's default workflow state unchanged");
   assert.ok(githubRequests.some(({ pathname, body }) =>
     pathname === "/repos/acme/widgets/issues" && (body as { title?: string })?.title === "Automatic issue finding"
   ));
@@ -516,6 +545,140 @@ try {
     autoCreateLinearIssues: false,
     autoCreateGitHubIssues: false
   }));
+
+  const retryLinkForm = new FormData();
+  retryLinkForm.set("metadata", JSON.stringify({
+    title: "Retry persisted Linear link",
+    description: validDescription,
+    ...validAnalysisMetadata,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Open settings", "Observe the finding"]
+  }));
+  const retryLinkFinding = await json<{ id: string }>(
+    `${baseUrl}/api/findings`,
+    { method: "POST", body: retryLinkForm },
+    201
+  );
+  await json(`${baseUrl}/api/findings/${retryLinkFinding.id}`, jsonRequest("PATCH", { status: "open" }));
+  const issueCreationsBeforeRetry = linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayCreateIssue")
+  ).length;
+  failedLinearStatusUpdates = 1;
+  await json(`${baseUrl}/api/findings/${retryLinkFinding.id}/linear`, { method: "POST" }, 502);
+  assert.equal((await json<{ linearIssueIdentifier: string | null }>(
+    `${baseUrl}/api/findings/${retryLinkFinding.id}`
+  )).linearIssueIdentifier, "APP-1");
+  const retriedLink = await json<{ created: boolean }>(
+    `${baseUrl}/api/findings/${retryLinkFinding.id}/linear`,
+    { method: "POST" }
+  );
+  assert.equal(retriedLink.created, false);
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayCreateIssue")
+  ).length, issueCreationsBeforeRetry + 1);
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-backlog");
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssuePriority")
+  ).at(-1)?.body.variables?.input?.priority, 3);
+
+  const validationPublishForm = new FormData();
+  validationPublishForm.set("metadata", JSON.stringify({
+    title: "Publish validated Linear finding",
+    description: validDescription,
+    ...validAnalysisMetadata,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Open settings", "Observe the finding"]
+  }));
+  const validationPublishFinding = await json<{ id: string }>(
+    `${baseUrl}/api/findings`,
+    { method: "POST", body: validationPublishForm },
+    201
+  );
+  await json(`${baseUrl}/api/findings/${validationPublishFinding.id}/linear`, { method: "POST" }, 201);
+  const validationPublishDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  validationPublishDb.prepare("UPDATE findings SET repro_validation_status = 'action_required' WHERE id = ?")
+    .run(validationPublishFinding.id);
+  validationPublishDb.close();
+  linearIssueStateId = "state-started";
+  failedLinearStatusUpdates = 100;
+  const validationStatusRequests = linearRequests.length;
+  await json(
+    `${baseUrl}/api/findings/${validationPublishFinding.id}/repro-validation`,
+    jsonRequest("POST", {
+      reproScript: {
+        filename: "publish-validation.spec.ts",
+        dataBase64: Buffer.from(replacementScript("reproduced")).toString("base64")
+      }
+    }),
+    202
+  );
+  let publishedValidation = await json<{ status: string; reproValidationStatus: string }>(
+    `${baseUrl}/api/findings/${validationPublishFinding.id}`
+  );
+  for (let attempt = 0; attempt < 200 && publishedValidation.reproValidationStatus === "pending"; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    publishedValidation = await json<typeof publishedValidation>(
+      `${baseUrl}/api/findings/${validationPublishFinding.id}`
+    );
+  }
+  assert.equal(publishedValidation.reproValidationStatus, "passed");
+  assert.equal(publishedValidation.status, "open");
+  for (let attempt = 0; attempt < 50 && linearRequests.slice(validationStatusRequests).every(({ body }) =>
+    !String(body.query).includes("BugsprayUpdateIssueStatus")); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const queuedStatusDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  assert.equal(queuedStatusDb.prepare("SELECT COUNT(*) AS count FROM linear_status_sync_queue WHERE finding_id = ?")
+    .get(validationPublishFinding.id)?.count, 1, "failed automatic status sync remains durably queued");
+  queuedStatusDb.close();
+
+  server.kill();
+  await once(server, "exit");
+  testServer = startTestServer(rootDir, serverEnvironment);
+  server = testServer.child;
+  await waitForServer(server, baseUrl, testServer.output);
+  for (let attempt = 0; attempt < 100 && linearRequests.slice(validationStatusRequests).filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")).length < 2; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const stillQueuedStatusDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  assert.equal(stillQueuedStatusDb.prepare("SELECT COUNT(*) AS count FROM linear_status_sync_queue WHERE finding_id = ?")
+    .get(validationPublishFinding.id)?.count, 1, "startup failures preserve queued Linear status work");
+  stillQueuedStatusDb.close();
+
+  server.kill();
+  await once(server, "exit");
+  failedLinearStatusUpdates = 0;
+  testServer = startTestServer(rootDir, serverEnvironment);
+  server = testServer.child;
+  await waitForServer(server, baseUrl, testServer.output);
+  for (let attempt = 0; attempt < 100 && linearIssueStateId !== "state-backlog"; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(linearRequests.slice(validationStatusRequests).filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-backlog");
+  const drainedStatusDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  const queuedStatusCount = drainedStatusDb.prepare(
+    "SELECT COUNT(*) AS count FROM linear_status_sync_queue WHERE finding_id = ?"
+  );
+  let remainingQueuedStatus = Number(queuedStatusCount.get(validationPublishFinding.id)?.count);
+  for (let attempt = 0; attempt < 100 && remainingQueuedStatus > 0; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    remainingQueuedStatus = Number(queuedStatusCount.get(validationPublishFinding.id)?.count);
+  }
+  assert.equal(remainingQueuedStatus, 0, "startup retry removes only converged Linear status work");
+  drainedStatusDb.close();
+  const linearRetryCleanupDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  linearRetryCleanupDb.prepare("DELETE FROM findings WHERE id IN (?, ?)")
+    .run(retryLinkFinding.id, validationPublishFinding.id);
+  linearRetryCleanupDb.prepare("DELETE FROM ingestion_events WHERE finding_id IN (?, ?)")
+    .run(retryLinkFinding.id, validationPublishFinding.id);
+  linearRetryCleanupDb.close();
 
   const templateSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
     prPreviewUrlTemplate: "  https://pr-{number}.next.syncly-dev.net  "
@@ -861,6 +1024,7 @@ test("wait for cancellation", async () => {
 });
 `], { type: "text/plain" }), "repro.spec.ts");
   const created = await json<{ id: string; publicNumber: number }>(`${baseUrl}/api/findings`, { method: "POST", body: form }, 201);
+  await json(`${baseUrl}/api/findings/${created.id}/linear`, { method: "POST" }, 201);
   const rejectedValidationEvidence = new FormData();
   rejectedValidationEvidence.append("metadata", JSON.stringify({
     title: "Rejected agent visual evidence",
@@ -1000,6 +1164,41 @@ test("wait for cancellation", async () => {
   assert.ok(linearRequests.some(({ body }) =>
     String(body.query).includes("BugsprayAssignIssue") && body.variables?.input?.assigneeId === null
   ));
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { status: "fixed" }));
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-completed");
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { status: "open" }));
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-backlog");
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { status: "needs_review" }));
+  linearIssueStateId = "state-started";
+  const statusFailureDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  statusFailureDb.exec(`CREATE TRIGGER fail_status_update
+    BEFORE UPDATE OF status ON findings
+    BEGIN SELECT RAISE(ABORT, 'Injected status write failure'); END`);
+  await json(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { status: "fixed" }),
+    500
+  );
+  statusFailureDb.exec("DROP TRIGGER fail_status_update");
+  assert.equal(statusFailureDb.prepare("SELECT status FROM findings WHERE id = ?")
+    .get(automaticFinding.id)?.status, "needs_review");
+  statusFailureDb.close();
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-started", "a failed local write restores Linear's exact prior state");
+  lostLinearStatusMutationResponses = 1;
+  await json(
+    `${baseUrl}/api/findings/${automaticFinding.id}`,
+    jsonRequest("PATCH", { status: "fixed" }),
+    500
+  );
+  assert.equal(linearIssueStateId, "state-started", "a lost mutation response restores Linear's exact prior state");
+  assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${automaticFinding.id}`)).status, "needs_review");
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { status: "open" }));
   const assignmentFailureDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   assignmentFailureDb.exec(`CREATE TRIGGER fail_assignment_update
     BEFORE UPDATE OF assignee_email ON findings
@@ -1049,6 +1248,17 @@ test("wait for cancellation", async () => {
     { from_value: "7.0", to_value: "8.0" },
     { from_value: "6.0", to_value: "7.0" }
   ]);
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { severity: 9 }));
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssuePriority")
+  ).at(-1)?.body.variables?.input?.priority, 1);
+  const priorityUpdatesBeforeSameValue = linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssuePriority")
+  ).length;
+  await json(`${baseUrl}/api/findings/${automaticFinding.id}`, jsonRequest("PATCH", { severity: 9 }));
+  assert.ok(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssuePriority")
+  ).length > priorityUpdatesBeforeSameValue, "a same-value severity update repairs Linear priority");
   activityDb.close();
   const heldAssignment = linearAssignmentGate("linear-user-reviewer");
   heldLinearAssignment = heldAssignment.gate;
@@ -1502,6 +1712,9 @@ test("verify proposed fix", async ({ page }) => {
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_step_timing"));
   assert.deepEqual(completedFix.reproStepTimings?.map(({ index }) => index), [1, 2]);
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-completed");
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: findingBeforeFix.status }));
 
   const reproducedReplacement = await json<{
@@ -1610,6 +1823,9 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(regressionNotifications().length, 0);
   regressionPullRequestAvailable = true;
   regressionPullRequestMerged = true;
+  const linearStatusUpdatesBeforeRegression = linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).length;
   const mergedRegressionRepro = await json<{ reproRunId: string }>(
     `${baseUrl}/api/findings/${created.id}/repro`,
     { method: "POST" },
@@ -1630,6 +1846,17 @@ test("verify proposed fix", async ({ page }) => {
     "in_progress",
     "a canonical repro reopens a verified fix after its pull request merges"
   );
+  for (let attempt = 0; attempt < 50 && linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).length < linearStatusUpdatesBeforeRegression + 1; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).length, linearStatusUpdatesBeforeRegression + 1, "automatic lifecycle changes sync through the durable queue");
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-started");
   for (let attempt = 0; attempt < 100 && regressionNotifications().length === 0; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -1707,6 +1934,9 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "video"), false);
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "screenshot"), false);
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
+  assert.equal(linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId, "state-completed");
 
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({

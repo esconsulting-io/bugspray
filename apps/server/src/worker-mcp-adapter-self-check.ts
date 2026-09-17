@@ -33,6 +33,7 @@ import {
   type RunnerQueueMessage
 } from "./cloudflare-storage.js";
 import { authenticateManagedServiceToken } from "./service-tokens.js";
+import { linearWorkflowStates } from "./self-check-utils.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
@@ -94,7 +95,7 @@ const db = {
   async batch(statements: Parameters<typeof sqliteD1.batch>[0]) {
     if (failNextBatch) {
       failNextBatch = false;
-      throw new Error("Injected assignment batch failure");
+      throw new Error("Injected finding batch failure");
     }
     return sqliteD1.batch(statements);
   }
@@ -645,7 +646,11 @@ database.prepare("UPDATE findings SET linear_issue_id = 'issue-1' WHERE id = ?")
 bindings.LINEAR_API_URL = "https://linear.test/graphql";
 const linearAssignmentRequests: Array<{
   query: string;
-  variables?: { email?: string; id?: string; input?: { assigneeId?: string | null } };
+  variables?: {
+    email?: string;
+    id?: string;
+    input?: { assigneeId?: string | null; priority?: number; stateId?: string };
+  };
 }> = [];
 let heldLinearAssignment: {
   assigneeId: string;
@@ -673,6 +678,15 @@ globalThis.fetch = async (_input, init) => {
     }
     return Response.json({ data: { issueUpdate: { success: true } } });
   }
+  if (request.query.includes("BugsprayIssueWorkflowStates")) {
+    return Response.json(linearWorkflowStates("state-backlog"));
+  }
+  if (request.query.includes("BugsprayUpdateIssueStatus")) {
+    return Response.json({ data: { issueUpdate: { success: true } } });
+  }
+  if (request.query.includes("BugsprayUpdateIssuePriority")) {
+    return Response.json({ data: { issueUpdate: { success: true } } });
+  }
   return Response.json({ errors: [{ message: "Unexpected Linear request" }] }, { status: 400 });
 };
 try {
@@ -690,7 +704,7 @@ try {
   await assert.rejects(api(`/findings/${created.id}`, {
     method: "PATCH",
     body: JSON.stringify({ assigneeEmail: "reviewer@example.com" })
-  }), /Injected assignment batch failure/);
+  }), /Injected finding batch failure/);
   assert.equal(
     database.prepare("SELECT assignee_email FROM findings WHERE id = ?").get(created.id)?.assignee_email,
     null
@@ -750,6 +764,18 @@ try {
     "reviewer",
     { type: "user", id: "reviewer@example.com", email: "reviewer@example.com", name: "Review User" }
   );
+  const reprioritizedByAgent = await reviewerApi(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ severity: 9 })
+  }) as { severity: number };
+  assert.equal(reprioritizedByAgent.severity, 9);
+  assert.equal(linearAssignmentRequests.filter(({ query }) =>
+    query.includes("BugsprayUpdateIssuePriority")
+  ).at(-1)?.variables?.input?.priority, 1);
+  await reviewerApi(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ severity: 5 })
+  });
   const claimedByRequestingUser = await reviewerApi(`/findings/${created.id}`, {
     method: "PATCH",
     body: JSON.stringify({ status: "in_progress" })
@@ -758,10 +784,38 @@ try {
     { assigneeEmail: claimedByRequestingUser.assigneeEmail, status: claimedByRequestingUser.status },
     { assigneeEmail: "reviewer@example.com", status: "in_progress" }
   );
+  assert.equal(linearAssignmentRequests.filter(({ query }) =>
+    query.includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.variables?.input?.stateId, "state-started");
+  for (const [status, stateId, falsePositiveFeedback] of [
+    ["fixed", "state-completed", undefined],
+    ["dismissed", "state-canceled", "Expected behavior."],
+    ["duplicate", "state-canceled", undefined],
+    ["open", "state-backlog", null]
+  ] as const) {
+    await reviewerApi(`/findings/${created.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status, ...(falsePositiveFeedback !== undefined ? { falsePositiveFeedback } : {}) })
+    });
+    assert.equal(linearAssignmentRequests.filter(({ query }) =>
+      query.includes("BugsprayUpdateIssueStatus")
+    ).at(-1)?.variables?.input?.stateId, stateId);
+  }
+  failNextBatch = true;
+  await assert.rejects(reviewerApi(`/findings/${created.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ status: "fixed" })
+  }), /Injected finding batch failure/);
+  assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(created.id)?.status, "open");
+  assert.equal(linearAssignmentRequests.filter(({ query }) =>
+    query.includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.variables?.input?.stateId, "state-backlog", "a failed local write restores Linear status");
 } finally {
   globalThis.fetch = fetchBeforeLinearAssignment;
 }
-assert.deepEqual(linearAssignmentRequests.at(-1)?.variables, {
+assert.deepEqual(linearAssignmentRequests.filter(({ query }) =>
+  query.includes("BugsprayAssignIssue")
+).at(-1)?.variables, {
   id: "issue-1",
   input: { assigneeId: "linear-user-reviewer" }
 });
@@ -1200,8 +1254,24 @@ await artifacts.put("runs/validation/video.webm", Uint8Array.of(1));
 database.prepare("UPDATE repro_runs SET outcome = 'reproduced', summary = ? WHERE id = ?")
   .run("The agent chat reply completed successfully.", revised.reproRunId);
 const validationSlackRequests: Array<{ url: string; body: string }> = [];
+const validationLinearStatusRequests: Array<{ query: string; variables?: { input?: { stateId?: string } } }> = [];
+database.prepare(`UPDATE findings
+  SET linear_issue_id = 'issue-validation', linear_issue_identifier = 'BUG-VALIDATION',
+      linear_issue_url = 'https://linear.test/BUG-VALIDATION'
+  WHERE id = ?`).run(validationDraft.id);
 globalThis.fetch = async (input, init) => {
   const url = String(input);
+  if (url === bindings.LINEAR_API_URL) {
+    const request = JSON.parse(String(init?.body)) as (typeof validationLinearStatusRequests)[number];
+    validationLinearStatusRequests.push(request);
+    if (request.query.includes("BugsprayIssueWorkflowStates")) {
+      return Response.json(linearWorkflowStates("state-started"));
+    }
+    if (request.query.includes("BugsprayUpdateIssueStatus")) {
+      return Response.json({ data: { issueUpdate: { success: true } } });
+    }
+    return Response.json({ errors: [{ message: "Unexpected Linear request" }] }, { status: 400 });
+  }
   const body = await new Response(init?.body).text();
   validationSlackRequests.push({ url, body });
   if (url.endsWith("/files.getUploadURLExternal")) {
@@ -1223,11 +1293,17 @@ try {
   await completeValidationConfirmation(secondRun, "reproduced");
 } finally {
   globalThis.fetch = originalFetch;
+  database.prepare(`UPDATE findings
+    SET linear_issue_id = NULL, linear_issue_identifier = NULL, linear_issue_url = NULL
+    WHERE id = ?`).run(validationDraft.id);
 }
 assert.match(validationSlackRequests[0]?.body || "", /filename=video.webm&length=1/);
 assert.equal(validationSlackRequests[1]?.body, String.fromCharCode(1));
 assert.match(validationSlackRequests[2]?.body || "", /"channel_id":"CWORKER"/);
 assert.match(validationSlackRequests[2]?.body || "", /Repro summary: The agent chat reply completed successfully\./);
+assert.equal(validationLinearStatusRequests.filter(({ query }) =>
+  query.includes("BugsprayUpdateIssueStatus")
+).at(-1)?.variables?.input?.stateId, "state-backlog");
 assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(validationDraft.id)?.repro_validation_status, "passed");
 assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?")
   .get(validationDraft.id)?.active_repro_script_artifact_id, secondRun.repro_script_artifact_id);
@@ -2075,6 +2151,273 @@ try {
   );
   assert.equal(regressionNotifications.length, 1);
   assert.match(regressionNotifications[0].body, new RegExp(`findings/${validationDraft.publicNumber}`));
+
+  const lifecycleTimestamp = new Date().toISOString();
+  const lifecycleFindingId = "finding_linear_lifecycle";
+  const lifecycleRunId = "repro_linear_lifecycle";
+  const lifecycleJobId = "job_linear_lifecycle";
+  const lifecycleToken = "linear-lifecycle-runner-token";
+  database.prepare(`INSERT INTO findings
+    (id, title, description, url, severity, status, repro_steps, tags, requires_auth,
+     linear_issue_id, linear_issue_identifier, linear_issue_url, last_repro_run_id, created_at, updated_at)
+    VALUES (?, 'Linear lifecycle', 'Checks hosted lifecycle sync.', 'https://app.example.com/linear',
+      5, 'in_progress', '[]', '[]', 0, 'issue-lifecycle', 'BUG-LIFE',
+      'https://linear.test/BUG-LIFE', ?, ?, ?)`).run(
+    lifecycleFindingId,
+    lifecycleRunId,
+    lifecycleTimestamp,
+    lifecycleTimestamp
+  );
+  database.prepare(`INSERT INTO repro_runs
+    (id, finding_id, started_at, created_artifacts, runner_status)
+    VALUES (?, ?, ?, '[]', 'running')`).run(lifecycleRunId, lifecycleFindingId, lifecycleTimestamp);
+  database.prepare(`INSERT INTO runner_jobs
+    (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, 'running', ?, ?, ?)`).run(
+    lifecycleJobId,
+    lifecycleRunId,
+    await hashToken(lifecycleToken),
+    new Date(Date.now() + 60_000).toISOString(),
+    lifecycleTimestamp
+  );
+  const lifecycleLinearRequests: Array<{
+    query: string;
+    variables?: { input?: { assigneeId?: string | null; stateId?: string } };
+  }> = [];
+  const fetchBeforeLifecycleLinear = globalThis.fetch;
+  let lifecycleLinearState = "state-started";
+  let failNextLifecycleMutation = true;
+  let heldLifecycleMutation: { started: () => void; release: Promise<void> } | null = null;
+  globalThis.fetch = async (input, init) => {
+    if (String(input) !== bindings.LINEAR_API_URL) return fetchBeforeLifecycleLinear(input, init);
+    const request = JSON.parse(String(init?.body)) as (typeof lifecycleLinearRequests)[number];
+    lifecycleLinearRequests.push(request);
+    if (request.query.includes("BugsprayIssueWorkflowStates")) {
+      return Response.json(linearWorkflowStates(lifecycleLinearState));
+    }
+    if (request.query.includes("BugsprayUpdateIssueStatus")) {
+      const held = heldLifecycleMutation;
+      if (held) {
+        heldLifecycleMutation = null;
+        held.started();
+        await held.release;
+      }
+      if (failNextLifecycleMutation) {
+        failNextLifecycleMutation = false;
+        return Response.json({ error: "Linear unavailable" }, { status: 503 });
+      }
+      lifecycleLinearState = String(request.variables?.input?.stateId || "");
+      return Response.json({ data: { issueUpdate: { success: true } } });
+    }
+    if (request.query.includes("BugsprayAssignIssue")) {
+      return Response.json({ data: { issueUpdate: { success: true } } });
+    }
+    if (request.query.includes("BugsprayUpdateIssuePriority")) {
+      return Response.json({ data: { issueUpdate: { success: true } } });
+    }
+    return Response.json({ errors: [{ message: "Unexpected Linear request" }] }, { status: 400 });
+  };
+  try {
+    const completeRunner = (jobId: string, token: string, outcome: "reproduced" | "not_reproduced") => fetch(
+      `http://127.0.0.1:${workerAddress.port}/api/internal/repro-runs/${jobId}/complete`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Bugspray-Tenant": bindings.BUGSPRAY_TENANT_ID,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ outcome, summary: "Runner completed.", exitCode: 0 })
+    });
+    const failedLifecycleCompletion = await completeRunner(lifecycleJobId, lifecycleToken, "not_reproduced");
+    assert.equal(failedLifecycleCompletion.status, 502, await failedLifecycleCompletion.text());
+    assert.deepEqual({ ...database.prepare("SELECT status FROM findings WHERE id = ?").get(lifecycleFindingId) }, {
+      status: "in_progress"
+    });
+    assert.equal(database.prepare("SELECT status FROM runner_jobs WHERE id = ?")
+      .get(lifecycleJobId)?.status, "running");
+    const retriedLifecycleCompletion = await completeRunner(lifecycleJobId, lifecycleToken, "not_reproduced");
+    assert.equal(retriedLifecycleCompletion.status, 200, await retriedLifecycleCompletion.text());
+    assert.deepEqual({ ...database.prepare("SELECT status FROM findings WHERE id = ?").get(lifecycleFindingId) }, {
+      status: "fixed"
+    });
+    assert.equal(database.prepare("SELECT status FROM runner_jobs WHERE id = ?")
+      .get(lifecycleJobId)?.status, "finished");
+    assert.equal(lifecycleLinearState, "state-completed");
+
+    const linkLogin = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
+      method: "POST",
+      headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, "Content-Type": "application/json" },
+      body: JSON.stringify({ password: bindings.BUGSPRAY_ADMIN_PASSWORD })
+    });
+    assert.equal(linkLogin.status, 200, await linkLogin.text());
+    const linkedRetry = await fetch(
+      `http://127.0.0.1:${workerAddress.port}/api/findings/${lifecycleFindingId}/linear`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: String(linkLogin.headers.getSetCookie()[0]).split(";")[0],
+          Origin: String(bindings.QA_SUITE_PUBLIC_URL)
+        }
+      }
+    );
+    const linkedRetryText = await linkedRetry.text();
+    assert.equal(linkedRetry.status, 200, linkedRetryText);
+    assert.equal((JSON.parse(linkedRetryText) as { created: boolean }).created, false);
+    assert.equal(lifecycleLinearRequests.some(({ query }) => query.includes("BugsprayCreateIssue")), false);
+
+    const raceRunId = "repro_linear_lifecycle_race";
+    const raceJobId = "job_linear_lifecycle_race";
+    const raceToken = "linear-lifecycle-race-token";
+    database.prepare("UPDATE findings SET status = 'in_progress', last_repro_run_id = ? WHERE id = ?")
+      .run(raceRunId, lifecycleFindingId);
+    database.prepare(`INSERT INTO repro_runs
+      (id, finding_id, started_at, created_artifacts, runner_status)
+      VALUES (?, ?, ?, '[]', 'running')`).run(raceRunId, lifecycleFindingId, lifecycleTimestamp);
+    database.prepare(`INSERT INTO runner_jobs
+      (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+      VALUES (?, 'repro', ?, 'running', ?, ?, ?)`).run(
+      raceJobId,
+      raceRunId,
+      await hashToken(raceToken),
+      new Date(Date.now() + 60_000).toISOString(),
+      lifecycleTimestamp
+    );
+    lifecycleLinearState = "state-started";
+    let markRaceMutationStarted!: () => void;
+    const raceMutationStarted = new Promise<void>((resolve) => { markRaceMutationStarted = resolve; });
+    let releaseRaceMutation!: () => void;
+    heldLifecycleMutation = {
+      started: markRaceMutationStarted,
+      release: new Promise<void>((resolve) => { releaseRaceMutation = resolve; })
+    };
+    const raceCompletion = completeRunner(raceJobId, raceToken, "not_reproduced");
+    await raceMutationStarted;
+    database.prepare("UPDATE findings SET status = 'dismissed' WHERE id = ?").run(lifecycleFindingId);
+    releaseRaceMutation();
+    const raceResponse = await raceCompletion;
+    assert.equal(raceResponse.status, 200, await raceResponse.text());
+    assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(lifecycleFindingId)?.status, "dismissed");
+    assert.equal(lifecycleLinearState, "state-canceled",
+      "a losing canonical callback must reconcile Linear to the concurrent status winner");
+    assert.equal(database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(raceJobId)?.status, "finished");
+
+    const publicationFindingId = "finding_linear_validation_retry";
+    const publicationRunId = "repro_linear_validation_retry";
+    const priorPublicationRunId = "repro_linear_validation_prior";
+    const publicationJobId = "job_linear_validation_retry";
+    const publicationToken = "linear-validation-retry-token";
+    const publicationScriptId = "artifact_linear_validation_script";
+    database.prepare(`INSERT INTO findings
+      (id, title, description, url, severity, status, repro_steps, tags, requires_auth,
+       repro_validation_status, linear_issue_id, linear_issue_identifier, linear_issue_url,
+       last_repro_run_id, created_at, updated_at)
+      VALUES (?, 'Linear validation retry', 'Checks publication delivery retry.',
+        'https://app.example.com/validation', 5, 'needs_review', '[]', '[]', 0, 'pending',
+        'issue-validation-retry', 'BUG-VALIDATION-RETRY', 'https://linear.test/BUG-VALIDATION-RETRY',
+        ?, ?, ?)`).run(publicationFindingId, publicationRunId, lifecycleTimestamp, lifecycleTimestamp);
+    database.prepare(`INSERT INTO artifacts
+      (id, finding_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+      VALUES (?, ?, 'repro_script', 'validation.spec.ts', 'text/plain', 1, ?, ?)`
+    ).run(publicationScriptId, publicationFindingId, "runs/validation-retry/script.ts", lifecycleTimestamp);
+    for (const [runId, finishedAt] of [[priorPublicationRunId, lifecycleTimestamp], [publicationRunId, null]] as const) {
+      database.prepare(`INSERT INTO repro_runs
+        (id, finding_id, started_at, finished_at, outcome, created_artifacts, runner_status,
+         repro_script_artifact_id, validation_attempt, validation_purpose, validation_expected_outcome)
+        VALUES (?, ?, ?, ?, ?, '[]', ?, ?, 1, 'submission', 'reproduced')`).run(
+        runId,
+        publicationFindingId,
+        lifecycleTimestamp,
+        finishedAt,
+        finishedAt ? "reproduced" : null,
+        finishedAt ? "finished" : "running",
+        publicationScriptId
+      );
+      const videoId = `artifact_${runId}_video`;
+      const objectKey = `runs/${runId}/video.webm`;
+      database.prepare(`INSERT INTO artifacts
+        (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+        VALUES (?, ?, 'video', 'video.webm', 'video/webm', 1, ?, ?)`
+      ).run(videoId, runId, objectKey, lifecycleTimestamp);
+      await artifacts.put(objectKey, Uint8Array.of(1));
+    }
+    database.prepare(`INSERT INTO runner_jobs
+      (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+      VALUES (?, 'repro', ?, 'running', ?, ?, ?)`).run(
+      publicationJobId,
+      publicationRunId,
+      await hashToken(publicationToken),
+      new Date(Date.now() + 60_000).toISOString(),
+      lifecycleTimestamp
+    );
+    lifecycleLinearState = "state-started";
+    failNextLifecycleMutation = true;
+    const failedPublication = await completeRunner(publicationJobId, publicationToken, "reproduced");
+    assert.equal(failedPublication.status, 502, await failedPublication.text());
+    assert.deepEqual({ ...database.prepare(
+      "SELECT status, repro_validation_status FROM findings WHERE id = ?"
+    ).get(publicationFindingId) }, { status: "open", repro_validation_status: "passed" });
+    assert.equal(database.prepare("SELECT status FROM runner_jobs WHERE id = ?")
+      .get(publicationJobId)?.status, "running");
+    const retriedPublication = await completeRunner(publicationJobId, publicationToken, "reproduced");
+    assert.equal(retriedPublication.status, 200, await retriedPublication.text());
+    assert.equal(lifecycleLinearState, "state-backlog");
+    assert.equal(database.prepare("SELECT status FROM runner_jobs WHERE id = ?")
+      .get(publicationJobId)?.status, "finished");
+    assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM finding_activity
+      WHERE finding_id = ? AND dedupe_key = ?`).get(
+      publicationFindingId,
+      `repro-status:${publicationRunId}:open`
+    )?.count, 1, "a publication retry must not duplicate its status activity");
+
+    const replayFindingId = "finding_linear_gate_replay";
+    const replayRunId = "repro_linear_gate_replay";
+    const replayJobId = "job_linear_gate_replay";
+    const replayToken = "linear-gate-replay-token";
+    database.prepare(`INSERT INTO findings
+      (id, title, description, url, severity, status, repro_steps, tags, requires_auth,
+       linear_issue_id, linear_issue_url, last_repro_run_id, created_at, updated_at)
+      VALUES (?, 'Linear gate replay', 'Checks hypothetical replay isolation.', 'https://app.example.com/gate',
+        5, 'fixed', '[]', '[]', 0, 'issue-gate', 'https://linear.test/BUG-GATE', ?, ?, ?)`).run(
+      replayFindingId,
+      replayRunId,
+      lifecycleTimestamp,
+      lifecycleTimestamp
+    );
+    database.prepare(`INSERT INTO repro_runs
+      (id, finding_id, started_at, created_artifacts, runner_status)
+      VALUES (?, ?, ?, '[]', 'running')`).run(replayRunId, replayFindingId, lifecycleTimestamp);
+    database.prepare(`INSERT INTO runner_jobs
+      (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+      VALUES (?, 'repro', ?, 'running', ?, ?, ?)`).run(
+      replayJobId,
+      replayRunId,
+      await hashToken(replayToken),
+      new Date(Date.now() + 60_000).toISOString(),
+      lifecycleTimestamp
+    );
+    database.prepare(`INSERT INTO pr_runs
+      (id, repository_id, repository, pull_request_number, pull_request_url, head_sha, trigger_source,
+       status, created_at, updated_at)
+      VALUES ('pr_run_linear_gate', 991, 'SynclyUS/bugspray', 991,
+        'https://github.com/SynclyUS/bugspray/pull/991', '1234567890abcdef1234567890abcdef12345678',
+        'label', 'running', ?, ?)`).run(lifecycleTimestamp, lifecycleTimestamp);
+    database.prepare(`INSERT INTO pr_run_replays
+      (pr_run_id, finding_id, route_path, selected_status, selection, repro_run_id, created_at)
+      VALUES ('pr_run_linear_gate', ?, '/gate', 'fixed', 'replayed', ?, ?)`).run(
+      replayFindingId,
+      replayRunId,
+      lifecycleTimestamp
+    );
+    const requestsBeforeReplay = lifecycleLinearRequests.length;
+    const replayCompletion = await completeRunner(replayJobId, replayToken, "reproduced");
+    assert.equal(replayCompletion.status, 200, await replayCompletion.text());
+    assert.equal(lifecycleLinearRequests.length, requestsBeforeReplay,
+      "a hypothetical pull request replay never contacts Linear");
+    assert.equal(database.prepare("SELECT status FROM findings WHERE id = ?").get(replayFindingId)?.status, "fixed");
+    assert.equal(database.prepare("SELECT status FROM runner_jobs WHERE id = ?").get(replayJobId)?.status, "finished");
+  } finally {
+    globalThis.fetch = fetchBeforeLifecycleLinear;
+  }
 
   const loginResponse = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session`, {
     method: "POST",
