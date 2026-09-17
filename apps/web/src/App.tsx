@@ -109,6 +109,14 @@ const findingSortOptions = findingSortFields.flatMap((field) => (["desc", "asc"]
   label: `${findingSortLabels[field]} · ${direction === "asc" ? "ascending" : "descending"}`
 })));
 
+/** Returns the server sort requested by a findings-table header click. */
+export function nextFindingsSort(field: FindingSortField, currentField: FindingSortField, currentDirection: SortDirection) {
+  const direction = field === currentField
+    ? currentDirection === "asc" ? "desc" : "asc"
+    : field === "createdAt" || field === "updatedAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc";
+  return { field, direction };
+}
+
 export function sideFindingsParams(sortMode: string, page: number) {
   const option = sideSortOptions.find(({ value }) => value === sortMode) || sideSortOptions[0];
   return new URLSearchParams({ sort: option.sort, direction: option.direction, page: String(page) });
@@ -694,6 +702,14 @@ function Dashboard() {
     document.getElementById("findings-table")?.scrollIntoView();
   }
 
+  function changeSort(field: FindingSortField) {
+    const next = nextFindingsSort(field, sortField, sortDirection);
+    updateUrl((params) => {
+      params.set("sort", next.field);
+      params.set("direction", next.direction);
+    });
+  }
+
   async function openIssue(finding: Finding, provider: "github" | "linear") {
     const existingUrl = provider === "github" ? finding.githubIssueUrl : finding.linearIssueUrl;
     if (openExistingIssue(existingUrl)) return;
@@ -874,12 +890,16 @@ function Dashboard() {
             loadingRowCount={8}
             emptyTitle="No findings match the current filters."
             emptyLabel="Try another search or clear a filter."
+            onSortChange={(sorting) => {
+              const field = sorting[0]?.id as FindingSortField | undefined;
+              if (field) changeSort(field);
+            }}
             selectedRowIds={selectionMode ? [...selectedFindingIds] : undefined}
             onSelectionChange={selectionMode ? (ids) => setSelectedFindingIds(new Set(ids)) : undefined}
             getRowSelectionLabel={(row) => `Select ${row.title}`}
             isRowSelectable={() => !bulkBusy}
             columns={[
-              { key: "status", label: "Status", width: "11rem", sortable: false, cell: (_, row) => {
+              { key: "status", label: "Status", width: "11rem", cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return selectionMode ? <StatusBadge status={finding.status} /> : <StatusSelect
                   value={finding.status}
@@ -887,7 +907,7 @@ function Dashboard() {
                   aria-label={`Update ${finding.title} status`}
                 />;
               } },
-              { key: "severity", label: "Severity", width: "9rem", sortable: false, cell: (_, row) => {
+              { key: "severity", label: "Severity", width: "9rem", cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return selectionMode ? <SeverityBadge severity={finding.severity} /> : <SeveritySelect
                   severity={finding.severity}
@@ -896,7 +916,7 @@ function Dashboard() {
                   aria-label={`Update ${finding.title} severity`}
                 />;
               } },
-              { key: "title", label: "Title", width: "26rem", sortable: false, cell: (_, row) => {
+              { key: "title", label: "Title", width: "26rem", cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return <>
                   <Link
@@ -914,13 +934,13 @@ function Dashboard() {
                   <FindingTags tags={finding.tags} limit={7} singleLine className="mt-2" onTagClick={selectionMode ? undefined : includeTag} />
                 </>;
               } },
-              { key: "createdAt", label: "Found at", width: "9rem", sortable: false, cell: (value) => formatDate(String(value)) },
-              { key: "updatedAt", label: "Updated", width: "9rem", sortable: false, cell: (value) => formatDate(String(value)) },
-              { key: "lastResult", label: "Last repro result", width: "9rem", sortable: false, cell: (_, row) => {
+              { key: "createdAt", label: "Found at", width: "9rem", cell: (value) => formatDate(String(value)) },
+              { key: "updatedAt", label: "Updated", width: "9rem", cell: (value) => formatDate(String(value)) },
+              { key: "lastResult", label: "Last repro result", width: "9rem", cell: (_, row) => {
                 const finding = row as unknown as Finding;
                 return <OutcomeBadge outcome={reproState(finding.latestOutcome, finding.latestRunnerStatus) || (finding.hasReproScript ? "not_run" : "no_test")} />;
               } },
-              { key: "lastRepro", label: "Last repro run", width: "9rem", sortable: false, cell: (_, row) => row.latestReproAt ? formatDate(String(row.latestReproAt)) : "Never" }
+              { key: "lastRepro", label: "Last repro run", width: "9rem", cell: (_, row) => row.latestReproAt ? formatDate(String(row.latestReproAt)) : "Never" }
             ]}
             rowActions={selectionMode ? undefined : (row) => {
               const finding = row as unknown as Finding;

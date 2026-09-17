@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFindingsQuery, sideFindingsParams } from "./App.js";
+import { nextFindingsSort, readFindingsQuery, sideFindingsParams } from "./App.js";
+
+assert.deepEqual(nextFindingsSort("title", "createdAt", "desc"), { field: "title", direction: "asc" });
+assert.deepEqual(nextFindingsSort("severity", "title", "asc"), { field: "severity", direction: "desc" });
+assert.deepEqual(nextFindingsSort("severity", "severity", "desc"), { field: "severity", direction: "asc" });
 
 assert.equal(sideFindingsParams("newest", 1).toString(), "sort=createdAt&direction=desc&page=1");
 assert.equal(sideFindingsParams("oldest", 2).toString(), "sort=createdAt&direction=asc&page=2");
