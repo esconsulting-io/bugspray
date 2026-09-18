@@ -155,6 +155,10 @@ export function missingSecrets(required: readonly string[], existing: Set<string
   return required.filter((name) => !existing.has(name));
 }
 
+export function provisioningSecretNames(existing: Set<string> | null) {
+  return existing || new Set<string>();
+}
+
 export function nextDeployCommand(id: string, tier: "canary" | "production") {
   const canary = tier === "production" ? " --canary canary" : "";
   return `pnpm tenant:onboard -- ${id} --deploy --backup-dir /secure/bugspray-backups${canary}`;
@@ -284,13 +288,11 @@ async function main() {
 
   const config = capture("pnpm", ["--silent", "tenant:config", "--", args.id]).split("\n").filter(Boolean).at(-1);
   if (!config) throw new Error(`Could not render the Wrangler configuration for ${args.id}.`);
-  let existingSecrets = listSecrets(config);
-  if (!existingSecrets) {
-    console.log(`Initializing the undeployed Worker service for ${args.id}.`);
-    run("pnpm", ["exec", "wrangler", "versions", "upload", "--config", config]);
-    existingSecrets = listSecrets(config);
-    if (!existingSecrets) throw new Error(`Worker initialization did not create ${args.id}.`);
+  const listedSecrets = listSecrets(config);
+  if (!listedSecrets) {
+    console.log(`The first secret upload will initialize the undeployed Worker service for ${args.id}.`);
   }
+  const existingSecrets = provisioningSecretNames(listedSecrets);
   if (!secretBundle && existingSecrets.has("BUGSPRAY_DATA_KEY")) {
     throw new Error(
       `Worker ${args.id} already has BUGSPRAY_DATA_KEY but ${secretBundleFile} is missing. ` +
