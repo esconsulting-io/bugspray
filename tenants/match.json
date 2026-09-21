@@ -1,0 +1,54 @@
+{
+  "id": "match",
+  "name": "Match",
+  "accountId": "db61949d6479ca4de95394f23ef6fd09",
+  "publicUrl": "https://match.bugspray.io",
+  "workerName": "bugspray-match",
+  "databaseName": "bugspray-match",
+  "databaseId": "aad4dcb0-6210-47e5-a766-af0ee654e43e",
+  "artifactsBucket": "bugspray-match-artifacts",
+  "reproQueue": "bugspray-match-repro",
+  "deploymentTier": "production",
+  "resourceClaims": {
+    "artifactsBucket": true,
+    "reproQueue": true
+  },
+  "migrationExceptions": {
+    "directIntegrations": false,
+    "passwordAuth": false
+  },
+  "acceptLegacyRunnerCallbacks": false,
+  "integrationBroker": {
+    "mode": "broker",
+    "serviceName": "bugspray-integrations",
+    "publicUrl": "https://integrations.bugspray.io",
+    "publicJwk": "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}"
+  },
+  "humanAccess": {
+    "mode": "cloudflare-access",
+    "teamDomain": "https://esconsultingteam.cloudflareaccess.com",
+    "audience": "611413abc8c19cc96e6dcbc40a0d11a9c04117b8df529f8426e65736e43f8f50",
+    "applicationId": "6d5eb4ed-0249-4091-aa95-5211769a61bf",
+    "humanPolicyId": "ce8ccd1a-3c79-4d03-977d-651d4a6079a0",
+    "serviceTokenId": "245aa895-1d7b-4278-ad33-f0ac42b10e59",
+    "servicePolicyId": "78b9086f-034c-47e2-b09e-cd4fb7067953",
+    "mcpPublicAccess": {
+      "metadata": {
+        "applicationId": "e547a058-24a1-4487-ae8c-f9dce4513633",
+        "policyId": "373ba53d-60dd-4e1f-b06a-12cde8603186"
+      },
+      "registration": {
+        "applicationId": "7a2ff5d9-57cf-47a9-a315-205111053386",
+        "policyId": "83bf761f-a057-46ee-860e-03f2a619e809"
+      },
+      "token": {
+        "applicationId": "7168d4c0-8e8c-41f7-b0eb-68b1d94c3b58",
+        "policyId": "43d2c866-84d6-4e68-b443-4644ec98fbd7"
+      },
+      "transport": {
+        "applicationId": "0e2feb64-0f39-473f-96fb-5cfb802fd262",
+        "policyId": "64009f8d-d6f9-40ce-9362-4611eff896a3"
+      }
+    }
+  }
+}

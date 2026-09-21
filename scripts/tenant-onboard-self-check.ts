@@ -8,6 +8,7 @@ import {
   missingSecrets,
   nextDeployCommand,
   parseOnboardArgs,
+  provisioningSecretNames,
   upsertPolicy
 } from "./tenant-onboard.js";
 
@@ -81,6 +82,9 @@ assert.deepEqual(
   missingSecrets(["BUGSPRAY_DATA_KEY", "QA_SUITE_TOKEN"], new Set(["QA_SUITE_TOKEN"])),
   ["BUGSPRAY_DATA_KEY"]
 );
+const listedSecrets = new Set(["QA_SUITE_TOKEN"]);
+assert.equal(provisioningSecretNames(listedSecrets), listedSecrets);
+assert.deepEqual([...provisioningSecretNames(null)], []);
 assert.deepEqual(
   buildHumanPolicy({
     id: "abccorp",
