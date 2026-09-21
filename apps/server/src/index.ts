@@ -87,25 +87,11 @@ import {
 } from "../../repro-runner/src/index.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
 import { parsePrGatePreviewUrlTemplate } from "./pr-gate-replay.js";
-import {
-  badRequest,
-  enforceReproScriptPreflight,
-  HttpError,
-  parseAgentFeedback,
-  parseAgentFeedbackUpdate,
-  parseFindingMetadata,
-  parseMcpActivity,
-  validateTags
-} from "./validation.js";
-import {
-  createGitHubAppIssue,
-  getGitHubInstallation,
-  getGitHubPullRequestStatus,
-  githubInstallationUrl,
-  hashGitHubState,
-  listGitHubRepositories,
-  readGitHubAppConfig
-} from "./github-app.js";
+import { badRequest, enforceReproScriptPreflight, HttpError, parseAgentFeedback, parseAgentFeedbackUpdate,
+  parseFindingMetadata, parseMcpActivity, validateTags } from "./validation.js";
+import { convergeGitHubFindingIssue, createGitHubAppIssue, getGitHubInstallation, getGitHubPullRequestStatus,
+  githubInstallationUrl, githubRepositoryTarget, hashGitHubState, linkedGitHubIssue, listGitHubRepositories,
+  readGitHubAppConfig, updateGitHubIssueFromFinding } from "./github-app.js";
 import {
   DEFAULT_SLACK_API_URL,
   exchangeSlackCode,
@@ -534,6 +520,13 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS linear_status_sync_queue (
+    finding_id TEXT PRIMARY KEY,
+    queued_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (finding_id) REFERENCES findings(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS github_issue_sync_queue (
     finding_id TEXT PRIMARY KEY,
     queued_at TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
@@ -1034,39 +1027,100 @@ async function reconcileLinearIssueStatus(findingId: string) {
   if (!stable) throw new HttpError(409, "Finding status kept changing. Retry the status update.");
 }
 
+function localGitHubIssueTarget(required = true) {
+  const row = db.prepare(
+    "SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
+  ).get() as Record<string, unknown>;
+  const target = githubRepositoryTarget(row);
+  if (GITHUB_CONFIG && target) return target;
+  if (!required) return null;
+  throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
+}
+
+async function syncGitHubFindingIssue(finding: Finding) {
+  if (!finding.githubIssueNumber) return;
+  const target = localGitHubIssueTarget(false);
+  if (!target) return;
+  const { installationId, repository } = target;
+  await updateGitHubIssueFromFinding(GITHUB_CONFIG!, installationId, repository, finding);
+}
+
+async function reconcileGitHubFindingIssue(findingId: string) {
+  const stable = await convergeGitHubFindingIssue(
+    () => requireFinding(findingId),
+    syncGitHubFindingIssue
+  );
+  if (!stable) throw new HttpError(409, "Finding kept changing. Retry the GitHub issue update.");
+}
+
 function enqueueLinearIssueStatus(findingId: string, queuedAt = nowIso()) {
-  db.prepare(`INSERT INTO linear_status_sync_queue (finding_id, queued_at)
+  enqueueIssueSync("linear_status_sync_queue", findingId, queuedAt);
+}
+
+function enqueueGitHubIssueSync(findingId: string, queuedAt = nowIso()) {
+  enqueueIssueSync("github_issue_sync_queue", findingId, queuedAt);
+}
+
+function enqueueIssueSync(
+  table: "linear_status_sync_queue" | "github_issue_sync_queue",
+  findingId: string,
+  queuedAt: string
+) {
+  db.prepare(`INSERT INTO ${table} (finding_id, queued_at)
     VALUES (?, ?)
     ON CONFLICT(finding_id) DO UPDATE SET queued_at = excluded.queued_at, revision = revision + 1`)
     .run(findingId, queuedAt);
 }
 
-let linearStatusSyncDrain: Promise<void> | undefined;
+const issueSyncDrains = new Map<string, Promise<void>>();
+const issueSyncReschedules = new Set<string>();
 
-function drainLinearIssueStatuses() {
-  if (linearStatusSyncDrain) return linearStatusSyncDrain;
-  linearStatusSyncDrain = (async () => {
-    const queued = db.prepare("SELECT finding_id, revision FROM linear_status_sync_queue ORDER BY queued_at")
+function drainIssueSyncQueue(
+  table: "linear_status_sync_queue" | "github_issue_sync_queue",
+  provider: string,
+  reconcile: (findingId: string) => Promise<void>
+) {
+  const active = issueSyncDrains.get(table);
+  if (active) {
+    issueSyncReschedules.add(table);
+    return active;
+  }
+  const drain = (async () => {
+    const queued = db.prepare(`SELECT finding_id, revision FROM ${table} ORDER BY queued_at`)
       .all() as Array<{ finding_id: string; revision: number }>;
     for (const item of queued) {
       try {
-        await reconcileLinearIssueStatus(item.finding_id);
-        db.prepare("DELETE FROM linear_status_sync_queue WHERE finding_id = ? AND revision = ?")
+        await reconcile(item.finding_id);
+        db.prepare(`DELETE FROM ${table} WHERE finding_id = ? AND revision = ?`)
           .run(item.finding_id, item.revision);
       } catch (error) {
-        console.error(`Could not sync Linear status for finding ${item.finding_id}:`,
+        console.error(`Could not sync ${provider} for finding ${item.finding_id}:`,
           error instanceof Error ? error.message : error);
       }
     }
   })().finally(() => {
-    linearStatusSyncDrain = undefined;
+    issueSyncDrains.delete(table);
+    if (issueSyncReschedules.delete(table)) void drainIssueSyncQueue(table, provider, reconcile);
   });
-  return linearStatusSyncDrain;
+  issueSyncDrains.set(table, drain);
+  return drain;
 }
 
 function scheduleLinearIssueStatusDrain() {
-  void drainLinearIssueStatuses().catch((error) => {
-    console.error("Could not drain queued Linear statuses:", error instanceof Error ? error.message : error);
+  scheduleIssueSyncDrain(
+    drainIssueSyncQueue("linear_status_sync_queue", "Linear status", reconcileLinearIssueStatus)
+  );
+}
+
+function scheduleGitHubIssueSyncDrain() {
+  scheduleIssueSyncDrain(
+    drainIssueSyncQueue("github_issue_sync_queue", "GitHub issue", reconcileGitHubFindingIssue)
+  );
+}
+
+function scheduleIssueSyncDrain(drain: Promise<void>) {
+  void drain.catch((error) => {
+    console.error("Could not drain queued issue updates:", error instanceof Error ? error.message : error);
   });
 }
 
@@ -1106,27 +1160,10 @@ async function recoverLinearIssueChanges(
 }
 
 async function createGitHubIssue(finding: Finding, bugsprayUrl: string): Promise<GitHubIssueLink> {
-  const row = db.prepare(
-    "SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1"
-  ).get() as Record<string, unknown>;
-  const installationId = Number(row.github_installation_id);
-  const repositoryId = Number(row.github_repository_id);
-  const repository = String(row.github_repository || "").trim();
-  if (
-    !GITHUB_CONFIG ||
-    !Number.isSafeInteger(installationId) || installationId < 1 ||
-    !Number.isSafeInteger(repositoryId) || repositoryId < 1 ||
-    !repository
-  ) {
-    throw badRequest("GitHub is not configured. Connect the GitHub App and select a repository in Settings.");
-  }
-  return createGitHubAppIssue(
-    GITHUB_CONFIG,
-    installationId,
-    { id: repositoryId, fullName: repository, private: false },
-    finding.title,
-    issueDescription(finding, bugsprayUrl)
-  );
+  const { installationId, repository } = localGitHubIssueTarget()!;
+  const selectedRepository = { ...repository, private: false };
+  const body = issueDescription(finding, bugsprayUrl);
+  return createGitHubAppIssue(GITHUB_CONFIG!, installationId, selectedRepository, finding.title, body);
 }
 
 async function createAndLinkLinearIssue(finding: Finding, bugsprayUrl: string, createdBy?: string) {
@@ -1152,6 +1189,7 @@ async function createAndLinkGitHubIssue(finding: Finding, bugsprayUrl: string) {
      SET github_issue_number = ?, github_issue_url = ?, updated_at = ?
      WHERE id = ?`
   ).run(issue.number, issue.url, nowIso(), finding.id);
+  await reconcileGitHubFindingIssue(finding.id);
   return issue;
 }
 
@@ -2797,6 +2835,7 @@ app.patch("/api/findings/:id", async (req, res) => {
     const assignmentRequested = req.body.assigneeEmail !== undefined;
     const requestedStatus = req.body.status as FindingStatus | undefined;
     const priorityRequested = severityUpdate !== null;
+    const githubUpdateRequested = priorityRequested || requestedStatus !== undefined;
     let assignmentChanged = false;
     let assigneeEmail: string | null | undefined;
     if (assignmentRequested) {
@@ -2808,14 +2847,26 @@ app.patch("/api/findings/:id", async (req, res) => {
       }
     }
     let statusCompensation: LinearIssueStatusCompensation | undefined;
-    const recoverChanges = (error?: unknown, assignment = assignmentChanged) => recoverLinearIssueChanges(
-      finding.id, assignment, priorityRequested, requestedStatus !== undefined, statusCompensation, error
-    );
+    const recoverChanges = async (error?: unknown, assignment = assignmentChanged) => {
+      await Promise.all([
+        recoverLinearIssueChanges(
+          finding.id, assignment, priorityRequested, requestedStatus !== undefined, statusCompensation, error
+        ),
+        ...(githubUpdateRequested ? [reconcileGitHubFindingIssue(finding.id)] : [])
+      ]);
+    };
     try {
       if (assignmentChanged) await syncLinearIssueAssignee({ ...finding, assigneeEmail: assigneeEmail! });
       if (priorityRequested) await syncLinearIssuePriority({ ...finding, severity: severityUpdate! });
       if (requestedStatus !== undefined) {
         statusCompensation = await syncLinearIssueStatus({ ...finding, status: requestedStatus });
+      }
+      if (githubUpdateRequested) {
+        await syncGitHubFindingIssue({
+          ...finding,
+          severity: severityUpdate ?? finding.severity,
+          status: requestedStatus ?? finding.status
+        });
       }
     } catch (error) {
       await recoverChanges(error);
@@ -2885,6 +2936,7 @@ app.patch("/api/findings/:id", async (req, res) => {
     if (assignmentRequested) await reconcileLinearIssueAssignee(finding.id);
     if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
     if (requestedStatus !== undefined) await reconcileLinearIssueStatus(finding.id);
+    if (githubUpdateRequested) await reconcileGitHubFindingIssue(finding.id);
     const current = requireFinding(finding.id);
     if (assignmentRequested) requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
     if (requestedStatus !== undefined) requireExpectedFindingStatus(current.status, requestedStatus);
@@ -2967,10 +3019,8 @@ app.post("/api/findings/:id/github", async (req, res, next) => {
     const finding = getFinding(req.params.id);
     if (!finding) return res.status(404).json({ error: "Finding not found." });
     if (finding.githubIssueUrl) {
-      return res.json({
-        created: false,
-        issue: { number: finding.githubIssueNumber || 0, url: finding.githubIssueUrl }
-      });
+      await reconcileGitHubFindingIssue(finding.id);
+      return res.json({ issue: linkedGitHubIssue(finding), created: false });
     }
     const issue = await createAndLinkGitHubIssue(finding, findingPublicUrl(req, finding.publicNumber));
     res.status(201).json({ created: true, issue });
@@ -4021,10 +4071,14 @@ async function finishRepro(
               createdAt: timestamp
             });
             enqueueLinearIssueStatus(lifecycle.id, timestamp);
+            enqueueGitHubIssueSync(lifecycle.id, timestamp);
           }
           return Number(update.changes) > 0;
         });
-        if (statusChanged) scheduleLinearIssueStatusDrain();
+        if (statusChanged) {
+          scheduleLinearIssueStatusDrain();
+          scheduleGitHubIssueSyncDrain();
+        }
         if (statusChanged && lifecycle.status === "fixed" && conclusiveOutcome === "reproduced") {
           const finding = getFinding(lifecycle.id);
           if (finding) {
@@ -4120,10 +4174,12 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
         });
       }
       if (Number(result.changes)) enqueueLinearIssueStatus(findingId, publishedAt);
+      if (Number(result.changes)) enqueueGitHubIssueSync(findingId, publishedAt);
       return result;
     });
     if (Number(published.changes)) {
       scheduleLinearIssueStatusDrain();
+      scheduleGitHubIssueSyncDrain();
       const finding = getFinding(findingId);
       if (finding) {
         const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}${findingPath(finding.publicNumber)}`;
@@ -4188,6 +4244,9 @@ if (process.env.QA_SUITE_API_ONLY === "1") {
 scheduleLinearIssueStatusDrain();
 const linearStatusSyncInterval = setInterval(scheduleLinearIssueStatusDrain, 30_000);
 linearStatusSyncInterval.unref();
+scheduleGitHubIssueSyncDrain();
+const githubIssueSyncInterval = setInterval(scheduleGitHubIssueSyncDrain, 30_000);
+githubIssueSyncInterval.unref();
 
 const httpServer = app.listen(PORT, HOST, () => {
   console.log(`Agent QA listening at http://${HOST}:${PORT}`);

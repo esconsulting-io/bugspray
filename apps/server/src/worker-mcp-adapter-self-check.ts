@@ -639,15 +639,24 @@ assert.equal(
   1,
   "a no-op MCP status update does not create duplicate activity"
 );
-database.prepare(
-  `UPDATE settings SET linear_oauth_tokens = ?, linear_workspace_id = 'workspace-1' WHERE id = 1`
-).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, {
+  database.prepare(
+    `UPDATE settings SET linear_oauth_tokens = ?, linear_workspace_id = 'workspace-1' WHERE id = 1`
+  ).run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, {
   accessToken: "linear-access",
   refreshToken: "linear-refresh",
-  expiresAt: Date.now() + 3_600_000
-}));
-database.prepare("UPDATE findings SET linear_issue_id = 'issue-1' WHERE id = ?").run(created.id);
-bindings.LINEAR_API_URL = "https://linear.test/graphql";
+    expiresAt: Date.now() + 3_600_000
+  }));
+  const findingSyncGitHubKey = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
+    .export({ type: "pkcs8", format: "pem" }).toString();
+  bindings.GITHUB_API_URL = "https://github.finding-sync.test";
+  bindings.BUGSPRAY_GITHUB_APP_ID = "123";
+  bindings.BUGSPRAY_GITHUB_APP_SLUG = "bugspray-test";
+  bindings.BUGSPRAY_GITHUB_APP_PRIVATE_KEY = findingSyncGitHubKey;
+  database.prepare(`UPDATE settings SET github_installation_id = 123, github_repository_id = 456,
+    github_repository = 'acme/widgets' WHERE id = 1`).run();
+  database.prepare(`UPDATE findings SET linear_issue_id = 'issue-1', github_issue_number = 42,
+    github_issue_url = 'https://github.com/acme/widgets/issues/42' WHERE id = ?`).run(created.id);
+  bindings.LINEAR_API_URL = "https://linear.test/graphql";
 const linearAssignmentRequests: Array<{
   query: string;
   variables?: {
@@ -656,14 +665,40 @@ const linearAssignmentRequests: Array<{
     input?: { assigneeId?: string | null; priority?: number; stateId?: string };
   };
 }> = [];
-let heldLinearAssignment: {
+  let heldLinearAssignment: {
   assigneeId: string;
   started: () => void;
   release: Promise<void>;
-} | null = null;
-const fetchBeforeLinearAssignment = globalThis.fetch;
-globalThis.fetch = async (_input, init) => {
-  const request = JSON.parse(String(init?.body)) as (typeof linearAssignmentRequests)[number];
+  } | null = null;
+  const githubIssueUpdates: Array<{
+    state?: string;
+    state_reason?: string;
+    labels?: string[];
+  }> = [];
+  let githubIssueLabels = ["bug", "priority: medium"];
+  const fetchBeforeLinearAssignment = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const method = (init?.method || "GET").toUpperCase();
+    if (url.origin === "https://github.finding-sync.test") {
+      if (url.pathname === "/app/installations/123/access_tokens") {
+        return Response.json({ token: "installation-token" }, { status: 201 });
+      }
+      if (url.pathname === "/repos/acme/widgets/issues/42" && method === "GET") {
+        return Response.json({ labels: githubIssueLabels.map((name) => ({ name })) });
+      }
+      if (url.pathname.startsWith("/repos/acme/widgets/labels/")) {
+        return Response.json({ name: decodeURIComponent(url.pathname.split("/").at(-1) || "") });
+      }
+      if (url.pathname === "/repos/acme/widgets/issues/42" && method === "PATCH") {
+        const update = JSON.parse(String(init?.body)) as (typeof githubIssueUpdates)[number];
+        githubIssueUpdates.push(update);
+        githubIssueLabels = update.labels || githubIssueLabels;
+        return Response.json({ number: 42 });
+      }
+      throw new Error(`Unexpected GitHub request: ${method} ${url.pathname}`);
+    }
+    const request = JSON.parse(String(init?.body)) as (typeof linearAssignmentRequests)[number];
   linearAssignmentRequests.push(request);
   if (request.query.includes("BugsprayLinearUser")) {
     const email = request.variables?.email || "";
@@ -772,6 +807,7 @@ try {
   assert.equal(linearAssignmentRequests.filter(({ query }) =>
     query.includes("BugsprayUpdateIssuePriority")
   ).at(-1)?.variables?.input?.priority, 1);
+  assert.deepEqual(githubIssueUpdates.at(-1)?.labels, ["bug", "priority: critical"]);
   await reviewerApi(`/findings/${created.id}`, {
     method: "PATCH",
     body: JSON.stringify({ severity: 5 })
@@ -787,11 +823,16 @@ try {
   assert.equal(linearAssignmentRequests.filter(({ query }) =>
     query.includes("BugsprayUpdateIssueStatus")
   ).at(-1)?.variables?.input?.stateId, "state-started");
-  for (const [status, stateId, falsePositiveFeedback] of [
-    ["fixed", "state-completed", undefined],
-    ["dismissed", "state-canceled", "Expected behavior."],
-    ["duplicate", "state-canceled", undefined],
-    ["open", "state-backlog", null]
+  assert.deepEqual(githubIssueUpdates.at(-1), {
+    state: "open",
+    state_reason: "reopened",
+    labels: ["bug", "priority: medium"]
+  });
+  for (const [status, stateId, stateReason, falsePositiveFeedback] of [
+    ["fixed", "state-completed", "completed", undefined],
+    ["dismissed", "state-canceled", "not_planned", "Expected behavior."],
+    ["duplicate", "state-canceled", "not_planned", undefined],
+    ["open", "state-backlog", "reopened", null]
   ] as const) {
     await reviewerApi(`/findings/${created.id}`, {
       method: "PATCH",
@@ -800,6 +841,8 @@ try {
     assert.equal(linearAssignmentRequests.filter(({ query }) =>
       query.includes("BugsprayUpdateIssueStatus")
     ).at(-1)?.variables?.input?.stateId, stateId);
+    assert.equal(githubIssueUpdates.at(-1)?.state, status === "open" ? "open" : "closed");
+    assert.equal(githubIssueUpdates.at(-1)?.state_reason, stateReason);
   }
   failNextBatch = true;
   await assert.rejects(reviewerApi(`/findings/${created.id}`, {
@@ -810,8 +853,15 @@ try {
   assert.equal(linearAssignmentRequests.filter(({ query }) =>
     query.includes("BugsprayUpdateIssueStatus")
   ).at(-1)?.variables?.input?.stateId, "state-backlog", "a failed local write restores Linear status");
+  assert.equal(githubIssueUpdates.at(-1)?.state, "open", "a failed local write restores GitHub status");
 } finally {
   globalThis.fetch = fetchBeforeLinearAssignment;
+  delete bindings.GITHUB_API_URL;
+  delete bindings.BUGSPRAY_GITHUB_APP_ID;
+  delete bindings.BUGSPRAY_GITHUB_APP_SLUG;
+  delete bindings.BUGSPRAY_GITHUB_APP_PRIVATE_KEY;
+  database.prepare(`UPDATE settings SET github_installation_id = NULL, github_repository_id = NULL,
+    github_repository = '' WHERE id = 1`).run();
 }
 assert.deepEqual(linearAssignmentRequests.filter(({ query }) =>
   query.includes("BugsprayAssignIssue")
@@ -819,7 +869,8 @@ assert.deepEqual(linearAssignmentRequests.filter(({ query }) =>
   id: "issue-1",
   input: { assigneeId: "linear-user-reviewer" }
 });
-database.prepare("UPDATE findings SET linear_issue_id = NULL WHERE id = ?").run(created.id);
+database.prepare("UPDATE findings SET linear_issue_id = NULL, github_issue_number = NULL, github_issue_url = NULL WHERE id = ?")
+  .run(created.id);
 await assert.rejects(() => api(`/findings/${created.id}`, {
   method: "PATCH",
   body: JSON.stringify({ status: "dismissed" })

@@ -715,7 +715,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding status",
       description:
-        "Move a published finding through the remediation workflow. A linked Linear issue moves with it: open to Backlog, in_progress to Started, fixed to Completed, and dismissed or duplicate to Canceled; needs_review leaves Linear unchanged. Use in_progress only while actively working on it; when connected as a Bugspray user, this also assigns the finding to that user. Use fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
+        "Move a published finding through the remediation workflow. A linked Linear issue moves to Backlog for open, Started for in_progress, Completed for fixed, and Canceled for dismissed or duplicate. A linked GitHub issue stays open for open or in_progress, closes as completed for fixed, and closes as not planned for dismissed or duplicate. needs_review leaves both unchanged. Use in_progress only while actively working on it; when connected as a Bugspray user, this also assigns the finding to that user. Use fixed only after verifying the fix, open to return it to the backlog, dismissed to mark a confirmed false positive with explanatory feedback, and duplicate to close a duplicate report. To reverse a false-positive decision, use a non-dismissed status and pass null as falsePositiveFeedback; Bugspray retains the feedback for audit history but stops returning or displaying it.",
       inputSchema: z.object({
         findingId: z.string().trim().min(1),
         status: z.enum(MCP_SETTABLE_FINDING_STATUSES),
@@ -743,7 +743,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Update bugspray finding severity",
       description:
-        "Update a finding's 1.0–10.0 severity. A linked Linear issue priority moves with it: Critical to Urgent, High to High, Medium to Normal, Low to Low, and Negligible to No priority.",
+        "Update a finding's 1.0–10.0 severity. Linear maps Critical to Urgent, High to High, Medium to Normal, Low to Low, and Negligible to No priority. GitHub replaces one Bugspray-managed priority label and preserves every other label.",
       inputSchema: findingSeverityUpdateSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
     },

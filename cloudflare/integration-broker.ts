@@ -1,5 +1,5 @@
 import { jwtVerify, SignJWT } from "jose";
-import type { GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
+import type { FindingStatus, GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
 import {
   createGitHubAppIssue,
   createGitHubCheckRun,
@@ -15,11 +15,13 @@ import {
   listGitHubRepositories,
   readGitHubAppConfig,
   updateGitHubCheckRun,
+  updateGitHubFindingIssue,
   updateGitHubPullRequestComment,
   type GitHubCheckRunOutput,
   type GitHubRepositoryRef
 } from "../apps/server/src/github-app.js";
 import { first, hashToken, run } from "../apps/server/src/cloudflare-storage.js";
+import { parseFindingSeverity } from "../apps/server/src/finding-update.js";
 import {
   exchangeLinearCode,
   linearAuthorizationUrl,
@@ -104,6 +106,7 @@ export default {
         if (url.pathname === "/internal/github/authorize") return await githubAuthorize(env, tenant, body);
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
+        if (url.pathname === "/internal/github/issues/update") return await githubIssueUpdate(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/head") return await githubPullRequestHead(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/files") return await githubPullRequestFiles(env, tenant, body);
@@ -277,6 +280,18 @@ async function githubIssue(env: BrokerBindings, tenant: BrokerTenant, body: Reco
   );
   await auditBestEffort(env, tenant.id, "CREATE_GITHUB_ISSUE", `${repository}#${issue.number}`, 201);
   return json(issue, 201);
+}
+
+async function githubIssueUpdate(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const issueNumber = requiredPositiveInteger(body.issueNumber, "issueNumber");
+  const severity = parseFindingSeverity(body.severity);
+  const status = body.status;
+  if (!isFindingStatus(status)) throw badRequest("status is invalid.");
+  await updateGitHubFindingIssue(githubConfig(env), installationId, repository, { issueNumber, severity, status });
+  await auditBestEffort(env, tenant.id, "UPDATE_GITHUB_ISSUE", `${repository.fullName}#${issueNumber}`, 200);
+  return json({ updated: true });
 }
 
 async function githubPullRequest(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
@@ -458,6 +473,11 @@ function requiredPositiveInteger(value: unknown, name: string) {
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed < 1) throw badRequest(`${name} must be a positive integer.`);
   return parsed;
+}
+
+function isFindingStatus(value: unknown): value is FindingStatus {
+  return value === "needs_review" || value === "open" || value === "in_progress" ||
+    value === "fixed" || value === "dismissed" || value === "duplicate";
 }
 
 function requiredText(value: unknown, name: string, maxLength: number) {

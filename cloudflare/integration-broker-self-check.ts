@@ -111,6 +111,7 @@ const gateComments = new Map<number, { id: number; body: string }>();
 let nextCheckRunId = 900;
 let nextCommentId = 500;
 const changedFilePages: number[] = [];
+let updatedIssueBody: Record<string, unknown> | null = null;
 
 // The archive body, handed out one chunk at a time so the self-check can tell a stream that was
 // passed through from one that was read into memory first.
@@ -262,6 +263,16 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
       html_url: `https://github.com/acme/widgets/pull/77#issuecomment-${existing.id}`,
       body: existing.body
     });
+  }
+  if (url.pathname === "/repos/acme/widgets/issues/42" && method === "GET") {
+    return Response.json({ labels: [{ name: "bug" }, { name: "priority: low" }] });
+  }
+  if (url.pathname.startsWith("/repos/acme/widgets/labels/") && method === "GET") {
+    return Response.json({ name: decodeURIComponent(url.pathname.split("/").at(-1) || "") });
+  }
+  if (url.pathname === "/repos/acme/widgets/issues/42" && method === "PATCH") {
+    updatedIssueBody = body;
+    return Response.json({ number: 42 });
   }
   throw new Error(`Unexpected GitHub request in broker self-check: ${method} ${url.pathname}`);
 }
@@ -437,6 +448,19 @@ try {
   assert.equal(concluded.status, 200);
   assert.equal((concluded.body.checkRun as { id: number }).id, openedCheckRun.id);
 
+  const updatedIssue = await gate("/internal/github/issues/update", {
+    ...target,
+    issueNumber: 42,
+    severity: 9,
+    status: "fixed"
+  });
+  assert.equal(updatedIssue.status, 200);
+  assert.deepEqual(updatedIssueBody, {
+    state: "closed",
+    state_reason: "completed",
+    labels: ["bug", "priority: critical"]
+  });
+
   const head = await gate("/internal/github/pull-request/head", { ...target, pullRequestNumber: 77 });
   assert.equal(head.status, 200);
   assert.deepEqual(head.body, { headSha: "b".repeat(40), url: "https://github.com/acme/widgets/pull/77" });
@@ -526,22 +550,23 @@ try {
   // to the one permission that call needs. `checks: write` cannot reach the issue path, and reading
   // the tree cannot reach anything but this one repository's contents.
   assert.ok(tokenRequests.length > 0);
-  for (const tokenBody of tokenRequests) {
-    assert.ok(tokenBody, "no installation token is minted without a scope");
-    assert.deepEqual(tokenBody.repository_ids, [456], "tokens are scoped to the connected repository");
-  }
+  assert.equal(tokenRequests.every(Boolean), true, "no installation token is minted without a scope");
+  assert.deepEqual(
+    tokenRequests.map((tokenBody) => tokenBody!.repository_ids),
+    tokenRequests.map(() => [456]),
+    "tokens are scoped to the connected repository"
+  );
   assert.deepEqual(
     [...new Set(tokenRequests.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
-    ['{"checks":"write"}', '{"contents":"read"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+    ['{"checks":"write"}', '{"contents":"read"}', '{"issues":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
   );
   const archiveTokens = tokenRequests.filter(
     (tokenBody) => JSON.stringify(tokenBody?.permissions) === '{"contents":"read"}'
   );
-  assert.equal(archiveTokens.length, 1, "the archive minted exactly one token");
-  assert.equal(
-    (archiveTokens[0]!.repository_ids as number[]).length,
-    1,
-    "the archive token reaches exactly one repository"
+  assert.deepEqual(
+    archiveTokens.map((tokenBody) => tokenBody!.repository_ids),
+    [[456]],
+    "the archive minted exactly one token for exactly one repository"
   );
 
   // Another tenant cannot borrow this installation, whichever gate endpoint it asks through.
@@ -552,6 +577,7 @@ try {
     "/internal/github/comments/list",
     "/internal/github/comments/create",
     "/internal/github/comments/update",
+    "/internal/github/issues/update",
     "/internal/github/pull-request/head",
     "/internal/github/pull-request/files",
     "/internal/github/repository/tarball"
@@ -566,6 +592,9 @@ try {
       checkRunId: openedCheckRun.id,
       commentId: publishedComment.id,
       pullRequestNumber: 77,
+      issueNumber: 42,
+      severity: 9,
+      status: "fixed",
       body: "borrowed"
     }, { tenant: "acme", token: acmeToken });
     assert.equal(borrowed.status, 403, `${pathname} refuses another tenant's installation`);
@@ -615,6 +644,12 @@ try {
       { action: "UPDATE_GITHUB_PR_COMMENT", status: 200 },
       { action: "UPDATE_GITHUB_PR_COMMENT", status: 404 }
     ]
+  );
+  assert.deepEqual(
+    database.prepare(
+      "SELECT action, status FROM broker_audit_events WHERE tenant_id = 'abc-corp' AND action = 'UPDATE_GITHUB_ISSUE'"
+    ).all().map((row) => ({ action: String(row.action), status: Number(row.status) })),
+    [{ action: "UPDATE_GITHUB_ISSUE", status: 200 }]
   );
 
   // The archive is the one read that is audited: it takes source out of GitHub, so it has to be as

@@ -14,12 +14,19 @@ import {
   GITHUB_WEBHOOK_EVENT_RETENTION_DAYS
 } from "./pr-gate.js";
 import { createWorkerApp } from "./worker-app.js";
+import {
+  githubAppConfig,
+  githubIssueState,
+  githubPriorityLabel,
+  updateGitHubFindingIssue
+} from "./github-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const migrationsDir = path.join(rootDir, "migrations");
 const database = new DatabaseSync(":memory:");
 database.exec("PRAGMA foreign_keys = ON");
-for (const file of (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort()) {
+const migrationFiles = (await readdir(migrationsDir)).filter((name) => name.endsWith(".sql")).sort();
+for (const file of migrationFiles) {
   database.exec(await readFile(path.join(migrationsDir, file), "utf8"));
 }
 
@@ -144,6 +151,18 @@ globalThis.fetch = async (input, init) => {
   const comment = url.pathname.match(/^\/repos\/acme\/widgets\/issues\/comments\/(\d+)$/);
   if (comment && method === "PATCH") {
     return Response.json({ id: Number(comment[1]), html_url: `https://github.com/acme/widgets/pull/1234#issuecomment-${comment[1]}` });
+  }
+  if (url.pathname === "/repos/acme/widgets/issues/42" && method === "GET") {
+    return Response.json({ labels: [{ name: "bug" }, { name: "priority: low" }] });
+  }
+  if (url.pathname === "/repos/acme/widgets/labels/priority%3A%20critical" && method === "GET") {
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  }
+  if (url.pathname === "/repos/acme/widgets/labels" && method === "POST") {
+    return Response.json({ name: "priority: critical" }, { status: 201 });
+  }
+  if (url.pathname === "/repos/acme/widgets/issues/42" && method === "PATCH") {
+    return Response.json({ number: 42 });
   }
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
@@ -635,11 +654,40 @@ assert.equal(events[1]?.error, "The X-Hub-Signature-256 header did not match the
 assert.equal(events[0]?.repository, null, "unverified payloads are never trusted for log fields");
 assert.match(String(events.find((event) => event.outcome === "ignored")?.reason), /not a pull request gate event/);
 
+assert.deepEqual(githubIssueState("needs_review"), null);
+assert.deepEqual(githubIssueState("open"), { state: "open", state_reason: "reopened" });
+assert.deepEqual(githubIssueState("in_progress"), { state: "open", state_reason: "reopened" });
+assert.deepEqual(githubIssueState("fixed"), { state: "closed", state_reason: "completed" });
+assert.deepEqual(githubIssueState("dismissed"), { state: "closed", state_reason: "not_planned" });
+assert.deepEqual(githubIssueState("duplicate"), { state: "closed", state_reason: "not_planned" });
+assert.deepEqual(
+  [1, 3, 5, 7, 9].map(githubPriorityLabel),
+  ["priority: negligible", "priority: low", "priority: medium", "priority: high", "priority: critical"]
+);
+await updateGitHubFindingIssue(githubAppConfig(bindings)!, 123, { id: 456, fullName: "acme/widgets" }, {
+  issueNumber: 42,
+  severity: 9,
+  status: "fixed"
+});
+assert.deepEqual(githubRequests.find(({ method, pathname }) =>
+  method === "PATCH" && pathname.endsWith("/issues/42"))?.body, {
+  state: "closed",
+  state_reason: "completed",
+  labels: ["bug", "priority: critical"]
+});
+assert.deepEqual(githubRequests.find(({ method, pathname }) =>
+  method === "POST" && pathname.endsWith("/labels"))?.body, {
+  name: "priority: critical",
+  color: "b60205",
+  description: "Managed by Bugspray from finding severity."
+});
+
 // Every installation token minted anywhere in this self-check, on any path, is scoped to the one
 // connected repository and to the single permission that call needs. `checks: write` cannot reach
 // the issue path and `pull_requests: read` cannot open a check run.
 //
-// Three shapes are expected, one per capability: `checks: write` moves the check run,
+// Four shapes are expected, one per capability: `checks: write` moves the check run,
+// `issues: write` reconciles a linked finding,
 // `pull_requests: read` resolves the head a comment trigger names, and `pull_requests: write`
 // publishes the advisory comment. This list is an allowlist on purpose — a fourth shape, or an
 // unscoped token, must fail here rather than pass unnoticed.
@@ -653,7 +701,7 @@ for (const tokenBody of allTokenBodies) {
 }
 assert.deepEqual(
   [...new Set(allTokenBodies.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
-  ['{"checks":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+  ['{"checks":"write"}', '{"issues":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
 );
 
 // Retention bounds the log in age as well as in rate. The prune is throttled to the first write of

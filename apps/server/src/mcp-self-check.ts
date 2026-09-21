@@ -409,6 +409,7 @@ try {
   assert.match(JSON.stringify(assignTool?.inputSchema), /null/);
   assert.match(JSON.stringify(severityTool?.inputSchema), /severity/);
   assert.match(severityTool?.description || "", /Critical to Urgent/);
+  assert.match(severityTool?.description || "", /GitHub replaces one Bugspray-managed priority label/);
   assert.match(reportingGuideTool?.description || "", /call this before new discovery/i);
   assert.match(JSON.stringify(updateTool?.inputSchema), /fixed/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /dismissed/);
@@ -416,6 +417,7 @@ try {
   assert.match(JSON.stringify(updateTool?.inputSchema), /falsePositiveFeedback/);
   assert.match(JSON.stringify(updateTool?.inputSchema), /null/);
   assert.match(updateTool?.description || "", /reverse a false-positive decision/i);
+  assert.match(updateTool?.description || "", /linked GitHub issue/i);
   assert.doesNotMatch(JSON.stringify(updateTool?.inputSchema), /addressed/);
   assert.match(submitTool?.description || "", /do not materially impair a workflow/i);
   assert.match(submitTool?.description || "", /Reproduction proves occurrence, not defect/i);
