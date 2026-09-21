@@ -4066,7 +4066,7 @@ function SeveritySelect({
 
   return (
     <MenuSelect
-      className={cn("status-motion w-32 hover:brightness-95", classes)}
+      className={cn("status-motion w-fit hover:brightness-95", classes)}
       value={level}
       options={severityOptions}
       onValueChange={(value) => {
@@ -4096,7 +4096,7 @@ function StatusSelect({
   return (
     <MenuSelect
       align={align}
-      className={cn("status-motion w-36 hover:brightness-95", statusColor(value))}
+      className={cn("status-motion w-fit hover:brightness-95", statusColor(value))}
       value={value}
       options={statusMenuOptions}
       onValueChange={(status) => onChange(status as FindingStatus)}
