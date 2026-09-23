@@ -48,6 +48,7 @@ import express from "express";
 import multer from "multer";
 import path from "node:path";
 import { artifactDownloadTarget, createAccessControl, requestHasReadAccess } from "./access.js";
+import { runAutomaticIssueWorkflow } from "./automatic-issues.js";
 import {
   asAgentFeedback,
   asIngestionEvent,
@@ -55,6 +56,7 @@ import {
   summarizeIngestionOutcomeRows
 } from "./activity-row.js";
 import { asFinding, findingStatusDetail } from "./finding-row.js";
+import * as workerSettings from "./settings.js";
 import {
   asFindingActivity,
   findingActivityActor,
@@ -137,7 +139,6 @@ import {
   getPrRunDetail,
   parsePrGateImpact,
   parsePrGatePreviewUrl,
-  parsePrGatePreviewUrlTemplate,
   prGatePreviewUrlTemplate,
   prGateRunForReproRun,
   renderPrGatePreviewUrl,
@@ -1255,53 +1256,16 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
   const row = await first(env.DB, "SELECT * FROM settings WHERE id = 1");
   if (!row) throw new Error("The settings row is missing. Apply the D1 migrations before starting bugspray.");
   const broker = await readIntegrationBrokerConfig(env);
-  const installationId = row.github_installation_id === null || row.github_installation_id === undefined
-    ? null
-    : Number(row.github_installation_id);
-  return {
-    appBaseUrl: String(row.app_base_url || ""),
-    reportMissingFeatures: Number(row.report_missing_features) === 1,
+  return workerSettings.settingsFromRow(row, {
     mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
     mcpOauthAvailable: true,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
     automaticReauthAvailable: true,
-    reproTimeoutSeconds: Number(row.repro_timeout_seconds),
     linearAppAvailable: Boolean(broker || linearConfig(env)),
-    linearConnected: Boolean(row.linear_oauth_tokens),
-    linearWorkspaceName: String(row.linear_workspace_name || ""),
-    linearTeamId: String(row.linear_team_id || ""),
-    linearTeamName: String(row.linear_team_name || ""),
-    autoCreateLinearIssues: Number(row.auto_create_linear_issues) === 1,
     githubAppAvailable: Boolean(broker || githubAppConfig(env)),
-    githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
-    githubAccount: String(row.github_account || ""),
-    githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
-      ? null
-      : Number(row.github_repository_id),
-    githubRepository: String(row.github_repository || ""),
-    autoCreateGitHubIssues: Number(row.auto_create_github_issues) === 1,
-    prPreviewUrlTemplate: String(row.pr_preview_url_template || ""),
-    slackAppAvailable: Boolean(broker || slackConfig(env)),
-    slackConnected: Boolean(row.slack_access_token),
-    slackTeamName: String(row.slack_team_name || ""),
-    slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : null,
-    slackChannelName: String(row.slack_channel_name || "")
-  };
-}
-
-/**
- * The preview URL template to store, or null when the field was cleared.
- *
- * Cleared to NULL rather than an empty string so the gate has exactly one value that means "not
- * configured", and validated here rather than on read: a template the gate cannot render is
- * rejected at the boundary that accepted it, while it is still an operator's typo to fix.
- */
-function prPreviewUrlTemplateSetting(value: unknown, current: string): string | null {
-  if (value === undefined) return current || null;
-  if (value === null) return null;
-  if (typeof value !== "string") throw badRequest("prPreviewUrlTemplate must be a string or null.");
-  return value.trim() ? parsePrGatePreviewUrlTemplate(value) : null;
+    slackAppAvailable: Boolean(broker || slackConfig(env))
+  });
 }
 
 async function validateWorkerAuthSelection(
@@ -3077,61 +3041,23 @@ function registerApplicationRoutes(
   app.patch("/api/settings", asyncRoute(async (req, res) => {
     const current = await getSettings();
     const broker = await readIntegrationBrokerConfig(env);
-    const appBaseUrl = typeof req.body.appBaseUrl === "string" ? req.body.appBaseUrl.trim() : current.appBaseUrl;
-    const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
-    if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
-      throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
-    }
-    for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
-      if (req.body[key] !== undefined && typeof req.body[key] !== "boolean") {
-        throw badRequest(`${key} must be a boolean.`);
-      }
-    }
-    const reportMissingFeatures = req.body.reportMissingFeatures ?? current.reportMissingFeatures;
-    const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
-    const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
-    const prPreviewUrlTemplate = prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
-    if (req.body.linearApiKey !== undefined) {
-      throw badRequest("linearApiKey is not supported. Connect Linear with OAuth.");
-    }
-    let linearTeamId = current.linearTeamId;
-    let linearTeamName = current.linearTeamName;
-    if (req.body.linearTeamId !== undefined) {
-      if (typeof req.body.linearTeamId !== "string") invalidString("linearTeamId");
-      const requestedId = req.body.linearTeamId.trim();
-      if (!current.linearConnected) {
-        if (requestedId) throw badRequest("Connect Linear before selecting a team.");
-        linearTeamId = requestedId;
-        linearTeamName = "";
-      } else if (!requestedId) {
-        linearTeamId = "";
-        linearTeamName = "";
-      } else if (requestedId !== current.linearTeamId || !current.linearTeamName) {
-        const selected = (await listLinearTeams(linearApiUrl(env), `Bearer ${await linearAccessToken(env)}`))
-          .find(({ id }) => id === requestedId);
-        if (!selected) throw badRequest("linearTeamId must identify a team available to the connected Linear app.");
-        linearTeamId = selected.id;
-        linearTeamName = selected.name;
-      }
-    }
-    let githubRepositoryId = current.githubRepositoryId;
-    let githubRepository = current.githubRepository;
-    if (req.body.githubRepositoryId !== undefined) {
-      if (req.body.githubRepositoryId === null) {
-        githubRepositoryId = null;
-        githubRepository = "";
-      } else {
-        const requestedId = req.body.githubRepositoryId;
+    const { appBaseUrl, timeout, automatic } = workerSettings.resolveSettingsBasics(
+      req.body,
+      current,
+      MAX_REPRO_TIMEOUT_SECONDS
+    );
+    const prPreviewUrlTemplate = workerSettings.prPreviewUrlTemplateSetting(
+      req.body.prPreviewUrlTemplate,
+      current.prPreviewUrlTemplate
+    );
+    const selected = await workerSettings.resolveIntegrationSelections(req.body, current, {
+      linearTeams: async () => listLinearTeams(linearApiUrl(env), `Bearer ${await linearAccessToken(env)}`),
+      githubRepositories: async () => {
         const installation = await first(env.DB, "SELECT github_installation_id FROM settings WHERE id = 1");
         const installationId = Number(installation?.github_installation_id);
         const config = githubAppConfig(env);
-        if (typeof requestedId !== "number" || !Number.isSafeInteger(requestedId) || requestedId < 1) {
-          throw badRequest("githubRepositoryId must be a positive integer or null.");
-        }
-        if ((!config && !broker) || !Number.isSafeInteger(installationId) || installationId < 1) {
-          throw new HttpError(409, "Connect the Bugspray GitHub App before selecting a repository.");
-        }
-        const repositories = broker
+        if ((!config && !broker) || !Number.isSafeInteger(installationId) || installationId < 1) return [];
+        return broker
           ? (await brokerRequest<{ repositories: GitHubRepository[] }>(
               broker,
               "/internal/github/repositories",
@@ -3139,69 +3065,27 @@ function registerApplicationRoutes(
               { installationId }
             )).repositories
           : await listGitHubRepositories(config!, installationId);
-        const selected = repositories.find(({ id }) => id === requestedId);
-        if (!selected) throw badRequest("githubRepositoryId must identify a repository granted to the GitHub App installation.");
-        githubRepositoryId = selected.id;
-        githubRepository = selected.fullName;
+      },
+      slackChannels: async () => {
+        const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id = 1");
+        const accessToken = await decryptJson<string>(
+          env.BUGSPRAY_DATA_KEY,
+          String(settings?.slack_access_token || "")
+        );
+        return listSlackChannels(slackApiUrl(env), accessToken);
       }
-    }
-    let slackChannelId = current.slackChannelId;
-    let slackChannelName = current.slackChannelName;
-    if (req.body.slackChannelId !== undefined) {
-      if (req.body.slackChannelId === null) {
-        slackChannelId = null;
-        slackChannelName = "";
-      } else {
-        const requestedId = req.body.slackChannelId;
-        if (typeof requestedId !== "string" || !requestedId.trim()) {
-          throw badRequest("slackChannelId must be a non-empty string or null.");
-        }
-        if (requestedId.trim() === current.slackChannelId) {
-          slackChannelId = current.slackChannelId;
-          slackChannelName = current.slackChannelName;
-        } else {
-          const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id = 1");
-          const encryptedToken = String(settings?.slack_access_token || "");
-          if (!encryptedToken) throw new HttpError(409, "Connect Slack before selecting a channel.");
-          const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
-          const selected = (await listSlackChannels(slackApiUrl(env), accessToken))
-            .find(({ id }) => id === requestedId.trim());
-          if (!selected) throw badRequest("slackChannelId must identify a Slack channel available to Bugspray.");
-          slackChannelId = selected.id;
-          slackChannelName = selected.name;
-        }
-      }
-    }
-    if (autoCreateLinearIssues && (!current.linearAppAvailable || !current.linearConnected || !linearTeamId)) {
-      throw badRequest("Connect Linear and select a team before enabling automatic Linear issue creation.");
-    }
-    if (autoCreateGitHubIssues && (!current.githubAppAvailable || !current.githubConnected || !githubRepositoryId)) {
-      throw badRequest("Connect GitHub and select a repository before enabling automatic GitHub issue creation.");
-    }
+    });
+    workerSettings.validateAutomaticSettings(current, automatic, selected);
     await run(
       env.DB,
-      `UPDATE settings
-       SET app_base_url = ?, report_missing_features = ?, repro_timeout_seconds = ?,
-           linear_team_id = ?, linear_team_name = ?,
-           github_repository_id = ?, github_repository = ?,
-           slack_channel_id = ?, slack_channel_name = ?,
-           auto_create_linear_issues = ?, auto_create_github_issues = ?,
-           pr_preview_url_template = ?
-       WHERE id = 1`,
-      [
+      workerSettings.SETTINGS_UPDATE_SQL,
+      workerSettings.settingsDatabaseValues({
         appBaseUrl,
-        reportMissingFeatures ? 1 : 0,
-        Math.floor(timeout),
-        linearTeamId,
-        linearTeamName,
-        githubRepositoryId,
-        githubRepository,
-        slackChannelId,
-        slackChannelName,
-        autoCreateLinearIssues ? 1 : 0,
-        autoCreateGitHubIssues ? 1 : 0,
-        prPreviewUrlTemplate
-      ]
+        automatic,
+        prPreviewUrlTemplate,
+        ...selected,
+        timeout
+      })
     );
     await writeAuditEvent(env, responseActor(res), "UPDATE_SETTINGS", "/api/settings", 200);
     res.json(await getSettings());
@@ -5550,26 +5434,13 @@ async function createAndLinkWorkerGitHubIssue(env: BugsprayBindings, finding: Fi
 }
 
 async function tryCreateWorkerAutomaticIssues(env: BugsprayBindings, finding: Finding) {
-  let settings: Settings;
-  try {
-    settings = await getWorkerSettings(env);
-  } catch (error) {
-    console.error(`Could not load automatic issue settings for finding ${finding.id}:`, error instanceof Error ? error.message : error);
-    return;
-  }
   const bugsprayUrl = `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`;
-  await Promise.all([
-    settings.autoCreateLinearIssues
-      ? createAndLinkWorkerLinearIssue(env, finding, bugsprayUrl).catch((error) => {
-          console.error(`Could not create a Linear issue for finding ${finding.id}:`, error instanceof Error ? error.message : error);
-        })
-      : undefined,
-    settings.autoCreateGitHubIssues
-      ? createAndLinkWorkerGitHubIssue(env, finding, bugsprayUrl).catch((error) => {
-          console.error(`Could not create a GitHub issue for finding ${finding.id}:`, error instanceof Error ? error.message : error);
-        })
-      : undefined
-  ]);
+  await runAutomaticIssueWorkflow({
+    findingId: finding.id,
+    loadSettings: () => getWorkerSettings(env),
+    createLinearIssue: () => createAndLinkWorkerLinearIssue(env, finding, bugsprayUrl),
+    createGitHubIssue: () => createAndLinkWorkerGitHubIssue(env, finding, bugsprayUrl)
+  });
 }
 
 async function createRunnerJob(
