@@ -2,13 +2,16 @@ import type { Finding, LinearIssueLink, Settings } from "../../shared/types.js";
 import { createLinearIssueComment } from "./linear.js";
 
 const DEFAULT_CURSOR_API_URL = "https://api.cursor.com";
-const CURSOR_MODEL_ID = "gpt-5.6-luna";
-const CURSOR_MODEL_VARIANT = "Extra High";
+const DEFAULT_CURSOR_MODEL = "latest-luna";
+const DEFAULT_CURSOR_MODEL_VARIANT = "Extra High";
+const CURSOR_DEFAULT_MODEL = "cursor-default";
 
 export type CursorAgentConfig = {
   apiKey: string;
   apiUrl: string;
   environment: string;
+  model: string;
+  variant: string;
 };
 
 export type CursorAgentLink = {
@@ -17,7 +20,7 @@ export type CursorAgentLink = {
 };
 
 export function cursorLinearIssueComment(agentUrl: string) {
-  return `Cursor is fixing this issue with **GPT-5.6 Luna Extra High**: [Open Cursor agent](${agentUrl})`;
+  return `Cursor is fixing this issue: [Open Cursor agent](${agentUrl})`;
 }
 
 export function linkCursorAgentFromLinear(input: {
@@ -90,6 +93,7 @@ type CursorModel = {
   }>;
   variants?: Array<{
     displayName?: string;
+    isDefault?: boolean;
     params?: CursorModelParameter[];
   }>;
 };
@@ -99,6 +103,8 @@ export function readCursorAgentConfig(input: {
   apiKey?: string;
   apiUrl?: string;
   environment?: string;
+  model?: string;
+  variant?: string;
 }): CursorAgentConfig | null {
   const apiKey = input.apiKey?.trim() || "";
   const environment = input.environment?.trim() || "";
@@ -111,21 +117,32 @@ export function readCursorAgentConfig(input: {
   if ((url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) || url.username || url.password) {
     throw new Error("CURSOR_API_URL must be an HTTPS URL without credentials (HTTP is allowed only for localhost tests).");
   }
-  return { apiKey, apiUrl: url.toString().replace(/\/$/, ""), environment };
+  const model = input.model?.trim().toLowerCase() || DEFAULT_CURSOR_MODEL;
+  const variant = input.variant?.trim() || DEFAULT_CURSOR_MODEL_VARIANT;
+  if (model.length > 100 || variant.length > 100) {
+    throw new Error("BUGSPRAY_CURSOR_MODEL and BUGSPRAY_CURSOR_MODEL_VARIANT must be 100 characters or fewer.");
+  }
+  return { apiKey, apiUrl: url.toString().replace(/\/$/, ""), environment, model, variant };
 }
 
-/** Selects GPT-5.6 Luna's exact Extra High variant from Cursor's live model catalog. */
-export function selectCursorLunaExtraHigh(models: CursorModel[]) {
-  const model = models.find(({ id, aliases = [] }) => id === CURSOR_MODEL_ID || aliases.includes(CURSOR_MODEL_ID));
-  if (!model?.id) throw new Error("Cursor does not currently offer GPT-5.6 Luna to this API key.");
+/** Resolves an exact model and variant from Cursor's live catalog. */
+export function selectCursorModel(models: CursorModel[], modelSelector: string, variantSelector: string) {
+  const model = modelSelector === DEFAULT_CURSOR_MODEL
+    ? latestLunaModel(models)
+    : models.find(({ id, aliases = [] }) => id === modelSelector || aliases.includes(modelSelector));
+  if (!model?.id) throw new Error(`Cursor does not currently offer model ${modelSelector} to this API key.`);
+  if (variantSelector.toLowerCase() === "default") {
+    const variant = model.variants?.find(({ isDefault }) => isDefault);
+    return variant ? { id: model.id, params: variant.params || [] } : { id: model.id };
+  }
   const variant = model.variants?.find((candidate) => {
-    if (normalized(candidate.displayName).includes(normalized(CURSOR_MODEL_VARIANT))) return true;
+    if (normalized(candidate.displayName).includes(normalized(variantSelector))) return true;
     return candidate.params?.some(({ id, value }) => model.parameters
       ?.find((parameter) => parameter.id === id)?.values
-      ?.some((option) => option.value === value && normalized(option.displayName).includes(normalized(CURSOR_MODEL_VARIANT))));
+      ?.some((option) => option.value === value && normalized(option.displayName).includes(normalized(variantSelector))));
   });
   if (!variant?.params) {
-    throw new Error("Cursor does not currently offer GPT-5.6 Luna Extra High to this API key.");
+    throw new Error(`Cursor does not currently offer the ${variantSelector} variant for ${model.id}.`);
   }
   return { id: model.id, params: variant.params };
 }
@@ -140,15 +157,20 @@ export async function launchCursorFixAgent(
     linearIssue: LinearIssueLink;
   }
 ): Promise<CursorAgentLink> {
-  const models = await cursorJson<{ items?: CursorModel[] }>(config, "/v1/models");
-  const model = selectCursorLunaExtraHigh(models.items || []);
+  const model = config.model === CURSOR_DEFAULT_MODEL
+    ? undefined
+    : selectCursorModel(
+        (await cursorJson<{ items?: CursorModel[] }>(config, "/v1/models")).items || [],
+        config.model,
+        config.variant
+      );
   const response = await cursorJson<{ agent?: { id?: string; url?: string } }>(config, "/v1/agents", {
     method: "POST",
     body: JSON.stringify({
       agentId: input.agentId,
       name: `Fix ${input.linearIssue.identifier}: ${input.finding.title}`.slice(0, 100),
       prompt: { text: cursorFixPrompt(input) },
-      model,
+      ...(model ? { model } : {}),
       env: { type: "cloud", name: config.environment },
       mode: "agent",
       autoCreatePR: true,
@@ -277,6 +299,26 @@ function safeCursorAgentUrl(value: unknown) {
 
 function normalized(value: unknown) {
   return String(value || "").toLowerCase().replace(/[-_]+/g, " ");
+}
+
+function latestLunaModel(models: CursorModel[]) {
+  return models.reduce<{ model: CursorModel; version: number[] } | null>((latest, model) => {
+    const version = [model.id, ...(model.aliases || [])]
+      .map((candidate) => /^gpt-(\d+(?:\.\d+)*)-luna$/i.exec(candidate || ""))
+      .find(Boolean)?.[1]
+      .split(".")
+      .map(Number);
+    if (!version || (latest && compareVersions(version, latest.version) <= 0)) return latest;
+    return { model, version };
+  }, null)?.model;
+}
+
+function compareVersions(left: number[], right: number[]) {
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const difference = (left[index] || 0) - (right[index] || 0);
+    if (difference) return difference;
+  }
+  return 0;
 }
 
 function cursorAgentError(prefix: string, error: unknown) {
