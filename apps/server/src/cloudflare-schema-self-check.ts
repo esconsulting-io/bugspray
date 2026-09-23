@@ -94,6 +94,10 @@ const findingActivitySeverityMigration = await readFile(
   path.join(rootDir, "migrations/0039_finding_activity_severity.sql"),
   "utf8"
 );
+const automaticCursorAgentsMigration = await readFile(
+  path.join(rootDir, "migrations/0040_automatic_cursor_agents.sql"),
+  "utf8"
+);
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -212,6 +216,7 @@ database.prepare(`INSERT INTO finding_activity
   VALUES ('activity_before_severity_migration', 'finding_addressed', 'comment', 'user', 'owner@example.com',
           'Tenant Owner', 'Preserve this activity.', '2026-01-03')`).run();
 database.exec(findingActivitySeverityMigration);
+database.exec(automaticCursorAgentsMigration);
 assert.equal(
   database.prepare("SELECT body FROM finding_activity WHERE id = 'activity_before_severity_migration'").get()?.body,
   "Preserve this activity.",
@@ -349,7 +354,7 @@ const settings = database.prepare(
   `SELECT github_token, github_installation_id, github_account, github_repository_id,
           slack_access_token, slack_team_id, slack_team_name, slack_channel_id, slack_channel_name, linear_api_key,
           linear_oauth_tokens, linear_workspace_id, linear_workspace_name, linear_app_user_id, linear_team_name,
-          repro_media_backfilled_at, auto_create_linear_issues, auto_create_github_issues,
+          repro_media_backfilled_at, auto_create_linear_issues, auto_launch_cursor_agents, auto_create_github_issues,
           pr_preview_url_template, report_missing_features
    FROM settings WHERE id = 1`
 ).get();
@@ -370,12 +375,16 @@ assert.equal(settings?.linear_app_user_id, "");
 assert.equal(settings?.linear_team_name, "");
 assert.equal(settings?.repro_media_backfilled_at, null);
 assert.equal(settings?.auto_create_linear_issues, 0);
+assert.equal(settings?.auto_launch_cursor_agents, 0);
 assert.equal(settings?.auto_create_github_issues, 0);
 assert.equal(settings?.report_missing_features, 0);
 // Null rather than an empty string: a deployment that has configured no preview URL template has
 // no preview to replay against, and the gate must be able to tell that apart from a blank one.
 assert.equal(settings?.pr_preview_url_template, null);
 const findingColumns = database.prepare("PRAGMA table_info(findings)").all().map((row) => String(row.name));
+for (const column of ["cursor_agent_id", "cursor_agent_url", "cursor_agent_error"]) {
+  assert.ok(findingColumns.includes(column), `${column} column is missing`);
+}
 const reproColumns = database.prepare("PRAGMA table_info(repro_runs)").all().map((row) => String(row.name));
 const authProfileColumns = database.prepare("PRAGMA table_info(auth_profiles)").all().map((row) => String(row.name));
 const agentFeedbackColumns = database.prepare("PRAGMA table_info(agent_feedback)").all().map((row) => String(row.name));

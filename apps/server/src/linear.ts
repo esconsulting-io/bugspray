@@ -267,6 +267,22 @@ export function createLinearFindingIssue(
   return createLinearAppIssue(apiUrl, authorization, linearIssueCreateInput(input));
 }
 
+/** Adds a Markdown comment to a Linear issue. */
+export async function createLinearIssueComment(
+  apiUrl: string,
+  authorization: string,
+  input: { issueId: string; body: string }
+) {
+  const result = await linearGraphql<{
+    commentCreate?: { success?: boolean; comment?: { id?: string } };
+  }>(apiUrl, authorization, `mutation BugsprayCreateComment($input: CommentCreateInput!) {
+    commentCreate(input: $input) { success comment { id } }
+  }`, { input });
+  if (!result.commentCreate?.success || !result.commentCreate.comment?.id) {
+    throw new LinearApiError("Linear did not create the issue comment.");
+  }
+}
+
 /**
  * Updates a Linear issue owner, resolving a member email or clearing ownership for null.
  * Propagates Linear lookup and mutation failures.

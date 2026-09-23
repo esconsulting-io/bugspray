@@ -82,6 +82,9 @@ export type Finding = {
   linearIssueId: string | null;
   linearIssueIdentifier: string | null;
   linearIssueUrl: string | null;
+  cursorAgentId: string | null;
+  cursorAgentUrl: string | null;
+  cursorAgentError: string | null;
   githubIssueNumber: number | null;
   githubIssueUrl: string | null;
   latestOutcome?: ReproOutcome | null;
@@ -429,6 +432,9 @@ export type Settings = {
   linearTeamId: string;
   linearTeamName: string;
   autoCreateLinearIssues: boolean;
+  cursorAgentAvailable: boolean;
+  cursorAgentEnvironment: string;
+  autoLaunchCursorAgents: boolean;
   githubAppAvailable: boolean;
   githubConnected: boolean;
   githubAccount: string;
