@@ -3106,7 +3106,7 @@ function SettingsPage({ session }: { session: Session }) {
                   data-testid="auto-launch-cursor-agents"
                   className="grid w-fit"
                   label="Automatically launch Cursor agents"
-                  description="Launch GPT-5.6 Luna Extra High in the configured multi-repository environment after each Linear issue is created."
+                  description="Launch the deployment-configured Cursor model in the multi-repository environment after each Linear issue is created."
                   checked={settings.autoLaunchCursorAgents}
                   disabled={!settings.autoCreateLinearIssues || (!settings.cursorAgentAvailable && !settings.autoLaunchCursorAgents)}
                   onCheckedChange={(checked) => setSettings({ ...settings, autoLaunchCursorAgents: checked })}

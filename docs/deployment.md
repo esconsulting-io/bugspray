@@ -135,7 +135,9 @@ The broker has its own Worker, D1 database, signing key, provider credentials, a
 
 Create a named Cursor cloud environment containing every repository a finding may need (for Syncly, normally `snc-spa`, `api`, `agentflow`, and the AgentFlow extensions repository). Give that environment only the repository and CI credentials needed to implement fixes and open pull requests; Bugspray never forwards its own deployment secrets.
 
-Set `BUGSPRAY_CURSOR_API_KEY` as a Worker secret and `BUGSPRAY_CURSOR_ENVIRONMENT` to that exact environment name on each tenant Worker that should expose the toggle. `CURSOR_API_URL` is optional and defaults to `https://api.cursor.com`. The API key must have access to GPT-5.6 Luna and its Extra High variant. After deployment, enable **Automatically create Linear issues**, then **Automatically launch Cursor agents** in Settings.
+Set `BUGSPRAY_CURSOR_API_KEY` as a Worker secret and `BUGSPRAY_CURSOR_ENVIRONMENT` to that exact environment name on each tenant Worker that should expose the toggle. `CURSOR_API_URL` is optional and defaults to `https://api.cursor.com`.
+
+`BUGSPRAY_CURSOR_MODEL` defaults to `latest-luna`, which selects the highest versioned `gpt-*-luna` model returned by Cursor's live `/v1/models` catalog. Set an exact model ID such as `gpt-6-luna` to pin it, or `cursor-default` to omit the model and use Cursor's user, team, or system default. `BUGSPRAY_CURSOR_MODEL_VARIANT` defaults to `Extra High`; set it to another catalog variant name or `default`. After deployment, enable **Automatically create Linear issues**, then **Automatically launch Cursor agents** in Settings.
 
 ## Provision a tenant
 
