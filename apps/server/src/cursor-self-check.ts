@@ -4,7 +4,7 @@ import {
   launchCursorAgentForFinding,
   launchCursorFixAgent,
   readCursorAgentConfig,
-  selectCursorModel
+  selectCursorLunaExtraHigh
 } from "./cursor.js";
 
 assert.equal(readCursorAgentConfig({}), null);
@@ -15,30 +15,22 @@ assert.throws(() => readCursorAgentConfig({
   environment: "syncly-product"
 }), /HTTPS URL/);
 
-function lunaModel(id: string) {
-  return {
-    id,
-    displayName: id,
-    parameters: [{
-      id: "reasoning_effort",
-      values: [
-        { value: "high", displayName: "High" },
-        { value: "xhigh", displayName: "Extra High" }
-      ]
-    }],
-    variants: [
-      { displayName: `${id} High`, params: [{ id: "reasoning_effort", value: "high" }] },
-      { displayName: id, params: [{ id: "reasoning_effort", value: "xhigh" }], isDefault: true }
+const modelCatalog = [{
+  id: "gpt-5.6-luna",
+  displayName: "GPT-5.6 Luna",
+  parameters: [{
+    id: "reasoning_effort",
+    values: [
+      { value: "high", displayName: "High" },
+      { value: "xhigh", displayName: "Extra High" }
     ]
-  };
-}
-const modelCatalog = [lunaModel("gpt-5.6-luna"), lunaModel("gpt-5.10-luna"), lunaModel("gpt-6-luna")];
-assert.equal(selectCursorModel(modelCatalog.slice(0, 2), "latest-luna", "default").id, "gpt-5.10-luna");
-assert.deepEqual(selectCursorModel(modelCatalog, "latest-luna", "Extra High"), {
-  id: "gpt-6-luna",
-  params: [{ id: "reasoning_effort", value: "xhigh" }]
-});
-assert.deepEqual(selectCursorModel(modelCatalog, "gpt-5.6-luna", "default"), {
+  }],
+  variants: [
+    { displayName: "GPT-5.6 Luna High", params: [{ id: "reasoning_effort", value: "high" }] },
+    { displayName: "GPT-5.6 Luna", params: [{ id: "reasoning_effort", value: "xhigh" }] }
+  ]
+}];
+assert.deepEqual(selectCursorLunaExtraHigh(modelCatalog), {
   id: "gpt-5.6-luna",
   params: [{ id: "reasoning_effort", value: "xhigh" }]
 });
@@ -118,8 +110,6 @@ try {
     environment: "syncly-product"
   });
   assert.ok(config);
-  assert.equal(config.model, "latest-luna");
-  assert.equal(config.variant, "Extra High");
   const input = {
     agentId,
     bugsprayUrl: "https://bugspray.example.com/findings/12",
@@ -132,7 +122,7 @@ try {
   });
   assert.equal(createBody?.agentId, agentId);
   assert.deepEqual(createBody?.model, {
-    id: "gpt-6-luna",
+    id: "gpt-5.6-luna",
     params: [{ id: "reasoning_effort", value: "xhigh" }]
   });
   assert.deepEqual(createBody?.env, { type: "cloud", name: "syncly-product" });
@@ -142,17 +132,6 @@ try {
 
   conflict = true;
   assert.equal((await launchCursorFixAgent(config, input)).id, agentId);
-
-  conflict = false;
-  const defaultConfig = readCursorAgentConfig({
-    apiKey: "cursor-key",
-    apiUrl: "https://cursor.test",
-    environment: "syncly-product",
-    model: "cursor-default"
-  });
-  assert.ok(defaultConfig);
-  await launchCursorFixAgent(defaultConfig, input);
-  assert.equal("model" in createBody, false);
 } finally {
   globalThis.fetch = originalFetch;
 }

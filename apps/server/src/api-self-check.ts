@@ -275,14 +275,14 @@ const cursorServer = createServer(async (req, res) => {
     return sendJson(res, 401, { error: "Unauthorized" });
   }
   if (pathname === "/v1/models") {
-    return sendJson(res, 200, { items: ["gpt-5.6-luna", "gpt-6-luna"].map((id) => ({
-      id,
-      displayName: id,
+    return sendJson(res, 200, { items: [{
+      id: "gpt-5.6-luna",
+      displayName: "GPT-5.6 Luna",
       variants: [{
-        displayName: `${id} Extra High`,
+        displayName: "GPT-5.6 Luna Extra High",
         params: [{ id: "reasoning_effort", value: "xhigh" }]
       }]
-    })) });
+    }] });
   }
   if (pathname === "/v1/agents" && req.method === "POST") {
     const agentId = String(body?.agentId || "");
@@ -624,7 +624,7 @@ try {
   );
   assert.equal(automaticCursorRequest?.authorization, `Basic ${btoa("cursor-test-key:")}`);
   assert.deepEqual(automaticCursorRequest?.body?.model, {
-    id: "gpt-6-luna",
+    id: "gpt-5.6-luna",
     params: [{ id: "reasoning_effort", value: "xhigh" }]
   });
   assert.deepEqual(automaticCursorRequest?.body?.env, { type: "cloud", name: "syncly-product" });
