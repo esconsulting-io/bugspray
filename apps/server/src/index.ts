@@ -43,7 +43,21 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
-import { cursorLinearIssueComment, launchCursorAgentForFinding, readCursorAgentConfig } from "./cursor.js";
+import {
+  launchCursorAgentForFinding,
+  linkCursorAgentFromLinear,
+  readCursorAgentConfig,
+  runAutomaticIssueWorkflow
+} from "./cursor.js";
+import {
+  resolveIntegrationSelections,
+  resolveSettingsBasics,
+  prPreviewUrlTemplateSetting,
+  settingsDatabaseValues,
+  settingsFromRow,
+  SETTINGS_UPDATE_SQL,
+  validateAutomaticSettings
+} from "./settings.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail as buildFindingStatusDetail } from "./finding-row.js";
@@ -87,7 +101,6 @@ import {
   writeReproStepTimingArtifact
 } from "../../repro-runner/src/index.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
-import { parsePrGatePreviewUrlTemplate } from "./pr-gate-replay.js";
 import { badRequest, enforceReproScriptPreflight, HttpError, parseAgentFeedback, parseAgentFeedbackUpdate,
   parseFindingMetadata, parseMcpActivity, validateTags } from "./validation.js";
 import { convergeGitHubFindingIssue, createGitHubAppIssue, getGitHubInstallation, getGitHubPullRequestStatus,
@@ -107,7 +120,6 @@ import {
   convergeLinearIssueAssignee,
   convergeLinearIssuePriority,
   convergeLinearIssueStatus,
-  createLinearIssueComment,
   createLinearFindingIssue,
   DEFAULT_LINEAR_API_URL,
   exchangeLinearCode,
@@ -1220,14 +1232,12 @@ async function launchAndLinkCursorAgent(
       db.prepare("UPDATE findings SET cursor_agent_error = NULL, updated_at = ? WHERE id = ?")
         .run(nowIso(), finding.id);
     },
-    linkFromLinear: async (agent) => createLinearIssueComment(
-      LINEAR_API_URL,
-      `Bearer ${await linearAccessToken()}`,
-      {
-        issueId: linearIssue.id || linearIssue.identifier,
-        body: cursorLinearIssueComment(agent.url)
-      }
-    )
+    linkFromLinear: async (agent) => linkCursorAgentFromLinear({
+      apiUrl: LINEAR_API_URL,
+      authorization: `Bearer ${await linearAccessToken()}`,
+      linearIssue,
+      agent
+    })
   });
 }
 
@@ -1243,84 +1253,27 @@ async function createAndLinkGitHubIssue(finding: Finding, bugsprayUrl: string) {
 }
 
 async function tryCreateAutomaticIssues(finding: Finding, bugsprayUrl: string) {
-  let settings: Settings;
-  try {
-    settings = getSettings();
-  } catch (error) {
-    console.error(`Could not load automatic issue settings for finding ${finding.id}:`, error instanceof Error ? error.message : error);
-    return;
-  }
-  await Promise.all([
-    settings.autoCreateLinearIssues
-      ? (async () => {
-          const issue = await createAndLinkLinearIssue(finding, bugsprayUrl);
-          if (settings.autoLaunchCursorAgents) {
-            await launchAndLinkCursorAgent(requireFinding(finding.id), bugsprayUrl, issue);
-          }
-        })().catch((error) => {
-          console.error(`Could not complete the automatic Linear workflow for finding ${finding.id}:`, error instanceof Error ? error.message : error);
-        })
-      : undefined,
-    settings.autoCreateGitHubIssues
-      ? createAndLinkGitHubIssue(finding, bugsprayUrl).catch((error) => {
-          console.error(`Could not create a GitHub issue for finding ${finding.id}:`, error instanceof Error ? error.message : error);
-        })
-      : undefined
-  ]);
+  await runAutomaticIssueWorkflow({
+    findingId: finding.id,
+    loadSettings: getSettings,
+    createLinearIssue: () => createAndLinkLinearIssue(finding, bugsprayUrl),
+    launchCursorAgent: (issue) => launchAndLinkCursorAgent(requireFinding(finding.id), bugsprayUrl, issue),
+    createGitHubIssue: () => createAndLinkGitHubIssue(finding, bugsprayUrl)
+  });
 }
 
 function getSettings(): Settings {
   const row = db.prepare("SELECT * FROM settings WHERE id = 1").get() as Record<string, unknown>;
-  const installationId = row.github_installation_id === null || row.github_installation_id === undefined
-    ? null
-    : Number(row.github_installation_id);
-  return {
-    appBaseUrl: String(row.app_base_url || ""),
-    reportMissingFeatures: Number(row.report_missing_features) === 1,
+  return settingsFromRow(row, {
     mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
     mcpOauthAvailable: HOSTED_MCP_SETUP_AVAILABLE,
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
     automaticReauthAvailable: false,
-    reproTimeoutSeconds: Number(row.repro_timeout_seconds || 120),
     linearAppAvailable: Boolean(LINEAR_CONFIG),
-    linearConnected: Boolean(row.linear_oauth_tokens),
-    linearWorkspaceName: String(row.linear_workspace_name || ""),
-    linearTeamId: String(row.linear_team_id || ""),
-    linearTeamName: String(row.linear_team_name || ""),
-    autoCreateLinearIssues: Number(row.auto_create_linear_issues) === 1,
-    cursorAgentAvailable: Boolean(CURSOR_CONFIG),
-    cursorAgentEnvironment: CURSOR_CONFIG?.environment || "",
-    autoLaunchCursorAgents: Number(row.auto_launch_cursor_agents) === 1,
     githubAppAvailable: Boolean(GITHUB_CONFIG),
-    githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
-    githubAccount: String(row.github_account || ""),
-    githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
-      ? null
-      : Number(row.github_repository_id),
-    githubRepository: String(row.github_repository || ""),
-    autoCreateGitHubIssues: Number(row.auto_create_github_issues) === 1,
-    prPreviewUrlTemplate: String(row.pr_preview_url_template || ""),
     slackAppAvailable: Boolean(SLACK_CONFIG),
-    slackConnected: Boolean(row.slack_access_token),
-    slackTeamName: String(row.slack_team_name || ""),
-    slackChannelId: row.slack_channel_id ? String(row.slack_channel_id) : null,
-    slackChannelName: String(row.slack_channel_name || "")
-  };
-}
-
-/**
- * The preview URL template to store, or null when the field was cleared.
- *
- * Cleared to NULL rather than an empty string so the gate has exactly one value that means "not
- * configured", and validated here rather than on read: a template the gate cannot render is
- * rejected at the boundary that accepted it, while it is still an operator's typo to fix.
- */
-function prPreviewUrlTemplateSetting(value: unknown, current: string): string | null {
-  if (value === undefined) return current || null;
-  if (value === null) return null;
-  if (typeof value !== "string") throw badRequest("prPreviewUrlTemplate must be a string or null.");
-  return value.trim() ? parsePrGatePreviewUrlTemplate(value) : null;
+  }, CURSOR_CONFIG);
 }
 
 function getAuthProfile(id: string) {
@@ -2251,135 +2204,33 @@ app.get("/api/settings", (_req, res) => {
 });
 
 app.patch("/api/settings", async (req, res, next) => {
-  try {
+  void (async () => {
     const current = getSettings();
-    const appBaseUrl =
-      typeof req.body.appBaseUrl === "string" ? req.body.appBaseUrl.trim() : current.appBaseUrl;
-    const timeout = Number(req.body.reproTimeoutSeconds ?? current.reproTimeoutSeconds);
-    if (!Number.isFinite(timeout) || timeout < 1 || timeout > MAX_REPRO_TIMEOUT_SECONDS) {
-      throw badRequest("reproTimeoutSeconds must be between 1 and 600.");
-    }
-    for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoLaunchCursorAgents", "autoCreateGitHubIssues"] as const) {
-      if (req.body[key] !== undefined && typeof req.body[key] !== "boolean") {
-        throw badRequest(`${key} must be a boolean.`);
-      }
-    }
-    const reportMissingFeatures = req.body.reportMissingFeatures ?? current.reportMissingFeatures;
-    const autoCreateLinearIssues = req.body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
-    const requestedAutoLaunchCursorAgents = req.body.autoLaunchCursorAgents ?? current.autoLaunchCursorAgents;
-    const autoLaunchCursorAgents = autoCreateLinearIssues && requestedAutoLaunchCursorAgents;
-    const autoCreateGitHubIssues = req.body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues;
+    const { appBaseUrl, timeout, automatic } = resolveSettingsBasics(req.body, current, MAX_REPRO_TIMEOUT_SECONDS);
     const prPreviewUrlTemplate = prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
-    if (req.body.linearApiKey !== undefined) {
-      throw badRequest("linearApiKey is not supported. Connect Linear with OAuth.");
-    }
-    let linearTeamId = current.linearTeamId;
-    let linearTeamName = current.linearTeamName;
-    if (req.body.linearTeamId !== undefined) {
-      if (typeof req.body.linearTeamId !== "string") throw badRequest("linearTeamId must be a string.");
-      const requestedId = req.body.linearTeamId.trim();
-      if (!current.linearConnected) {
-        if (requestedId) throw badRequest("Connect Linear before selecting a team.");
-        linearTeamId = requestedId;
-        linearTeamName = "";
-      } else if (!requestedId) {
-        linearTeamId = "";
-        linearTeamName = "";
-      } else if (requestedId !== current.linearTeamId || !current.linearTeamName) {
-        const selected = (await listLinearTeams(LINEAR_API_URL, `Bearer ${await linearAccessToken()}`))
-          .find(({ id }) => id === requestedId);
-        if (!selected) throw badRequest("linearTeamId must identify a team available to the connected Linear app.");
-        linearTeamId = selected.id;
-        linearTeamName = selected.name;
-      }
-    }
-    let githubRepositoryId = current.githubRepositoryId;
-    let githubRepository = current.githubRepository;
-    if (req.body.githubRepositoryId !== undefined) {
-      if (req.body.githubRepositoryId === null) {
-        githubRepositoryId = null;
-        githubRepository = "";
-      } else {
-        const requestedId = req.body.githubRepositoryId;
+    const selected = await resolveIntegrationSelections(req.body, current, {
+      linearTeams: async () => listLinearTeams(LINEAR_API_URL, `Bearer ${await linearAccessToken()}`),
+      githubRepositories: async () => {
         const row = db.prepare("SELECT github_installation_id FROM settings WHERE id = 1").get() as Record<string, unknown>;
         const installationId = Number(row.github_installation_id);
-        if (typeof requestedId !== "number" || !Number.isSafeInteger(requestedId) || requestedId < 1) {
-          throw badRequest("githubRepositoryId must be a positive integer or null.");
-        }
-        if (!GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1) {
-          throw new HttpError(409, "Connect the Bugspray GitHub App before selecting a repository.");
-        }
-        const selected = (await listGitHubRepositories(GITHUB_CONFIG, installationId)).find(({ id }) => id === requestedId);
-        if (!selected) throw badRequest("githubRepositoryId must identify a repository granted to the GitHub App installation.");
-        githubRepositoryId = selected.id;
-        githubRepository = selected.fullName;
+        if (!GITHUB_CONFIG || !Number.isSafeInteger(installationId) || installationId < 1) return [];
+        return listGitHubRepositories(GITHUB_CONFIG, installationId);
+      },
+      slackChannels: async () => {
+        const row = db.prepare("SELECT slack_access_token FROM settings WHERE id = 1").get() as Record<string, unknown>;
+        return listSlackChannels(SLACK_API_URL, String(row.slack_access_token || ""));
       }
-    }
-    let slackChannelId = current.slackChannelId;
-    let slackChannelName = current.slackChannelName;
-    if (req.body.slackChannelId !== undefined) {
-      if (req.body.slackChannelId === null) {
-        slackChannelId = null;
-        slackChannelName = "";
-      } else {
-        const requestedId = req.body.slackChannelId;
-        if (typeof requestedId !== "string" || !requestedId.trim()) {
-          throw badRequest("slackChannelId must be a non-empty string or null.");
-        }
-        if (requestedId.trim() === current.slackChannelId) {
-          slackChannelId = current.slackChannelId;
-          slackChannelName = current.slackChannelName;
-        } else {
-          const row = db.prepare("SELECT slack_access_token FROM settings WHERE id = 1").get() as Record<string, unknown>;
-          const accessToken = String(row.slack_access_token || "");
-          if (!accessToken) throw new HttpError(409, "Connect Slack before selecting a channel.");
-          const selected = (await listSlackChannels(SLACK_API_URL, accessToken)).find(({ id }) => id === requestedId.trim());
-          if (!selected) throw badRequest("slackChannelId must identify a Slack channel available to Bugspray.");
-          slackChannelId = selected.id;
-          slackChannelName = selected.name;
-        }
-      }
-    }
-    if (autoCreateLinearIssues && (!current.linearAppAvailable || !current.linearConnected || !linearTeamId)) {
-      throw badRequest("Connect Linear and select a team before enabling automatic Linear issue creation.");
-    }
-    if (req.body.autoLaunchCursorAgents === true && !autoCreateLinearIssues) {
-      throw badRequest("Enable automatic Linear issue creation before launching Cursor agents.");
-    }
-    if (autoLaunchCursorAgents && !current.cursorAgentAvailable) {
-      throw badRequest("Configure Cursor and enable automatic Linear issue creation before launching Cursor agents.");
-    }
-    if (autoCreateGitHubIssues && (!current.githubAppAvailable || !current.githubConnected || !githubRepositoryId)) {
-      throw badRequest("Connect GitHub and select a repository before enabling automatic GitHub issue creation.");
-    }
-    db.prepare(
-      `UPDATE settings
-       SET app_base_url = ?, report_missing_features = ?, repro_timeout_seconds = ?,
-           linear_team_id = ?, linear_team_name = ?,
-           github_repository_id = ?, github_repository = ?,
-           slack_channel_id = ?, slack_channel_name = ?,
-           auto_create_linear_issues = ?, auto_launch_cursor_agents = ?, auto_create_github_issues = ?,
-           pr_preview_url_template = ?
-       WHERE id = 1`
-    ).run(
+    });
+    validateAutomaticSettings(req.body, current, automatic, selected);
+    db.prepare(SETTINGS_UPDATE_SQL).run(...settingsDatabaseValues({
       appBaseUrl,
-      reportMissingFeatures ? 1 : 0,
-      Math.floor(timeout),
-      linearTeamId,
-      linearTeamName,
-      githubRepositoryId,
-      githubRepository,
-      slackChannelId,
-      slackChannelName,
-      autoCreateLinearIssues ? 1 : 0,
-      autoLaunchCursorAgents ? 1 : 0,
-      autoCreateGitHubIssues ? 1 : 0,
-      prPreviewUrlTemplate
-    );
+      automatic,
+      prPreviewUrlTemplate,
+      ...selected,
+      timeout
+    }));
     res.json(getSettings());
-  } catch (error) {
-    next(error);
-  }
+  })().catch(next);
 });
 
 app.get("/api/ingestion-stats", (_req, res, next) => {
@@ -3082,24 +2933,6 @@ app.post("/api/findings/:id/linear", async (req, res, next) => {
   }
 });
 
-app.post("/api/findings/:id/cursor-agent", async (req, res, next) => {
-  try {
-    const finding = getFinding(req.params.id);
-    if (!finding) return res.status(404).json({ error: "Finding not found." });
-    if (!finding.linearIssueUrl) {
-      throw new HttpError(409, "Create the Linear issue before launching a Cursor agent.");
-    }
-    const result = await launchAndLinkCursorAgent(
-      finding,
-      findingPublicUrl(req, finding.publicNumber),
-      linkedLinearIssue(finding)
-    );
-    res.status(result.created ? 201 : 200).json(result);
-  } catch (error) {
-    next(error);
-  }
-});
-
 app.post("/api/findings/:id/github", async (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
@@ -3547,6 +3380,21 @@ async function localGitHubPullRequestStatus(pullRequestUrl: string) {
     return null;
   });
 }
+
+app.post("/api/findings/:id/cursor-agent", (req, res, next) => {
+  void (async () => {
+    const finding = requireFinding(req.params.id);
+    if (finding.linearIssueUrl === null || finding.linearIssueUrl === "") {
+      throw new HttpError(409, "Create the Linear issue before launching a Cursor agent.");
+    }
+    const result = await launchAndLinkCursorAgent(
+      finding,
+      findingPublicUrl(req, finding.publicNumber),
+      linkedLinearIssue(finding)
+    );
+    res.status(result.created ? 201 : 200).json(result);
+  })().catch(next);
+});
 
 app.get("/api/artifacts/:id", sendArtifact);
 

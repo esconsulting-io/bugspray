@@ -1,4 +1,5 @@
-import type { Finding, LinearIssueLink } from "../../shared/types.js";
+import type { Finding, LinearIssueLink, Settings } from "../../shared/types.js";
+import { createLinearIssueComment } from "./linear.js";
 
 const DEFAULT_CURSOR_API_URL = "https://api.cursor.com";
 const CURSOR_MODEL_ID = "gpt-5.6-luna";
@@ -17,6 +18,56 @@ export type CursorAgentLink = {
 
 export function cursorLinearIssueComment(agentUrl: string) {
   return `Cursor is fixing this issue with **GPT-5.6 Luna Extra High**: [Open Cursor agent](${agentUrl})`;
+}
+
+export function linkCursorAgentFromLinear(input: {
+  apiUrl: string;
+  authorization: string;
+  linearIssue: LinearIssueLink;
+  agent: CursorAgentLink;
+}) {
+  return createLinearIssueComment(input.apiUrl, input.authorization, {
+    issueId: input.linearIssue.id || input.linearIssue.identifier,
+    body: cursorLinearIssueComment(input.agent.url)
+  });
+}
+
+export async function runAutomaticIssueWorkflow(input: {
+  findingId: string;
+  loadSettings: () => Settings | Promise<Settings>;
+  createLinearIssue: () => Promise<LinearIssueLink>;
+  createGitHubIssue: () => Promise<unknown>;
+  launchCursorAgent: (issue: LinearIssueLink) => Promise<unknown>;
+}) {
+  let settings: Settings;
+  try {
+    settings = await input.loadSettings();
+  } catch (error) {
+    console.error(`Could not load automatic issue settings for finding ${input.findingId}:`, error instanceof Error ? error.message : error);
+    return;
+  }
+  const linearIssue = settings.autoCreateLinearIssues ? runAutomaticLinearCursorWorkflow({
+    autoLaunchCursorAgent: settings.autoLaunchCursorAgents,
+    createLinearIssue: input.createLinearIssue,
+    launchCursorAgent: input.launchCursorAgent
+  }).catch((error) => logAutomaticIssueError("Linear", input.findingId, error)) : undefined;
+  const githubIssue = settings.autoCreateGitHubIssues
+    ? input.createGitHubIssue().catch((error) => logAutomaticIssueError("GitHub", input.findingId, error))
+    : undefined;
+  await Promise.all([linearIssue, githubIssue]);
+}
+
+async function runAutomaticLinearCursorWorkflow(input: {
+  autoLaunchCursorAgent: boolean;
+  createLinearIssue: () => Promise<LinearIssueLink>;
+  launchCursorAgent: (issue: LinearIssueLink) => Promise<unknown>;
+}) {
+  const issue = await input.createLinearIssue();
+  if (input.autoLaunchCursorAgent) await input.launchCursorAgent(issue);
+}
+
+function logAutomaticIssueError(integration: string, findingId: string, error: unknown) {
+  console.error(`Could not create the automatic ${integration} issue for finding ${findingId}:`, error instanceof Error ? error.message : error);
 }
 
 type CursorAgentPersistence = {

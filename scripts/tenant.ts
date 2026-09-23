@@ -6,6 +6,7 @@ import { z } from "zod";
 import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../apps/shared/types.js";
 import { decryptBackupBytes, encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
 import type { TenantAccessResources } from "./cloudflare-access.js";
+import { cleanSensitiveEnvironment as cleanTenantEnvironment } from "./sensitive-environment.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
@@ -677,21 +678,5 @@ function run(command: string, args: string[], allowFailure = false, capture = fa
 }
 
 function childEnvironment() {
-  const environment = { ...process.env };
-  for (const name of [
-    "BUGSPRAY_ADMIN_PASSWORD",
-    "BUGSPRAY_BACKUP_KEY",
-    "BUGSPRAY_BROKER_SIGNING_JWK",
-    "BUGSPRAY_BROKER_TOKEN",
-    "BUGSPRAY_DATA_KEY",
-    "BUGSPRAY_CURSOR_API_KEY",
-    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
-    "BUGSPRAY_GITHUB_WEBHOOK_SECRET",
-    "BUGSPRAY_LINEAR_CLIENT_SECRET",
-    "BUGSPRAY_SLACK_CLIENT_SECRET",
-    "CF_ACCESS_CLIENT_ID",
-    "CF_ACCESS_CLIENT_SECRET",
-    "QA_SUITE_TOKEN"
-  ]) delete environment[name];
-  return environment;
+  return cleanTenantEnvironment();
 }

@@ -22,23 +22,10 @@ import {
   type TenantSecretBundle,
   writeTenantSecretBundle
 } from "./tenant-secret-store.js";
+import { cleanSensitiveEnvironment as cleanOnboardingEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const brokerManifestFile = path.join(root, "broker", "manifest.json");
-const sensitiveEnvironment = [
-  "BUGSPRAY_ADMIN_PASSWORD",
-  "BUGSPRAY_BACKUP_KEY",
-  "BUGSPRAY_BROKER_SIGNING_JWK",
-  "BUGSPRAY_BROKER_TOKEN",
-  "BUGSPRAY_DATA_KEY",
-  "BUGSPRAY_CURSOR_API_KEY",
-  "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
-  "BUGSPRAY_GITHUB_WEBHOOK_SECRET",
-  "BUGSPRAY_SLACK_CLIENT_SECRET",
-  "CF_ACCESS_CLIENT_ID",
-  "CF_ACCESS_CLIENT_SECRET",
-  "QA_SUITE_TOKEN"
-];
 const workerSecretNames = [
   "BUGSPRAY_DATA_KEY",
   "QA_SUITE_TOKEN",
@@ -647,12 +634,9 @@ function run(
 }
 
 function childEnvironment(allowedSecrets: string[] = []) {
-  const environment = { ...process.env };
-  for (const name of sensitiveEnvironment) {
-    if (!allowedSecrets.includes(name)) delete environment[name];
-  }
-  return environment;
+  return cleanOnboardingEnvironment(allowedSecrets);
 }
+
 
 function normalizeEmail(value: string, name: string) {
   const email = value.trim().toLowerCase();
