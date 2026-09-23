@@ -45,6 +45,9 @@ export function asFinding(row: Record<string, unknown>): Finding {
     linearIssueId: row.linear_issue_id ? String(row.linear_issue_id) : null,
     linearIssueIdentifier: row.linear_issue_identifier ? String(row.linear_issue_identifier) : null,
     linearIssueUrl: row.linear_issue_url ? String(row.linear_issue_url) : null,
+    cursorAgentId: row.cursor_agent_id ? String(row.cursor_agent_id) : null,
+    cursorAgentUrl: row.cursor_agent_url ? String(row.cursor_agent_url) : null,
+    cursorAgentError: row.cursor_agent_error ? String(row.cursor_agent_error) : null,
     githubIssueNumber: row.github_issue_number === null || row.github_issue_number === undefined
       ? null
       : Number(row.github_issue_number),

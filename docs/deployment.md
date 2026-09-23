@@ -131,6 +131,12 @@ The broker has its own Worker, D1 database, signing key, provider credentials, a
 
 `workers.dev` and version preview URLs are disabled. Only the configured integration-broker, universal MCP, apex portal, and `www` alias hostnames are public routes. The `www` alias permanently preserves the path and query while redirecting to the apex. Integration OAuth state is signed, expires after ten minutes, is bound to the tenant and initiating actor, and is single-use.
 
+### Optional Cursor Cloud Agents
+
+Create a named Cursor cloud environment containing every repository a finding may need (for Syncly, normally `snc-spa`, `api`, `agentflow`, and the AgentFlow extensions repository). Give that environment only the repository and CI credentials needed to implement fixes and open pull requests; Bugspray never forwards its own deployment secrets.
+
+Set `BUGSPRAY_CURSOR_API_KEY` as a Worker secret and `BUGSPRAY_CURSOR_ENVIRONMENT` to that exact environment name on each tenant Worker that should expose the toggle. `CURSOR_API_URL` is optional and defaults to `https://api.cursor.com`. The API key must have access to GPT-5.6 Luna and its Extra High variant. After deployment, enable **Automatically create Linear issues**, then **Automatically launch Cursor agents** in Settings.
+
 ## Provision a tenant
 
 Run the resumable onboarding command with an immutable lowercase tenant ID, the bootstrap owner's exact identity-provider email, and any explicitly approved email addresses or domains:

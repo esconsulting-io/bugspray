@@ -221,6 +221,7 @@ function childEnvironment(allowedSecrets: string[] = [], overrides: Record<strin
     "BUGSPRAY_BROKER_SIGNING_JWK",
     "BUGSPRAY_BROKER_TOKEN",
     "BUGSPRAY_DATA_KEY",
+    "BUGSPRAY_CURSOR_API_KEY",
     "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
     "BUGSPRAY_GITHUB_WEBHOOK_SECRET",
     "BUGSPRAY_SLACK_CLIENT_SECRET",

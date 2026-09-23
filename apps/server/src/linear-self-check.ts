@@ -3,6 +3,7 @@ import {
   convergeLinearIssuePriority,
   convergeLinearIssueStatus,
   createLinearAppIssue,
+  createLinearIssueComment,
   exchangeLinearCode,
   linearAuthorizationUrl,
   linearPriority,
@@ -37,6 +38,7 @@ let teamPage = 0;
 let createdBy = "";
 let createdAssigneeId = "";
 let createdPriority = -1;
+let createdComment: { issueId: string; body: string } | null = null;
 const updatedAssignees: Array<{ issueId: string; assigneeId: string | null }> = [];
 const updatedPriorities: Array<{ issueId: string; priority: number }> = [];
 const updatedStates: Array<{ issueId: string; stateId: string }> = [];
@@ -65,7 +67,7 @@ globalThis.fetch = async (input, init) => {
       after?: string | null;
       email?: string;
       id?: string;
-      input?: { assigneeId?: string | null; createAsUser?: string; priority?: number; stateId?: string };
+      input?: { assigneeId?: string | null; body?: string; createAsUser?: string; issueId?: string; priority?: number; stateId?: string };
     };
   };
   assert.match(String(new Headers(init?.headers).get("authorization")), /^(Bearer |lin_api_)/);
@@ -93,6 +95,13 @@ globalThis.fetch = async (input, init) => {
       success: true,
       issue: { id: "issue-1", identifier: "APP-1", url: "https://linear.app/acme/issue/APP-1" }
     } } });
+  }
+  if (request.query.includes("BugsprayCreateComment")) {
+    createdComment = {
+      issueId: request.variables?.input?.issueId || "",
+      body: request.variables?.input?.body || ""
+    };
+    return Response.json({ data: { commentCreate: { success: true, comment: { id: "comment-1" } } } });
   }
   if (request.query.includes("BugsprayLinearUser")) {
     return Response.json({ data: { users: {
@@ -159,6 +168,14 @@ try {
   assert.equal(createdBy, "Alice Example");
   assert.equal(createdAssigneeId, "user-1");
   assert.equal(createdPriority, 3);
+  await createLinearIssueComment(config.apiUrl, "Bearer access-initial", {
+    issueId: issue.id,
+    body: "Cursor agent: https://cursor.com/agents/bc-test"
+  });
+  assert.deepEqual(createdComment, {
+    issueId: "issue-1",
+    body: "Cursor agent: https://cursor.com/agents/bc-test"
+  });
   assert.deepEqual([2, 4, 6, 8, 9.5].map(linearPriority), [0, 4, 3, 2, 1]);
 
   await updateLinearFindingPriority(config.apiUrl, async () => "Bearer access-initial", {
