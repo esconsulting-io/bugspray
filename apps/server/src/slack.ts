@@ -97,7 +97,7 @@ export async function postFindingToSlack(
   apiUrl: string,
   accessToken: string,
   channelId: string,
-  finding: Pick<Finding, "title" | "severity" | "url">,
+  finding: Pick<Finding, "title" | "severity" | "url"> & Partial<Pick<Finding, "linearIssueUrl">>,
   bugsprayUrl: string,
   video?: {
     filename: string;
@@ -116,6 +116,7 @@ export async function postFindingToSlack(
     `*${escapeSlack(finding.title)}*`,
     `Severity: *${findingSeverityScoreLabel(finding.severity)}/10*`,
     `<${bugsprayUrl}|Open finding>`,
+    finding.linearIssueUrl ? `<${finding.linearIssueUrl}|Open Linear issue>` : null,
     finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null,
     reproSummary ? `Repro summary: ${escapeSlack(reproSummary)}` : null
   ].filter(Boolean).join("\n");
