@@ -3990,10 +3990,8 @@ async function createFinding(
     }
   } else {
     if (!finding) throw new Error("The created finding could not be loaded.");
-    await Promise.all([
-      tryNotifyWorkerSlackFinding(env, findingId, finding),
-      tryCreateWorkerAutomaticIssues(env, finding)
-    ]);
+    await tryCreateWorkerAutomaticIssues(env, finding);
+    await tryNotifyWorkerSlackFinding(env, findingId, finding);
   }
   return {
     id: findingId,
@@ -4046,7 +4044,7 @@ async function tryNotifyWorkerSlackFinding(
       slackApiUrl(env),
       accessToken,
       channelId,
-      finding,
+      await getWorkerFinding(env, findingId) || finding,
       `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
       video,
       notificationKind
@@ -6240,10 +6238,8 @@ export async function completeWorkerReproValidation(
     if (Number(published.meta.changes || 0)) {
       const finding = await getWorkerFinding(env, findingId);
       if (finding) {
-        await Promise.all([
-          tryNotifyWorkerSlackFinding(env, findingId, finding),
-          tryCreateWorkerAutomaticIssues(env, finding)
-        ]);
+        await tryCreateWorkerAutomaticIssues(env, finding);
+        await tryNotifyWorkerSlackFinding(env, findingId, finding);
       }
     }
     await Promise.all([

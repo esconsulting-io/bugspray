@@ -606,6 +606,10 @@ try {
   }>(`${baseUrl}/api/findings/${automaticFinding.id}`);
   assert.equal(linkedAutomaticFinding.linearIssueIdentifier, "APP-1");
   assert.equal(linkedAutomaticFinding.githubIssueNumber, 42);
+  const automaticSlackNotification = slackRequests.find(({ pathname, body }) =>
+    pathname === "/chat.postMessage" && String(body.text || "").includes("Automatic issue finding")
+  );
+  assert.match(String(automaticSlackNotification?.body.text), /<https:\/\/linear\.app\/acme\/issue\/APP-1\|Open Linear issue>/);
   assert.match(linkedAutomaticFinding.cursorAgentId || "", /^bc-[0-9a-f-]{36}$/);
   assert.equal(linkedAutomaticFinding.cursorAgentUrl, `https://cursor.com/agents/${linkedAutomaticFinding.cursorAgentId}`);
   assert.equal(linkedAutomaticFinding.cursorAgentError, null);
@@ -1185,6 +1189,7 @@ test("wait for cancellation", async () => {
   assert.doesNotMatch(String(slackNotification?.body.text), /Agent:/);
   assert.ok(Number.isSafeInteger(created.publicNumber) && created.publicNumber > 0);
   assert.ok(String(slackNotification?.body.text).includes(`${baseUrl}/findings/${created.publicNumber}`));
+  assert.doesNotMatch(String(slackNotification?.body.text), /Open Linear issue/);
   const numberedDetail = await json<FindingDetail>(`${baseUrl}/api/findings/${created.publicNumber}`);
   assert.equal(numberedDetail.id, created.id);
   assert.equal(numberedDetail.publicNumber, created.publicNumber);

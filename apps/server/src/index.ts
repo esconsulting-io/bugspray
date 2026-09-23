@@ -954,7 +954,7 @@ async function tryNotifySlackFinding(
       SLACK_API_URL,
       accessToken,
       channelId,
-      finding,
+      getFinding(findingId) || finding,
       bugsprayUrl,
       video
         ? {
@@ -2489,10 +2489,8 @@ app.post(
         if (!finding) throw new Error("The created finding could not be loaded.");
         publicNumber = finding.publicNumber;
         const bugsprayUrl = findingPublicUrl(req, publicNumber);
-        await Promise.all([
-          tryNotifySlackFinding(findingId, finding, bugsprayUrl),
-          tryCreateAutomaticIssues(finding, bugsprayUrl)
-        ]);
+        await tryCreateAutomaticIssues(finding, bugsprayUrl);
+        await tryNotifySlackFinding(findingId, finding, bugsprayUrl);
       }
       res.status(201).json({
         id: findingId,
@@ -4117,10 +4115,9 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
       const finding = getFinding(findingId);
       if (finding) {
         const bugsprayUrl = `${PUBLIC_URL || `http://127.0.0.1:${PORT}`}${findingPath(finding.publicNumber)}`;
-        void Promise.all([
-          tryNotifySlackFinding(findingId, finding, bugsprayUrl),
-          tryCreateAutomaticIssues(finding, bugsprayUrl)
-        ]);
+        void tryCreateAutomaticIssues(finding, bugsprayUrl).then(() =>
+          tryNotifySlackFinding(findingId, finding, bugsprayUrl)
+        );
       }
     }
     return;
