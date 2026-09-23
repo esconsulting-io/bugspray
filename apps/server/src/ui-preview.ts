@@ -16,7 +16,7 @@ export function createUiPreviewRouter(dataDir: string, getSettings: () => Settin
     }
     if (req.path === "/api/settings" || req.path.startsWith("/api/integrations/") ||
         /^\/api\/auth-profiles\/[^/]+\/(authenticate|storage-state|validate)$/.test(req.path) ||
-        /^\/api\/findings\/[^/]+\/(github|linear|repro|repro-validation|repro-script)$/.test(req.path)) {
+        /^\/api\/findings\/[^/]+\/(cursor-agent|github|linear|repro|repro-validation|repro-script)$/.test(req.path)) {
       return res.status(409).json({ error: "Demo connections and execution are read-only in this UI preview. Findings and comments remain editable." });
     }
     next();
