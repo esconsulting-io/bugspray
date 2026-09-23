@@ -172,7 +172,9 @@ const LINEAR_CONFIG = readLinearOAuthConfig({
 const CURSOR_CONFIG = readCursorAgentConfig({
   apiKey: process.env.BUGSPRAY_CURSOR_API_KEY,
   apiUrl: process.env.CURSOR_API_URL,
-  environment: process.env.BUGSPRAY_CURSOR_ENVIRONMENT
+  environment: process.env.BUGSPRAY_CURSOR_ENVIRONMENT,
+  model: process.env.BUGSPRAY_CURSOR_MODEL,
+  variant: process.env.BUGSPRAY_CURSOR_MODEL_VARIANT
 });
 const GITHUB_CONFIG = readGitHubAppConfig({
   appId: process.env.BUGSPRAY_GITHUB_APP_ID,

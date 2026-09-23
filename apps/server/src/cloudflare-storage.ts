@@ -41,6 +41,8 @@ export type BugsprayBindings = {
   LINEAR_OAUTH_URL?: string;
   BUGSPRAY_CURSOR_API_KEY?: string;
   BUGSPRAY_CURSOR_ENVIRONMENT?: string;
+  BUGSPRAY_CURSOR_MODEL?: string;
+  BUGSPRAY_CURSOR_MODEL_VARIANT?: string;
   CURSOR_API_URL?: string;
   BUGSPRAY_SLACK_CLIENT_ID?: string;
   BUGSPRAY_SLACK_CLIENT_SECRET?: string;

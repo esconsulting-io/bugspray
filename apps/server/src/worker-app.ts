@@ -1238,7 +1238,9 @@ function cursorAgentConfig(env: BugsprayBindings) {
   return readWorkerCursorAgentConfig({
     apiKey: env.BUGSPRAY_CURSOR_API_KEY,
     apiUrl: env.CURSOR_API_URL,
-    environment: env.BUGSPRAY_CURSOR_ENVIRONMENT
+    environment: env.BUGSPRAY_CURSOR_ENVIRONMENT,
+    model: env.BUGSPRAY_CURSOR_MODEL,
+    variant: env.BUGSPRAY_CURSOR_MODEL_VARIANT
   });
 }
 
