@@ -181,8 +181,6 @@ The original uploaded video is always retained. Local development can use `ffmpe
 
 Connect the Bugspray Linear app on the **Settings** page, then select an available team. The workspace-level OAuth installation uses `actor=app`, while each created issue records the authenticated Bugspray user who initiated it. Assigning a finding also assigns its linked Linear issue by matching the member email; assignments made before issue creation are applied when the issue is created. Bugspray stores the rotating OAuth token set encrypted in the tenant data plane; personal API keys are not supported. Existing creation-only installations must reconnect once to grant issue-write access.
 
-When the deployment also has a Cursor API key and named multi-repository cloud environment, Settings offers a second opt-in toggle. It launches one idempotent GPT-5.6 Luna Extra High agent after each automatic Linear issue, asks Cursor to open PRs in every affected repository, and adds the Cursor run link to the Linear issue. A Cursor failure never removes the Linear issue and can be retried from the finding.
-
 Bugspray engineering registers the distributed Linear OAuth app once with callback URL `https://integrations.bugspray.io/oauth/linear/callback`. Each tenant administrator installs it into that tenant's workspace through Settings. See [the deployment guide](docs/deployment.md#one-time-integration-broker-setup).
 
 Used for links back from Linear to bugspray, and required in production:

@@ -7,7 +7,6 @@ import {
   type McpPublicAccessClaims
 } from "./cloudflare-access.js";
 import { accessVerificationEnvironment } from "./tenant-secret-store.js";
-import { cleanSensitiveEnvironment as cleanReleaseEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const processArgs = process.argv.slice(2);
@@ -215,5 +214,21 @@ function run(
 }
 
 function childEnvironment(allowedSecrets: string[] = [], overrides: Record<string, string> = {}) {
-  return cleanReleaseEnvironment(allowedSecrets, overrides);
+  const environment = { ...process.env };
+  for (const name of [
+    "BUGSPRAY_ADMIN_PASSWORD",
+    "BUGSPRAY_BACKUP_KEY",
+    "BUGSPRAY_BROKER_SIGNING_JWK",
+    "BUGSPRAY_BROKER_TOKEN",
+    "BUGSPRAY_DATA_KEY",
+    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
+    "BUGSPRAY_GITHUB_WEBHOOK_SECRET",
+    "BUGSPRAY_SLACK_CLIENT_SECRET",
+    "CF_ACCESS_CLIENT_ID",
+    "CF_ACCESS_CLIENT_SECRET",
+    "QA_SUITE_TOKEN"
+  ]) {
+    if (!allowedSecrets.includes(name)) delete environment[name];
+  }
+  return { ...environment, ...overrides };
 }

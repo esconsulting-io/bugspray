@@ -37,7 +37,6 @@ import {
 } from "@shared/severity";
 import {
   BugOff,
-  Bot,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -997,7 +996,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   const detailTransitionVersion = useRef(0);
   const findingsRequestVersion = useRef(0);
   const [linearBusy, setLinearBusy] = useState(false);
-  const [cursorBusy, setCursorBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
   const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
@@ -1199,20 +1197,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     integrationSettings.githubRepository
   );
   const linearIssueActionLabel = linearUnavailable ? "Create Linear issue unavailable: Connect Linear in Settings" : linearBusy ? "Creating Linear issue" : detail.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue";
-  const cursorUnavailable = !detail.cursorAgentUrl && !(
-    detail.linearIssueUrl && integrationSettings?.cursorAgentAvailable
-  );
-  const cursorAgentActionLabel = detail.cursorAgentError
-    ? "Retry Cursor agent"
-    : detail.cursorAgentUrl
-      ? "Go to Cursor agent"
-      : cursorUnavailable
-        ? detail.linearIssueUrl
-          ? "Launch Cursor agent unavailable: Configure Cursor for this deployment"
-          : "Launch Cursor agent unavailable: Create the Linear issue first"
-        : cursorBusy
-          ? "Launching Cursor agent"
-          : "Launch Cursor agent";
   const githubIssueActionLabel = githubUnavailable ? "Create GitHub issue unavailable: Connect GitHub in Settings" : githubBusy ? "Creating GitHub issue" : detail.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue";
   const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
   const authenticationValue = !detail.requiresAuth
@@ -1323,32 +1307,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     }
   }
 
-  async function openCursorAgent() {
-    if (!detail) return;
-    if (!detail.cursorAgentError && openExistingIssue(detail.cursorAgentUrl)) return;
-    const popup = window.open("about:blank", "_blank");
-    setCursorBusy(true);
-    setActionError("");
-    try {
-      const { agent } = await api<{ agent: { url: string } }>(`/api/findings/${detail.id}/cursor-agent`, {
-        method: "POST"
-      });
-      if (popup) {
-        popup.opener = null;
-        popup.location.href = agent.url;
-      } else {
-        window.open(agent.url, "_blank", "noopener");
-      }
-      await load();
-      await loadFindings();
-    } catch (err) {
-      popup?.close();
-      setActionError(errorMessage(err));
-    } finally {
-      setCursorBusy(false);
-    }
-  }
-
   function toggleTheaterMode() {
     const panel = document.getElementById("finding-video-panel");
     if (!panel || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1422,25 +1380,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 {linearBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.linearIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
               </Button>
             </span>
-            <span title={cursorAgentActionLabel}>
-              <Button
-                data-testid="cursor-agent-btn"
-                variant="secondary"
-                className="!gap-1.5 !px-2"
-                disabled={cursorBusy || cursorUnavailable}
-                aria-label={cursorAgentActionLabel}
-                onClick={() => void openCursorAgent()}
-              >
-                <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />
-                {cursorBusy
-                  ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" />
-                  : detail.cursorAgentError
-                    ? <RotateCcw className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                    : detail.cursorAgentUrl
-                      ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                      : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
-              </Button>
-            </span>
             <span title={githubIssueActionLabel}>
               <Button
                 variant="secondary"
@@ -1489,11 +1428,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
           </div>
         </div>
         {actionError && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{actionError}</div>}
-        {detail.cursorAgentError && !actionError && (
-          <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">
-            {detail.cursorAgentError}
-          </div>
-        )}
         {detail.falsePositiveFeedback && (
           <Card>
             <CardHeader className="flex items-center justify-between gap-3">
@@ -2583,7 +2517,6 @@ function editableSettings(settings: Settings) {
     reproTimeoutSeconds: settings.reproTimeoutSeconds,
     linearTeamId: settings.linearTeamId,
     autoCreateLinearIssues: settings.autoCreateLinearIssues,
-    autoLaunchCursorAgents: settings.autoLaunchCursorAgents,
     autoCreateGitHubIssues: settings.autoCreateGitHubIssues,
     prPreviewUrlTemplate: settings.prPreviewUrlTemplate,
     ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
@@ -3081,44 +3014,21 @@ function SettingsPage({ session }: { session: Session }) {
                         ...settings,
                         linearTeamId: team?.id ?? "",
                         linearTeamName: team?.name ?? "",
-                        autoCreateLinearIssues: Boolean(team) && settings.autoCreateLinearIssues,
-                        autoLaunchCursorAgents: Boolean(team) && settings.autoLaunchCursorAgents
+                        autoCreateLinearIssues: Boolean(team) && settings.autoCreateLinearIssues
                       });
                     }}
                     aria-label="Linear team"
                     options={[{ value: "", label: "Select a team" }, ...linearTeams.map((team) => ({ value: team.id, label: `${team.key ? `${team.key} — ` : ""}${team.name}` }))]}
                   />
                 </div>
-                <Toggle
-                  data-testid="auto-create-linear-issues"
-                  className="grid w-fit"
-                  label="Automatically create Linear issues"
-                  description="Create an issue for every finding after it is published."
-                  checked={settings.autoCreateLinearIssues}
-                  disabled={!settings.linearAppAvailable || !settings.linearTeamId}
-                  onCheckedChange={(checked) => setSettings({
-                    ...settings,
-                    autoCreateLinearIssues: checked,
-                    autoLaunchCursorAgents: checked && settings.autoLaunchCursorAgents
-                  })}
-                />
-                <Toggle
-                  data-testid="auto-launch-cursor-agents"
-                  className="grid w-fit"
-                  label="Automatically launch Cursor agents"
-                  description="Launch GPT-5.6 Luna Extra High in the configured multi-repository environment after each Linear issue is created."
-                  checked={settings.autoLaunchCursorAgents}
-                  disabled={!settings.autoCreateLinearIssues || (!settings.cursorAgentAvailable && !settings.autoLaunchCursorAgents)}
-                  onCheckedChange={(checked) => setSettings({ ...settings, autoLaunchCursorAgents: checked })}
-                />
-                {!settings.cursorAgentAvailable && (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-                    The deployment administrator must configure a Cursor API key and named multi-repository environment first.
-                  </p>
-                )}
-                {settings.cursorAgentAvailable && (
-                  <p className="text-xs text-slate-500">Cursor environment: <code>{settings.cursorAgentEnvironment}</code></p>
-                )}
+                <Toggle data-testid="auto-create-linear-issues"
+                    className="grid w-fit"
+                    label="Automatically create Linear issues"
+                    description="Create an issue for every finding after it is published."
+                    checked={settings.autoCreateLinearIssues}
+                    disabled={!settings.linearAppAvailable || !settings.linearTeamId}
+                    onCheckedChange={(checked) => setSettings({ ...settings, autoCreateLinearIssues: checked })}
+                  />
                 <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
                   <Trash2 className="h-4 w-4" /> Disconnect Linear
                 </Button>

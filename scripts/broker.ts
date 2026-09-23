@@ -5,7 +5,6 @@ import path from "node:path";
 import { exportJWK, generateKeyPair } from "jose";
 import { z } from "zod";
 import { encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
-import { cleanSensitiveEnvironment as cleanBrokerEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const manifestFile = path.join(root, "broker", "manifest.json");
@@ -396,5 +395,19 @@ function sqlLiteral(value: string) {
 }
 
 function childEnvironment() {
-  return cleanBrokerEnvironment();
+  const environment = { ...process.env };
+  for (const name of [
+    "BUGSPRAY_ADMIN_PASSWORD",
+    "BUGSPRAY_BACKUP_KEY",
+    "BUGSPRAY_BROKER_SIGNING_JWK",
+    "BUGSPRAY_BROKER_TOKEN",
+    "BUGSPRAY_DATA_KEY",
+    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
+    "BUGSPRAY_LINEAR_CLIENT_SECRET",
+    "BUGSPRAY_SLACK_CLIENT_SECRET",
+    "CF_ACCESS_CLIENT_ID",
+    "CF_ACCESS_CLIENT_SECRET",
+    "QA_SUITE_TOKEN"
+  ]) delete environment[name];
+  return environment;
 }
