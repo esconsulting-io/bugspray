@@ -4,7 +4,7 @@ import { badRequest, HttpError } from "./validation.js";
 
 type AutomaticSettings = Pick<
   Settings,
-  "reportMissingFeatures" | "autoCreateLinearIssues" | "autoLaunchCursorAgents" | "autoCreateGitHubIssues"
+  "reportMissingFeatures" | "autoCreateLinearIssues" | "autoCreateGitHubIssues"
 >;
 
 type SettingsAvailability = Pick<
@@ -24,14 +24,13 @@ export const SETTINGS_UPDATE_SQL = `UPDATE settings
       linear_team_id = ?, linear_team_name = ?,
       github_repository_id = ?, github_repository = ?,
       slack_channel_id = ?, slack_channel_name = ?,
-      auto_create_linear_issues = ?, auto_launch_cursor_agents = ?, auto_create_github_issues = ?,
+      auto_create_linear_issues = ?, auto_create_github_issues = ?,
       pr_preview_url_template = ?
   WHERE id = 1`;
 
 export function settingsFromRow(
   row: Record<string, unknown>,
-  availability: SettingsAvailability,
-  cursorConfig: { environment: string } | null
+  availability: SettingsAvailability
 ): Settings {
   const installationId = row.github_installation_id === null || row.github_installation_id === undefined
     ? null
@@ -46,7 +45,6 @@ export function settingsFromRow(
     linearTeamId: String(row.linear_team_id || ""),
     linearTeamName: String(row.linear_team_name || ""),
     autoCreateLinearIssues: Number(row.auto_create_linear_issues) === 1,
-    ...cursorSettings(row, cursorConfig),
     githubConnected: installationId !== null && Number.isSafeInteger(installationId) && installationId > 0,
     githubAccount: String(row.github_account || ""),
     githubRepositoryId: row.github_repository_id === null || row.github_repository_id === undefined
@@ -139,16 +137,14 @@ export async function resolveIntegrationSelections(
 }
 
 export function resolveAutomaticSettings(body: Record<string, unknown>, current: Settings): AutomaticSettings {
-  for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoLaunchCursorAgents", "autoCreateGitHubIssues"] as const) {
+  for (const key of ["reportMissingFeatures", "autoCreateLinearIssues", "autoCreateGitHubIssues"] as const) {
     if (body[key] !== undefined && typeof body[key] !== "boolean") {
       throw badRequest(`${key} must be a boolean.`);
     }
   }
-  const autoCreateLinearIssues = body.autoCreateLinearIssues ?? current.autoCreateLinearIssues;
   return {
     reportMissingFeatures: body.reportMissingFeatures ?? current.reportMissingFeatures,
-    autoCreateLinearIssues,
-    autoLaunchCursorAgents: Boolean(autoCreateLinearIssues && (body.autoLaunchCursorAgents ?? current.autoLaunchCursorAgents)),
+    autoCreateLinearIssues: body.autoCreateLinearIssues ?? current.autoCreateLinearIssues,
     autoCreateGitHubIssues: body.autoCreateGitHubIssues ?? current.autoCreateGitHubIssues
   } as AutomaticSettings;
 }
@@ -174,19 +170,12 @@ export function prPreviewUrlTemplateSetting(value: unknown, current: string): st
 }
 
 export function validateAutomaticSettings(
-  body: Record<string, unknown>,
   current: Settings,
   automatic: AutomaticSettings,
   selected: { linearTeamId: string; githubRepositoryId: number | null }
 ) {
   if (automatic.autoCreateLinearIssues && (!current.linearAppAvailable || !current.linearConnected || !selected.linearTeamId)) {
     throw badRequest("Connect Linear and select a team before enabling automatic Linear issue creation.");
-  }
-  if (body.autoLaunchCursorAgents === true && !automatic.autoCreateLinearIssues) {
-    throw badRequest("Enable automatic Linear issue creation before launching Cursor agents.");
-  }
-  if (automatic.autoLaunchCursorAgents && !current.cursorAgentAvailable) {
-    throw badRequest("Configure Cursor and enable automatic Linear issue creation before launching Cursor agents.");
   }
   if (automatic.autoCreateGitHubIssues &&
       (!current.githubAppAvailable || !current.githubConnected || !selected.githubRepositoryId)) {
@@ -195,11 +184,7 @@ export function validateAutomaticSettings(
 }
 
 export function automaticSettingsValues(settings: AutomaticSettings) {
-  return [
-    settings.autoCreateLinearIssues ? 1 : 0,
-    settings.autoLaunchCursorAgents ? 1 : 0,
-    settings.autoCreateGitHubIssues ? 1 : 0
-  ];
+  return [settings.autoCreateLinearIssues ? 1 : 0, settings.autoCreateGitHubIssues ? 1 : 0];
 }
 
 export function settingsDatabaseValues(input: {
@@ -227,12 +212,4 @@ export function settingsDatabaseValues(input: {
     ...automaticSettingsValues(input.automatic),
     input.prPreviewUrlTemplate
   ];
-}
-
-export function cursorSettings(row: Record<string, unknown>, config: { environment: string } | null) {
-  return {
-    cursorAgentAvailable: Boolean(config),
-    cursorAgentEnvironment: config?.environment || "",
-    autoLaunchCursorAgents: Number(row.auto_launch_cursor_agents) === 1
-  };
 }

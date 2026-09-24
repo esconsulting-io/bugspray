@@ -113,7 +113,6 @@ const fixtureSettings = {
   githubRepositoryId: 101, githubRepository: "demo-workspace/customer-app", autoCreateGitHubIssues: false,
   linearAppAvailable: true, linearConnected: true, linearWorkspaceName: "Demo workspace (read-only)",
   linearTeamId: "demo_product", linearTeamName: "Product Engineering", autoCreateLinearIssues: false,
-  cursorAgentAvailable: true, cursorAgentEnvironment: "syncly-product", autoLaunchCursorAgents: false,
   slackAppAvailable: true, slackConnected: true, slackTeamName: "Demo workspace (read-only)",
   slackChannelId: "demo_bugs", slackChannelName: "bug-triage"
 };

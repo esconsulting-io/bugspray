@@ -28,7 +28,6 @@ const baseUrl = `http://127.0.0.1:${port}`;
 const githubPort = await availablePort();
 const slackPort = await availablePort();
 const linearPort = await availablePort();
-const cursorPort = await availablePort();
 const githubKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const githubPrivateKey = githubKeys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 const githubRequests: Array<{
@@ -50,7 +49,7 @@ const linearRequests: Array<{
     variables?: {
       email?: string;
       id?: string;
-      input?: { assigneeId?: string | null; body?: string; issueId?: string; priority?: number; stateId?: string; title?: string };
+      input?: { assigneeId?: string | null; priority?: number; stateId?: string; title?: string };
     };
   };
 }> = [];
@@ -191,7 +190,7 @@ const linearServer = createServer(async (req, res) => {
     variables?: {
       email?: string;
       id?: string;
-      input?: { assigneeId?: string | null; body?: string; issueId?: string; stateId?: string; title?: string };
+      input?: { assigneeId?: string | null; stateId?: string; title?: string };
     };
   };
   linearRequests.push({ authorization: req.headers.authorization, body });
@@ -204,12 +203,6 @@ const linearServer = createServer(async (req, res) => {
     return sendJson(res, 200, { data: { issueCreate: {
       success: true,
       issue: { id: "issue-1", identifier: "APP-1", url: "https://linear.app/acme/issue/APP-1" }
-    } } });
-  }
-  if (String(body.query).includes("BugsprayCreateComment")) {
-    return sendJson(res, 200, { data: { commentCreate: {
-      success: true,
-      comment: { id: "comment-1" }
     } } });
   }
   if (String(body.query).includes("BugsprayLinearTeams")) {
@@ -258,38 +251,6 @@ const linearServer = createServer(async (req, res) => {
   }
   sendJson(res, 400, { errors: [{ message: "Bad test Linear request" }] });
 });
-const cursorRequests: Array<{
-  authorization: string | undefined;
-  body: Record<string, unknown> | null;
-  method: string;
-  pathname: string;
-}> = [];
-const cursorServer = createServer(async (req, res) => {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(Buffer.from(chunk));
-  const text = Buffer.concat(chunks).toString("utf8");
-  const pathname = new URL(req.url || "/", `http://${req.headers.host}`).pathname;
-  const body = text ? JSON.parse(text) as Record<string, unknown> : null;
-  cursorRequests.push({ authorization: req.headers.authorization, body, method: req.method || "GET", pathname });
-  if (req.headers.authorization !== `Basic ${btoa("cursor-test-key:")}`) {
-    return sendJson(res, 401, { error: "Unauthorized" });
-  }
-  if (pathname === "/v1/models") {
-    return sendJson(res, 200, { items: ["gpt-5.6-luna", "gpt-6-luna"].map((id) => ({
-      id,
-      displayName: id,
-      variants: [{
-        displayName: `${id} Extra High`,
-        params: [{ id: "reasoning_effort", value: "xhigh" }]
-      }]
-    })) });
-  }
-  if (pathname === "/v1/agents" && req.method === "POST") {
-    const agentId = String(body?.agentId || "");
-    return sendJson(res, 200, { agent: { id: agentId, url: `https://cursor.com/agents/${agentId}` } });
-  }
-  sendJson(res, 404, { error: "Bad test Cursor request" });
-});
 
 function githubAppJwtIsValid(authorization: string | undefined) {
   const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : "";
@@ -319,10 +280,6 @@ await new Promise<void>((resolve, reject) => {
 await new Promise<void>((resolve, reject) => {
   linearServer.once("error", reject);
   linearServer.listen(linearPort, "127.0.0.1", resolve);
-});
-await new Promise<void>((resolve, reject) => {
-  cursorServer.once("error", reject);
-  cursorServer.listen(cursorPort, "127.0.0.1", resolve);
 });
 const validDescription = [
   "What happened:\nThe finding was submitted.",
@@ -370,10 +327,7 @@ const serverEnvironment = {
   BUGSPRAY_SLACK_CLIENT_SECRET: "slack-client-secret",
   BUGSPRAY_LINEAR_CLIENT_ID: "linear-client",
   BUGSPRAY_LINEAR_CLIENT_SECRET: "linear-secret",
-  LINEAR_API_URL: `http://127.0.0.1:${linearPort}/graphql`,
-  BUGSPRAY_CURSOR_API_KEY: "cursor-test-key",
-  BUGSPRAY_CURSOR_ENVIRONMENT: "syncly-product",
-  CURSOR_API_URL: `http://127.0.0.1:${cursorPort}`
+  LINEAR_API_URL: `http://127.0.0.1:${linearPort}/graphql`
 };
 let testServer = startTestServer(rootDir, serverEnvironment);
 let server = testServer.child;
@@ -400,9 +354,6 @@ try {
     linearTeamId: "",
     linearTeamName: "",
     autoCreateLinearIssues: false,
-    cursorAgentAvailable: true,
-    cursorAgentEnvironment: "syncly-product",
-    autoLaunchCursorAgents: false,
     githubAppAvailable: true,
     githubConnected: false,
     githubAccount: "",
@@ -419,7 +370,6 @@ try {
   const hiddenMcpActivity = await fetch(`${baseUrl}/api/mcp-activity`);
   assert.equal(hiddenMcpActivity.status, 404);
   await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateLinearIssues: true }), 400);
-  await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoLaunchCursorAgents: true }), 400);
   await json(`${baseUrl}/api/settings`, jsonRequest("PATCH", { autoCreateGitHubIssues: true }), 400);
   const featureGapSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
     reportMissingFeatures: true
@@ -575,11 +525,9 @@ try {
   linearSettingsDb.close();
   const automaticIssueSettings = await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
     autoCreateLinearIssues: true,
-    autoLaunchCursorAgents: true,
     autoCreateGitHubIssues: true
   }));
   assert.equal(automaticIssueSettings.autoCreateLinearIssues, true);
-  assert.equal(automaticIssueSettings.autoLaunchCursorAgents, true);
   assert.equal(automaticIssueSettings.autoCreateGitHubIssues, true);
   const automaticFindingForm = new FormData();
   automaticFindingForm.set("metadata", JSON.stringify({
@@ -598,9 +546,6 @@ try {
     201
   );
   const linkedAutomaticFinding = await json<{
-    cursorAgentId: string | null;
-    cursorAgentUrl: string | null;
-    cursorAgentError: string | null;
     linearIssueIdentifier: string | null;
     githubIssueNumber: number | null;
   }>(`${baseUrl}/api/findings/${automaticFinding.id}`);
@@ -610,30 +555,12 @@ try {
     pathname === "/chat.postMessage" && String(body.text || "").includes("Automatic issue finding")
   );
   assert.match(String(automaticSlackNotification?.body.text), /<https:\/\/linear\.app\/acme\/issue\/APP-1\|Open Linear issue>/);
-  assert.match(linkedAutomaticFinding.cursorAgentId || "", /^bc-[0-9a-f-]{36}$/);
-  assert.equal(linkedAutomaticFinding.cursorAgentUrl, `https://cursor.com/agents/${linkedAutomaticFinding.cursorAgentId}`);
-  assert.equal(linkedAutomaticFinding.cursorAgentError, null);
   const automaticLinearIssueRequest = linearRequests.find(({ body }) =>
     String(body.query).includes("BugsprayCreateIssue") &&
     body.variables?.input?.title === "Automatic issue finding"
   );
   assert.equal(automaticLinearIssueRequest?.authorization, "Bearer linear-access");
   assert.equal(automaticLinearIssueRequest?.body.variables?.input?.priority, 3);
-  const automaticCursorRequest = cursorRequests.find(({ pathname, method }) =>
-    pathname === "/v1/agents" && method === "POST"
-  );
-  assert.equal(automaticCursorRequest?.authorization, `Basic ${btoa("cursor-test-key:")}`);
-  assert.deepEqual(automaticCursorRequest?.body?.model, {
-    id: "gpt-6-luna",
-    params: [{ id: "reasoning_effort", value: "xhigh" }]
-  });
-  assert.deepEqual(automaticCursorRequest?.body?.env, { type: "cloud", name: "syncly-product" });
-  assert.equal(automaticCursorRequest?.body?.autoCreatePR, true);
-  assert.ok(linearRequests.some(({ body }) =>
-    String(body.query).includes("BugsprayCreateComment") &&
-    body.variables?.input?.issueId === "issue-1" &&
-    String(body.variables.input.body).includes(linkedAutomaticFinding.cursorAgentUrl || "missing")
-  ));
   assert.equal(linearRequests.filter(({ body }) =>
     String(body.query).includes("BugsprayUpdateIssueStatus")
   ).length, 0, "needs-review findings leave Linear's default workflow state unchanged");
@@ -642,7 +569,6 @@ try {
   ));
   await json<Settings>(`${baseUrl}/api/settings`, jsonRequest("PATCH", {
     autoCreateLinearIssues: false,
-    autoLaunchCursorAgents: false,
     autoCreateGitHubIssues: false
   }));
 
@@ -2274,7 +2200,6 @@ test("verify proposed fix", async ({ page }) => {
   await new Promise<void>((resolve, reject) => githubServer.close((error) => error ? reject(error) : resolve()));
   await new Promise<void>((resolve, reject) => slackServer.close((error) => error ? reject(error) : resolve()));
   await new Promise<void>((resolve, reject) => linearServer.close((error) => error ? reject(error) : resolve()));
-  await new Promise<void>((resolve, reject) => cursorServer.close((error) => error ? reject(error) : resolve()));
   await rm(dataDir, { recursive: true, force: true });
 }
 

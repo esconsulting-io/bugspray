@@ -86,9 +86,6 @@ export const FINDING_LIST_COLUMNS = `
   f.linear_issue_id,
   f.linear_issue_identifier,
   f.linear_issue_url,
-  f.cursor_agent_id,
-  f.cursor_agent_url,
-  f.cursor_agent_error,
   f.github_issue_number,
   f.github_issue_url`;
 

@@ -48,13 +48,7 @@ import express from "express";
 import multer from "multer";
 import path from "node:path";
 import { artifactDownloadTarget, createAccessControl, requestHasReadAccess } from "./access.js";
-import {
-  launchCursorAgentForFinding,
-  linkCursorAgentFromLinear,
-  readCursorAgentConfig as readWorkerCursorAgentConfig,
-  runAutomaticIssueWorkflow
-} from "./cursor.js";
-import * as workerSettings from "./settings.js";
+import { runAutomaticIssueWorkflow } from "./automatic-issues.js";
 import {
   asAgentFeedback,
   asIngestionEvent,
@@ -62,6 +56,7 @@ import {
   summarizeIngestionOutcomeRows
 } from "./activity-row.js";
 import { asFinding, findingStatusDetail } from "./finding-row.js";
+import * as workerSettings from "./settings.js";
 import {
   asFindingActivity,
   findingActivityActor,
@@ -1027,8 +1022,7 @@ function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings)
       env.DB,
       `UPDATE settings
        SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
-           linear_team_id = '', linear_team_name = '', auto_create_linear_issues = 0,
-           auto_launch_cursor_agents = 0
+           linear_team_id = '', linear_team_name = '', auto_create_linear_issues = 0
        WHERE id = 1`,
       [
         await encryptJson(env.BUGSPRAY_DATA_KEY, connection.tokens),
@@ -1126,7 +1120,6 @@ function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings)
       `UPDATE settings
        SET linear_oauth_tokens = ?, linear_workspace_id = ?, linear_workspace_name = ?, linear_app_user_id = ?,
            linear_team_id = '', linear_team_name = '', auto_create_linear_issues = 0,
-           auto_launch_cursor_agents = 0,
            linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
        WHERE id = 1 AND linear_setup_state_hash = ? AND linear_setup_state_expires_at >= ?`,
       [
@@ -1234,16 +1227,6 @@ function linearApiUrl(env: BugsprayBindings) {
   return env.LINEAR_API_URL?.trim() || DEFAULT_LINEAR_API_URL;
 }
 
-function cursorAgentConfig(env: BugsprayBindings) {
-  return readWorkerCursorAgentConfig({
-    apiKey: env.BUGSPRAY_CURSOR_API_KEY,
-    apiUrl: env.CURSOR_API_URL,
-    environment: env.BUGSPRAY_CURSOR_ENVIRONMENT,
-    model: env.BUGSPRAY_CURSOR_MODEL,
-    variant: env.BUGSPRAY_CURSOR_MODEL_VARIANT
-  });
-}
-
 async function getWorkerFinding(env: BugsprayBindings, id: string) {
   const publicNumber = parseFindingPublicNumber(id);
   const row = publicNumber === null
@@ -1281,8 +1264,8 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     automaticReauthAvailable: true,
     linearAppAvailable: Boolean(broker || linearConfig(env)),
     githubAppAvailable: Boolean(broker || githubAppConfig(env)),
-    slackAppAvailable: Boolean(broker || slackConfig(env)),
-  }, cursorAgentConfig(env));
+    slackAppAvailable: Boolean(broker || slackConfig(env))
+  });
 }
 
 async function validateWorkerAuthSelection(
@@ -3046,7 +3029,6 @@ function registerApplicationRoutes(
       `UPDATE settings
        SET linear_oauth_tokens = NULL, linear_workspace_id = '', linear_workspace_name = '', linear_app_user_id = '',
            linear_team_id = '', linear_team_name = '', auto_create_linear_issues = 0,
-           auto_launch_cursor_agents = 0,
            linear_setup_state_hash = NULL, linear_setup_state_expires_at = NULL
        WHERE id = 1`
     );
@@ -3059,8 +3041,15 @@ function registerApplicationRoutes(
   app.patch("/api/settings", asyncRoute(async (req, res) => {
     const current = await getSettings();
     const broker = await readIntegrationBrokerConfig(env);
-    const { appBaseUrl, timeout, automatic } = workerSettings.resolveSettingsBasics(req.body, current, MAX_REPRO_TIMEOUT_SECONDS);
-    const prPreviewUrlTemplate = workerSettings.prPreviewUrlTemplateSetting(req.body.prPreviewUrlTemplate, current.prPreviewUrlTemplate);
+    const { appBaseUrl, timeout, automatic } = workerSettings.resolveSettingsBasics(
+      req.body,
+      current,
+      MAX_REPRO_TIMEOUT_SECONDS
+    );
+    const prPreviewUrlTemplate = workerSettings.prPreviewUrlTemplateSetting(
+      req.body.prPreviewUrlTemplate,
+      current.prPreviewUrlTemplate
+    );
     const selected = await workerSettings.resolveIntegrationSelections(req.body, current, {
       linearTeams: async () => listLinearTeams(linearApiUrl(env), `Bearer ${await linearAccessToken(env)}`),
       githubRepositories: async () => {
@@ -3079,11 +3068,14 @@ function registerApplicationRoutes(
       },
       slackChannels: async () => {
         const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id = 1");
-        const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, String(settings?.slack_access_token || ""));
+        const accessToken = await decryptJson<string>(
+          env.BUGSPRAY_DATA_KEY,
+          String(settings?.slack_access_token || "")
+        );
         return listSlackChannels(slackApiUrl(env), accessToken);
       }
     });
-    workerSettings.validateAutomaticSettings(req.body, current, automatic, selected);
+    workerSettings.validateAutomaticSettings(current, automatic, selected);
     await run(
       env.DB,
       workerSettings.SETTINGS_UPDATE_SQL,
@@ -4613,20 +4605,6 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     if (!row) return res.status(404).json({ error: "Repro run not found." });
     res.json({ status: await workerGitHubPullRequestStatus(env, String(row.verification_pull_request_url || "")) });
   }));
-
-  app.post("/api/findings/:id/cursor-agent", asyncRoute(async (req, res) => {
-    const finding = await requireWorkerFinding(env, routeParam(req.params.id));
-    if (!finding.linearIssueUrl) throw new HttpError(409, "Create the Linear issue before launching a Cursor agent.");
-    const result = await launchAndLinkWorkerCursorAgent(
-      env,
-      finding,
-      `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
-      linkedLinearIssue(finding)
-    );
-    const responseStatus = result.created ? 201 : 200;
-    await writeAuditEvent(env, responseActor(res), "LAUNCH_CURSOR_AGENT", `${finding.id}:${result.agent.id}`, responseStatus);
-    res.status(responseStatus).json(result);
-  }));
 }
 
 async function archiveWorkerFinding(env: BugsprayBindings, findingId: string) {
@@ -5444,47 +5422,6 @@ async function createAndLinkWorkerLinearIssue(
   return issue;
 }
 
-async function launchAndLinkWorkerCursorAgent(
-  env: BugsprayBindings,
-  finding: Finding,
-  bugsprayUrl: string,
-  linearIssue: LinearIssueLink
-) {
-  const config = cursorAgentConfig(env);
-  return launchCursorAgentForFinding(config, { finding, bugsprayUrl, linearIssue }, {
-    readFinding: () => requireWorkerFinding(env, finding.id),
-    reserveAgent: (agentId, error) => run(
-      env.DB,
-      `UPDATE findings SET cursor_agent_id = ?, cursor_agent_error = ?, updated_at = ?
-       WHERE id = ? AND cursor_agent_id IS NULL`,
-      [agentId, error, nowIso(), finding.id]
-    ).then(() => undefined),
-    saveAgent: (agent, error) => run(
-      env.DB,
-      "UPDATE findings SET cursor_agent_url = ?, cursor_agent_error = ?, updated_at = ? WHERE id = ?",
-      [agent.url, error, nowIso(), finding.id]
-    ).then(() => undefined),
-    saveError: (error, onlyWithoutAgentUrl) => run(
-      env.DB,
-      `UPDATE findings SET cursor_agent_error = ?, updated_at = ? WHERE id = ?${
-        onlyWithoutAgentUrl ? " AND cursor_agent_url IS NULL" : ""
-      }`,
-      [error, nowIso(), finding.id]
-    ).then(() => undefined),
-    clearError: () => run(
-      env.DB,
-      "UPDATE findings SET cursor_agent_error = NULL, updated_at = ? WHERE id = ?",
-      [nowIso(), finding.id]
-    ).then(() => undefined),
-    linkFromLinear: async (agent) => linkCursorAgentFromLinear({
-      apiUrl: linearApiUrl(env),
-      authorization: `Bearer ${await linearAccessToken(env)}`,
-      linearIssue,
-      agent
-    })
-  });
-}
-
 async function createAndLinkWorkerGitHubIssue(env: BugsprayBindings, finding: Finding, bugsprayUrl: string) {
   const issue = await createGitHubIssue(env, finding, bugsprayUrl);
   await run(
@@ -5502,9 +5439,6 @@ async function tryCreateWorkerAutomaticIssues(env: BugsprayBindings, finding: Fi
     findingId: finding.id,
     loadSettings: () => getWorkerSettings(env),
     createLinearIssue: () => createAndLinkWorkerLinearIssue(env, finding, bugsprayUrl),
-    launchCursorAgent: async (issue) => launchAndLinkWorkerCursorAgent(
-      env, await requireWorkerFinding(env, finding.id), bugsprayUrl, issue
-    ),
     createGitHubIssue: () => createAndLinkWorkerGitHubIssue(env, finding, bugsprayUrl)
   });
 }

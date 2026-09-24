@@ -637,7 +637,6 @@ function childEnvironment(allowedSecrets: string[] = []) {
   return cleanOnboardingEnvironment(allowedSecrets);
 }
 
-
 function normalizeEmail(value: string, name: string) {
   const email = value.trim().toLowerCase();
   if (!z.string().email().safeParse(email).success) throw new Error(`Invalid ${name}: ${value}`);

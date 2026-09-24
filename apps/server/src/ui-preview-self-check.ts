@@ -27,8 +27,7 @@ try {
   assert.deepEqual(await settings.json(), { reproTimeoutSeconds: 120, githubConnected: true, reproExecutionAvailable: false });
   assert.equal((await fetch(`${base}/api/integrations/github/repositories`)).status, 200);
   for (const [method, route] of [["PATCH", "/api/settings"], ["POST", "/api/findings/demo/github"],
-    ["POST", "/api/findings/demo/cursor-agent"], ["POST", "/api/findings/demo/repro"],
-    ["GET", "/api/integrations/slack/install"],
+    ["POST", "/api/findings/demo/repro"], ["GET", "/api/integrations/slack/install"],
     ["POST", "/api/auth-profiles/demo/authenticate"]]) {
     assert.equal((await fetch(`${base}${route}`, { method })).status, 409, route);
   }
