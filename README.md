@@ -124,7 +124,7 @@ pnpm exec playwright install chromium
 
 ## Review Findings
 
-The findings inbox supports search, sorting, status filtering, and include/exclude tag filters. Findings can be triaged through their status, marked as false positives with required feedback, reproduced from an attached Playwright script, or opened as Linear and GitHub issues after those integrations are configured.
+The findings inbox supports search, sorting, status filtering, and include/exclude tag filters. Findings can be triaged through their status, marked as false positives with optional feedback, reproduced from an attached Playwright script, or opened as Linear and GitHub issues after those integrations are configured.
 
 ## Authenticated Repros
 
