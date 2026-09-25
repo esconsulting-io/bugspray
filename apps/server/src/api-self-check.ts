@@ -2091,23 +2091,13 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(numericMutationDb.prepare("SELECT status FROM findings WHERE id = ?").get(created.id)?.status, "in_progress");
   numericMutationDb.close();
 
-  await json(`${baseUrl}/api/findings/${created.id}`, {
+  const dismissedWithoutFeedback = await json<{ status: string; falsePositiveFeedback: string | null }>(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status: "dismissed" })
-  }, 400);
-  await json(`${baseUrl}/api/findings/${created.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "open", bulkDismiss: true })
-  }, 400);
-  const bulkDismissed = await json<{ status: string; falsePositiveFeedback: string | null }>(`${baseUrl}/api/findings/${created.id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status: "dismissed", bulkDismiss: true })
   });
-  assert.equal(bulkDismissed.status, "dismissed");
-  assert.equal(bulkDismissed.falsePositiveFeedback, null);
+  assert.equal(dismissedWithoutFeedback.status, "dismissed");
+  assert.equal(dismissedWithoutFeedback.falsePositiveFeedback, null);
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: "in_progress" }));
   const dismissed = await json<{ status: string; falsePositiveFeedback: string }>(`${baseUrl}/api/findings/${created.id}`, {
     method: "PATCH",

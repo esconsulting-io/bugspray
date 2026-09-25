@@ -633,7 +633,7 @@ function Dashboard() {
       `Status changed to ${statusLabel(nextStatus)}`,
       (finding) => api<Finding>(`/api/findings/${finding.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: nextStatus, ...(nextStatus === "dismissed" ? { bulkDismiss: true } : {}) })
+        body: JSON.stringify({ status: nextStatus })
       }),
       undefined,
       nextStatus === "dismissed"
@@ -969,7 +969,7 @@ function Dashboard() {
           if (!falsePositiveFinding) return;
           await api<Finding>(`/api/findings/${falsePositiveFinding.id}`, {
             method: "PATCH",
-            body: JSON.stringify({ status: "dismissed", falsePositiveFeedback: feedback })
+            body: JSON.stringify({ status: "dismissed", ...(feedback ? { falsePositiveFeedback: feedback } : {}) })
           });
           await load();
         }}
@@ -1582,7 +1582,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
         finding={falsePositiveMode ? detail : null}
         onClose={() => setFalsePositiveMode(null)}
         onSubmit={(feedback) => patch(falsePositiveMode === "mark"
-          ? { status: "dismissed", falsePositiveFeedback: feedback }
+          ? { status: "dismissed", ...(feedback ? { falsePositiveFeedback: feedback } : {}) }
           : { falsePositiveFeedback: feedback })}
       />
     </div>
@@ -1647,7 +1647,7 @@ function FalsePositiveDialog({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const value = feedback.trim();
-    if (!value) {
+    if (!value && finding?.falsePositiveFeedback) {
       setError("Feedback is required.");
       return;
     }
@@ -1670,7 +1670,7 @@ function FalsePositiveDialog({
       open={finding !== null}
       onClose={close}
       title="False positive feedback"
-      description={<>Explain why “{finding && <InlineCodeText>{finding.title}</InlineCodeText>}” is not a bug so future reviews can avoid the same false positive.</>}
+      description={<>You can explain why “{finding && <InlineCodeText>{finding.title}</InlineCodeText>}” is not a bug so future reviews can avoid the same false positive.</>}
       closeOnEscape={!saving}
       closeOnOverlayClick={!saving}
       hideCloseButton={saving}
@@ -1679,7 +1679,7 @@ function FalsePositiveDialog({
       <form onSubmit={(event) => void submit(event)}>
         <div className="space-y-4 p-5">
           <label className="block text-sm font-medium text-slate-900" htmlFor="false-positive-feedback">
-            Feedback
+            Feedback{finding?.falsePositiveFeedback ? "" : " (optional)"}
           </label>
           <TextArea
             ref={feedbackRef}
@@ -1694,7 +1694,7 @@ function FalsePositiveDialog({
             aria-keyshortcuts="Control+Enter Meta+Enter"
             placeholder="What made this finding incorrect?"
             autoFocus
-            required
+            required={Boolean(finding?.falsePositiveFeedback)}
           />
           {error && <div className="text-sm text-red-700" role="alert">{error}</div>}
         </div>

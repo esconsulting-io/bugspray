@@ -27,9 +27,6 @@ export function optimisticFindingUpdateGuard(
 }
 
 export function parseFindingFieldUpdates(body: Record<string, unknown>, finding: Finding, timestamp: string) {
-  if (body.bulkDismiss !== undefined && (body.bulkDismiss !== true || body.status !== "dismissed")) {
-    throw badRequest("bulkDismiss is only supported when dismissing findings.");
-  }
   const updates: string[] = [];
   const values: Array<string | number | null> = [];
   const authUpdate = parseFindingAuthUpdate(body, finding);
@@ -46,10 +43,8 @@ export function parseFindingFieldUpdates(body: Record<string, unknown>, finding:
     values.push(body.status);
     if (body.status !== finding.status) statusChange = { from: finding.status, to: body.status as FindingStatus };
   }
-  let falsePositiveFeedback = finding.falsePositiveFeedback;
   const feedbackUpdate = parseFalsePositiveFeedbackUpdate(body, finding, timestamp);
   if (feedbackUpdate) {
-    falsePositiveFeedback = feedbackUpdate.value;
     if (feedbackUpdate.value === null) {
       updates.push("false_positive_feedback_deleted_at = ?");
       values.push(feedbackUpdate.deletedAt);
@@ -57,9 +52,6 @@ export function parseFindingFieldUpdates(body: Record<string, unknown>, finding:
       updates.push("false_positive_feedback = ?", "false_positive_feedback_deleted_at = NULL");
       values.push(feedbackUpdate.value);
     }
-  }
-  if (body.status === "dismissed" && !falsePositiveFeedback && body.bulkDismiss !== true) {
-    throw badRequest("falsePositiveFeedback is required when marking a finding as a false positive.");
   }
   let severityUpdate: number | null = null;
   let severityChange: { from: number; to: number } | null = null;
