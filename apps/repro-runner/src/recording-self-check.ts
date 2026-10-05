@@ -218,6 +218,18 @@ test("loads native zoom in Chromium's real headless mode", async ({ context, pag
   expect(nativeZoomFactor).toBeGreaterThan(1);
   await expect.poll(async () => (await cdp.send("Page.getLayoutMetrics")).cssVisualViewport.zoom)
     .toBeCloseTo(nativeZoomFactor, 1);
+
+  await page.goto("data:text/html," + encodeURIComponent('<div contenteditable="true" aria-label="Message"></div>'));
+  const editor = page.getByLabel("Message");
+  const cursor = page.locator("[data-bugspray-video-cursor]");
+  await editor.fill("Review the agenda.\\nInclude the action items.");
+  await page.evaluate(async () => {
+    document.querySelector('[contenteditable="true"]')?.dispatchEvent(
+      new InputEvent("input", { bubbles: true, data: "Include the action items." })
+    );
+    await document.querySelector("[data-bugspray-video-cursor]")?.bugsprayVideoActionsFinished?.();
+  });
+  await expect(cursor).toHaveAttribute("data-bugspray-video-typing", "1");
 });
 `;
 

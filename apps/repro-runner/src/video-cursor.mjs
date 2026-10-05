@@ -335,6 +335,7 @@ const installVideoCursor = (config) => {
     let rippleCount = 0;
     let typingCount = 0;
     const textBeforeInput = new WeakMap();
+    const lastAnimatedText = new WeakMap();
     const queueVisualAction = (action, pauseBefore = 0, pauseAfter = 0) => {
       visualActions = visualActions.then(() => scrollFinished).then(() => {
         const runAction = () => action();
@@ -577,23 +578,24 @@ const installVideoCursor = (config) => {
     document.addEventListener("input", (event) => {
       const target = event.target;
       if (!isTextControl(target)) return;
-      const previousText = textBeforeInput.get(target) ?? "";
+      const previousText = textBeforeInput.get(target) ?? lastAnimatedText.get(target) ?? "";
       textBeforeInput.delete(target);
+      const text = "value" in target ? target.value : target.innerText;
+      if (!text) lastAnimatedText.delete(target);
       const isCurrentAction = Boolean(currentActionTarget && sharesFocus(currentActionTarget, target));
       const typedWithKeyboard = keyboardInput;
       keyboardInput = false;
       if (isCurrentAction) queueSyntheticTextClick(target);
       if (isCurrentAction && !typedWithKeyboard) target.blur();
-      if (typeof event.data !== "string" || target instanceof HTMLInputElement && target.type === "password") {
+      const skipTyping = typeof event.data !== "string" ||
+        target instanceof HTMLInputElement && target.type === "password" ||
+        (!isCurrentAction || typedWithKeyboard) && Array.from(event.data).length < config.typing.pastedTextMinimumCharacters;
+      if (skipTyping) {
         queueVisualAction(() => window.dispatchEvent(new CustomEvent("bugspray-video-action-idle")));
         return;
       }
-      if ((!isCurrentAction || typedWithKeyboard) && Array.from(event.data).length < config.typing.pastedTextMinimumCharacters) {
-        queueVisualAction(() => window.dispatchEvent(new CustomEvent("bugspray-video-action-idle")));
-        return;
-      }
-      const text = "value" in target ? target.value : target.innerText;
-      if (text) {
+      if (text && text !== previousText) {
+        lastAnimatedText.set(target, text);
         const startTyping = prepareTyping(target, text, previousText);
         queueVisualAction(startTyping, undefined, config.typing.endDelayMs);
       }
