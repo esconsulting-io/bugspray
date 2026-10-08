@@ -118,6 +118,10 @@ import {
   validateTags
 } from "./validation.js";
 import {
+  forgetSurfaceCoverage, parseSurfaceInput, readSurfaceCoverage, recordSurfaceCoverage,
+  surfaceForgetSchema, surfaceReadSchema, type SurfaceScope
+} from "./surface-coverage.js";
+import {
   createGitHubAppIssue,
   getGitHubInstallation,
   getGitHubPullRequestStatus,
@@ -1833,7 +1837,7 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
     throw new HttpError(429, `Automatic reauthentication is blocked until ${String(profile.reauth_blocked_until)}.`);
   }
   const applicationOrigin = raw.applicationUrl === undefined
-    ? null
+    ? new URL(String(profile.verify_url)).origin
     : resolveDiscoveryApplicationOrigin(raw.applicationUrl, profile);
   const id = makeId("discovery");
   const token = makeRunnerToken();
@@ -2002,13 +2006,16 @@ export async function persistWorkerDiscoveryState(
   const row = await getDiscoverySession(env, sessionId);
   const profileId = String(row.auth_profile_id);
   const state = await discoveryResponse(response);
-  if (!row.application_origin) return persistWorkerAuthState(env, profileId, state);
   const profile = await first(env.DB, "SELECT verify_url FROM auth_profiles WHERE id = ?", [profileId]);
   if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
+  const profileOrigin = new URL(String(profile.verify_url)).origin;
+  if (!row.application_origin || row.application_origin === profileOrigin) {
+    return persistWorkerAuthState(env, profileId, state);
+  }
   await persistWorkerAuthState(
     env,
     profileId,
-    withoutPreviewState(state, new URL(String(profile.verify_url)).origin, String(row.application_origin))
+    withoutPreviewState(state, profileOrigin, String(row.application_origin))
   );
 }
 
@@ -2161,6 +2168,22 @@ async function mcpFindingUploads(
 
 type WorkerMcpActivityActor = FindingActivityActor & { email?: string };
 
+/** Resolve a coverage read through the profile's existing application/preview permissions. */
+async function resolveSurfaceCoverageScope(env: BugsprayBindings,
+  input: { profileId: string; applicationUrl?: string }): Promise<SurfaceScope> {
+  const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [input.profileId]);
+  if (!profile) throw new HttpError(404, "Authentication profile not found.");
+  const ownOrigin = new URL(String(profile.verify_url)).origin;
+  if (input.applicationUrl) {
+    const requested = new URL(input.applicationUrl);
+    if (requested.username || requested.password) throw badRequest("applicationUrl must not contain credentials.");
+    if (requested.origin !== ownOrigin) return {
+      profileId: input.profileId, applicationOrigin: resolveDiscoveryApplicationOrigin(input.applicationUrl, profile)
+    };
+  }
+  return { profileId: input.profileId, applicationOrigin: ownOrigin };
+}
+
 export function createWorkerMcpApiRequest(
   env: BugsprayBindings,
   discoveryControl?: DiscoveryContainerControl,
@@ -2203,6 +2226,18 @@ export function createWorkerMcpApiRequest(
       const profile = await getWorkerAuthProfile(env, decodeRouteSegment(url.pathname.slice("/api/auth-profiles/".length)));
       if (!profile) throw new HttpError(404, "Authentication profile not found.");
       return profile;
+    }
+    if (url.pathname === "/api/surface-coverage") {
+      if (method === "GET") {
+        const input = parseSurfaceInput(surfaceReadSchema, { ...Object.fromEntries(url.searchParams),
+          ...(url.searchParams.has("limit") ? { limit: Number(url.searchParams.get("limit")) } : {}) });
+        return readSurfaceCoverage(env.DB, await resolveSurfaceCoverageScope(env, input), input);
+      }
+      if (method === "POST") return recordSurfaceCoverage(env.DB, parseMcpJsonBody(init?.body));
+      if (method === "DELETE") {
+        const input = parseSurfaceInput(surfaceForgetSchema, parseMcpJsonBody(init?.body));
+        return forgetSurfaceCoverage(env.DB, await resolveSurfaceCoverageScope(env, input), input.ids);
+      }
     }
     if (method === "POST" && url.pathname === "/api/discovery-sessions") {
       if (!discoveryControl) throw new HttpError(501, "Authenticated discovery is unavailable in this deployment.");
@@ -5633,7 +5668,8 @@ function registerInternalRunnerRoutes(
       // The session origin replaces the profile origin rather than extending it, so allowedOrigin
       // stays a single string and the runner keeps enforcing exactly one application origin.
       const applicationOrigin = job.application_origin ? String(job.application_origin) : "";
-      const verifyUrl = applicationOrigin ? previewVerifyUrl(profileVerifyUrl, applicationOrigin) : profileVerifyUrl;
+      const verifyUrl = applicationOrigin && applicationOrigin !== new URL(profileVerifyUrl).origin
+        ? previewVerifyUrl(profileVerifyUrl, applicationOrigin) : profileVerifyUrl;
       return res.json({
         mode: "discovery",
         storageState,

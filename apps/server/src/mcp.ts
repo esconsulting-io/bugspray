@@ -19,6 +19,7 @@ import {
 } from "../../shared/types.js";
 import { createMcpArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
+import { surfaceForgetSchema, surfaceReadSchema, surfaceRecordSchema, surfaceScopeSchema } from "./surface-coverage.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
   isRemoteBugsprayUrl,
@@ -117,9 +118,11 @@ const reproStepGuidance =
 const slackNotificationGuidance =
   "Unless the current user explicitly requests a Slack override, omit suppressSlackNotification and follow Bugspray's configured Slack setting. Never suppress Slack merely because the user did not request a notification.";
 
-const reportingGuide = (reportMissingFeatures = false) => `# Reporting findings with bugspray
+const reportingGuide = (reportMissingFeatures = false, includeCoverage = false) => `# Reporting findings with bugspray
 
 ${findingBar(reportMissingFeatures)}
+
+${includeCoverage ? "Use get_surface_coverage for the selected profile and exact application origin. Reuse returned workflowKey values; workflowLabel is display text. Recommendations balance coverage_gap work with verified recheck work. Checkpoint each completed workflow with record_surface_coverage, using the discovery session ID. observed means seen, exercised means meaningfully interacted with, and verified means the expected outcome was asserted (healthy or finding). Shallow visits do not refresh lastVerifiedAt. Use route templates; recognizable record IDs are normalized. Report capacity rejections while keeping saved progress and always attempt session cleanup. forget_surface_coverage is only for explicitly confirmed obsolete QA metadata, never for silently making room. Coverage describes known workflows, not complete application coverage or automatic deployment invalidation." : ""}
 
 Use this sequence:
 
@@ -481,7 +484,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const currentReportingPolicy = async () => {
     const settings = await api("/settings") as Partial<Settings>;
     const reportMissingFeatures = settings.reportMissingFeatures === true;
-    return { guide: reportingGuide(reportMissingFeatures), reportMissingFeatures };
+    return { guide: reportingGuide(reportMissingFeatures, authenticatedDiscovery), reportMissingFeatures };
+  };
+  const getCoverage = (input: { profileId: string; applicationUrl?: string; routePrefix?: string; query?: string; limit?: number }) => {
+    const params = new URLSearchParams(Object.entries(input)
+      .filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]));
+    return api(`/surface-coverage?${params}`);
   };
 
   const server = new McpServer(
@@ -531,26 +539,31 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       title: "Get bugspray reporting guide",
       description:
         "Return the complete bugspray workflow, unresolved validation drafts, deterministic Playwright guidance, and live ingestion schema. Call this before new discovery and resolve action_required drafts first.",
-      inputSchema: z.object({}),
+      inputSchema: surfaceScopeSchema.partial({ profileId: true }).refine((input) =>
+        !input.applicationUrl || Boolean(input.profileId), { message: "applicationUrl requires profileId." }),
       annotations: readOnlyAnnotations
     },
-    async () => {
+    async ({ profileId, applicationUrl }) => {
       try {
-        const [policy, schema, findings] = await Promise.all([
+        const [policy, schema, findings, surfaceCoverage] = await Promise.all([
           currentReportingPolicy(),
           api("/findings/schema"),
-          api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc")
+          api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc"),
+          authenticatedDiscovery && profileId
+            ? getCoverage({ profileId, applicationUrl }).catch((error) => ({ unavailable: String(error instanceof Error ? error.message : error) }))
+            : Promise.resolve(authenticatedDiscovery ? { scopeRequired: true } : undefined)
         ]);
         return toolResult({
           ...policy,
           reproStepStyle,
           schema,
           validationDrafts: unresolvedValidationDrafts(findings),
-          bugsprayUrl: publicBugsprayUrl.href
+          bugsprayUrl: publicBugsprayUrl.href,
+          ...(surfaceCoverage ? { surfaceCoverage } : {})
         });
       } catch (error) {
         return toolResult({
-          guide: reportingGuide(false),
+          guide: reportingGuide(false, authenticatedDiscovery),
           reportMissingFeatures: false,
           reproStepStyle,
           bugsprayUrl: publicBugsprayUrl.href,
@@ -879,6 +892,23 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
 
   if (authenticatedDiscovery) {
     const sessionSchema = { sessionId: z.string().trim().min(1) };
+    const changeCoverage = (method: "POST" | "DELETE", input: Record<string, unknown>) => api("/surface-coverage", {
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(input)
+    });
+    server.registerTool("get_surface_coverage", {
+      title: "Read workflow coverage", inputSchema: surfaceReadSchema, annotations: readOnlyAnnotations,
+      description: "Read one profile/application origin and get balanced incomplete-work and verified-recheck targets. Use routePrefix or query to find and reuse existing workflowKey values before creating new ones. Preview applicationUrl must match the profile allowlist."
+    }, async (input) => toolResult(await getCoverage(input)));
+    server.registerTool("record_surface_coverage", {
+      title: "Checkpoint completed workflows", inputSchema: surfaceRecordSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      description: "Save each completed workflow using its discovery session ID, stable workflowKey, and display workflowLabel. Writes inherit session scope. A full environment accepts updates and explicitly rejects new identities without aborting saved entries."
+    }, async (input) => toolResult(await changeCoverage("POST", input)));
+    server.registerTool("forget_surface_coverage", {
+      title: "Forget obsolete QA metadata", inputSchema: surfaceForgetSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      description: "Forget explicitly selected obsolete coverage IDs in one profile/application origin. Changes only QA metadata. Require explicit operator intent; do not erase useful coverage to make room."
+    }, async (input) => toolResult(await changeCoverage("DELETE", input)));
     const action = (sessionId: string, body: Record<string, unknown>) => api(
       `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }

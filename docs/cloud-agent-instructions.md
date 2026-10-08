@@ -10,16 +10,30 @@ Before discovery, call Bugspray's `get_reporting_guide` tool and follow its live
 If the tool returns `connectionError` or the guide cannot be loaded, treat that as a tooling blocker,
 submit no finding, and report it in the run summary. Handle validation drafts as the guide directs before
 new discovery. If a pending draft outlives the practical preflight budget, record its ID as unresolved for
-the next run instead of waiting indefinitely. Review Memories and any available prior run summaries, then
-rotate coverage.
+the next run instead of waiting indefinitely. Review Memories and any available prior run summaries.
 
 Call `list_auth_profiles`, select “Syncly next test user” when it is ready or automatic reauthentication
-is configured, and start authenticated discovery with its profile ID. Preserve the exact `id` returned by
+is configured, then call `get_surface_coverage` for that profile ID and exact application origin to
+rotate coverage.
+Reuse its `workflowKey` values rather than inventing new names for the same workflow. When
+the route or workflow is known, use `routePrefix` or a short `query` to find existing keys before adding
+an identity. When both
+`coverage_gap` and `recheck` targets exist, include work from both groups; persistent blockers must not
+consume the whole sweep. Continue discovering newly visible workflows; the map covers known work,
+not every possible workflow in the application.
+
+Start authenticated discovery with the selected profile ID. Preserve the exact `id` returned by
 `start_authenticated_discovery` and pass that value unchanged in the `sessionId` argument to every
 discovery status, browser, evidence, and stop call; never substitute the profile ID. Poll until ready and
 wait for the application's relevant loading indicators and requests to reach a settled final state. Bound
 initial discovery polling to 60 seconds. If the session finishes or remains unready, stop it when possible,
 submit no finding, and report its status and error as a blocker.
+
+After each completed workflow, checkpoint with `record_surface_coverage` using that session ID,
+a stable route template such as `/accounts/:id`, a stable `workflowKey`, and a readable `workflowLabel`.
+Report depth honestly: `observed` means seen, `exercised` means meaningfully interacted with, and
+`verified` means the outcome was asserted. Include related finding IDs. Report any rejected entries;
+valid updates still save when the environment is full. Never forget useful coverage merely to make room.
 
 Test at least three non-trivial workflows in one selected area, including one realistic edge case and,
 when safely available, one reversible state change. Rendering a page, populating a table, or observing a
@@ -62,7 +76,7 @@ finishes with an error, or the first post-recovery snapshot fails. Include the s
 exact error, and final session status in the feedback.
 
 Always call `stop_discovery_session` with that same discovery session ID in the `sessionId` argument when
-the sweep finishes or becomes blocked. If cleanup cannot be confirmed, state that in the run summary.
+the sweep finishes or becomes blocked. If recording or cleanup cannot be confirmed, state that in the run summary.
 
 If authentication is unavailable, discovery fails, tooling blocks verification after the recovery
 attempt, or the application cannot settle, submit no finding and explain the blocker. If no qualifying
