@@ -30,6 +30,7 @@
 
 ## Working Lifecycle
 
+- BugSpray skips the pre-implementation Technical Plan comprehension quiz. The final PR comprehension gate remains applicable unless the user explicitly waives it.
 - Fetch `origin` before creating a task branch, and base the task worktree on up-to-date `origin/main`.
 - Preserve all changes you did not make. Never use destructive reset, checkout, or restore commands to discard work.
 - Keep one concern per commit. Commit messages need an imperative title and a body describing what changed, why, and validation performed.

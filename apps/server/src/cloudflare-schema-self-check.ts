@@ -94,6 +94,9 @@ const findingActivitySeverityMigration = await readFile(
   path.join(rootDir, "migrations/0039_finding_activity_severity.sql"),
   "utf8"
 );
+const surfaceCoverageStateMigration = await readFile(
+  path.join(rootDir, "migrations/0042_surface_coverage_state.sql"), "utf8"
+);
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -212,6 +215,7 @@ database.prepare(`INSERT INTO finding_activity
   VALUES ('activity_before_severity_migration', 'finding_addressed', 'comment', 'user', 'owner@example.com',
           'Tenant Owner', 'Preserve this activity.', '2026-01-03')`).run();
 database.exec(findingActivitySeverityMigration);
+database.exec(surfaceCoverageStateMigration);
 assert.equal(
   database.prepare("SELECT body FROM finding_activity WHERE id = 'activity_before_severity_migration'").get()?.body,
   "Preserve this activity.",

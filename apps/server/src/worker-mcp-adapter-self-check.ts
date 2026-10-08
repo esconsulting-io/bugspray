@@ -3283,18 +3283,22 @@ try {
     );
   }
 
-  // With no override supplied the discovery bundle is byte-for-byte what it was before this change.
+  // Default sessions pin the profile origin while preserving the discovery bundle and auth state.
+  database.prepare("UPDATE auth_profiles SET verify_url = ? WHERE id = 'profile_preview'")
+    .run("https://app.example.com/home?tab=all#saved-view");
   const baselineSession = await startPreviewSession({});
-  assert.equal(baselineSession.applicationOrigin, null);
+  assert.equal(baselineSession.applicationOrigin, "https://app.example.com");
   assert.equal(await discoveryBundle(baselineSession), JSON.stringify({
     mode: "discovery",
     storageState: previewStorageState,
     loginUrl: "https://app.example.com/login",
-    verifyUrl: "https://app.example.com/home?tab=all",
+    verifyUrl: "https://app.example.com/home?tab=all#saved-view",
     authStateOrigin: "https://app.example.com",
     allowedOrigin: "https://app.example.com"
   }));
   await api(`/discovery-sessions/${baselineSession.id}`, { method: "DELETE" });
+  database.prepare("UPDATE auth_profiles SET verify_url = ? WHERE id = 'profile_preview'")
+    .run("https://app.example.com/home?tab=all");
 
   // Configuring patterns is an operator action, and the grammar is enforced at the route.
   const tokenAttempt = await previewOriginsRequest(["https://pr-*.next.syncly-dev.net"], {
