@@ -2200,6 +2200,11 @@ export function createWorkerMcpApiRequest(
     }
 
     if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
+    if (method === "GET" && url.pathname === "/api/settings") {
+      // The MCP guide needs only this public policy flag, not integration credentials/settings.
+      const policy = await first(env.DB, "SELECT report_missing_features FROM settings WHERE id = 1");
+      return { reportMissingFeatures: Boolean(Number(policy?.report_missing_features || 0)) };
+    }
     if (method === "GET" && url.pathname === "/api/ingestion-stats") return getWorkerIngestionStats(env);
     if (method === "POST" && url.pathname === "/api/agent-feedback") {
       return submitAgentFeedback(env, parseMcpJsonBody(init?.body));

@@ -45,6 +45,14 @@ try {
   const record = (sessionId: string, entries: unknown[]) => client.callTool({ name: "record_surface_coverage", arguments: { sessionId, entries } });
   const read = () => client.callTool({ name: "get_surface_coverage", arguments: { profileId: "d1_profile" } });
   try {
+    const guide = await client.callTool({ name: "get_reporting_guide", arguments: { profileId: "d1_profile" } });
+    assert.equal((guide.structuredContent as { connectionError?: string }).connectionError, undefined,
+      "the complete live reporting guide must work through the real worker adapter");
+    await db.prepare("INSERT OR IGNORE INTO settings(id) VALUES (1)").run();
+    await db.prepare("UPDATE settings SET report_missing_features = 1 WHERE id = 1").run();
+    const changedPolicy = await client.callTool({ name: "get_reporting_guide", arguments: {} });
+    assert.equal((changedPolicy.structuredContent as { reportMissingFeatures: boolean }).reportMissingFeatures, true);
+    await db.prepare("UPDATE settings SET report_missing_features = 0 WHERE id = 1").run();
     await record("d1_first", [entry("old-verified", "verified"), entry("old-verified"), entry("unfinished")]);
     await record("d1_second", [entry("unfinished", "exercised")]);
     const second = (await read()).structuredContent as { knownSurfaceCount: number; nextTargets: Array<{ reason: string }> };
