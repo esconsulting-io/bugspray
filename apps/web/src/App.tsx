@@ -1753,6 +1753,7 @@ function FindingVideo({
   const [playing, setPlaying] = useState(false);
   const [ended, setEnded] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(false);
+  const [controlsFadeOutDurationMs, setControlsFadeOutDurationMs] = useState(200);
   const [currentTime, setCurrentTime] = useState(0);
   const [videoDuration, setVideoDuration] = useState(0);
   const [progressHoverPercent, setProgressHoverPercent] = useState<number | null>(null);
@@ -1855,7 +1856,7 @@ function FindingVideo({
   useEffect(() => {
     if (controlsRequest === handledControlsRequestRef.current) return;
     handledControlsRequestRef.current = controlsRequest;
-    showControls(1700);
+    showControls(850, 100);
   }, [controlsRequest]);
 
   useEffect(() => {
@@ -1884,7 +1885,8 @@ function FindingVideo({
     };
   }, []);
 
-  function showControls(durationMs = 3000) {
+  function showControls(durationMs = 3000, fadeOutDurationMs = 200) {
+    setControlsFadeOutDurationMs(fadeOutDurationMs);
     setControlsVisible(true);
     if (controlsTimerRef.current !== null) window.clearTimeout(controlsTimerRef.current);
     controlsTimerRef.current = window.setTimeout(() => {
@@ -2075,8 +2077,8 @@ function FindingVideo({
           </div>
         </div>
       )}
-      <div className={cn(
-        "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity duration-200",
+      <div style={{ transitionDuration: `${controlsVisible ? 200 : controlsFadeOutDurationMs}ms` }} className={cn(
+        "absolute inset-x-0 bottom-0 px-3 pb-3 pt-10 text-white transition-opacity",
         controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"
       )}>
         <div className="video-progress-shell group relative flex h-7 items-center">
