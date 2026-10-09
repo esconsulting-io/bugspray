@@ -18,6 +18,7 @@ import { availablePort, jsonRequest, linearWorkflowStates, startTestServer, wait
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { postFindingToSlack } from "./slack.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
+import { assertNextOpenFindingNavigation } from "./finding-navigation-self-check-helpers.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const dataDir = await mkdtemp(path.join(tmpdir(), "bugspray-api-check-"));
@@ -337,6 +338,12 @@ try {
 
   const legacyActivityDetail = await json<FindingDetail>(`${baseUrl}/api/findings/finding_legacy`);
   assert.equal(legacyActivityDetail.activity[0]?.body, "Preserve this activity.");
+  const navigationDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  try {
+    await assertNextOpenFindingNavigation(navigationDb, (identifier) => json<FindingDetail>(`${baseUrl}/api/findings/${identifier}`));
+  } finally {
+    navigationDb.close();
+  }
 
   const initialSettings = await json<Settings>(`${baseUrl}/api/settings`);
   assert.deepEqual(initialSettings, {

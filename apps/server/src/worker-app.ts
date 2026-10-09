@@ -56,6 +56,7 @@ import {
   summarizeIngestionOutcomeRows
 } from "./activity-row.js";
 import { asFinding, findingStatusDetail } from "./finding-row.js";
+import { asNextOpenFinding, NEXT_OPEN_FINDING_SQL } from "./finding-navigation.js";
 import * as workerSettings from "./settings.js";
 import {
   asFindingActivity,
@@ -4287,6 +4288,7 @@ async function getWorkerFindingDetail(env: BugsprayBindings, id: string): Promis
   )).map(asFindingActivity);
   return {
     ...finding,
+    nextOpenFinding: asNextOpenFinding(await first(env.DB, NEXT_OPEN_FINDING_SQL, [finding.createdAt])),
     activity,
     artifacts,
     reproRuns,
