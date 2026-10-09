@@ -389,6 +389,8 @@ export type NetworkLogEntry = {
 };
 
 export type FindingDetail = Finding & {
+  /** Closest strictly older published finding with status open, or null at the end. */
+  nextOpenFinding: Pick<Finding, "publicNumber" | "title"> | null;
   activity: FindingActivity[];
   artifacts: Artifact[];
   reproRuns: ReproRun[];

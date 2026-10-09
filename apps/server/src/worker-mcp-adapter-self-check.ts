@@ -41,6 +41,7 @@ import {
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
+import { assertNextOpenFindingNavigation } from "./finding-navigation-self-check-helpers.js";
 import { isPlaywrightReadinessTimeout } from "./repro-retry.js";
 import {
   backfillHistoricalReproMedia,
@@ -592,6 +593,9 @@ assert.equal(detail.analysis, metadata.analysis);
 assert.equal(detail.analysisConfidence, metadata.analysisConfidence);
 assert.equal(detail.notifySlack, null);
 assert.deepEqual(detail.artifacts.map((artifact) => artifact.filename), ["final-state.png"]);
+await assertNextOpenFindingNavigation(database, async (identifier) => await api(`/findings/${identifier}`) as {
+  nextOpenFinding: { publicNumber: number; title: string } | null;
+});
 const list = await api("/findings") as {
   findings: Array<{
     id: string;

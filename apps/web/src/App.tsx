@@ -1357,6 +1357,22 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
             >
               <InlineCodeText>{detail.title}</InlineCodeText>
             </h1>
+            <Button
+              variant="secondary"
+              data-testid="next-open-finding-btn"
+              disabled={!detail.nextOpenFinding || (id !== detail.id && id !== String(detail.publicNumber))}
+              title={detail.nextOpenFinding ? `Older open finding: ${detail.nextOpenFinding.title}` : "No older open findings"}
+              onClick={() => {
+                if (detail.nextOpenFinding) {
+                  navigate(findingPath(detail.nextOpenFinding.publicNumber), {
+                    state: { findingTitle: detail.nextOpenFinding.title }
+                  });
+                }
+              }}
+            >
+              Next open finding
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
             <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
             <MenuSelect
               value={authenticationValue}

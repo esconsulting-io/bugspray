@@ -56,6 +56,7 @@ import {
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail as buildFindingStatusDetail } from "./finding-row.js";
+import { asNextOpenFinding, NEXT_OPEN_FINDING_SQL } from "./finding-navigation.js";
 import {
   asFindingActivity,
   findingActivityActor,
@@ -2640,6 +2641,7 @@ app.get("/api/findings/:id", (req, res, next) => {
       : reproRuns.find((run) => run.validationPurpose === "replacement") || null;
     const detail: FindingDetail = {
       ...finding,
+      nextOpenFinding: asNextOpenFinding(db.prepare(NEXT_OPEN_FINDING_SQL).get(finding.createdAt)),
       activity: getFindingActivity(finding.id),
       artifacts,
       reproRuns,
