@@ -64,6 +64,36 @@ export function validateReproScript(source: string, expectedReproStepCount?: num
   if (!/\bQA_REPRO_RESULT_PATH\b/.test(scannable)) {
     add("error", "missing-result-path", 0, "Read QA_REPRO_RESULT_PATH and write the final JSON outcome there.");
   }
+  for (const finallyBlock of structure.matchAll(/\bfinally\s*\{/g)) {
+    const openingBrace = finallyBlock.index + finallyBlock[0].lastIndexOf("{");
+    const closingBrace = matchingDelimiterIndex(structure, openingBrace, "{", "}");
+    const finallyBodyStart = openingBrace + 1;
+    const cleanupCall = structure.slice(finallyBodyStart, closingBrace)
+      .match(/^\s*await\s+test\s*\.\s*step\s*\(/);
+    const openingParenthesis = cleanupCall
+      ? finallyBodyStart + cleanupCall[0].lastIndexOf("(")
+      : -1;
+    const closingParenthesis = matchingDelimiterIndex(structure, openingParenthesis, "(", ")");
+    const cleanupHeader = scannable.slice(openingParenthesis + 1, closingParenthesis)
+      .match(/^\s*(["'`])Cleanup\1\s*,\s*async\s*\(\s*\)\s*=>\s*\{/);
+    const callbackBrace = cleanupHeader
+      ? openingParenthesis + 1 + cleanupHeader[0].lastIndexOf("{")
+      : -1;
+    const callbackClosingBrace = matchingDelimiterIndex(structure, callbackBrace, "{", "}");
+    const wrapsFinally = openingParenthesis >= 0
+      && closingParenthesis < closingBrace
+      && callbackClosingBrace < closingParenthesis
+      && /^\s*$/.test(structure.slice(callbackClosingBrace + 1, closingParenthesis))
+      && /^\s*;?\s*$/.test(structure.slice(closingParenthesis + 1, closingBrace));
+    if (!wrapsFinally) {
+      add(
+        "error",
+        "missing-cleanup-step",
+        finallyBlock.index,
+        'Wrap teardown in literal await test.step("Cleanup", async () => { ... }) inside finally so it is excluded from the retained video.'
+      );
+    }
+  }
   const markers = reproStepNumbers(source);
   if (expectedReproStepCount !== undefined) {
     if (markers.length !== expectedReproStepCount) {
@@ -472,6 +502,16 @@ export function reproScriptErrorDetails(result: ReproScriptPreflight) {
 
 function lineAt(source: string, index: number) {
   return source.slice(0, index).split("\n").length;
+}
+
+function matchingDelimiterIndex(source: string, openingIndex: number, opening: string, closing: string) {
+  if (openingIndex < 0) return source.length;
+  let depth = 1;
+  for (let index = openingIndex + 1; index < source.length; index += 1) {
+    if (source[index] === opening) depth += 1;
+    else if (source[index] === closing && --depth === 0) return index;
+  }
+  return source.length;
 }
 
 function hasConcreteWait(prefix: string) {
