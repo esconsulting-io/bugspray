@@ -21,8 +21,8 @@ importers:
         specifier: file:vendor/useagentflow-sdk-2.2.11.tgz
         version: file:vendor/useagentflow-sdk-2.2.11.tgz
       '@useagentflow/ui':
-        specifier: file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows.tgz
-        version: file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows.tgz(@types/react-dom@19.1.6(@types/react@19.1.8))(@types/react@19.1.8)(@useagentflow/sdk@file:vendor/useagentflow-sdk-2.2.11.tgz)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(redux@5.0.1)
+        specifier: file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows-flush.tgz
+        version: file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows-flush.tgz(@types/react-dom@19.1.6(@types/react@19.1.8))(@types/react@19.1.8)(@useagentflow/sdk@file:vendor/useagentflow-sdk-2.2.11.tgz)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(redux@5.0.1)
       '@vitejs/plugin-react':
         specifier: 5.2.0
         version: 5.2.0(vite@7.3.6(@types/node@24.0.10)(jiti@1.21.7)(tsx@4.20.3)(yaml@2.9.0))
@@ -1303,8 +1303,8 @@ packages:
     engines: {node: '>=20 <25'}
     hasBin: true
 
-  '@useagentflow/ui@file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows.tgz':
-    resolution: {integrity: sha512-R/LbBmt9SgvylG9FwCgmbxZ3caTZNxkn5rxX3EKMcg5CsvV8EC1swUe/G1DrnN2LKO2dj8ZL14J9ExGTc/eP/g==, tarball: file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows.tgz}
+  '@useagentflow/ui@file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows-flush.tgz':
+    resolution: {integrity: sha512-vNxoIEF9K+GSjizj9zafA2qjYlAq1Hz6x0JrO+11fLwNZol3a6kk1V4YVxhZRPN7/ac2Qhp+U45e14Yb1pGb2Q==, tarball: file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows-flush.tgz}
     version: 1.4.10
     engines: {node: '>=20 <25'}
     peerDependencies:
@@ -3800,7 +3800,7 @@ snapshots:
       smol-toml: 1.8.0
       zod: 4.4.3
 
-  '@useagentflow/ui@file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows.tgz(@types/react-dom@19.1.6(@types/react@19.1.8))(@types/react@19.1.8)(@useagentflow/sdk@file:vendor/useagentflow-sdk-2.2.11.tgz)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(redux@5.0.1)':
+  '@useagentflow/ui@file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows-flush.tgz(@types/react-dom@19.1.6(@types/react@19.1.8))(@types/react@19.1.8)(@useagentflow/sdk@file:vendor/useagentflow-sdk-2.2.11.tgz)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(redux@5.0.1)':
     dependencies:
       '@radix-ui/react-popover': 1.1.23(@types/react-dom@19.1.6(@types/react@19.1.8))(@types/react@19.1.8)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
       '@tanstack/react-table': 8.21.3(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
