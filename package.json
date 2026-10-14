@@ -71,7 +71,7 @@
     "typescript": "5.8.3",
     "vite": "7.3.6",
     "zod": "4.4.3",
-    "@useagentflow/ui": "file:vendor/useagentflow-ui-1.4.10-host-controls.tgz",
+    "@useagentflow/ui": "file:vendor/useagentflow-ui-1.4.10-host-controls-scroll-shadows.tgz",
     "@useagentflow/sdk": "file:vendor/useagentflow-sdk-2.2.11.tgz"
   },
   "devDependencies": {

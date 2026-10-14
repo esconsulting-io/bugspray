@@ -4269,7 +4269,7 @@ function TagFilter({
             </button>
           )}
         </div>
-        <div className="mt-2 max-h-64 overflow-auto">
+        <div className="afui-scroll-area--shadows mt-2 max-h-64 overflow-auto">
           {visibleTags.map((tag) => (
             <button
               key={tag}
