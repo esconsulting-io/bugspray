@@ -1386,23 +1386,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               <InlineCodeText>{detail.title}</InlineCodeText>
             </h1>
             <div className="flex shrink-0 gap-2">
-              <Button
-                variant="secondary"
-                className="w-9 px-0"
-                data-testid="next-open-finding-btn"
-                aria-label="Next open finding"
-                disabled={!detail.nextOpenFinding || (id !== detail.id && id !== String(detail.publicNumber))}
-                title={detail.nextOpenFinding ? `Next open finding: ${detail.nextOpenFinding.title}` : "No older open findings"}
-                onClick={() => {
-                  if (detail.nextOpenFinding) {
-                    navigate(findingPath(detail.nextOpenFinding.publicNumber), {
-                      state: { findingTitle: detail.nextOpenFinding.title }
-                    });
-                  }
-                }}
-              >
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
               <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
               <span title={linearIssueActionLabel}>
                 <Button
@@ -1432,6 +1415,23 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                   {githubBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.githubIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
                 </Button>
               </span>
+              <Button
+                variant="secondary"
+                className="w-9 px-0"
+                data-testid="next-open-finding-btn"
+                aria-label="Next open finding"
+                disabled={!detail.nextOpenFinding || (id !== detail.id && id !== String(detail.publicNumber))}
+                title={detail.nextOpenFinding ? `Next open finding: ${detail.nextOpenFinding.title}` : "No older open findings"}
+                onClick={() => {
+                  if (detail.nextOpenFinding) {
+                    navigate(findingPath(detail.nextOpenFinding.publicNumber), {
+                      state: { findingTitle: detail.nextOpenFinding.title }
+                    });
+                  }
+                }}
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
             </div>
           </div>
           <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
