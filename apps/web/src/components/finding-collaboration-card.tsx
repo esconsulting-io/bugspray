@@ -1,12 +1,12 @@
 import type { FormEvent, ReactNode } from "react";
 import { memo, useRef, useState } from "react";
-import type { FindingActivity, FindingActivityKind, TenantMember } from "@shared/types";
+import type { FindingActivity, FindingActivityKind } from "@shared/types";
 import { findingSeverityScoreLabel } from "@shared/severity";
 import { ArrowRight, ArrowRightLeft, Gauge, MessageSquareText, UserRoundCheck } from "lucide-react";
 import { findingSeverityPresentation } from "../finding-severity";
 import { findingStatusPresentation } from "../finding-status";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "../form-shortcuts";
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, MenuSelect, TextArea, cn } from "./ui";
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, TextArea, cn } from "./ui";
 
 function severityValuePresentation(value: string | null) {
   const severity = Number(value);
@@ -228,52 +228,37 @@ const CommentBody = memo(function CommentBody({ body }: { body: string }) {
 
 export function FindingCollaborationCard({
   activity,
-  members,
-  assigneeEmail,
   canContribute,
-  onAssign,
   onComment
 }: {
   activity: FindingActivity[];
-  members: TenantMember[];
-  assigneeEmail: string | null;
   canContribute: boolean;
-  onAssign: (email: string | null) => Promise<void>;
   onComment: (body: string) => Promise<void>;
 }) {
   const [comment, setComment] = useState("");
-  const [busy, setBusy] = useState<"assign" | "comment" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const operationInFlightRef = useRef(false);
-  const assignableMembers = members.filter(({ role }) => role !== "read_only");
-  const unavailableAssignee = assigneeEmail &&
-    !assignableMembers.some(({ email }) => email.toLowerCase() === assigneeEmail.toLowerCase())
-    ? assigneeEmail
-    : null;
 
-  async function perform(action: "assign" | "comment", run: () => Promise<void>) {
+  async function perform(run: () => Promise<void>) {
     await runFormSubmissionOnce(operationInFlightRef, async () => {
-      setBusy(action);
+      setBusy(true);
       setError("");
       try {
         await run();
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : String(caught));
       } finally {
-        setBusy(null);
+        setBusy(false);
       }
     });
-  }
-
-  async function assign(value: string) {
-    await perform("assign", () => onAssign(value || null));
   }
 
   async function submitComment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const body = comment.trim();
     if (!body) return;
-    await perform("comment", async () => {
+    await perform(async () => {
       await onComment(body);
       setComment("");
     });
@@ -281,26 +266,10 @@ export function FindingCollaborationCard({
 
   return (
     <Card data-testid="finding-collaboration-card">
-      <CardHeader className="flex flex-wrap items-center justify-between gap-3">
+      <CardHeader>
         <div className="flex items-center gap-2">
           <MessageSquareText className="h-4 w-4 text-slate-500" aria-hidden="true" />
           <CardTitle>Activity</CardTitle>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-700">
-          <span>Assignee</span>
-          <MenuSelect
-            data-testid="finding-assignee-select"
-            aria-label="Finding assignee"
-            className="w-64 max-w-full"
-            value={assigneeEmail || ""}
-            disabled={!canContribute || busy !== null}
-            onValueChange={(value) => void assign(value)}
-            options={[
-              { value: "", label: "Unassigned" },
-              ...(unavailableAssignee ? [{ value: unavailableAssignee, label: `${unavailableAssignee} (not assignable)` }] : []),
-              ...assignableMembers.map(({ email }) => ({ value: email, label: email }))
-            ]}
-          />
         </div>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -311,7 +280,7 @@ export function FindingCollaborationCard({
               id="finding-comment"
               data-testid="finding-comment-input"
               value={comment}
-              disabled={busy !== null}
+              disabled={busy}
               maxLength={10_000}
               rows={3}
               placeholder="Share an update, question, or decision…"
@@ -322,8 +291,8 @@ export function FindingCollaborationCard({
             />
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-slate-500">{comment.length.toLocaleString()} / 10,000</span>
-              <Button data-testid="finding-comment-submit" type="submit" disabled={!comment.trim() || busy !== null}>
-                {busy === "comment" ? "Posting…" : "Comment"}
+              <Button data-testid="finding-comment-submit" type="submit" disabled={!comment.trim() || busy}>
+                {busy ? "Posting…" : "Comment"}
               </Button>
             </div>
           </form>
