@@ -4242,7 +4242,7 @@ function TagFilter({
       <div
         {...contentProps}
         aria-label={`${label} tags`}
-        className="menu-select-popover fixed m-0 w-64 overflow-hidden rounded-md border border-slate-200 bg-white px-2 pt-2 shadow-xl"
+        className="menu-select-popover fixed m-0 w-64 overflow-hidden rounded-md border border-slate-200 bg-white px-2 pb-0 pt-2 shadow-xl"
         onToggle={(event) => {
           if (event.currentTarget.matches(":popover-open")) searchRef.current?.focus();
         }}
