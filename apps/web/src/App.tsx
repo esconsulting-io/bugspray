@@ -1,3 +1,4 @@
+import { useAgentFlowDropdownScroll } from "@useagentflow/ui/react/primitives/hooks";
 import { AFTable, AFModal } from "@useagentflow/ui/react/primitives";
 import type {
   AgentFeedback,
@@ -4211,6 +4212,8 @@ function TagFilter({
   onChange: (tags: string[]) => void;
 }) {
   const [search, setSearch] = useState("");
+  const [open, setOpen] = useState(false);
+  const scrollRef = useAgentFlowDropdownScroll(open);
   const searchRef = useRef<HTMLInputElement>(null);
   const visibleTags = tags.filter((tag) => tag.toLowerCase().includes(search.trim().toLowerCase()));
 
@@ -4244,7 +4247,9 @@ function TagFilter({
         aria-label={`${label} tags`}
         className="menu-select-popover fixed m-0 w-64 overflow-hidden rounded-md border border-slate-200 bg-white px-2 pb-px pt-2 shadow-xl"
         onToggle={(event) => {
-          if (event.currentTarget.matches(":popover-open")) searchRef.current?.focus();
+          const isOpen = event.currentTarget.matches(":popover-open");
+          setOpen(isOpen);
+          if (isOpen) searchRef.current?.focus();
         }}
       >
         <div className="flex gap-2">
@@ -4269,7 +4274,7 @@ function TagFilter({
             </button>
           )}
         </div>
-        <div className="afui-scroll-area afui-scroll-area--hidden mt-2 max-h-64 overflow-auto pb-[calc(0.5rem-1px)]">
+        <div ref={scrollRef} className="afui-scroll-area afui-scroll-area--hidden mt-2 max-h-64 overflow-auto pb-[calc(0.5rem-1px)]">
           {visibleTags.map((tag) => (
             <button
               key={tag}
