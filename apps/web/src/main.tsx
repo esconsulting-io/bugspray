@@ -2,8 +2,13 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { initializeDropdownScrolling } from "./dropdown-scroll-affordance";
 import "@useagentflow/ui/styles.css";
 import "./index.css";
+import "./dropdown-scroll-affordance.css";
+
+const stopDropdownScrolling = initializeDropdownScrolling();
+import.meta.hot?.dispose(stopDropdownScrolling);
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

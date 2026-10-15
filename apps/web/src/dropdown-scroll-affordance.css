@@ -1,0 +1,48 @@
+/* Dropdown shadows stay above row highlights and let pointer input reach the rows. */
+.bugspray-dropdown-scroll {
+  scroll-snap-type: y mandatory;
+}
+
+.afui-design-select__content-scroll.bugspray-dropdown-scroll {
+  scroll-padding-top: calc(var(--afui-space-1) - var(--afui-space-px));
+}
+
+.bugspray-dropdown-scroll > :is([role="presentation"], button) {
+  scroll-snap-align: start;
+}
+
+.bugspray-dropdown-scroll-parent {
+  --bugspray-dropdown-shadow-color: rgb(0 0 0 / 26%);
+}
+
+.bugspray-dropdown-scroll-parent::before,
+.bugspray-dropdown-scroll-parent::after {
+  content: "";
+  position: absolute;
+  left: var(--bugspray-dropdown-scroll-left);
+  width: var(--bugspray-dropdown-scroll-width);
+  height: 12px;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  background-repeat: no-repeat;
+}
+
+.bugspray-dropdown-scroll-parent::before {
+  top: var(--bugspray-dropdown-scroll-top);
+  background-image: radial-gradient(farthest-side at 50% 0, var(--bugspray-dropdown-shadow-color), transparent);
+}
+
+.bugspray-dropdown-scroll-parent::after {
+  top: calc(var(--bugspray-dropdown-scroll-top) + var(--bugspray-dropdown-scroll-height) - 12px);
+  background-image: radial-gradient(farthest-side at 50% 100%, var(--bugspray-dropdown-shadow-color), transparent);
+}
+
+.bugspray-dropdown-scroll-parent[data-scroll-above]::before,
+.bugspray-dropdown-scroll-parent[data-scroll-below]::after {
+  opacity: 1;
+}
+
+.bugspray-dropdown-scroll-parent .afui-design-select__search {
+  box-shadow: none;
+}

@@ -4269,7 +4269,7 @@ function TagFilter({
             </button>
           )}
         </div>
-        <div className="afui-scroll-area afui-scroll-area--visible mt-2 max-h-64 overflow-auto pb-[calc(0.5rem-1px)]">
+        <div className="afui-scroll-area afui-scroll-area--hidden mt-2 max-h-64 overflow-auto pb-[calc(0.5rem-1px)]">
           {visibleTags.map((tag) => (
             <button
               key={tag}
