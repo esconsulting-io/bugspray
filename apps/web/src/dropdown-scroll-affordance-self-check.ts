@@ -47,7 +47,7 @@ try {
     await scroll.evaluate((el) => { el.scrollTop = el.scrollHeight; });
     await settle();
     const bottom = await scroll.evaluate((el) => el.scrollTop);
-    await page.evaluate(() => { const update = document.createElement("p"); update.textContent = "Unrelated page update"; document.body.append(update); });
+    await page.evaluate(() => { const update = document.createElement("p"); update.textContent = "Unrelated page update"; document.body.appendChild(update); });
     await settle();
     assert.equal(await scroll.evaluate((el) => el.scrollTop), bottom, "Layout refresh must preserve manual scrolling");
     assert.equal(await menu.evaluate((el) => getComputedStyle(el, "::after").opacity), "0");
@@ -56,7 +56,7 @@ try {
     assert.equal(await scroll.evaluate((el) => el.scrollHeight > el.clientHeight), false);
     assert.equal(await menu.evaluate((el) => el.hasAttribute("data-scroll-above") || el.hasAttribute("data-scroll-below")), false, "A fitting list needs no scroll shadow");
   }
-  await page.evaluate(() => (window as Window & { stopDropdownScrolling: () => void }).stopDropdownScrolling());
+  await page.evaluate("window.stopDropdownScrolling()");
   await page.close();
   console.log("dropdown scroll affordance browser self-check passed");
 } finally {
