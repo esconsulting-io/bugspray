@@ -1427,7 +1427,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                 <MenuSelect
                   data-testid="finding-assignee-select"
                   aria-label="Finding assignee"
-                  className="w-48 max-w-full"
+                  className="w-fit max-w-full"
                   value={detail.assigneeEmail || ""}
                   disabled={!canContribute || assigneeBusy}
                   onValueChange={(value) => void updateAssignee(value)}
