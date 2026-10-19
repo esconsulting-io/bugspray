@@ -5,7 +5,7 @@ match that profile's existing preview-origin allowlist. Use `get_surface_coverag
 `workflowKey` values and read balanced `coverage_gap` and `recheck` targets. Update `workflowLabel`
 without changing the key when only the wording changes.
 Use `routePrefix` or a short literal `query` over workflow labels/keys to locate existing identities
-outside the default recommendation window. Filtered counts describe that view; the 500-surface cap
+outside the default recommendation window. Filtered counts describe that view; the 5,000-surface cap
 always applies to the entire profile/origin.
 
 Checkpoint each completed workflow with `record_surface_coverage`. Writes inherit a started discovery
@@ -17,7 +17,8 @@ Previously verified workflows stay in the recheck group after shallow visits and
 verification-based priority. Blocked or inconclusive rechecks rotate by their failed attempt time to
 give other known workflows a turn, without pretending that verification occurred.
 
-Each profile/origin retains up to 500 surfaces. Existing surfaces remain writable at capacity. New
+Each profile/origin retains up to 5,000 surfaces. Raising the runtime limit from 500 preserves existing
+coverage without a migration or deleting evidence. Existing surfaces remain writable at capacity. New
 entries that cannot fit appear in `rejected`, alongside the count of entries that were recorded.
 `forget_surface_coverage` removes explicitly selected obsolete QA metadata in the same scope; do not
 use it to silently evict useful coverage.

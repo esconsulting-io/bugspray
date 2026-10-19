@@ -8,6 +8,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { createWorkerMcpApiRequest } from "./worker-app.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
+import { SURFACE_SCOPE_CAPACITY } from "./surface-coverage.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const directory = await mkdtemp(path.join(tmpdir(), "bugspray-coverage-d1-"));
@@ -58,15 +59,21 @@ try {
     const second = (await read()).structuredContent as { knownSurfaceCount: number; nextTargets: Array<{ reason: string }> };
     assert.equal(second.knownSurfaceCount, 2);
     assert.deepEqual(new Set(second.nextTargets.map((target) => target.reason)), new Set(["coverage_gap", "recheck"]));
-    for (let batch = 0; batch < 10; batch++) {
-      const length = batch === 9 ? 47 : 50;
-      await record("d1_first", Array.from({ length }, (_, index) => entry(`filler-${batch * 50 + index}`)));
-    }
+    await db.prepare(`WITH RECURSIVE fillers(n) AS (
+      SELECT 0 UNION ALL SELECT n + 1 FROM fillers WHERE n + 1 < ?
+    ) INSERT INTO surface_coverage_state
+      (id, auth_profile_id, application_origin, route, workflow_key, workflow_label,
+       first_seen_at, last_attempt_at, depth, outcome)
+      SELECT 'filler-' || n, 'd1_profile', 'https://app.example.com', '/accounts/:id',
+        'filler-' || n, 'Filler ' || n, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z',
+        'observed', 'healthy' FROM fillers`).bind(SURFACE_SCOPE_CAPACITY - second.knownSurfaceCount - 1).run();
     const outcomes = await Promise.all([record("d1_second", [entry("last-slot-a")]), record("d1_second", [entry("last-slot-b")])]);
     const results = outcomes.map((result) => result.structuredContent as { recorded: number; rejected: unknown[] });
     assert.equal(results.reduce((sum, result) => sum + result.recorded, 0), 1);
     assert.equal(results.reduce((sum, result) => sum + result.rejected.length, 0), 1);
-    assert.equal(((await read()).structuredContent as { knownSurfaceCount: number }).knownSurfaceCount, 500);
+    const fullScope = (await read()).structuredContent as { knownSurfaceCount: number; capacity: number };
+    assert.equal(fullScope.knownSurfaceCount, SURFACE_SCOPE_CAPACITY);
+    assert.equal(fullScope.capacity, SURFACE_SCOPE_CAPACITY);
     const mixed = (await record("d1_second", [entry("overflow"), entry("unfinished", "verified")])).structuredContent as { recorded: number; rejected: unknown[] };
     assert.equal(mixed.recorded, 1);
     assert.equal(mixed.rejected.length, 1);
@@ -78,7 +85,7 @@ try {
   await proxy.dispose();
   proxy = await getPlatformProxy<{ DB: D1Database }>(platformOptions);
   const retained = await proxy.env.DB.prepare("SELECT COUNT(*) AS count FROM surface_coverage_state").first<{ count: number }>();
-  assert.equal(retained?.count, 500, "coverage survives a local D1 runtime restart");
+  assert.equal(retained?.count, SURFACE_SCOPE_CAPACITY, "coverage survives a local D1 runtime restart");
 } finally {
   await proxy.dispose();
   await rm(directory, { recursive: true, force: true });
