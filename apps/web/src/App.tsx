@@ -1505,7 +1505,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
           </Card>
         )}
 
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px] lg:grid-rows-[auto_1fr] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <Card id="finding-video-panel">
             <CardTitle className="sr-only">Evidence</CardTitle>
             <CardContent className="space-y-4 pt-3.5">
