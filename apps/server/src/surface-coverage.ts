@@ -3,7 +3,7 @@ import { all, first, statement, type SqlValue } from "./cloudflare-storage.js";
 import { makeId, parseJson } from "./utils.js";
 import { badRequest, HttpError } from "./validation.js";
 
-export const SURFACE_SCOPE_CAPACITY = 500;
+export const SURFACE_SCOPE_CAPACITY = 5_000;
 export const surfaceRouteSchema = z.string().trim().min(1).max(240).regex(/^\/(?!\/)[^?#\s]*$/);
 export const surfaceScopeSchema = z.object({
   profileId: z.string().trim().min(1).max(200),

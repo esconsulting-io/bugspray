@@ -9,6 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { importLegacySurfaceCoverage } from "./surface-coverage-import.js";
+import { SURFACE_SCOPE_CAPACITY } from "./surface-coverage.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const database = new DatabaseSync(":memory:");
@@ -115,10 +116,18 @@ database.prepare("DELETE FROM surface_coverage_state WHERE application_origin = 
 for (let batch = 0; batch < 10; batch++) {
   await record("coverage_first", Array.from({ length: 50 }, (_, index) => entry(`capacity-${batch * 50 + index}`)));
 }
+const beyondOldCapacity = await record("coverage_second", [entry("capacity-500", "verified")]);
+assert.equal(beyondOldCapacity.recorded, 1, "a scope containing 500 workflows must accept new coverage");
+assert.deepEqual(beyondOldCapacity.rejected, []);
+assert.equal((await read()).knownSurfaceCount, 501);
+for (let offset = 501; offset < SURFACE_SCOPE_CAPACITY; offset += 50) {
+  await record("coverage_first", Array.from({ length: Math.min(50, SURFACE_SCOPE_CAPACITY - offset) },
+    (_, index) => entry(`capacity-${offset + index}`)));
+}
 const capacity = await record("coverage_second", [entry("new-overflow"), entry("capacity-0", "verified")]);
 assert.equal(capacity.recorded, 1);
 assert.deepEqual(capacity.rejected, [{ route: "/accounts/:id", workflowKey: "new-overflow", reason: "scope_capacity" }]);
-assert.equal((await read()).knownSurfaceCount, 500);
+assert.equal((await read()).knownSurfaceCount, SURFACE_SCOPE_CAPACITY);
 assert.equal((await read()).recent.find((surface) => surface.workflowKey === "capacity-0")?.lastVerifiedAt, secondRunAt);
 assert.equal((await read("&applicationUrl=https://pr-12.next.example.com")).knownSurfaceCount, 1);
 const db = bindings.DB;
@@ -143,10 +152,10 @@ assert.equal(imported.lastAttemptAt, firstRunAt);
 assert.equal(imported.lastVerifiedAt, "2026-01-01T00:00:00.000Z");
 assert.equal((await read("&applicationUrl=https://pr-12.next.example.com")).knownSurfaceCount, 2);
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM surface_coverage").get()?.count, 50);
-for (let index = 0; index < 501; index++) legacyInsert.run(`overflow-${index}`, "https://app.example.com",
+for (let index = 0; index <= SURFACE_SCOPE_CAPACITY; index++) legacyInsert.run(`overflow-${index}`, "https://app.example.com",
   "/accounts", `Overflow workflow ${index}`, "observed", firstRunAt);
 await assert.rejects(() => importLegacySurfaceCoverage(db, { apply: true }), /capacity.*refused/i);
-assert.equal((await read()).knownSurfaceCount, 500);
+assert.equal((await read()).knownSurfaceCount, SURFACE_SCOPE_CAPACITY);
 assert.equal((await read("&applicationUrl=https://pr-12.next.example.com")).knownSurfaceCount, 2);
 const readOnlyApi = createWorkerMcpApiRequest(bindings, undefined, "read_only");
 await assert.rejects(() => readOnlyApi("/surface-coverage", {
@@ -175,7 +184,9 @@ try {
     assert.ok(toolNames.includes(name), `${name} must be available through hosted MCP`);
   }
   const result = await client.callTool({ name: "get_surface_coverage", arguments: { profileId: "coverage_profile" } });
-  assert.equal((result.structuredContent as { knownSurfaceCount: number }).knownSurfaceCount, 500);
+  const fullScope = result.structuredContent as { knownSurfaceCount: number; capacity: number };
+  assert.equal(fullScope.knownSurfaceCount, SURFACE_SCOPE_CAPACITY);
+  assert.equal(fullScope.capacity, SURFACE_SCOPE_CAPACITY);
   const guide = await client.callTool({ name: "get_reporting_guide", arguments: { profileId: "coverage_profile" } });
   assert.match(JSON.stringify(guide.structuredContent), /surfaceCoverage/);
   coverageUnavailable = true;
