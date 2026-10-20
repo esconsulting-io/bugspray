@@ -54,6 +54,7 @@ import {
   validateAutomaticSettings
 } from "./settings.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
+import { findingLookbackCutoff } from "./finding-lookback-filter.js";
 import { asAgentFeedback, asIngestionEvent, asMcpActivity } from "./activity-row.js";
 import { asFinding, findingStatusDetail as buildFindingStatusDetail } from "./finding-row.js";
 import { asNextOpenFinding, NEXT_OPEN_FINDING_SQL } from "./finding-navigation.js";
@@ -2498,6 +2499,12 @@ app.get("/api/findings", (req, res, next) => {
     const tagWhere = [...where];
     const params: SQLInputValue[] = [];
     let exactSearchPattern: string | null = null;
+
+    const lookbackCutoff = findingLookbackCutoff(req.query.lookbackQuantity, req.query.lookbackUnit);
+    if (lookbackCutoff) {
+      where.push("f.created_at >= ?");
+      params.push(lookbackCutoff);
+    }
 
     if (typeof req.query.status === "string" && req.query.status) {
       if (!statuses.has(req.query.status as FindingStatus)) throw badRequest("Unsupported status.");

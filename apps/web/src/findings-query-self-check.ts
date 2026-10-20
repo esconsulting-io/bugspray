@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { nextFindingsSort, readFindingsQuery, sideFindingsParams } from "./App.js";
+import { findingLookbackStart, readFindingLookback } from "../../shared/finding-lookback.js";
 
 assert.deepEqual(nextFindingsSort("title", "createdAt", "desc"), { field: "title", direction: "asc" });
 assert.deepEqual(nextFindingsSort("severity", "title", "asc"), { field: "severity", direction: "desc" });
@@ -85,5 +86,23 @@ assert.deepEqual(
     canonical: "includeTag=ui"
   }
 );
+
+const lookbackQuery = readFindingsQuery(new URLSearchParams("status=open&lookbackQuantity=05&lookbackUnit=week&page=2"));
+assert.deepEqual(lookbackQuery.lookback, { quantity: 5, unit: "week" });
+assert.equal(lookbackQuery.canonicalParams.toString(), "status=open&lookbackQuantity=5&lookbackUnit=week&page=2");
+for (const query of ["lookbackQuantity=0&lookbackUnit=week", "lookbackQuantity=1.5&lookbackUnit=week",
+  "lookbackQuantity=1", "lookbackUnit=week", "lookbackQuantity=1&lookbackUnit=decade"]) {
+  assert.equal(readFindingsQuery(new URLSearchParams(query)).lookback, null);
+  assert.equal(readFindingsQuery(new URLSearchParams(query)).canonicalParams.toString(), "");
+}
+assert.equal(readFindingLookback(["1"], "week"), null);
+assert.equal(readFindingLookback("9007199254740992", "year"), null);
+const endOfMarch = new Date("2024-03-31T15:42:10.123Z");
+assert.equal(findingLookbackStart({ quantity: 1, unit: "month" }, endOfMarch), "2024-02-29T15:42:10.123Z");
+assert.equal(findingLookbackStart({ quantity: 6, unit: "month" }, endOfMarch), "2023-09-30T15:42:10.123Z");
+assert.equal(findingLookbackStart({ quantity: 1, unit: "year" }, new Date("2024-02-29T12:00:00Z")), "2023-02-28T12:00:00.000Z");
+assert.equal(findingLookbackStart({ quantity: 5, unit: "week" }, endOfMarch), "2024-02-25T15:42:10.123Z");
+assert.equal(findingLookbackStart({ quantity: 1, unit: "day" }, endOfMarch), "2024-03-30T15:42:10.123Z");
+assert.equal(findingLookbackStart({ quantity: Number.MAX_SAFE_INTEGER, unit: "year" }, endOfMarch), null);
 
 console.log("findings query self-check passed");
