@@ -29,6 +29,7 @@ import type {
 } from "@shared/types";
 import { descriptionDisplayLines, descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
+import { readFindingLookback } from "@shared/finding-lookback";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   FINDING_SEVERITY_BUCKETS,
@@ -82,6 +83,7 @@ import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
+import { FindingDateFilter } from "./components/finding-date-filter";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
@@ -139,6 +141,7 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
   const requestedSeverity = searchParams.get("severity");
   const severityFilter = findingSeverityBucket(requestedSeverity || "")?.level || "";
   const q = searchParams.get("q") || "";
+  const lookback = readFindingLookback(searchParams.get("lookbackQuantity"), searchParams.get("lookbackUnit"));
   const includedTags = readUrlTags(searchParams, "includeTag");
   const excludedTags = readUrlTags(searchParams, "excludeTag");
   const requestedLastRepro = searchParams.get("lastRepro");
@@ -154,8 +157,12 @@ export function readFindingsQuery(searchParams: URLSearchParams) {
   excludedTags.forEach((tag) => canonicalParams.append("excludeTag", tag));
   if (lastRepro) canonicalParams.set("lastRepro", lastRepro);
   if (q) canonicalParams.set("q", q);
+  if (lookback) {
+    canonicalParams.set("lookbackQuantity", String(lookback.quantity));
+    canonicalParams.set("lookbackUnit", lookback.unit);
+  }
   if (page !== 1) canonicalParams.set("page", String(page));
-  return { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams };
+  return { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, lookback, page, canonicalParams };
 }
 const statusMenuOptions = statuses.map((status) => ({
   value: status,
@@ -464,7 +471,7 @@ function AdminAccessDenied() {
 
 function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams } =
+  const { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, lookback, page, canonicalParams } =
     readFindingsQuery(searchParams);
   const queryString = searchParams.toString();
   const canonicalQuery = canonicalParams.toString();
@@ -485,12 +492,11 @@ function Dashboard() {
   function updateUrl(update: (params: URLSearchParams) => void, resetPage = true) {
     if (selectedFindingIds.size) setSelectedFindingIds(new Set());
     if (bulkResult) setBulkResult(null);
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      update(next);
-      if (resetPage) next.set("page", "1");
-      return readFindingsQuery(next).canonicalParams;
-    }, { replace: true });
+    // Router transitions can lag behind consecutive edits; the browser URL is already current.
+    const next = new URLSearchParams(window.location.search);
+    update(next);
+    if (resetPage) next.set("page", "1");
+    setSearchParams(readFindingsQuery(next).canonicalParams, { replace: true });
   }
 
   function updateParam(name: string, value: string) {
@@ -515,6 +521,10 @@ function Dashboard() {
       excludedTags.forEach((tag) => params.append("excludeTag", tag));
       if (lastRepro) params.set("lastRepro", lastRepro);
       if (q.trim()) params.set("q", q.trim());
+      if (lookback) {
+        params.set("lookbackQuantity", String(lookback.quantity));
+        params.set("lookbackUnit", lookback.unit);
+      }
       params.set("page", String(requestedPage));
       const data = await api<FindingListResponse>(`/api/findings?${params.toString()}`);
       if (requestId !== loadRequest.current) return;
@@ -772,6 +782,15 @@ function Dashboard() {
             onValueChange={(value) => updateParam("lastRepro", value)}
             aria-label="Filter by last repro"
           />
+          <FindingDateFilter value={lookback} onChange={(value) => updateUrl((params) => {
+            if (value) {
+              params.set("lookbackQuantity", String(value.quantity));
+              params.set("lookbackUnit", value.unit);
+            } else {
+              params.delete("lookbackQuantity");
+              params.delete("lookbackUnit");
+            }
+          })} />
           <Button
             className="ml-auto"
             variant="secondary"

@@ -16,6 +16,7 @@ import type {
 } from "../../shared/types.js";
 import { availablePort, jsonRequest, linearWorkflowStates, startTestServer, waitForServer } from "./self-check-utils.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
+import { assertLookbackFilters } from "./lookback-filter-self-check-helpers.js";
 import { postFindingToSlack } from "./slack.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { assertNextOpenFindingNavigation } from "./finding-navigation-self-check-helpers.js";
@@ -1454,6 +1455,12 @@ test("wait for cancellation", async () => {
   assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
   assert.equal(filteredPage.pagination.total, 1);
   await assertSeverityFilters((params) => json(`${baseUrl}/api/findings?${params}`));
+  const lookbackDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  try {
+    await assertLookbackFilters(lookbackDb, (params) => json(`${baseUrl}/api/findings?${params}`));
+  } finally {
+    lookbackDb.close();
+  }
 
   const missingUrlForm = new FormData();
   missingUrlForm.append("metadata", JSON.stringify({

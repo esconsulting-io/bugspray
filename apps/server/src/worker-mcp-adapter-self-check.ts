@@ -6,6 +6,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   RUNNER_ACTIVE_LIMIT,
+  type FindingListResponse,
   type FindingAnalysisConfidence
 } from "../../shared/types.js";
 import {
@@ -40,6 +41,7 @@ import {
 } from "./self-check-utils.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
+import { assertLookbackFilters } from "./lookback-filter-self-check-helpers.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { assertNextOpenFindingNavigation } from "./finding-navigation-self-check-helpers.js";
 import { isPlaywrightReadinessTimeout } from "./repro-retry.js";
@@ -1141,6 +1143,7 @@ const filteredPage = await api("/findings?page=1&severityLevel=Medium&includeTag
 assert.deepEqual(filteredPage.findings.map(({ id }) => id), [created.id]);
 assert.equal(filteredPage.pagination.total, 1);
 await assertSeverityFilters((params) => api(`/findings?${params}`) as Promise<{ findings: Array<{ id: string }> }>);
+await assertLookbackFilters(database, (params) => api(`/findings?${params}`) as Promise<FindingListResponse>);
 const stats = await api("/ingestion-stats") as { successes: number; errors: number };
 assert.deepEqual({ successes: stats.successes, errors: stats.errors }, { successes: 1, errors: 1 });
 

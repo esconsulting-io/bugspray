@@ -74,6 +74,7 @@ import {
   requireExpectedFindingStatus
 } from "./finding-activity.js";
 import { findingSeveritySqlFilter } from "./finding-severity-filter.js";
+import { findingLookbackCutoff } from "./finding-lookback-filter.js";
 import { asTenantMember } from "./tenant-row.js";
 import { optimisticFindingUpdateGuard, parseFindingFieldUpdates } from "./finding-update.js";
 import { auditStatement } from "./audit-events.js";
@@ -4148,6 +4149,11 @@ async function listWorkerFindings(env: BugsprayBindings, searchParams: URLSearch
   const tagWhere = [...where];
   const values: SqlValue[] = [];
   let exactSearchPattern: string | null = null;
+  const lookbackCutoff = findingLookbackCutoff(searchParams.get("lookbackQuantity"), searchParams.get("lookbackUnit"));
+  if (lookbackCutoff) {
+    where.push("f.created_at >= ?");
+    values.push(lookbackCutoff);
+  }
   const status = searchParams.get("status");
   if (status) {
     if (!statuses.has(status as FindingStatus)) throw badRequest("Unsupported status.");

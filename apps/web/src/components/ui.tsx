@@ -94,6 +94,7 @@ export function MenuSelect({
   align?: "left" | "right";
   className?: string;
   triggerContent?: ReactNode;
+  portalContainer?: ComponentProps<typeof AFDropdown>["portalContainer"];
   disabled?: boolean;
   "aria-label": string;
   "data-testid"?: string;
