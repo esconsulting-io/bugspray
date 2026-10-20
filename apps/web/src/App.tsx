@@ -29,7 +29,7 @@ import type {
 } from "@shared/types";
 import { descriptionDisplayLines, descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
-import { findingLookbackUnits, readFindingLookback } from "@shared/finding-lookback";
+import { readFindingLookback } from "@shared/finding-lookback";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   FINDING_SEVERITY_BUCKETS,
@@ -83,6 +83,7 @@ import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
+import { FindingDateFilter } from "./components/finding-date-filter";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
 import { activeReproStepIndex, formatVideoTime, nextVideoPlaybackRate, videoShortcut } from "@shared/video";
@@ -472,8 +473,6 @@ function Dashboard() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, lookback, page, canonicalParams } =
     readFindingsQuery(searchParams);
-  const [lookbackQuantity, setLookbackQuantity] = useState(String(lookback?.quantity ?? 1));
-  useEffect(() => setLookbackQuantity(String(lookback?.quantity ?? 1)), [lookback?.quantity]);
   const queryString = searchParams.toString();
   const canonicalQuery = canonicalParams.toString();
   const [findings, setFindings] = useState<Finding[]>([]);
@@ -783,45 +782,15 @@ function Dashboard() {
             onValueChange={(value) => updateParam("lastRepro", value)}
             aria-label="Filter by last repro"
           />
-          <div className="flex items-center gap-2" role="group" aria-label="Filter by found date">
-            {lookback && <>
-              <span className="text-sm text-slate-600">Last</span>
-              <Input
-                className="w-20"
-                type="number"
-                min="1"
-                step="1"
-                aria-label="Lookback quantity"
-                data-testid="findings-lookback-quantity"
-                value={lookbackQuantity}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  setLookbackQuantity(value);
-                  if (readFindingLookback(value, lookback.unit)) updateParam("lookbackQuantity", value);
-                }}
-                onBlur={() => setLookbackQuantity(String(lookback.quantity))}
-              />
-            </>}
-            <MenuSelect
-              className="w-32"
-              value={lookback?.unit ?? ""}
-              options={[
-                { value: "", label: "All dates" },
-                ...findingLookbackUnits.map((unit) => ({ value: unit, label: `${unit}${lookback?.quantity === 1 ? "" : "s"}` }))
-              ]}
-              aria-label="Lookback unit"
-              data-testid="findings-lookback-unit"
-              onValueChange={(unit) => updateUrl((params) => {
-                if (unit) {
-                  params.set("lookbackQuantity", String(lookback?.quantity ?? 1));
-                  params.set("lookbackUnit", unit);
-                } else {
-                  params.delete("lookbackQuantity");
-                  params.delete("lookbackUnit");
-                }
-              })}
-            />
-          </div>
+          <FindingDateFilter value={lookback} onChange={(value) => updateUrl((params) => {
+            if (value) {
+              params.set("lookbackQuantity", String(value.quantity));
+              params.set("lookbackUnit", value.unit);
+            } else {
+              params.delete("lookbackQuantity");
+              params.delete("lookbackUnit");
+            }
+          })} />
           <Button
             className="ml-auto"
             variant="secondary"
