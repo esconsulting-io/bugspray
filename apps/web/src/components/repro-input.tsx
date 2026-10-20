@@ -27,7 +27,7 @@ export function ReproInput({ text }: { text: string }) {
         type="button"
         variant="ghost"
         data-testid="repro-input-copy"
-        className="!absolute bottom-0 right-0 z-10 !h-5 !w-5 !min-h-0 !min-w-0 !bg-slate-200 !p-0 opacity-0 group-hover/repro-input:opacity-100 group-focus-within/repro-input:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+        className="!absolute bottom-0 right-0 z-10 !h-5 !w-5 !min-h-0 !min-w-0 !bg-slate-200 !p-0 opacity-0 group-hover/repro-input:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
         aria-label="Copy input text"
         title={status === "copied" ? "Copied" : "Copy input text"}
         onClick={(event) => { event.stopPropagation(); void copy(); }}
