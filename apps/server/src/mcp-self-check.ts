@@ -461,6 +461,8 @@ try {
   assert.match(severitySchemaText, /Do not increase severity.*implementation looks complex.*logs are noisy.*artifacts were captured/i);
   const reproStepsSchemaText = JSON.stringify(submitTool?.inputSchema.properties?.reproSteps);
   assert.match(reproStepsSchemaText, /exactly one sequential Repro N block/);
+  assert.ok(reproStepsSchemaText.includes("[`typed text`](copy)"));
+  assert.match(reproStepsSchemaText, /dropdown options.*ordinary backticks/i);
   assert.match(JSON.stringify(submitTool?.inputSchema), /verified ready state/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /stable data-testid values/);
   assert.match(JSON.stringify(submitTool?.inputSchema), /selected authentication profile/);
@@ -531,6 +533,7 @@ try {
   ]);
   const guide = await client.readResource({ uri: "bugspray://reporting-guide" });
   const guideText = JSON.stringify(guide.contents);
+  assert.ok(guideText.includes("[`typed text`](copy)"));
   const videoCaptureSection = guideText.match(
     /## Readable Playwright video capture.*## Deterministic Playwright repros/s
   )?.[0] || "";

@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { reproInputGuidance } from "../../shared/repro-inputs.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, openAsBlob } from "node:fs";
@@ -133,6 +134,7 @@ Use this sequence:
 5. Inspect enough discovery evidence to distinguish a settled product failure from an intermediate or browser-tool state. Do not attach discovery screenshots or video to the finding; Bugspray records the submitted repro's validation run as the finding evidence.
 6. ${reproStepGuidance}
    ${reproStepMarkerContract}
+   ${reproInputGuidance}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding, repair an action_required match, and rerun an exact fixed match as a regression candidate instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
 8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Immediately before submit_finding, retry_repro_validation, or replace_repro_script, call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then submit one reproducible, user-impacting finding with the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
@@ -322,7 +324,7 @@ const submitBaseSchema = z.object({
   url: httpUrl.describe("Exact absolute page URL where the bug remains visible."),
   severity: z.number().min(1).max(10).describe(severityRubric),
   reproSteps: reproStepsSchema.describe(
-    "A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to exactly one sequential Repro N block in the attached script; count and order must match, and every marker must execute before a conclusive outcome."
+    `A flat deterministic sequence from a known start to the symptom. Follow the reproduction-step style assigned by get_reporting_guide. Include only required user actions and bug-relevant observations; omit waiting, verification mechanics, and cleanup. Map each item in order to exactly one sequential Repro N block in the attached script; count and order must match, and every marker must execute before a conclusive outcome. ${reproInputGuidance}`
   ),
   tags: z.array(z.string().trim().min(1).max(32)).max(10)
     .refine((tags) => new Set(tags).size === tags.length, "Tags must be unique.")

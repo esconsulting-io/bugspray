@@ -42,6 +42,12 @@ request, re-run CI, or open pull requests. The gate owns the PR comment; you own
 
 ## Authentication and the preview origin
 
+In `reproSteps`, mark every exact value the user must type or paste with the copy marker.
+For example, write ``Type [`Quarterly renewal review`](copy) into `Name`.`` Mark only the literal
+input value; dropdown options, button labels, keys, and observed output use ordinary backticks
+without `(copy)`. Preserve whitespace and newlines exactly; use a longer backtick delimiter for input
+containing backticks. Never include credentials or secrets.
+
 1. Call Bugspray's `get_reporting_guide` tool and follow its live workflow and policies. If the tool
    returns `connectionError` or the guide cannot be loaded, treat that as a tooling blocker, submit no
    finding, and report it in the run summary. Handle validation drafts as the guide directs before new

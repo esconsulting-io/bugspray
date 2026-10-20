@@ -22,6 +22,7 @@ import { chromium } from "@playwright/test";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
+import { reproInputGuidance } from "../../shared/repro-inputs.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import {
   shouldRetainReproVideo,
@@ -290,6 +291,7 @@ const uploadRules: Record<
 
 function ingestionGuide() {
   return {
+    reproInputGuidance,
     endpoint: "POST /api/findings",
     contentType: "multipart/form-data",
     requiredFields: {

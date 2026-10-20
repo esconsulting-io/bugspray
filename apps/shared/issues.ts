@@ -1,4 +1,5 @@
 import type { Finding } from "./types.js";
+import { reproStepMarkdown } from "./repro-inputs.js";
 
 type IssueFinding = Pick<Finding, "title" | "description" | "reproSteps" | "severity" | "status" | "tags" | "agentName" | "url" | "sourceRunId">;
 
@@ -14,7 +15,7 @@ export function issueDescription(
     finding.description,
     "",
     "## Repro steps",
-    ...finding.reproSteps.map((step, index) => `${index + 1}. ${step}`),
+    ...finding.reproSteps.map((step, index) => `${index + 1}. ${reproStepMarkdown(step)}`),
     "",
     "## Metadata",
     `- Severity: ${finding.severity}`,
