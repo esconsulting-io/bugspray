@@ -21,7 +21,7 @@ export function ReproInput({ text }: { text: string }) {
   }
 
   return (
-    <span data-testid="repro-input" className="group/repro-input pointer-events-auto inline-block max-w-full align-top rounded bg-slate-200 px-1 py-0.5 text-slate-950 ring-1 ring-inset ring-slate-300">
+    <span data-testid="repro-input" className="group/repro-input pointer-events-auto rounded bg-slate-200 px-1 py-0.5 text-slate-950 ring-1 ring-inset ring-slate-300">
       <code className="whitespace-pre-wrap font-mono text-[0.9em]">{text}</code>
       {/* Keep the overlay at the text end without adding width when the value wraps. */}
       <span className="relative inline-block">

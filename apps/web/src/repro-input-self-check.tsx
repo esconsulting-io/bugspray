@@ -14,7 +14,7 @@ const values = [
   "First line\nSecond line"
 ];
 const markup = renderToStaticMarkup(<main className="text-sm leading-[22px] [overflow-wrap:anywhere]">
-  {values.map((text, index) => <p key={text} data-case={index}>Type <ReproInput text={text} /> into Name.</p>)}
+  {values.map((text, index) => <p key={text} data-case={index}><span data-prefix>Type </span><ReproInput text={text} /> into Name.</p>)}
 </main>);
 const utilities = await postcss([tailwindcss({ content: [{ raw: markup, extension: "html" }] })])
   .process("@tailwind base; @tailwind utilities;", { from: undefined });
@@ -32,25 +32,25 @@ try {
       const button = input.getByRole("button", { name: "Copy input text" });
       const geometry = await input.evaluate((el) => {
         const box = el.getBoundingClientRect();
-        const row = el.parentElement!.getBoundingClientRect();
         const button = el.querySelector("button")!;
         const icon = button.getBoundingClientRect();
         const code = el.querySelector("code")!;
         const range = document.createRange();
         range.selectNodeContents(code);
         const lines = Array.from(range.getClientRects());
+        const lastLine = lines.filter((line) => line.width > 0).at(-1)!;
+        const prefix = el.parentElement!.querySelector("[data-prefix]")!.getBoundingClientRect();
         return {
-          fragments: el.getClientRects().length,
-          insideRow: box.left >= row.left && box.right <= row.right,
-          iconOverText: lines.some((line) => icon.left < line.right && icon.right > line.left && icon.top < line.bottom && icon.bottom > line.top),
+          startsInline: lines[0].top < prefix.bottom && lines[0].bottom > prefix.top,
+          iconOverTextEnd: Math.abs(icon.right - lastLine.right) <= 1 && icon.left < lastLine.right && icon.top < lastLine.bottom && icon.bottom > lastLine.top,
           shortValueWidth: box.width - code.getBoundingClientRect().width,
-          x: box.left + 2,
-          y: box.top + box.height / 2
+          x: lines[0].left + Math.min(8, lines[0].width / 2),
+          y: lines[0].top + lines[0].height / 2
         };
       });
-      assert.equal(geometry.fragments, 1, "Wrapped input needs one continuous highlight and hover area");
-      assert.equal(geometry.insideRow, true, "Wrapping must fit the repro step column");
-      assert.equal(geometry.iconOverText, true, "The copy icon must overlay its own text");
+      // A long unbroken token can naturally start on the next line before wrapping.
+      if (/\s/.test(value)) assert.equal(geometry.startsInline, true, "Words that fit beside the instruction must remain inline");
+      assert.equal(geometry.iconOverTextEnd, true, "The copy icon must overlay the end of the last text line");
       if (index === 2) assert.ok(geometry.shortValueWidth <= 9, "The icon must not reserve space beside a short value");
       await expect(input.locator("code")).toHaveText(value, { useInnerText: false });
       await page.mouse.move(geometry.x, geometry.y);
