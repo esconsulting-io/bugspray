@@ -45,7 +45,7 @@ assert.equal(findingStatusAfterCanonicalRepro("fixed", "reproduced", "none"), "o
 assert.equal(findingStatusAfterCanonicalRepro("open", "not_reproduced", "none"), "fixed");
 assert.equal(issueDescription({
   description: "Save opens an empty modal",
-  reproSteps: ["Click Save"],
+  reproSteps: ["Type [`Sam Rivera`](copy) into `Name`", "Click Save"],
   severity: 7.5,
   status: "open",
   tags: ["settings"],
@@ -57,7 +57,8 @@ assert.equal(issueDescription({
   "## Description",
   "Save opens an empty modal",
   "## Repro steps",
-  "1. Click Save",
+  "1. Type `Sam Rivera` into `Name`",
+  "2. Click Save",
   "## Metadata",
   "- Severity: 7.5",
   "- Status: open",

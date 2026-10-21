@@ -219,7 +219,7 @@ The `metadata` multipart field must be a JSON object with only these fields:
   analysisConfidence: "low" | "medium" | "high"; // required confidence in the analysis, not the reproduction
   url: string;             // required, absolute http(s) URL where the bug occurred
   severity: number;        // required, 1.0 through 10.0
-  reproSteps: string[];    // required, at least one non-empty step
+  reproSteps: string[];    // required, at least one non-empty step; mark typed values as [`text`](copy)
   tags?: string[];         // optional, up to 10 unique non-empty tags, 32 characters each
   agentName?: string | null;
   sourceRunId?: string | null;
@@ -290,6 +290,8 @@ APP_BASE_URL
 ```
 
 When a finding selects an authentication profile, bugspray loads its saved state through Playwright configuration before the script starts. Repro scripts should contain product actions only and must not perform login or include credentials.
+
+In `reproSteps`, mark values the user must type or paste as ``[`typed text`](copy)``. Bugspray shows a copy icon on hover or keyboard focus and copies exactly that value, preserving whitespace and newlines. Use a longer backtick delimiter if the value contains backticks. Keep dropdown options, buttons, keys, navigation routes, and observed output in ordinary backticks. The marker is optional for existing findings; GitHub and Linear exports keep ordinary code formatting without the copy link. Never include secrets.
 
 Validated agent repros map every submitted reproduction step to one literal, sequential Playwright block: `await test.step("Repro 1", async () => { ... })`, `Repro 2`, and so on. Each block may contain one action, several actions that form the documented step, or the step's observation. Bugspray rejects count/order mismatches and uses executed markers to timestamp, highlight, and seek reproduction steps in the retained video. Existing canonical scripts without markers remain runnable until replaced.
 

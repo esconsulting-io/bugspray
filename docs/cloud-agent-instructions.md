@@ -60,6 +60,12 @@ deterministic repro validation, submission, validation waiting, and retained-vid
 screenshots and recordings as inspection aids only. Do not describe a finding as submitted or published
 until Bugspray reports that validation passed.
 
+In `reproSteps`, mark every exact value the user must type or paste with the copy marker.
+For example, write ``Type [`Quarterly renewal review`](copy) into `Name`.`` Mark only the literal
+input value; dropdown options, button labels, keys, and observed output use ordinary backticks
+without `(copy)`. Preserve whitespace and newlines exactly; use a longer backtick delimiter for input
+containing backticks. Never include credentials or secrets.
+
 Do not abandon a candidate solely because a locator is ambiguous. Use snapshots, scoped semantic or CSS
 locators, normal product controls, and observable URL or rendered-content state to find a deterministic
 interaction path.

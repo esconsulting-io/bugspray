@@ -35,6 +35,7 @@ import type {
   TenantRole
 } from "../../shared/types.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
+import { reproInputGuidance } from "../../shared/repro-inputs.js";
 import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
@@ -634,6 +635,7 @@ function asServiceToken(row: Record<string, unknown>): ServiceToken {
 
 function ingestionGuide() {
   return {
+    reproInputGuidance,
     endpoint: "POST /api/findings",
     contentType: "multipart/form-data for files under 95 MB; staged R2 uploads for larger files",
     stagedUploads: {

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, EvidenceDetails, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp, ReproHistoryTable } from "./App.js";
+import { activeReproScript, EvidenceDetails, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp, ReproHistoryTable, ReproStepText } from "./App.js";
+import { parseReproInputs, reproStepMarkdown } from "@shared/repro-inputs";
 
 assert.equal(
   renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save` on `/settings`." })),
@@ -10,6 +11,25 @@ assert.equal(
 );
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "Click `Save." })), '<span class="[overflow-wrap:anywhere]">Click `Save.</span>');
 assert.equal(renderToStaticMarkup(createElement(InlineCodeText, { children: "\u001b[2mexpect(\u001b[22m\u001b[31mlocator\u001b[39m) failed" })), '<span class="[overflow-wrap:anywhere]">expect(locator) failed</span>');
+const inputStep = "Type [`Quarterly renewal review`](copy) into `Name`, then select `Active`.";
+const inputMarkup = renderToStaticMarkup(createElement(ReproStepText, { children: inputStep }));
+assert.equal((inputMarkup.match(/data-testid="repro-input-copy"/g) || []).length, 1);
+assert.match(inputMarkup, /aria-label="Copy input text"/);
+assert.doesNotMatch(inputMarkup, /\(copy\)/);
+assert.equal(reproStepMarkdown(inputStep), "Type `Quarterly renewal review` into `Name`, then select `Active`.");
+for (const value of ["  Keep spaces  ", "First line\nSecond line", "Use `customerName`", "<script>alert('test')</script>", "a ](copy) b", "Describe the customer’s renewal 📝"]) {
+  const delimiter = value.includes("`") ? "``" : "`";
+  const step = `Enter [${delimiter}${value}${delimiter}](copy).`;
+  assert.deepEqual(parseReproInputs(step).filter((part) => part.kind === "input").map((part) => part.text), [value]);
+  const markup = renderToStaticMarkup(createElement(ReproStepText, { children: step }));
+  assert.doesNotMatch(markup, /<script>/);
+}
+const twoInputs = "Fill [`Sam Rivera`](copy) and [`sam@example.com`](copy).";
+assert.equal(parseReproInputs(twoInputs).filter((part) => part.kind === "input").length, 2);
+for (const step of ["Select `Active`.", "Type [`unfinished](copy).", "Click `Save`.", "Enter text."]) {
+  assert.equal(parseReproInputs(step).some((part) => part.kind === "input"), false);
+  assert.equal(reproStepMarkdown(step), step);
+}
 assert.equal(pendingReproLabel("starting"), "Starting");
 assert.equal(formatRelativeDate("2026-08-21T11:59:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "1 minute ago");
 assert.equal(formatRelativeDate("2026-08-21T10:00:00.000Z", Date.parse("2026-08-21T12:00:00.000Z")), "2 hours ago");

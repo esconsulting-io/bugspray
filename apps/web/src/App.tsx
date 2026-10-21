@@ -29,6 +29,8 @@ import type {
 } from "@shared/types";
 import { descriptionDisplayLines, descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
+import { parseReproInputs } from "@shared/repro-inputs";
+import { ReproInput } from "./components/repro-input";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   FINDING_SEVERITY_BUCKETS,
@@ -1567,23 +1569,26 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                           )}
                         >
                           {timing ? (
-                            <button
-                              type="button"
-                              className="grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-start gap-2 rounded-md px-2 py-1 text-left hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-                              onClick={() => seekToReproStep(timing)}
-                              aria-current={timing.index === activeReproStep ? "step" : undefined}
-                              aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}`}
-                            >
-                              <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
-                              <span><InlineCodeText>{step}</InlineCodeText></span>
-                              <span className="shrink-0 font-mono text-xs text-slate-500">
-                                {formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}
+                            <div className="relative">
+                              <button
+                                type="button"
+                                className="absolute inset-0 w-full rounded-md hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+                                onClick={() => seekToReproStep(timing)}
+                                aria-current={timing.index === activeReproStep ? "step" : undefined}
+                                aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}`}
+                              />
+                              <span className="pointer-events-none relative grid w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-start gap-2 px-2 py-1">
+                                <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
+                                <span><ReproStepText>{step}</ReproStepText></span>
+                                <span className="shrink-0 font-mono text-xs text-slate-500">
+                                  {formatVideoTime(timing.startMs / MILLISECONDS_PER_SECOND)}
+                                </span>
                               </span>
-                            </button>
+                            </div>
                           ) : (
                             <span className="grid grid-cols-[2rem_minmax(0,1fr)] gap-2 px-2 py-1">
                               <span className="text-right font-bold" aria-hidden="true">{index + 1}.</span>
-                              <span><InlineCodeText>{step}</InlineCodeText></span>
+                              <span><ReproStepText>{step}</ReproStepText></span>
                             </span>
                           )}
                         </li>
@@ -1685,6 +1690,12 @@ export function InlineCodeText({ children }: { children: string }) {
   return <span className="[overflow-wrap:anywhere]">{children.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
     ? <code key={index} className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">{part.slice(1, -1)}</code>
     : part)}</span>;
+}
+
+export function ReproStepText({ children }: { children: string }) {
+  return <span className="[overflow-wrap:anywhere]">{parseReproInputs(children).map((part, index) => part.kind === "input"
+    ? <ReproInput key={index} text={part.text} />
+    : <InlineCodeText key={index}>{part.text}</InlineCodeText>)}</span>;
 }
 
 function FalsePositiveDialog({
