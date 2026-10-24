@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import express from "express";
+import { once } from "node:events";
+import { DatabaseSync } from "node:sqlite";
+import { createAccessControl } from "./access.js";
+import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
+import { registerCatalogRoutes } from "./catalog-routes.js";
+import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
+import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
+
+export async function withCatalogServer(check: (base: string) => Promise<void>, authenticated = false, ui = false) {
+  const root = path.resolve(import.meta.dirname, "../../..");
+  const directory = await mkdtemp(path.join(tmpdir(), "bugspray-catalog-api-"));
+  const port = await availablePort();
+  const base = `http://127.0.0.1:${port}`;
+  const server = startTestServer(root, { PORT: String(port), HOST: "127.0.0.1", NODE_ENV: "development", QA_SUITE_API_ONLY: ui ? "0" : "1", QA_SUITE_DATA_DIR: directory, QA_SUITE_PUBLIC_URL: base, QA_SUITE_TOKEN: authenticated ? "catalog-test-bootstrap-token-32-characters" : "", BUGSPRAY_ADMIN_PASSWORD: authenticated ? "catalog-test-only-password" : "", BUGSPRAY_ENABLE_REPRO_EXECUTION: "0" });
+  try { await waitForServer(server.child, base, server.output); await check(base); }
+  finally { server.child.kill("SIGTERM"); await new Promise<void>(resolve => server.child.exitCode !== null ? resolve() : server.child.once("exit", () => resolve())); await rm(directory, { recursive: true, force: true }); }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const database = new DatabaseSync(":memory:");
+  database.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY)");
+  initializeCatalog(database);
+  const app = express();
+  app.use(express.json());
+  const access = createAccessControl({ enabled: true, adminPassword: "", apiToken: "", publicOrigin: "", secureCookie: false,
+    // Authentication is supplied at its verifier seam; the real middleware and role policy run below.
+    accessJwtVerifier: async assertion => {
+      if (!["read_only", "reviewer"].includes(assertion)) throw new Error("Unknown test identity");
+      return { id: assertion, email: `${assertion}@example.com`, name: assertion, role: assertion as "read_only" | "reviewer" };
+    }, authorizeIdentity: (identity, req) => tenantRoleAllowsRequest(identity.role!, req.method, new URL(req.originalUrl, "http://test").pathname) });
+  app.use("/api", access.requireApiAccess);
+  registerCatalogRoutes(app, createSqliteCatalogStore(database), "https://catalog.example");
+  const listener = app.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  try {
+    const address = listener.address(); assert.ok(address && typeof address === "object");
+    const url = `http://127.0.0.1:${address.port}/api/products`;
+    const request = (role: string, method = "GET", body?: unknown) => fetch(url, { method, headers: { "Content-Type": "application/json", "cf-access-jwt-assertion": role, Origin: new URL(url).origin }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    assert.equal((await request("unknown")).status, 401);
+    assert.equal((await request("read_only", "POST", { requestId: "denied", name: "Denied" })).status, 403);
+    const created = await request("reviewer", "POST", { requestId: "allowed", name: "Allowed" });
+    assert.equal(created.status, 201);
+    const list = await (await request("read_only")).json() as { items: Array<{ author: string }>; capabilities: { canCreateProduct: boolean } };
+    assert.equal(list.capabilities.canCreateProduct, false);
+    assert.equal(list.items[0].author, "user:reviewer");
+  } finally { listener.close(); await once(listener, "close"); database.close(); }
+  await withCatalogServer(async base => {
+    const request = (method: string, body: unknown, id = "") => fetch(`${base}/api/products${id ? `/${id}` : ""}`, jsonRequest(method, body));
+    assert.equal((await fetch(`${base}/api/settings`)).status, 200);
+    const first = await request("POST", { requestId: "create", name: "API Product", description: "Shared with MCP" });
+    assert.equal(first.status, 201);
+    const { result } = await first.json() as { result: { id: string } };
+    assert.equal((await request("POST", { requestId: "create", name: "API Product", description: "Shared with MCP" })).status, 200);
+    assert.equal((await request("POST", { requestId: "dup", name: "api   product" })).status, 409);
+    assert.equal((await request("POST", { requestId: "bad", name: "", actor: "spoof" })).status, 400);
+    assert.equal((await request("PATCH", { requestId: "edit", expectedVersion: 1, description: null }, result.id)).status, 200);
+    const stale = await request("PATCH", { requestId: "stale", expectedVersion: 1, name: "Stale" }, result.id);
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json() as { conflict: { currentVersion: number } }).conflict.currentVersion, 2);
+    assert.equal((await fetch(`${base}/api/products/${result.id}`)).status, 200);
+    assert.equal((await fetch(`${base}/api/products?limit=101`)).status, 400);
+    assert.equal((await fetch(`${base}/api/findings`)).status, 200);
+  });
+  await withCatalogServer(async base => {
+    assert.equal((await fetch(`${base}/api/products`)).status, 401);
+    const response = await fetch(`${base}/api/products`, { ...jsonRequest("POST", { requestId: "auth", name: "Bootstrap product" }), headers: { "Content-Type": "application/json", Authorization: "Bearer catalog-test-bootstrap-token-32-characters" } });
+    assert.equal(response.status, 201, await response.text());
+  }, true);
+  console.log("Catalog HTTP persistence, validation, status codes, auth and existing findings passed");
+}

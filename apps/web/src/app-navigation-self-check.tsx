@@ -41,6 +41,9 @@ assert.match(adminNavigation, /href="\/admin"/);
 assert.match(adminNavigation, /aria-current="page"/);
 
 const settingsNavigation = renderNavigation("/settings");
+const productsNavigation = renderNavigation("/products/p1");
+assert.match(productsNavigation, /href="\/products"/);
+assert.match(productsNavigation, /aria-current="page"/);
 assert.match(settingsNavigation, /aria-current="page"/);
 assert.doesNotMatch(settingsNavigation, /\sbg-slate-100(?:\s|")/);
 

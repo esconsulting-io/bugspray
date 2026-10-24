@@ -14,16 +14,22 @@ export async function authenticateManagedServiceToken(
   const row = await first(env.DB, "SELECT * FROM service_tokens WHERE token_hash = ?", [await hashToken(token)]);
   if (!row || row.revoked_at || (row.expires_at && String(row.expires_at) <= new Date().toISOString())) return null;
   const scopes = parseScopes(row.scopes);
-  if (!scopes.includes(requiredScope)) return null;
+  const catalogReadViaMcp = requiredScope === "read" && /^\/api\/products(?:\/[^/]+)?$/.test(pathname) && scopes.includes("mcp");
+  if (!scopes.includes(requiredScope) && !catalogReadViaMcp) return null;
   const now = new Date();
   const lastUsed = row.last_used_at ? Date.parse(String(row.last_used_at)) : 0;
   if (!Number.isFinite(lastUsed) || now.getTime() - lastUsed > 60 * 60 * 1000) {
     await run(env.DB, "UPDATE service_tokens SET last_used_at = ? WHERE id = ?", [now.toISOString(), String(row.id)]);
   }
-  return { id: String(row.id), name: String(row.name) };
+  return { id: String(row.id), name: String(row.name), scopes };
 }
 
 export function requiredServiceTokenScope(method: string, pathname: string): ServiceTokenScope | null {
+  if (/^\/api\/products(?:\/[^/]+)?$/.test(pathname)) {
+    if (["GET", "HEAD"].includes(method)) return "read";
+    if ((method === "POST" && pathname === "/api/products") || (method === "PATCH" && /^\/api\/products\/[^/]+$/.test(pathname))) return "mcp";
+    return null;
+  }
   if (method === "POST" && pathname === "/mcp") return "mcp";
   if (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(pathname)) return "submit";
   if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) return "submit";

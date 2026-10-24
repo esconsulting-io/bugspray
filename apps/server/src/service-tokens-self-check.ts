@@ -17,6 +17,16 @@ assert.equal(requiredServiceTokenScope("GET", "/api/agent-feedback/feedback_1"),
 assert.equal(requiredServiceTokenScope("GET", "/api/operational-health"), "read");
 assert.equal(requiredServiceTokenScope("HEAD", "/api/operational-health"), "read");
 assert.equal(requiredServiceTokenScope("GET", "/api/agent-feedback"), null);
+assert.equal(requiredServiceTokenScope("GET", "/api/products"), "read");
+assert.equal(requiredServiceTokenScope("POST", "/api/products"), "mcp");
+assert.equal(requiredServiceTokenScope("PATCH", "/api/products/p1"), "mcp");
+assert.equal(requiredServiceTokenScope("DELETE", "/api/products/p1"), null);
+assert.equal(await authenticateManagedServiceToken(tenantA, tenantAToken, "POST", "/api/products"), null);
+const mcpOnly = bindingsWithToken("tenant-a", await hashToken(tenantAToken), ["mcp"]);
+assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "GET", "/api/products"));
+assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "POST", "/api/products"));
+const submitOnly = bindingsWithToken("tenant-a", await hashToken(tenantAToken), ["submit"]);
+assert.equal(await authenticateManagedServiceToken(submitOnly, tenantAToken, "POST", "/api/products"), null);
 
 assert.equal(
   (await authenticateManagedServiceToken(tenantA, tenantAToken, "GET", "/api/findings"))?.id,
@@ -31,12 +41,12 @@ assert.equal(
 
 console.log("service token isolation self-check passed");
 
-function bindingsWithToken(tenantId: string, tokenHash: string) {
+function bindingsWithToken(tenantId: string, tokenHash: string, scopes = ["read"]) {
   const row: Record<string, unknown> = {
     id: `token-${tenantId}`,
     name: `${tenantId} agent`,
     token_hash: tokenHash,
-    scopes: '["read"]',
+    scopes: JSON.stringify(scopes),
     expires_at: new Date(Date.now() + 60_000).toISOString(),
     revoked_at: null,
     last_used_at: new Date().toISOString()

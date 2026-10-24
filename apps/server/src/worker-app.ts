@@ -185,6 +185,9 @@ import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind
 import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
+import { createD1CatalogStore } from "./catalog-d1.js";
+import { createCatalog } from "./catalog.js";
+import { registerCatalogRoutes } from "./catalog-routes.js";
 import {
   authenticateManagedServiceToken,
   serviceTokenScopes
@@ -854,6 +857,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   registerPublicSlackRoutes(app, env);
   registerPublicLinearRoutes(app, env);
   app.use("/api", accessControl.requireApiAccess);
+  registerCatalogRoutes(app, createD1CatalogStore(env.DB), env.QA_SUITE_PUBLIC_URL);
 
   registerApplicationRoutes(app, env, upload, {
     getFinding,
@@ -2203,6 +2207,16 @@ export function createWorkerMcpApiRequest(
     }
 
     if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
+    if (/^\/api\/products(?:\/[^/]+)?$/.test(url.pathname)) {
+      const catalog = createCatalog(createD1CatalogStore(env.DB), {
+        principal: `${activityActor.type}:${activityActor.id}`, canWrite: actorRole !== "read_only", baseUrl: env.QA_SUITE_PUBLIC_URL
+      });
+      const id = url.pathname.split("/")[3];
+      if (method === "GET") return id ? catalog.get(decodeRouteSegment(id)) : catalog.list(Object.fromEntries(url.searchParams));
+      if (method === "POST" && !id) return catalog.create(parseMcpJsonBody(init?.body));
+      if (method === "PATCH" && id) return catalog.update(decodeRouteSegment(id), parseMcpJsonBody(init?.body));
+      throw new HttpError(405, "This product operation is not supported.");
+    }
     if (method === "GET" && url.pathname === "/api/settings") {
       // The MCP guide needs only this public policy flag, not integration credentials/settings.
       const policy = await first(env.DB, "SELECT report_missing_features FROM settings WHERE id = 1");

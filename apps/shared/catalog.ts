@@ -1,0 +1,24 @@
+import { z } from "zod";
+
+export const catalogName = z.string().trim().min(1, "Enter a name.").max(200);
+export const catalogDescription = z.string().max(4000).nullable();
+export const catalogRequestId = z.string().min(1).max(128);
+export const catalogVersion = z.number().int().positive();
+export const createProductSchema = z.object({ requestId: catalogRequestId, name: catalogName, description: catalogDescription.optional() }).strict();
+export const updateProductSchema = z.object({ requestId: catalogRequestId, expectedVersion: catalogVersion, name: catalogName.optional(), description: catalogDescription.optional() }).strict()
+  .refine(value => value.name !== undefined || value.description !== undefined, "Change the name or description.");
+export const productListSchema = z.object({ limit: z.coerce.number().int().min(1).max(100).default(20), cursor: z.string().max(16384).optional() }).strict();
+export const workflowContentSchema = z.object({ name: catalogName, behavior: z.string().trim().min(1).max(16000), expectedResult: z.string().trim().min(1).max(16000), prerequisites: z.string().max(8000).nullable().optional(), steps: z.array(z.string().trim().min(1).max(2000)).max(100).default([]) }).strict()
+  .refine(value => new TextEncoder().encode(JSON.stringify(value)).byteLength <= 256 * 1024, "Workflow content exceeds 256 KiB.");
+export const catalogCapabilitiesSchema = z.object({ canCreateProduct: z.boolean(), canUpdateProduct: z.boolean() });
+const identity = { id: z.string(), name: z.string(), description: z.string().nullable(), ownArchivedAt: z.string().nullable(), effectiveArchived: z.boolean(), version: catalogVersion, author: z.string(), createdAt: z.string(), updatedAt: z.string(), url: z.string(), capabilities: catalogCapabilitiesSchema };
+export const productSchema = z.object(identity);
+export const productListResponseSchema = z.object({ items: z.array(productSchema), nextCursor: z.string().nullable(), capabilities: catalogCapabilitiesSchema });
+export const catalogMutationResponseSchema = z.object({ result: z.object({ id: z.string(), version: catalogVersion, definitionId: z.string().optional(), url: z.string() }), replayed: z.boolean() });
+export type Product = z.infer<typeof productSchema>;
+export type ProductArea = Product & { productId: string };
+export type ProductWorkflow = Omit<ProductArea, "description"> & { areaId: string; definitionId: string };
+export type WorkflowDefinition = z.infer<typeof workflowContentSchema> & { id: string; workflowId: string; sequence: number; author: string; createdAt: string };
+export type CatalogMutation = z.infer<typeof catalogMutationResponseSchema>;
+export type ProductList = z.infer<typeof productListResponseSchema>;
+export function catalogNameKey(name: string) { return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase(); }

@@ -1,0 +1,27 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { createProductSchema, updateProductSchema, productListSchema } from "../../shared/catalog.js";
+
+export function registerCatalogTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
+  const productId = z.string().min(1).max(200);
+  server.registerTool("list_products", {
+    description: "List active products with a bounded continuation cursor. Products describe application identity, not QA results.", inputSchema: productListSchema
+  }, async input => call(() => api(`/products?${new URLSearchParams(Object.entries(input).map(([k, v]) => [k, String(v)]))}`)));
+  server.registerTool("get_product", {
+    description: "Read one product by its stable ID, including its direct UI link and authoring capabilities.", inputSchema: z.object({ productId }).strict()
+  }, async ({ productId: id }) => call(() => api(`/products/${encodeURIComponent(id)}`)));
+  server.registerTool("create_product", {
+    description: "Create a product with a required name and optional description. Reuse requestId when retrying the same save.", inputSchema: createProductSchema
+  }, async input => call(() => api("/products", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+  server.registerTool("update_product", {
+    description: "Edit a product using its last-read expectedVersion. Reuse requestId for retries; conflicts require re-reading.", inputSchema: updateProductSchema.safeExtend({ productId })
+  }, async ({ productId: id, ...input }) => call(() => api(`/products/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+}
+async function call(operation: () => Promise<unknown>) {
+  try { const result = await operation() as Record<string, unknown>; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
+  catch (error) {
+    const e = error as Error & { status?: number; code?: string; fieldErrors?: unknown; conflict?: unknown };
+    const result = { error: e.message, ...(e.status ? { status: e.status } : {}), ...(e.code ? { code: e.code } : {}), ...(e.fieldErrors ? { fieldErrors: e.fieldErrors } : {}), ...(e.conflict ? { conflict: e.conflict } : {}) };
+    return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
+  }
+}

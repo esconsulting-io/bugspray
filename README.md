@@ -45,6 +45,16 @@ BUGSPRAY_UI_PREVIEW=1 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 PORT=3737 pnpm dev
 
 Use a free port for this checkout. Findings and comments remain editable in local SQLite. Settings, connected GitHub/Linear/Slack examples, and admin metrics use read-only display fixtures; provider actions and reproduction execution are blocked. No credentials are included. Demo authentication profiles illustrate states and do not contain login sessions. The preview fixture switch is rejected in production.
 
+## Product catalog
+
+Products provides a shared application catalog through the UI, HTTP API and MCP. Create a product with a name and optional description, open its stable link, and edit its details. Names are unique among active products after Unicode and whitespace normalization. Read-only members can browse; reviewer-or-higher members and authorized MCP automation can create and edit. Product areas, workflow operations, reference videos and QA history are separate increments.
+
+The product endpoints are `GET/POST /api/products` and `GET/PATCH /api/products/:productId`. MCP exposes `list_products`, `get_product`, `create_product` and `update_product` in both local and hosted modes. Mutations require a client-generated `requestId`; edits also require the last-read `expectedVersion`. Reuse the same request ID and content after an ambiguous failure. Conflicts preserve UI drafts and let the author review the current saved version before saving again. Lists default to 20 records, support up to 100, and return an opaque continuation cursor.
+
+`pnpm test:catalog` checks the product service, HTTP/MCP parity, SQLite and actual local D1 transactions, and UI contracts; it also runs within `pnpm test`. Install Chromium with `pnpm exec playwright install chromium`, then run `pnpm test:catalog:browser` for the isolated browser regression suite. The browser suite writes screenshots to a temporary directory (override with `CATALOG_QA_OUTPUT`); its read-only fixture checks presentation, while server tests check authorization.
+
+Apply migration `0043_product_workflow_catalog.sql` before deploying hosted catalog consumers. It introduces the full catalog schema for later increments; this increment exposes product operations only. Local startup initializes that same additive DDL without replaying unrelated hosted migrations. Rollback retains the catalog tables and data. Migration and deployment remain separate operator actions.
+
 ## MCP Server
 
 bugspray exposes a self-describing Streamable HTTP MCP server at `/mcp`. It contains the current typed tools, reporting resources, submission schema, and deterministic Playwright guidance, so clients do not need a separate bugspray skill file. The Settings page generates OAuth-first install commands and configuration for Codex, Claude Code, Cursor, Gemini CLI, and OpenCode.

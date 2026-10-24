@@ -1,11 +1,14 @@
 export const expectedRemoteMcpToolNames = [
   "assign_finding",
+  "create_product",
   "get_feedback",
   "get_finding",
   "get_finding_video_download",
   "get_ingestion_stats",
+  "get_product",
   "get_reporting_guide",
   "list_auth_profiles",
+  "list_products",
   "replace_repro_script",
   "retry_repro_validation",
   "run_finding_repro",
@@ -15,6 +18,7 @@ export const expectedRemoteMcpToolNames = [
   "submit_fix_verification",
   "update_finding_severity",
   "update_finding_status",
+  "update_product",
   "validate_repro_script",
   "wait_for_findings",
   "withdraw_validation_draft"
