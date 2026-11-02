@@ -263,8 +263,8 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
             className="text-base text-slate-950"
             style={{
               fontFamily: '"Open Sans Variable", sans-serif',
-              fontWeight: 725,
-              letterSpacing: "-0.03em",
+              fontWeight: 800,
+              letterSpacing: "-0.015em",
             }}
           >
             bugspray.io
