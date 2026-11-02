@@ -71,6 +71,7 @@ let heldLinearIssueCreation: {
   release: Promise<void>;
 } | null = null;
 const githubIssueLabels = new Set<string>();
+let githubIssueCreationStatus = 201;
 const githubServer = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -91,6 +92,9 @@ const githubServer = createServer(async (req, res) => {
     });
   }
   if (pathname === "/repos/acme/widgets/issues" && req.headers.authorization === "Bearer installation-token") {
+    if (githubIssueCreationStatus === 410) {
+      return sendJson(res, 410, { message: "Issues are disabled for this repo" });
+    }
     return sendJson(res, 201, { number: 42, html_url: "https://github.com/acme/widgets/issues/42" });
   }
   if (pathname === "/repos/acme/widgets/issues/42" && req.method === "GET" &&
@@ -803,6 +807,17 @@ try {
   assert.equal("reproRuns" in legacyStatus, false);
   assert.equal("description" in legacyStatus, false);
   assert.equal((await fetch(`${baseUrl}/api/findings/finding_legacy?view=history`)).status, 400);
+
+  githubIssueCreationStatus = 410;
+  const disabledGithub = await json<{ error: string }>(
+    `${baseUrl}/api/findings/finding_legacy/github`, { method: "POST" }, 400
+  );
+  assert.equal(disabledGithub.error,
+    "GitHub Issues are disabled for acme/widgets. Choose a repository with Issues enabled in Bugspray Settings.");
+  assert.equal((await json<{ githubIssueUrl: string | null }>(
+    `${baseUrl}/api/findings/finding_legacy`
+  )).githubIssueUrl, null);
+  githubIssueCreationStatus = 201;
 
   const createdGithub = await json<{ created: boolean; issue: { number: number; url: string } }>(
     `${baseUrl}/api/findings/finding_legacy/github`,
