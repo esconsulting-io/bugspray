@@ -8,6 +8,7 @@ import type {
 } from "../../shared/types.js";
 import { findingSeverityLevel } from "../../shared/severity.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
+import { badRequest } from "./validation.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
 // GitHub rejects any REST request without a User-Agent, with a 403 and an HTML
@@ -186,6 +187,7 @@ export async function listGitHubRepositories(config: GitHubAppConfig, installati
   }
 }
 
+/** Creates an issue, reporting disabled repository Issues as an actionable configuration error. */
 export async function createGitHubAppIssue(
   config: GitHubAppConfig,
   installationId: number,
@@ -201,6 +203,11 @@ export async function createGitHubAppIssue(
       "Content-Type": "application/json"
     },
     body: JSON.stringify({ title, body })
+  }).catch((error: unknown) => {
+    if (error instanceof GitHubApiError && error.httpStatus === 410) {
+      throw badRequest(`GitHub Issues are disabled for ${repository.fullName}. Choose a repository with Issues enabled in Bugspray Settings.`);
+    }
+    throw error;
   });
   const result = await response.json() as { number?: number; html_url?: string };
   if (!Number.isInteger(result.number) || !result.html_url) {
@@ -806,7 +813,7 @@ class GitHubApiError extends Error {
   /** True when GitHub reported the resource gone, which a caller may treat as a recoverable state. */
   notFound: boolean;
 
-  constructor(message: string, httpStatus = 0) {
+  constructor(message: string, readonly httpStatus = 0) {
     super(message);
     this.notFound = httpStatus === 404 || httpStatus === 410;
   }

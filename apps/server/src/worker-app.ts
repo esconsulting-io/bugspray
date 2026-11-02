@@ -5432,7 +5432,7 @@ async function createGitHubIssue(env: BugsprayBindings, finding: Finding, bugspr
       ...workerGitHubBrokerTarget(target),
       title: finding.title,
       body: issueDescription(finding, bugsprayUrl)
-    });
+    }, { preserveSafeClientErrors: true });
   }
   return createGitHubAppIssue(
     target.config!,

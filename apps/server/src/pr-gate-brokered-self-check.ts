@@ -166,6 +166,7 @@ const checkRuns = new Map<number, { id: number; head_sha: string; name: string; 
 const comments = new Map<number, { id: number; body: string; pullRequestNumber: number }>();
 let nextCheckRunId = 900;
 let nextCommentId = 500;
+let githubIssueCreationStatus = 410;
 
 // GitHub serves repository archives from a host of its own, which the tarball endpoint redirects
 // to. Nothing about that host is authenticated with the installation token.
@@ -191,6 +192,10 @@ globalThis.fetch = async (input, init) => {
     return Response.json({ token: "installation-token" }, { status: 201 });
   }
   assert.equal(String(new Headers(init?.headers).get("authorization")), "Bearer installation-token");
+  if (url.pathname === "/repos/acme/widgets/issues" && method === "POST") {
+    return Response.json({ message: githubIssueCreationStatus === 410
+      ? "Issues are disabled for this repo" : "Private upstream diagnostic" }, { status: githubIssueCreationStatus });
+  }
   if (url.pathname === "/repos/acme/widgets/pulls/1234" && method === "GET") {
     return Response.json({ html_url: "https://github.com/acme/widgets/pull/1234", head: { sha: "b".repeat(40) } });
   }
@@ -798,6 +803,33 @@ const borrowed = await originalFetch(
   }
 );
 assert.ok(borrowed.status >= 400, "a runner token from another job cannot report this one's analysis");
+
+tenantDatabase.prepare(`INSERT INTO findings
+  (id, title, description, severity, status, repro_steps, created_at, updated_at)
+  VALUES ('finding_github_error', 'Meeting name sorting', 'Meetings remain unsorted.', 3.8, 'open', '[]', ?, ?)`
+).run(now, now);
+const loginResponse = await originalFetch(`${origin}/api/session`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json", Origin: publicOrigin },
+  body: JSON.stringify({ password: tenantBindings.BUGSPRAY_ADMIN_PASSWORD })
+});
+assert.equal(loginResponse.status, 200);
+const sessionCookie = loginResponse.headers.get("set-cookie")!.split(";")[0]!;
+for (const [upstreamStatus, expectedStatus, expectedMessage] of [
+  [410, 400, "GitHub Issues are disabled for acme/widgets. Choose a repository with Issues enabled in Bugspray Settings."],
+  [403, 502, "Bugspray could not complete the request."]
+] as const) {
+  githubIssueCreationStatus = upstreamStatus;
+  const response = await originalFetch(`${origin}/api/findings/finding_github_error/github`, {
+    method: "POST", headers: { Cookie: sessionCookie, Origin: publicOrigin }
+  });
+  assert.equal(response.status, expectedStatus);
+  assert.deepEqual(await response.json(), { error: expectedMessage });
+  assert.equal(tenantDatabase.prepare("SELECT github_issue_url FROM findings WHERE id = 'finding_github_error'")
+    .get()?.github_issue_url, null);
+}
+assert.equal(tenantDatabase.prepare("SELECT github_repository FROM settings WHERE id = 1").get()?.github_repository,
+  "acme/widgets");
 
 server.close();
 globalThis.fetch = originalFetch;
