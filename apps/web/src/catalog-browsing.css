@@ -119,3 +119,6 @@
 .catalog-workflow-toolbar[hidden], .catalog-search-scope[hidden] { display:none; }
 .catalog-workflow-toolbar-hidden { padding-top:0; }
 .catalog-workflow-toolbar-hidden .catalog-pagination { padding-top:30px; }
+
+.catalog-product-areas-page .catalog-page-description { margin-top:14px; }
+.catalog-product-metadata { display:flex; flex-wrap:wrap; gap:24px; padding-top:18px; color:var(--catalog-muted); font-size:13px; line-height:16px; }
