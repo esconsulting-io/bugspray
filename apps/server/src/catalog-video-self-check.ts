@@ -32,6 +32,8 @@ export async function checkVideos(store: CatalogStore, storage?: CatalogVideoSto
   const video = await videoFixture(), input = { requestId: "video-attach", expectedVersion: 1, title: "Synthetic walkthrough", video, capturedAt: "2026-01-01T10:00:00Z", captureContext: "Synthetic app" };
   const fails = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (e: unknown) => e instanceof CatalogError && e.code === code);
   await fails(reader.attachWorkflowVideo(w, input), "forbidden");
+  await fails(owner.attachWorkflowVideo(w, { ...input, uploadId: "mixed-inline-and-staged" }), "validation");
+  if (memory.multipart) assert.equal((await owner.listWorkflowVideos(w)).limits.staged?.maxBytes, 500 * 1024 * 1024);
   await fails(owner.attachWorkflowVideo(w, { ...input, illustratedDefinitionId: (await owner.getWorkflow(other)).definitionId }), "not_found");
   for (const bad of [{ ...video, dataBase64: Buffer.from("not a video").toString("base64") }, { ...video, mimeType: "text/html" }, { ...video, filename: "wrong.webm" }]) await fails(owner.attachWorkflowVideo(w, { ...input, video: bad }), "unsupported_media");
   await fails(owner.attachWorkflowVideo(w, { ...input, title: " " }), "validation");

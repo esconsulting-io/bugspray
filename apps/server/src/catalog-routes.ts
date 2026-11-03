@@ -9,7 +9,7 @@ export function catalogErrorBody(error: CatalogError) {
   return { error: error.message, code: error.code, ...(error.fieldErrors ? { fieldErrors: error.fieldErrors } : {}), ...(error.conflict ? { conflict: error.conflict } : {}) };
 }
 export function registerCatalogRoutes(app: express.Express, store: CatalogStore, baseUrl: string, videoOptions: Pick<CatalogVideoContext, "videoStorage" | "downloadKey"> = {}) {
-  app.all(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId", "/api/product-workflows/:workflowId/videos/:artifactId/replace", "/api/product-workflows/:workflowId/videos/:artifactId/download", "/api/products", "/api/products/:productId", "/api/products/:productId/archive", "/api/products/:productId/restore", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/archive", "/api/product-areas/:areaId/restore", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/move", "/api/product-workflows/:workflowId/archive", "/api/product-workflows/:workflowId/restore", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
+  app.all(["/api/product-workflows/:workflowId/video-uploads", "/api/product-workflows/:workflowId/video-uploads/:uploadId", "/api/product-workflows/:workflowId/video-uploads/:uploadId/complete", "/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", "/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId", "/api/product-workflows/:workflowId/videos/:artifactId/replace", "/api/product-workflows/:workflowId/videos/:artifactId/download", "/api/products", "/api/products/:productId", "/api/products/:productId/archive", "/api/products/:productId/restore", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/archive", "/api/product-areas/:areaId/restore", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/move", "/api/product-workflows/:workflowId/archive", "/api/product-workflows/:workflowId/restore", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
     const identity = res.locals.bugsprayIdentity;
     const token = res.locals.bugsprayServiceToken;
     const context: CatalogVideoContext = { ...videoOptions,
@@ -20,10 +20,10 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
     const catalog = createCatalog(store, context);
     try {
       const result = await dispatchCatalog(catalog, req.method, req.path, req.query, req.body);
-      return res.status(req.method === "POST" && !isCatalogBatchRead(req.method, req.path) && !req.path.includes("/videos") && !/\/(move|archive|restore)$/.test(req.path) && !("replayed" in result && result.replayed) ? 201 : 200).json(result);
+      return res.status(req.method === "POST" && !isCatalogBatchRead(req.method, req.path) && !req.path.includes("/videos") && !req.path.includes("/video-uploads/") && !/\/(move|archive|restore)$/.test(req.path) && !("replayed" in result && result.replayed) ? 201 : 200).json(result);
     } catch (error) {
       if (error instanceof CatalogError) {
-        if (error.status === 405) res.setHeader("Allow", isCatalogBatchRead("POST", req.path) ? "POST" : req.path.includes("/videos") ? (/\/(download|replace)$/.test(req.path) ? "POST" : /\/videos\/[^/]+$/.test(req.path) ? "PATCH, DELETE" : "GET, HEAD, POST") : /\/(move|archive|restore)$/.test(req.path) || req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? (req.path.includes("/definitions") || req.path === "/api/product-workflows" ? "GET, HEAD" : "GET, HEAD, PATCH") : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
+        if (error.status === 405) res.setHeader("Allow", req.path.includes("/video-uploads") ? (req.path.includes("/parts/") ? "PUT" : req.path.endsWith("/complete") || req.path.endsWith("/video-uploads") ? "POST" : "GET, HEAD") : isCatalogBatchRead("POST", req.path) ? "POST" : req.path.includes("/videos") ? (/\/(download|replace)$/.test(req.path) ? "POST" : /\/videos\/[^/]+$/.test(req.path) ? "PATCH, DELETE" : "GET, HEAD, POST") : /\/(move|archive|restore)$/.test(req.path) || req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? (req.path.includes("/definitions") || req.path === "/api/product-workflows" ? "GET, HEAD" : "GET, HEAD, PATCH") : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
         return res.status(error.status).json(catalogErrorBody(error));
       }
       next(error);
@@ -31,7 +31,7 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
   });
 }
 
-export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/(?:areas|archive|restore))?)?|product-areas\/[^/]+(?:\/(?:workflows|archive|restore))?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|videos(?:\/[^/]+(?:\/(?:download|replace))?)?|definitions(?:\/[^/]+)?))?)?)$/;
+export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/(?:areas|archive|restore))?)?|product-areas\/[^/]+(?:\/(?:workflows|archive|restore))?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|video-uploads(?:\/[^/]+(?:\/(?:complete|parts\/[^/]+))?)?|videos(?:\/[^/]+(?:\/(?:download|replace))?)?|definitions(?:\/[^/]+)?))?)?)$/;
 export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>, method: string, path: string, query: unknown, body: unknown) {
   let parts: string[];
   try { parts = path.split("/").map(decodeURIComponent); }
@@ -42,6 +42,17 @@ export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>,
       if (method !== "POST") return unsupported();
       if (Object.keys(query as object).length) throw new CatalogError(400, "validation", "Batch lookup accepts no query fields.");
       return id === "resolve-current" ? catalog.resolveCurrentWorkflows(body) : catalog.resolveWorkflowDefinitions(body);
+    }
+    if (parts[4] === "video-uploads") {
+      if (Object.keys(query as object).length) throw new CatalogError(400,"validation","Upload operations accept no query fields.");
+      if (!parts[5]) return method === "POST" ? catalog.initializeWorkflowVideoUpload(id,body) : unsupported();
+      if (parts[6] === "complete") return method === "POST" ? catalog.completeWorkflowVideoUpload(id,parts[5]) : unsupported();
+      if (parts[6] === "parts") {
+        if (method !== "PUT") return unsupported();
+        if (!(body instanceof Uint8Array)) throw new CatalogError(415,"unsupported_media","Upload parts with application/octet-stream.");
+        return catalog.putWorkflowVideoUploadPart(id,parts[5],Number(parts[7]),body);
+      }
+      return ["GET","HEAD"].includes(method) ? catalog.getWorkflowVideoUpload(id,parts[5]) : unsupported();
     }
     if (parts[4] === "videos") {
       if (parts[5]) {

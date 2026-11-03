@@ -29,6 +29,7 @@ export async function authenticateManagedServiceToken(
 
 export function requiredServiceTokenScope(method: string, pathname: string): ServiceTokenScope | null {
   if (isCatalogVideoMutation(method, pathname)) return "mcp";
+  if (/^\/api\/product-workflows\/[^/]+\/video-uploads(?:\/[^/]+(?:\/(?:complete|parts\/[^/]+))?)?$/.test(pathname)) return ["GET","HEAD","POST","PUT"].includes(method) ? "mcp" : null;
   if (isCatalogBatchRead(method, pathname)) return "read";
   if (/^\/api\/product-workflows\/[^/]+\/videos(?:\/[^/]+\/download)?$/.test(pathname)) {
     if (["GET", "HEAD"].includes(method) || (method === "POST" && pathname.endsWith("/download"))) return "read";

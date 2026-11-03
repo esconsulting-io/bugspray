@@ -2,7 +2,7 @@ import { registerSuitePlanningRoute, planningRouteInput } from "./suite-planning
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
 import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
-import { catalogVideoJsonParser } from "./catalog-video-body.js";
+import { catalogVideoJsonParser, catalogVideoPartParser } from "./catalog-video-body.js";
 import {
   AGENT_FEEDBACK_RECENT_LIMIT,
   isTenantRole,
@@ -843,6 +843,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   registerPublicBrokerRoutes(app, env);
   registerPublicGitHubWebhookRoute(app, env, stopRunnerJob);
   app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
+  app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
   app.use(express.json({ limit: "42mb" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");

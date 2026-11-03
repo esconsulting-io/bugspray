@@ -9,3 +9,11 @@ export const catalogVideoJsonParser: express.RequestHandler = (req, res, next) =
     } else next(error);
   });
 };
+
+const parsePart = express.raw({ type: "application/octet-stream", limit: 20 * 1024 * 1024 });
+export const catalogVideoPartParser: express.RequestHandler = (req,res,next) => {
+  parsePart(req,res,error => {
+    if ((error as {status?:number}|undefined)?.status===413) res.status(413).json({error:"Each video part must be at most 20 MiB.",code:"part_too_large"});
+    else next(error);
+  });
+};
