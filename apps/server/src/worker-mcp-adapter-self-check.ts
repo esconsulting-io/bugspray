@@ -1,3 +1,5 @@
+import { videoFixture } from "./catalog-video-self-check.js";
+import { requestHasReadAccess } from "./access.js";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -3521,5 +3523,31 @@ assert.equal((await catalogReadOnly(`/products/${catalogCreated.result.id}`) as 
 await assert.rejects(catalogReadOnly("/products", { method: "POST", body: JSON.stringify({ requestId: "worker-denied", name: "Denied" }) }), /role cannot perform/);
 await assert.rejects(catalogReadOnly(`/products/${catalogCreated.result.id}`, { method: "PATCH", body: JSON.stringify({ requestId: "worker-denied", expectedVersion: 1, name: "Denied" }) }), /role cannot perform/);
 assert.equal((await catalogReadOnly("/products") as { capabilities: { canCreateProduct: boolean } }).capabilities.canCreateProduct, false);
+const videoArea = await catalogReviewer(`/products/${catalogCreated.result.id}/areas`, { method: "POST", body: JSON.stringify({ requestId: "worker-video-area", name: "Reference clips" }) }) as { result: { id: string } };
+const videoWorkflow = await catalogReviewer(`/product-areas/${videoArea.result.id}/workflows`, { method: "POST", body: JSON.stringify({ requestId: "worker-video-workflow", name: "Reference workflow", behavior: "Open", expectedResult: "Visible" }) }) as { result: { id: string } };
+const videoPath = `/product-workflows/${videoWorkflow.result.id}/videos`;
+const videoInput = { requestId: "worker-video", expectedVersion: 1, title: "Synthetic MP4", video: await videoFixture() };
+await assert.rejects(catalogReadOnly(videoPath, { method: "POST", body: JSON.stringify(videoInput) }), /role cannot perform/);
+await catalogReviewer(videoPath, { method: "POST", body: JSON.stringify(videoInput) });
+const videoDescriptors = await catalogReadOnly(videoPath) as { items: { artifactId: string; url: string }[] };
+assert.equal(videoDescriptors.items.length, 1);
+assert.doesNotMatch(JSON.stringify(videoDescriptors), /object_key|storage_key|storagePath|dataBase64/);
+const workflowDownload = await catalogReadOnly(`${videoPath}/${videoDescriptors.items[0].artifactId}/download`, { method: "POST", body: "{}" }) as { downloadUrl: string };
+for (const method of ["GET", "HEAD"]) {
+  const response = await createWorkerArtifactResponse(new Request(workflowDownload.downloadUrl, { method, headers: { Range: "bytes=0-15" } }), bindings);
+  assert.equal(response.status, 206); assert.equal(response.headers.get("Content-Length"), "16");
+  assert.equal((await response.arrayBuffer()).byteLength, method === "HEAD" ? 0 : 16);
+}
+await assert.rejects(catalogReadOnly(`${videoPath}/${detail.artifacts[0].id}/download`, { method: "POST", body: "{}" }), /not found/);
+// This is the exact normal-playback access seam: verification resolves current membership each time.
+const member = { id: "video-member", email: "video-member@example.com", name: "Video member" };
+database.prepare("INSERT INTO tenant_memberships(email,role,created_at,updated_at) VALUES (?,'read_only','now','now')").run(member.email);
+const playback = new Request(`${bindings.QA_SUITE_PUBLIC_URL}${videoDescriptors.items[0].url}`, { headers: { "cf-access-jwt-assertion": "verified-at-seam" } });
+const currentMembership = async () => resolveTenantMember(bindings, member);
+assert.equal(await requestHasReadAccess(playback, "", bindings.QA_SUITE_TOKEN, currentMembership), true);
+database.prepare("DELETE FROM tenant_memberships WHERE email = ?").run(member.email);
+assert.equal(await requestHasReadAccess(playback, "", bindings.QA_SUITE_TOKEN, currentMembership), false);
+// Issued capabilities deliberately remain usable until their five-minute expiry.
+assert.equal((await createWorkerArtifactResponse(new Request(workflowDownload.downloadUrl), bindings)).status, 200);
 database.close();
 console.log("Worker MCP adapter self-check passed");

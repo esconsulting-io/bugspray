@@ -14,6 +14,8 @@ export function tenantRoleAllowsRequest(role: TenantRole, method: string, pathna
 
 function requiredRole(method: string, pathname: string): TenantRole {
   const routePath = pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  if (method === "POST" && /^\/api\/product-workflows\/[^/]+\/videos\/[^/]+\/download$/.test(routePath)) return "read_only";
+  if (method === "POST" && /^\/api\/product-workflows\/[^/]+\/videos$/.test(routePath)) return "reviewer";
   if (routePath === "/api/admin/metrics") return "admin";
   if (
     ((routePath === "/api/members" || routePath.startsWith("/api/members/")) && !["GET", "HEAD"].includes(method)) ||

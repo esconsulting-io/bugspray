@@ -1,5 +1,6 @@
 import { CatalogError, catalogReceipt, catalogWriteError, parseCatalog, type CatalogContext } from "./catalog-common.js";
 export { CatalogError, type CatalogContext } from "./catalog-common.js";
+import { catalogVideos, type CatalogVideoContext } from "./catalog-videos.js";
 import { workflowCatalog } from "./catalog-workflows.js";
 import { archiveCatalogEntitySchema, restoreCatalogEntitySchema, catalogNameKey, createProductSchema, productListSchema, updateProductSchema, type Product, type ProductArea } from "../../shared/catalog.js";
 import type { CatalogCommand, CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
@@ -121,14 +122,14 @@ function entities(store: CatalogStore, context: CatalogContext, parentId?: strin
   };
 }
 
-export function createCatalog(store: CatalogStore, context: CatalogContext) {
-  const products = entities(store, context);
+export function createCatalog(store: CatalogStore, context: CatalogVideoContext) {
+  const products = entities(store, context), workflows = workflowCatalog(store, context);
   async function areaParent(id: string, productId?: string) {
     const row = (await store.all("SELECT product_id FROM product_areas WHERE id = ?", [id]))[0];
     if (!row || (productId !== undefined && row.product_id !== productId)) throw new CatalogError(404, "not_found", "Area not found in this product.");
     return String(row.product_id);
   }
-  return { ...products, ...workflowCatalog(store, context),
+  return { ...products, ...workflows, ...catalogVideos(store, context, workflows),
     createArea: (productId: string, input: unknown) => entities(store, context, productId).create(input),
     listAreas: (productId: string, input: unknown = {}) => entities(store, context, productId).list(input),
     async getArea(id: string, productId?: string): Promise<ProductArea> { return await entities(store, context, await areaParent(id, productId)).get(id) as ProductArea; },

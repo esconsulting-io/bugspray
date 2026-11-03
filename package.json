@@ -51,7 +51,7 @@
     "mcp": "tsx apps/server/src/mcp.ts",
     "qa-submit": "tsx apps/server/src/qa-submit.ts",
     "preview:seed": "tsx scripts/seed-ui-preview.ts",
-    "test:catalog": "tsx apps/server/src/catalog-search-self-check.ts && tsx apps/server/src/catalog-ancestor-self-check.ts && tsx apps/server/src/catalog-lifecycle-self-check.ts && tsx apps/server/src/catalog-history-self-check.ts && tsx apps/server/src/catalog-workflow-self-check.ts && tsx apps/server/src/catalog-self-check.ts && tsx apps/server/src/catalog-api-self-check.ts && tsx apps/server/src/catalog-mcp-self-check.ts && tsx apps/server/src/catalog-d1-self-check.ts && tsx apps/web/src/catalog-self-check.tsx && tsx apps/web/src/catalog-browser-self-check.ts",
+    "test:catalog": "tsx apps/server/src/catalog-search-self-check.ts && tsx apps/server/src/catalog-video-self-check.ts && tsx apps/server/src/catalog-video-api-self-check.ts && tsx apps/web/src/catalog-video-browser-self-check.ts && tsx apps/server/src/catalog-ancestor-self-check.ts && tsx apps/server/src/catalog-lifecycle-self-check.ts && tsx apps/server/src/catalog-history-self-check.ts && tsx apps/server/src/catalog-workflow-self-check.ts && tsx apps/server/src/catalog-self-check.ts && tsx apps/server/src/catalog-api-self-check.ts && tsx apps/server/src/catalog-mcp-self-check.ts && tsx apps/server/src/catalog-d1-self-check.ts && tsx apps/web/src/catalog-self-check.tsx && tsx apps/web/src/catalog-browser-self-check.ts",
     "test:catalog:browser": "tsx apps/web/src/catalog-browser-self-check.ts",
     "registry": "tsx scripts/suite-registry.ts",
     "test:planning": "tsx apps/server/src/suite-planning-self-check.ts",

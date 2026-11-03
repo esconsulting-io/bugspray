@@ -142,7 +142,7 @@ export async function checkAncestorTools(client: import("@modelcontextprotocol/s
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY)"); initializeCatalog(db);
+  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY,finding_id TEXT,repro_run_id TEXT,kind TEXT,filename TEXT,mime_type TEXT,size_bytes INTEGER,storage_path TEXT,created_at TEXT)"); initializeCatalog(db);
   try { await checkAncestors(createSqliteCatalogStore(db)); } finally { db.close(); }
   console.log("Ancestor lifecycle own flags, effective discovery, counts, immutable history, naming rollback, replay and access passed");
 }
