@@ -1,3 +1,4 @@
+import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -40,7 +41,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   try {
     const address = listener.address(); assert.ok(address && typeof address === "object");
     const url = `http://127.0.0.1:${address.port}/api/products`;
-    const request = (role: string, method = "GET", body?: unknown) => fetch(url, { method, headers: { "Content-Type": "application/json", "cf-access-jwt-assertion": role, Origin: new URL(url).origin }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const request = (role: string, method = "GET", body?: unknown, target = url) => fetch(target, { method, headers: { "Content-Type": "application/json", "cf-access-jwt-assertion": role, Origin: new URL(url).origin }, ...(body ? { body: JSON.stringify(body) } : {}) });
     assert.equal((await request("unknown")).status, 401);
     assert.equal((await request("read_only", "POST", { requestId: "denied", name: "Denied" })).status, 403);
     const created = await request("reviewer", "POST", { requestId: "allowed", name: "Allowed" });
@@ -48,8 +49,21 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const list = await (await request("read_only")).json() as { items: Array<{ author: string }>; capabilities: { canCreateProduct: boolean } };
     assert.equal(list.capabilities.canCreateProduct, false);
     assert.equal(list.items[0].author, "user:reviewer");
+    const productId = (await created.json() as { result: { id: string } }).result.id;
+    const areaUrl = `${url}/${productId}/areas`;
+    assert.equal((await request("unknown", "GET", undefined, areaUrl)).status, 401);
+    assert.equal((await request("read_only", "POST", { requestId: "denied-area", name: "Denied" }, areaUrl)).status, 403);
+    const areaResponse = await request("reviewer", "POST", { requestId: "allowed-area", name: "Allowed area" }, areaUrl);
+    assert.equal(areaResponse.status, 201);
+    const areaId = (await areaResponse.json() as { result: { id: string } }).result.id;
+    const detailUrl = `${url.replace(/products$/, "product-areas")}/${areaId}`;
+    assert.equal((await request("read_only", "PATCH", { requestId: "denied-area-edit", expectedVersion: 1, name: "Denied" }, detailUrl)).status, 403);
+    const areaDetail = await (await request("read_only", "GET", undefined, detailUrl)).json() as { author: string; capabilities: { canUpdateArea: boolean } };
+    assert.equal(areaDetail.author, "user:reviewer"); assert.equal(areaDetail.capabilities.canUpdateArea, false);
+
   } finally { listener.close(); await once(listener, "close"); database.close(); }
   await withCatalogServer(async base => {
+    await checkAreaAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
     const request = (method: string, body: unknown, id = "") => fetch(`${base}/api/products${id ? `/${id}` : ""}`, jsonRequest(method, body));
     assert.equal((await fetch(`${base}/api/settings`)).status, 200);
     const first = await request("POST", { requestId: "create", name: "API Product", description: "Shared with MCP" });

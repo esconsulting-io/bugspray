@@ -187,7 +187,7 @@ import { reproStepNumbers } from "./repro-script-preflight.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 import { createD1CatalogStore } from "./catalog-d1.js";
 import { createCatalog } from "./catalog.js";
-import { registerCatalogRoutes } from "./catalog-routes.js";
+import { registerCatalogRoutes, dispatchCatalog, catalogRoutePattern } from "./catalog-routes.js";
 import {
   authenticateManagedServiceToken,
   serviceTokenScopes
@@ -2207,15 +2207,11 @@ export function createWorkerMcpApiRequest(
     }
 
     if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
-    if (/^\/api\/products(?:\/[^/]+)?$/.test(url.pathname)) {
+    if (catalogRoutePattern.test(url.pathname)) {
       const catalog = createCatalog(createD1CatalogStore(env.DB), {
         principal: `${activityActor.type}:${activityActor.id}`, canWrite: actorRole !== "read_only", baseUrl: env.QA_SUITE_PUBLIC_URL
       });
-      const id = url.pathname.split("/")[3];
-      if (method === "GET") return id ? catalog.get(decodeRouteSegment(id)) : catalog.list(Object.fromEntries(url.searchParams));
-      if (method === "POST" && !id) return catalog.create(parseMcpJsonBody(init?.body));
-      if (method === "PATCH" && id) return catalog.update(decodeRouteSegment(id), parseMcpJsonBody(init?.body));
-      throw new HttpError(405, "This product operation is not supported.");
+      return dispatchCatalog(catalog, method, url.pathname, Object.fromEntries(url.searchParams), ["POST", "PATCH"].includes(method) ? parseMcpJsonBody(init?.body) : undefined);
     }
     if (method === "GET" && url.pathname === "/api/settings") {
       // The MCP guide needs only this public policy flag, not integration credentials/settings.

@@ -1,10 +1,11 @@
+import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { getPlatformProxy, unstable_splitSqlQuery } from "wrangler";
 import { createD1CatalogStore } from "./catalog-d1.js";
-import { checkProducts } from "./catalog-self-check.js";
+import { checkProducts, checkAreas } from "./catalog-self-check.js";
 import { createWorkerMcpApiRequest } from "./worker-app.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { createBugsprayMcpServer } from "./mcp.js";
@@ -23,6 +24,7 @@ try {
   }
   const store = createD1CatalogStore(db);
   await checkProducts(store);
+  await checkAreas(store);
   const before = await db.prepare("SELECT COUNT(*) AS n FROM products").first<{ n: number }>();
   await assert.rejects(db.batch([
     db.prepare("INSERT INTO products (id,name,name_key,version,author,created_at,updated_at) VALUES ('rollback','Rollback','rollback',1,'test','now','now')"),
@@ -38,6 +40,7 @@ try {
   await assert.rejects(db.prepare("DELETE FROM products WHERE id = ?").bind(parents[0].id).run());
   const env = { DB: db, BUGSPRAY_ADMIN_PASSWORD: "catalog-d1-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", BUGSPRAY_TENANT_ID: "catalog-d1", BUGSPRAY_TENANT_NAME: "Catalog D1 check", QA_SUITE_PUBLIC_URL: "https://catalog.example", QA_SUITE_TOKEN: "catalog-fixture-token-at-least-32-characters" } as BugsprayBindings;
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
+  const { id: areaId, parent: areaParent } = await checkAreaAdapter(api);
   const server = createBugsprayMcpServer({ apiRequest: api, authenticatedDiscovery: false, apiToken: "" });
   const client = new Client({ name: "catalog-d1", version: "1.0" });
   const [a, b] = InMemoryTransport.createLinkedPair();
@@ -47,8 +50,25 @@ try {
     assert.ok(!created.isError, JSON.stringify(created));
     const id = (created.structuredContent as { result: { id: string } }).result.id;
     assert.equal((await api(`/products/${id}`) as { author: string }).author, "user:d1-reviewer");
+    const areaInput = { productId: areaParent, requestId: "hosted-area-tool", name: "Hosted tool area" };
+    const hostedArea = await client.callTool({ name: "create_product_area", arguments: areaInput });
+    assert.ok(!hostedArea.isError, JSON.stringify(hostedArea));
+    const hostedId = (hostedArea.structuredContent as { result: { id: string } }).result.id;
+    const replay = await client.callTool({ name: "create_product_area", arguments: areaInput });
+    assert.equal((replay.structuredContent as { replayed: boolean }).replayed, true);
+    const edited = await client.callTool({ name: "update_product_area", arguments: { areaId: hostedId, requestId: "hosted-area-edit", expectedVersion: 1, name: "Hosted renamed" } });
+    assert.ok(!edited.isError, JSON.stringify(edited));
+    const staleArea = await client.callTool({ name: "update_product_area", arguments: { areaId: hostedId, requestId: "hosted-area-stale", expectedVersion: 1, name: "Stale" } });
+    assert.equal((staleArea.structuredContent as { code: string }).code, "version_conflict");
+    const listed = await client.callTool({ name: "list_product_areas", arguments: { productId: areaParent, limit: 1 } });
+    assert.ok(!listed.isError, JSON.stringify(listed));
+    const areaTool = await client.callTool({ name: "get_product_area", arguments: { areaId, productId: areaParent } });
+    assert.equal((areaTool.structuredContent as { author: string }).author, "user:d1-reviewer");
     const reader = createWorkerMcpApiRequest(env, undefined, "read_only");
     assert.equal((await reader(`/products/${id}`) as { capabilities: { canUpdateProduct: boolean } }).capabilities.canUpdateProduct, false);
+    assert.equal((await reader(`/product-areas/${areaId}`) as { capabilities: { canUpdateArea: boolean } }).capabilities.canUpdateArea, false);
+    await assert.rejects(reader(`/products/${areaParent}/areas`, { method: "POST", body: JSON.stringify({ requestId: "denied-area", name: "Denied" }) }), /role cannot perform/);
+    await assert.rejects(reader(`/product-areas/${areaId}`, { method: "PATCH", body: JSON.stringify({ requestId: "denied-edit", expectedVersion: 2, name: "Denied" }) }), /role cannot perform/);
     await assert.rejects(reader("/products", { method: "POST", body: JSON.stringify({ requestId: "denied", name: "Denied" }) }), /role cannot perform/);
   } finally { await client.close(); await server.close(); }
   console.log("Actual D1 catalog concurrency, retries, zero-row guards, rollback, FKs and constraints passed");

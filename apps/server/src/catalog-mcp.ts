@@ -16,6 +16,19 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
   server.registerTool("update_product", {
     description: "Edit a product using its last-read expectedVersion. Reuse requestId for retries; conflicts require re-reading.", inputSchema: updateProductSchema.safeExtend({ productId })
   }, async ({ productId: id, ...input }) => call(() => api(`/products/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+  server.registerTool("list_product_areas", {
+    description: "List active areas within a product using a bounded cursor scoped to that product.", inputSchema: productListSchema.extend({ productId })
+  }, async ({ productId: id, ...input }) => call(() => api(`/products/${encodeURIComponent(id)}/areas?${new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))}`)));
+  server.registerTool("get_product_area", {
+    description: "Read an area by stable ID, with immutable productId and direct UI link. Optional productId checks hierarchy.", inputSchema: z.object({ areaId: productId, productId: productId.optional() }).strict()
+  }, async ({ areaId, productId: parent }) => call(() => api(`/product-areas/${encodeURIComponent(areaId)}${parent ? `?productId=${encodeURIComponent(parent)}` : ""}`)));
+  server.registerTool("create_product_area", {
+    description: "Create a named area under an active product. Names are unique within the product. Reuse requestId on retries.", inputSchema: createProductSchema.extend({ productId })
+  }, async ({ productId: id, ...input }) => call(() => api(`/products/${encodeURIComponent(id)}/areas`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+  server.registerTool("update_product_area", {
+    description: "Edit area name or description using last-read expectedVersion and a retry requestId. Product ownership cannot change.", inputSchema: updateProductSchema.safeExtend({ areaId: productId })
+  }, async ({ areaId, ...input }) => call(() => api(`/product-areas/${encodeURIComponent(areaId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+
 }
 async function call(operation: () => Promise<unknown>) {
   try { const result = await operation() as Record<string, unknown>; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }

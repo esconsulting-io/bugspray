@@ -249,9 +249,9 @@ async function accessIdentity(assertion: string | null | undefined, verifier: Ac
 
 function serviceTokenRoute(req: express.Request) {
   const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
-  if ((["GET", "HEAD"].includes(req.method) && /^\/api\/products(?:\/[^/]+)?$/.test(pathname)) ||
-    (req.method === "POST" && pathname === "/api/products") ||
-    (req.method === "PATCH" && /^\/api\/products\/[^/]+$/.test(pathname))) return true;
+  if ((["GET", "HEAD"].includes(req.method) && /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+)$/.test(pathname)) ||
+    (req.method === "POST" && (pathname === "/api/products" || /^\/api\/products\/[^/]+\/areas$/.test(pathname))) ||
+    (req.method === "PATCH" && /^\/api\/(?:products|product-areas)\/[^/]+$/.test(pathname))) return true;
   if (req.method === "POST" && pathname === "/api/agent-feedback") return true;
   if (req.method === "POST" && pathname === "/api/findings") return true;
   if (req.method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) return true;
