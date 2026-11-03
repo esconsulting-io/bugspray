@@ -1,3 +1,4 @@
+import { isCatalogBatchRead } from "../../shared/catalog-retrieval.js";
 import crypto from "node:crypto";
 import type express from "express";
 import { isSameOriginFormSubmission } from "../../shared/form-submission.js";
@@ -249,6 +250,7 @@ async function accessIdentity(assertion: string | null | undefined, verifier: Ac
 
 function serviceTokenRoute(req: express.Request) {
   const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
+  if (isCatalogBatchRead(req.method, pathname)) return true;
   if ((["GET", "HEAD", "POST"].includes(req.method) && /^\/api\/product-workflows\/[^/]+\/videos(?:\/[^/]+\/download)?$/.test(pathname))) return true;
   if ((["GET", "HEAD"].includes(req.method) && /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+|product-workflows(?:\/[^/]+(?:\/definitions(?:\/[^/]+)?)?)?)$/.test(pathname)) ||
     (req.method === "POST" && (/^\/api\/(?:products|product-areas|product-workflows)\/[^/]+\/(?:move|archive|restore)$/.test(pathname) || pathname === "/api/products" || /^\/api\/product-areas\/[^/]+\/workflows$/.test(pathname) || /^\/api\/products\/[^/]+\/areas$/.test(pathname))) ||

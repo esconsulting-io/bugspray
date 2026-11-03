@@ -103,3 +103,6 @@
 .workflow-area-section { margin-top: 44px; }
 
 .workflow-eyebrow svg, .workflow-history-rail h2 svg, .workflow-historical-notice svg { stroke-width: 1.6; flex-shrink: 0; }
+
+.workflow-suite-declarations { border-top: 1px solid #e4e4e7; margin-top: 36px; padding-top: 24px; color: #71717a; overflow-wrap: anywhere; }
+.workflow-suite-declarations h2 { color: #18181b; font-size: 16px; font-weight: 600; }

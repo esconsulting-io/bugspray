@@ -101,6 +101,11 @@ export async function checkVideos(store: CatalogStore, storage?: CatalogVideoSto
   await owner.restoreWorkflow(w, { requestId: "video-restore", expectedVersion: 5 });
   assert.equal((await owner.getWorkflowDefinition(w, edited.result.definitionId!)).videos[0].artifactId, first.artifactId);
   assert.equal((await owner.getWorkflow(w)).definition.videos.length, 2);
+  const batch = await reader.resolveWorkflowDefinitions({ productId: p, references: [noVideo.definitionId, attached.definitionId, edited.result.definitionId!].map(definitionId => ({ workflowId: w, definitionId })) });
+  assert.deepEqual(batch.items.map(item => { assert.ok("definition" in item); return item.definition.videos; }), [[], attached.definition.videos, attached.definition.videos], "exact batch reads preserve the original attachment sets after later clips, edits and archive/restore");
+  const wrongProduct = await reader.resolveWorkflowDefinitions({ productId: crypto.randomUUID(), references: [{ workflowId: w, definitionId: attached.definitionId }] });
+  assert.equal(wrongProduct.items[0].status, "unavailable");
+
   // Force both interleavings across the expiry boundary. The attachment request captures
   // its pre-expiry admission time; the cleaner runs after expiry. Batches must arbitrate.
   for (const order of ["consume-first", "cleanup-first"] as const) {

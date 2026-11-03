@@ -1,3 +1,4 @@
+import { currentWorkflowBatchSchema, exactDefinitionBatchSchema } from "../../shared/catalog-retrieval.js";
 import { catalogMcpCall as call } from "./catalog-mcp-call.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -5,6 +6,11 @@ import { archiveCatalogEntitySchema, restoreCatalogEntitySchema, createProductSc
 
 export function registerCatalogTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
   const productId = z.string().min(1).max(200);
+  for (const [name, path, schema, description] of [
+    ["resolve_current_workflows", "resolve-current", currentWorkflowBatchSchema, "Resolve 1–50 stable workflow IDs within a required product to lightweight current summaries (no full expectations). Each input has an ordered resolved, archived (inactive), invalid, or unavailable result. Unavailable combines missing and out-of-scope references without disclosure. Record returned definition IDs when validating; intended coverage is not execution or pass evidence."],
+    ["resolve_workflow_definitions", "resolve-definitions", exactDefinitionBatchSchema, "Retrieve 1–5 exact workflowId/definitionId pairs within a required product. Returns full saved expectations and current lifecycle context per reference. Never substitutes latest; invalid/unavailable pairs are explicit. Archived definitions remain readable but inactive. Requests exceeding bounds fail, never truncate."]
+  ] as const) server.registerTool(name, { description, inputSchema: schema }, async (input: unknown) => call(() => api(`/product-workflows/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+
   for (const entity of ["product", "product_area"] as const) for (const action of ["archive", "restore"] as const) {
     const key = entity === "product" ? "productId" : "areaId", route = entity === "product" ? "products" : "product-areas";
     server.registerTool(`${action}_${entity}`, {

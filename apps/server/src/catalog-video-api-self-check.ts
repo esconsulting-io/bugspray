@@ -6,6 +6,7 @@ import { jsonRequest } from "./self-check-utils.js";
 import { videoFixture } from "./catalog-video-self-check.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import type { CatalogMutation, WorkflowDetail } from "../../shared/catalog.js";
+import type { ExactDefinitionBatch } from "../../shared/catalog-retrieval.js";
 import type { WorkflowVideo } from "../../shared/catalog-videos.js";
 
 export async function checkVideoApi(base: string) {
@@ -47,6 +48,10 @@ export async function checkVideoApi(base: string) {
     assert.match(signed, /signature=/); assert.equal((await fetch(signed)).status, 200);
     const denied = await client.callTool({ name: "get_workflow_video_download", arguments: { workflowId: w, artifactId: "arbitrary-finding-artifact" } }); assert.equal(denied.isError, true);
   } finally { await client.close(); await server.close(); }
+  const exact = await api<ExactDefinitionBatch>("/product-workflows/resolve-definitions", "POST", { productId: p, references: [{ workflowId: w, definitionId: attached.result.definitionId }] });
+  assert.ok("definition" in exact.items[0]);
+  assert.deepEqual(exact.items[0].definition.videos, [artifact], "HTTP batch returns the earlier one-clip version after MCP adds a later clip");
+  assert.equal((await api<WorkflowDetail>(`/product-workflows/${w}`)).definition.videos.length, 2);
   const bad = await fetch(`${base}/api/product-workflows/${w}/videos`, jsonRequest("POST", { ...input, requestId: "invalid", expectedVersion: 3, video: { ...video, mimeType: "text/plain" } })); assert.equal(bad.status, 415);
   const untouched = await api<WorkflowDetail>(`/product-workflows/${w}`); assert.equal(untouched.definition.behavior, "Read");
   return { productId: p, workflowId: w, artifact };

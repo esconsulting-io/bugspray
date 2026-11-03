@@ -33,6 +33,13 @@ for (const [method, path] of [["POST", "/api/product-workflows/w1/move"], ["POST
   assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, method, path));
   assert.equal(await authenticateManagedServiceToken(tenantA, tenantAToken, method, path), null);
 }
+for (const path of ["/api/product-workflows/resolve-current", "/api/product-workflows/resolve-definitions"]) {
+  assert.equal(requiredServiceTokenScope("POST", path), "read");
+  assert.ok(await authenticateManagedServiceToken(tenantA, tenantAToken, "POST", path));
+  assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "POST", path));
+  assert.equal(await authenticateManagedServiceToken(submitOnly, tenantAToken, "POST", path), null);
+  assert.equal(await authenticateManagedServiceToken(tenantB, tenantAToken, "POST", path), null);
+}
 for (const path of ["/api/products/p1/areas", "/api/product-areas/a1", "/api/product-workflows", "/api/product-workflows/w1"]) {
   assert.equal(requiredServiceTokenScope("GET", path), "read");
   assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "GET", path));

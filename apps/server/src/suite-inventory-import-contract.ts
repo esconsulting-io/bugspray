@@ -1,3 +1,4 @@
+import { checkWorkflowSuiteLinks } from "./workflow-suite-links-self-check.js";
 import assert from "node:assert/strict";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
@@ -25,4 +26,5 @@ export async function checkAutomaticInventoryStore(store: SuiteRegistryStore) {
   assert.notEqual((await imports.read(head,17)).inventory!.id,first.id);
   assert.equal((await imports.read(first.candidateCommit,17)).freshness,"superseded");
   assert.equal((await imports.list()).candidates.length,2);
+  await checkWorkflowSuiteLinks(store);
 }

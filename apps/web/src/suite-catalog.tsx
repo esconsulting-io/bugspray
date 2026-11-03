@@ -1,3 +1,4 @@
+import { SuiteWorkflowLinks } from "./catalog-suite-links";
 import { useEffect, useState } from "react";
 import { ArrowRight, Clock3, Link2 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -47,7 +48,7 @@ export function SuiteDeclaration({ suite, data, pr }: { suite: RegisteredSuite; 
   return <div className="suite-declaration"><div className="suite-declaration-identifiers"><div><label>SUITE ID</label><code>{suite.id}</code></div><div><label>CANDIDATE</label><code title={data.candidateCommit}>{data.candidateCommit?.slice(0,12)} · PR #{pr}</code></div></div>
     <section><h3>Declared CI locator</h3><div className="suite-locator"><code>{suite.runner.workflow}</code><code>job: {suite.runner.job} · suite: {suite.runner.suite}</code></div></section>
     <div className="suite-declaration-pair"><section><h3>Fixtures</h3>{suite.fixtures.length ? suite.fixtures.map(item => <div key={item.id}><code>{item.id} · {item.version}</code><p>{item.description}</p></div>) : <p>None declared</p>}</section><section><h3>Environment</h3>{suite.environment.length ? suite.environment.map(item => <div key={item.service}><code>{item.service} · {item.revision}</code><p>{item.description}</p></div>) : <p>None declared</p>}</section></div>
-    <section className="suite-workflow-references"><div><h3>Workflow references</h3><Badge>{suite.workflowIds.length} declared</Badge></div><p>Catalog resolution is pending. These IDs are declarations from this candidate’s manifest.</p><ul>{suite.workflowIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>{!suite.workflowIds.length && <p>None declared</p>}</section>
+    <section className="suite-workflow-references"><div><h3>Workflow references</h3><Badge>{suite.workflowIds.length} declared</Badge></div>{data.inventory && <SuiteWorkflowLinks productId={data.inventory.productId} workflowIds={suite.workflowIds} />}</section>
     <footer><p>Read-only declaration · This is not a test result.</p><ManifestLink data={data}/></footer></div>;
 }
 function CopyProvenance({ value, label }: { value?: string | null; label: string }) {

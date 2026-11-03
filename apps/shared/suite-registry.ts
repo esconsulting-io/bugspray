@@ -38,5 +38,5 @@ export type SuiteInventory = RegistryScope & RegistryBinding & {
   id: string;
   importedAt: string;
   manifest: SuiteManifest;
-  catalogResolution: "pending_syn_1427";
+  catalogResolution: "not_requested";
 };

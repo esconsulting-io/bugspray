@@ -1,3 +1,4 @@
+import { WorkflowRegisteredSuites } from "./catalog-suite-links";
 import { WorkflowBrowser } from "./catalog-workflow-browser";
 import { WorkflowActions } from "./catalog-workflow-actions";
 import { CatalogBreadcrumbs, CatalogButton as Button, CatalogInput as Input, CatalogTextarea as TextArea, CatalogDialog } from "./catalog-ui";
@@ -104,7 +105,7 @@ export function CatalogWorkflowPage() {
   }
   return <div className="workflow-page"><CatalogBreadcrumbs items={[{ label: "Products", to: "/products" }, ...(workflow ? [{ label: workflow.productName, to: `/products/${encodeURIComponent(workflow.productId)}` }, { label: workflow.areaName, to: `/products/${encodeURIComponent(workflow.productId)}/areas/${encodeURIComponent(workflow.areaId)}` }] : []), { label: "Workflow" }]} trailing={<Button variant="secondary" onClick={() => void copyLink()}><LinkIcon size={16} />{selectedId !== null ? "Copy version link" : "Copy link"}</Button>} />
     <div className="workflow-content">{copyStatus && <p role="status" className="sr-only">{copyStatus}</p>}
-      {error ? <div role="alert" className="workflow-error"><p>{error}</p><Button onClick={() => refresh(n => n + 1)}>Retry</Button></div> : !workflow ? <Skeleton className="h-32 w-full" /> : <><WorkflowHistoryView onSaved={() => refresh(n => n + 1)} key={`${workflow.id}:${revision}`} workflow={workflow} onEdit={() => setEditing(true)} actions={<WorkflowActions workflow={workflow} onSaved={() => refresh(n => n + 1)} />} />{editing && <WorkflowForm workflow={workflow} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(n => n + 1); }} />}</>}
+      {error ? <div role="alert" className="workflow-error"><p>{error}</p><Button onClick={() => refresh(n => n + 1)}>Retry</Button></div> : !workflow ? <Skeleton className="h-32 w-full" /> : <><WorkflowHistoryView onSaved={() => refresh(n => n + 1)} key={`${workflow.id}:${revision}`} workflow={workflow} onEdit={() => setEditing(true)} actions={<WorkflowActions workflow={workflow} onSaved={() => refresh(n => n + 1)} />} /><WorkflowRegisteredSuites key={workflow.id} productId={workflow.productId} workflowId={workflow.id} />{editing && <WorkflowForm workflow={workflow} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(n => n + 1); }} />}</>}
     </div>
   </div>;
 }

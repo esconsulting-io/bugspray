@@ -1,6 +1,9 @@
+import type { CurrentWorkflowBatch, ExactDefinitionBatch } from "@shared/catalog-retrieval";
 import { api } from "./api";
 import type { CatalogMutation, Product, ProductList, ProductArea, ProductAreaList, WorkflowDetail, WorkflowList, WorkflowDefinitionDetail, WorkflowDefinitionList } from "@shared/catalog";
 export const catalogApi = {
+  resolveCurrentWorkflows: (productId: string, workflowIds: string[], signal?: AbortSignal) => api<CurrentWorkflowBatch>("/api/product-workflows/resolve-current", { method: "POST", body: JSON.stringify({ productId, workflowIds }), signal }),
+  resolveWorkflowDefinitions: (productId: string, references: { workflowId: string; definitionId: string }[], signal?: AbortSignal) => api<ExactDefinitionBatch>("/api/product-workflows/resolve-definitions", { method: "POST", body: JSON.stringify({ productId, references }), signal }),
   entityLifecycle: (id: string, area: boolean, action: "archive" | "restore", body: unknown) => api<CatalogMutation>(`/api/${area ? "product-areas" : "products"}/${encodeURIComponent(id)}/${action}`, { method: "POST", body: JSON.stringify(body) }),
   lifecycle: (id: string, action: "move" | "archive" | "restore", body: unknown) => api<CatalogMutation>(`/api/product-workflows/${encodeURIComponent(id)}/${action}`, { method: "POST", body: JSON.stringify(body) }),
   updateWorkflow: (id: string, body: unknown) => api<CatalogMutation>(`/api/product-workflows/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),

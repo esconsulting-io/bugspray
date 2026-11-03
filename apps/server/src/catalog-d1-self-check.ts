@@ -1,3 +1,4 @@
+import { checkRetrieval, checkRetrievalAdapter, checkRetrievalTools } from "./catalog-retrieval-self-check.js";
 import { checkSearch, checkSearchAdapter, checkSearchTools } from "./catalog-search-self-check.js";
 import { r2CatalogVideoStorage } from "./catalog-video-storage.js";
 import { checkVideos } from "./catalog-video-self-check.js";
@@ -40,6 +41,7 @@ try {
   await checkAreas(store);
   await checkWorkflows(store);
   await checkSearch(store);
+  await checkRetrieval(store);
   await checkAncestors(store);
   await checkAncestorRaces(store);
   const videoProof = await checkVideos(store, r2CatalogVideoStorage(proxy.env));
@@ -58,10 +60,11 @@ try {
   await db.prepare("INSERT INTO product_areas (id,product_id,name,name_key,version,author,created_at,updated_at) VALUES ('area',?,'Area','area',1,'test','now','now')").bind(parents[0].id).run();
   await assert.rejects(db.prepare("INSERT INTO product_workflows (id,product_id,area_id,name,name_key,version,author,created_at,updated_at) VALUES ('cross-product',?,'area','Bad','bad',1,'test','now','now')").bind(parents[1].id).run());
   await assert.rejects(db.prepare("DELETE FROM products WHERE id = ?").bind(parents[0].id).run());
-  const env = { DB: db, BUGSPRAY_ADMIN_PASSWORD: "catalog-d1-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", BUGSPRAY_TENANT_ID: "catalog-d1", BUGSPRAY_TENANT_NAME: "Catalog D1 check", QA_SUITE_PUBLIC_URL: "https://catalog.example", QA_SUITE_TOKEN: "catalog-fixture-token-at-least-32-characters" } as BugsprayBindings;
+  const env = { DB: db, ARTIFACTS: proxy.env.ARTIFACTS, BUGSPRAY_ADMIN_PASSWORD: "catalog-d1-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", BUGSPRAY_TENANT_ID: "catalog-d1", BUGSPRAY_TENANT_NAME: "Catalog D1 check", QA_SUITE_PUBLIC_URL: "https://catalog.example", QA_SUITE_TOKEN: "catalog-fixture-token-at-least-32-characters" } as BugsprayBindings;
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
   await checkAncestorAdapter(api);
   await checkSearchAdapter(api, "d1-search");
+  await checkRetrievalAdapter(api, "d1-batch");
   await checkWorkflowAdapter(api);
   const { id: areaId, parent: areaParent } = await checkAreaAdapter(api);
   const server = createBugsprayMcpServer({ apiRequest: api, authenticatedDiscovery: false, apiToken: "" });
@@ -70,6 +73,7 @@ try {
   await server.connect(b); await client.connect(a);
   try {
     await checkAncestorTools(client);
+    await checkRetrievalTools(client);
     await checkSearchTools(client, "d1-search-tools");
     const created = await client.callTool({ name: "create_product", arguments: { requestId: "d1-mcp", name: "Hosted MCP" } });
     assert.ok(!created.isError, JSON.stringify(created));
@@ -92,6 +96,9 @@ try {
     const areaTool = await client.callTool({ name: "get_product_area", arguments: { areaId, productId: areaParent } });
     assert.equal((areaTool.structuredContent as { author: string }).author, "user:d1-reviewer");
     const reader = createWorkerMcpApiRequest(env, undefined, "read_only");
+    for (const [route, body] of [["resolve-current", { productId: workflow.productId, workflowIds: [workflow.id] }], ["resolve-definitions", { productId: workflow.productId, references: [{ workflowId: workflow.id, definitionId: workflow.definitionId }] }]] as const) {
+      assert.ok(await reader(`/product-workflows/${route}`, { method: "POST", body: JSON.stringify(body) }));
+    }
     for (const path of [`/products/${id}`, `/product-areas/${areaId}`]) for (const action of ["archive", "restore"]) await assert.rejects(reader(`${path}/${action}`, { method: "POST", body: JSON.stringify({ requestId: "denied-ancestor", expectedVersion: 1 }) }), /role cannot perform/);
     assert.equal((await reader(`/products/${id}`) as { capabilities: { canUpdateProduct: boolean } }).capabilities.canUpdateProduct, false);
     assert.equal((await reader(`/product-areas/${areaId}`) as { capabilities: { canUpdateArea: boolean } }).capabilities.canUpdateArea, false);

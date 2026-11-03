@@ -145,6 +145,11 @@ try {
   assert.equal(response.status,200);const detail=await response.json() as {inventory:{id:string};freshness:string};
   assert.equal(detail.inventory.id,(await imports.read(a,7)).inventory!.id);assert.equal(detail.freshness,"unverified");
   assert.equal((await fetch(`${hostedBase}/api/suite-inventories`,{headers:{Authorization:`Bearer ${hostedToken}`}})).status,200);
+  const reverse = `${hostedBase}/api/suite-inventories/workflow-links?productId=${productId}&workflowId=22222222-2222-4222-8222-222222222222`;
+  assert.equal((await fetch(reverse)).status,401);
+  const links = await fetch(reverse,{headers:{Authorization:`Bearer ${hostedToken}`}});
+  assert.equal(links.status,200);assert.deepEqual(await links.json(),{status:"available",items:[],nextCursor:null});
+  assert.equal((await fetch(`${reverse}&extra=bad`,{headers:{Authorization:`Bearer ${hostedToken}`}})).status,400);
   assert.equal((await fetch(`${hostedBase}/api/suite-discovery`)).status,401);
   assert.equal((await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:{Authorization:`Bearer ${hostedToken}`,"Content-Type":"application/json"},body:JSON.stringify({enabled:false,expectedVersion:0})})).status,403,"service credentials cannot configure discovery");
   const login=await fetch(`${hostedBase}/api/session`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:"synthetic-admin-password"})});
@@ -156,9 +161,11 @@ try {
   assert.equal((await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:{...adminHeaders,Origin:"https://untrusted.synthetic"},body:JSON.stringify({enabled:false,expectedVersion:0})})).status,403,"session writes preserve same-origin protection");
   const discoveryDisable=await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:adminHeaders,body:JSON.stringify({enabled:false,expectedVersion:0})});
   assert.equal(discoveryDisable.status,200);
+  assert.equal((await (await fetch(reverse,{headers:adminHeaders})).json() as {status:string}).status,"unavailable","reverse links honor persisted discovery disable without restart");
   assert.equal((await (await fetch(`${hostedBase}/api/suite-inventories`,{headers:adminHeaders})).json() as {status:string}).status,"disabled");
   const discoveryEnable=await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:adminHeaders,body:JSON.stringify({enabled:true,expectedVersion:1,productId,manifestPath:".bugspray/suites.json",repositoryId:456})});
   assert.equal(discoveryEnable.status,200);
+  assert.equal((await (await fetch(reverse,{headers:adminHeaders})).json() as {status:string}).status,"available","reverse links honor the saved discovery binding without restart");
   assert.equal((await (await fetch(`${hostedBase}/api/suite-inventories`,{headers:adminHeaders})).json() as {status:string}).status,"enabled");
   assert.equal(database.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='UPDATE_SUITE_DISCOVERY'").get()?.n,2);
 

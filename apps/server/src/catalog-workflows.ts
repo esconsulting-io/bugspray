@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { currentWorkflowBatchSchema, exactDefinitionBatchSchema, type CurrentWorkflowBatch, type ExactDefinitionBatch } from "../../shared/catalog-retrieval.js";
 import { readWorkflowVideos } from "./catalog-video-read.js";
 import { workflowLifecycle } from "./catalog-workflow-lifecycle.js";
 import { workflowHistory } from "./catalog-workflow-history.js";
@@ -101,5 +103,35 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
       throw new CatalogError(409, "parent_archived", "The workflow’s area or product is archived.");
     }
   };
-  return { ...workflows, ...workflowHistory(store, context, workflows.getWorkflow), ...workflowLifecycle(store, context, workflows.getWorkflow) };
+  const history = workflowHistory(store, context, workflows.getWorkflow);
+  async function resolveCurrentWorkflows(raw: unknown): Promise<CurrentWorkflowBatch> {
+    const { productId, workflowIds } = parseCatalog(currentWorkflowBatchSchema, raw);
+    const ids = workflowIds.filter(id => z.uuid().safeParse(id).success).map(id => id.toLowerCase());
+    const rows = ids.length ? await store.all(`${summarySelect} ${joins} WHERE w.product_id = ? AND w.id IN (${ids.map(() => "?").join(",")})`, [productId.toLowerCase(), ...ids]) : [];
+    const found = new Map(rows.map(row => [String(row.id), entity(row)]));
+    return { productId, items: workflowIds.map(workflowId => {
+      if (!z.uuid().safeParse(workflowId).success) return { workflowId, status: "invalid" };
+      const workflow = found.get(workflowId.toLowerCase());
+      return workflow ? { workflowId, status: workflow.effectiveArchived ? "archived" : "resolved", workflow } : { workflowId, status: "unavailable" };
+    }) };
+  }
+  async function resolveWorkflowDefinitions(raw: unknown): Promise<ExactDefinitionBatch> {
+    const { productId, references } = parseCatalog(exactDefinitionBatchSchema, raw);
+    const current = await resolveCurrentWorkflows({ productId, workflowIds: references.map(r => r.workflowId) });
+    const items: ExactDefinitionBatch["items"] = [];
+    for (const [i, reference] of references.entries()) {
+      const match = current.items[i];
+      if (!z.uuid().safeParse(reference.definitionId).success || match.status === "invalid") { items.push({ ...reference, status: "invalid" }); continue; }
+      if (!("workflow" in match)) { items.push({ ...reference, status: "unavailable" }); continue; }
+      try {
+        const definition = await history.getWorkflowDefinition(match.workflow.id, reference.definitionId.toLowerCase());
+        items.push({ ...reference, status: match.status, workflow: match.workflow, definition });
+      } catch (error) {
+        if (!(error instanceof CatalogError) || error.status !== 404) throw error;
+        items.push({ ...reference, status: "unavailable" });
+      }
+    }
+    return { productId, items };
+  }
+  return { ...workflows, ...history, ...workflowLifecycle(store, context, workflows.getWorkflow), resolveCurrentWorkflows, resolveWorkflowDefinitions };
 }

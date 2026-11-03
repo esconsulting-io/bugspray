@@ -14,7 +14,7 @@ export async function checkSuiteRegistry(store: SuiteRegistryStore) {
   const registry = createSuiteRegistry(store, { scope: exampleScope, canImport: true });
   const binding = { candidateCommit: "a".repeat(40), manifestPath: ".bugspray/suites.json", manifestDigest: await registryDigest(exampleText) };
   const first = await registry.importManifest(binding, exampleText);
-  assert.equal(first.catalogResolution, "pending_syn_1427");
+  assert.equal(first.catalogResolution, "not_requested");
   assert.equal(first.manifest.suites.length, 2);
   const corrupt = createSuiteRegistry({ ...store, all: async () => [{ manifest_text: "{}", imported_at: "now" }] }, { scope: exampleScope, canImport: false });
   await assert.rejects(corrupt.read(binding), fails("corrupt_inventory"));

@@ -1,3 +1,4 @@
+import { SuiteWorkflowLinks } from "./catalog-suite-links";
 import { useEffect, useState } from "react";
 import type { CandidateInventoryView } from "@shared/suite-inventory-import";
 import { api, errorMessage } from "./api";
@@ -10,6 +11,7 @@ const labels: Record<string, string> = {
 };
 export function InventoryStatus({ data }: { data: CandidateInventoryView }) {
   const inventory = data.inventory;
+  const [openSuites, setOpenSuites] = useState<Set<string>>(new Set());
   return <div className="space-y-3 text-sm" data-testid="candidate-inventory-status">
     <p className="font-medium">{labels[data.status] || data.status}</p>
     {data.status === "not_imported" && <p>No import has been recorded for this exact candidate. Await its PR delivery or retry that delivery after configuration is enabled.</p>}
@@ -25,16 +27,16 @@ export function InventoryStatus({ data }: { data: CandidateInventoryView }) {
       {data.manifestDigest != null && <div><dt className="inline font-medium">SHA-256: </dt><dd className="inline font-mono">{String(data.manifestDigest)}</dd></div>}
     </dl>
     {inventory && <>
-      <p>Repository-owned declarations only. Registration does not establish that tests ran or passed. Workflow references remain unresolved pending catalog integration (SYN-1427).</p>
+      <p>Repository-owned declarations only. Registration does not establish that tests ran or passed. Stable workflow references declare current intent; each validation must pin its exact saved definitions.</p>
       {inventory.manifest.suites.length === 0 ? <EmptyState>This manifest declares no suites. An empty inventory is not evidence of adequate validation.</EmptyState> :
-        <ul className="space-y-2">{inventory.manifest.suites.map(suite => <li key={suite.id}><details className="rounded-md border border-slate-200 p-3">
+        <ul className="space-y-2">{inventory.manifest.suites.map(suite => <li key={suite.id}><details className="rounded-md border border-slate-200 p-3" onToggle={e => { const open = e.currentTarget.open; setOpenSuites(previous => { const next = new Set(previous); if (open) next.add(suite.id); else next.delete(suite.id); return next; }); }}>
           <summary className="cursor-pointer font-medium">{suite.name} <code className="text-xs text-slate-500">{suite.id}</code></summary>
           <div className="mt-3 space-y-2">
             <p>{suite.description}</p>
             <p>Declared CI locator: <code>{suite.runner.workflow}</code> · Job: <code>{suite.runner.job}</code> · Suite: <code>{suite.runner.suite}</code></p>
             <p>Fixtures: {suite.fixtures.length ? suite.fixtures.map(f => `${f.id} (${f.version}): ${f.description}`).join("; ") : "None declared"}</p>
             <p>Environment: {suite.environment.length ? suite.environment.map(e => `${e.service} (${e.revision}): ${e.description}`).join("; ") : "None declared"}</p>
-            <p>Declared workflow references (unresolved): {suite.workflowIds.length ? suite.workflowIds.join(", ") : "None declared"}</p>
+            <p>Declared workflow references: {suite.workflowIds.length ? suite.workflowIds.join(", ") : "None declared"}</p>{openSuites.has(suite.id) && <SuiteWorkflowLinks productId={inventory.productId} workflowIds={suite.workflowIds} />}
             <p className="text-xs text-slate-500">Edit declarations in {data.manifestPath} in {data.scope?.repository}.</p>
           </div>
         </details></li>)}</ul>}

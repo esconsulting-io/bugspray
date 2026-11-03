@@ -22,7 +22,7 @@ await withCatalogServer(async base => {
       scope: { workspaceId: "synthetic", repository: "example/app", productId: manifest.productId },
       inventory: { id: "synthetic", workspaceId: "synthetic", repository: "example/app", productId: manifest.productId,
         candidateCommit: "a".repeat(40), manifestPath: ".bugspray/suites.json", manifestDigest: "b".repeat(64),
-        importedAt: "2026-11-03T13:18:00Z", manifest, catalogResolution: "pending_syn_1427" }
+        importedAt: "2026-11-03T13:18:00Z", manifest, catalogResolution: "not_requested" }
     };
     let overview: CandidateInventoryList = {
       status: "enabled", scope: view.scope, manifestPath: view.manifestPath,
