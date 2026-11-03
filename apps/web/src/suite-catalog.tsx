@@ -7,13 +7,15 @@ import { catalogApi } from "./catalog-api";
 import { api, errorMessage } from "./api";
 import { CatalogBreadcrumbs, CatalogButton, CatalogPageHeading, CatalogSheet, CatalogDialog, CatalogStatus } from "./catalog-ui";
 
+import { SuiteDiscoveryDialog } from "./suite-discovery";
+
 const labels: Record<string, string> = { ready: "Inventory imported", missing: "Manifest missing", invalid: "Manifest rejected", provider_unavailable: "Repository provider unavailable", superseded: "Candidate superseded", not_imported: "Pending inventory", disabled: "Automatic import disabled", configuration_error: "Inventory configuration needs attention", scope_mismatch: "Repository binding differs" };
 const messages: Record<string, [string, string]> = {
   missing: ["No manifest at this commit.", "Check the configured path in the repository. Add the file there and update the PR."],
   invalid: ["Declarations couldn’t be imported.", "Review the validation details and update the PR."],
   not_imported: ["No import for this exact candidate.", "Wait for its PR delivery, or retry that delivery after configuration is enabled."],
-  disabled: ["Automatic discovery is disabled.", "Ask your workspace administrator to configure the repository-to-product binding."],
-  configuration_error: ["Configuration needs attention.", "Ask your workspace administrator to check the repository-to-product binding and manifest path."],
+  disabled: ["Automatic discovery is disabled.", "Open discovery settings to connect a repository to a product. Workspace administrators can enable discovery."],
+  configuration_error: ["Configuration needs attention.", "Open discovery settings to check the repository-to-product binding and manifest path."],
   scope_mismatch: ["Repository binding differs.", "This snapshot is not available through the currently configured repository and product scope."],
   provider_unavailable: ["Repository provider unavailable.", "Refresh status to retry the repository lookup."]
 };
@@ -71,6 +73,7 @@ export function SuiteInventoryPage() {
   const [data, setData] = useState<CandidateInventoryView | null>(null);
   const [error, setError] = useState(""); const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState<RegisteredSuite | null>(null); const [help, setHelp] = useState(false);
+  const [discovery, setDiscovery] = useState(false);
   useEffect(() => { let active = true; setError(""); setList(null); setData(null); setSelected(null);
     const request = exact ? `/api/suite-inventories/${encodeURIComponent(candidate)}?${new URLSearchParams({pr:String(pr),...(repository ? {repository} : {})})}` : "/api/suite-inventories";
     api<CandidateInventoryList | CandidateInventoryView>(request).then(value => { if (active) { if (exact) setData(value as CandidateInventoryView); else setList(value as CandidateInventoryList); } }).catch(reason => { if (active) setError(errorMessage(reason)); }); return () => { active = false; };
@@ -78,11 +81,12 @@ export function SuiteInventoryPage() {
   const productId = (data || list)?.scope?.productId;
   useEffect(() => { const controller = new AbortController(); setProduct(null); if (productId) catalogApi.get(productId, controller.signal).then(value => { if (!controller.signal.aborted) setProduct({id:productId,name:value.name}); }).catch(() => { if (!controller.signal.aborted) setProduct({id:productId,name:"Product unavailable"}); }); return () => controller.abort(); }, [productId]);
   const productName = product && product.id === productId ? product.name : productId ? "Loading product…" : "Product unavailable";
-  return <div className="suite-catalog"><CatalogBreadcrumbs items={[{label:"Catalog",to:"/products"},{label:"Test suites",...(exact ? {to:"/suite-inventory"} : {})},...(exact ? [{label:`PR #${pr}`}] : [])]}/><CatalogPageHeading title={exact ? `PR #${pr}` : "Test suites"} description={exact ? `Suite declarations for candidate ${candidate.slice(0,12)}.` : "Named groups of automated checks, declared in your repository."} actions={<CatalogButton variant="secondary" onClick={() => setRevision(value => value + 1)}><Clock3 size={16}/>{exact ? "Refresh status" : "Refresh"}</CatalogButton>}/>
+  return <div className="suite-catalog"><CatalogBreadcrumbs items={[{label:"Catalog",to:"/products"},{label:"Test suites",...(exact ? {to:"/suite-inventory"} : {})},...(exact ? [{label:`PR #${pr}`}] : [])]}/><CatalogPageHeading title={exact ? `PR #${pr}` : "Test suites"} description={exact ? `Suite declarations for candidate ${candidate.slice(0,12)}.` : "Named groups of automated checks, declared in your repository."} actions={<>{!exact && <CatalogButton onClick={() => setDiscovery(true)}>{list?.status === "disabled" ? "Set up discovery" : "Discovery settings"}</CatalogButton>}<CatalogButton variant="secondary" onClick={() => setRevision(value => value + 1)}><Clock3 size={16}/>{exact ? "Refresh status" : "Refresh"}</CatalogButton></>}/>
     {!exact && <button className="suite-help-link" onClick={() => setHelp(true)}>How test suites connect<ArrowRight size={13}/></button>}
     <div className={!exact ? "suite-overview-content" : undefined}>
       {error ? <section className="suite-notice"><div className="suite-notice-body"><h2>Inventory unavailable</h2><p role="alert">{error}</p><CatalogButton variant="secondary" onClick={() => setRevision(value => value + 1)}>Try again</CatalogButton></div></section> : data ? <CandidateDetails data={data} productName={productName} onSelect={setSelected}/> : list ? <SnapshotList data={list} productName={productName}/> : <div className="suite-loading" role="status" aria-label="Loading suite inventory"><span/><span/><span/>Loading {exact ? "exact-candidate inventory" : "candidate imports"}…</div>}
     </div>
+    <SuiteDiscoveryDialog open={discovery} onClose={() => setDiscovery(false)} onSaved={() => { setDiscovery(false); setRevision(value => value + 1); }}/>
     <CatalogSheet open={!!selected} onClose={() => setSelected(null)} title={selected?.name || "Test suite"} description={selected?.description} className="suite-declaration-sheet" width={624}>{selected && data && <SuiteDeclaration suite={selected} data={data} pr={pr}/>}</CatalogSheet>
     <CatalogDialog open={help} onClose={() => setHelp(false)} title="How test suites connect" description="From product behavior to repository-owned checks." width={680} className="suite-help-dialog" footer={<><p className="suite-help-caution">Workflow links connect declarations to expected behavior.<br/>An import does not mean the tests ran or passed.</p><CatalogButton onClick={() => setHelp(false)}>Got it</CatalogButton></>}>
       <p className="suite-help-definition">A test suite is a named group of automated checks, such as “Records and saved views”. The tests stay in your repository.</p>
