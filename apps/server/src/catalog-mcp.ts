@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema, updateProductWorkflowSchema } from "../../shared/catalog.js";
+import { createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema, updateProductWorkflowSchema, moveProductWorkflowSchema, archiveProductWorkflowSchema, restoreProductWorkflowSchema } from "../../shared/catalog.js";
 
 export function registerCatalogTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
   const productId = z.string().min(1).max(200);
@@ -42,6 +42,13 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
   server.registerTool("update_product_workflow", {
     description: "Save workflow expectation edits using last-read expectedVersion (row version) and requestId for retries. Real changes append an immutable saved definition; identical content retains identifiers. Clear prerequisites with null and steps with []. Stale drafts must be reconciled before a new save.", inputSchema: updateProductWorkflowSchema.extend({ workflowId: productId })
   }, async ({ workflowId, ...input }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+  for (const [action, schema, description] of [
+    ["move", moveProductWorkflowSchema, "Move to an active area in the same immutable product. Preserves workflow ID, link and saved versions. Same-area moves are no-ops."],
+    ["archive", archiveProductWorkflowSchema, "Archive an active workflow, removing it from active discovery. Direct detail and history remain readable; no deletion."],
+    ["restore", restoreProductWorkflowSchema, "Restore with active ancestors and a free sibling name. Optional name resolves a collision atomically and appends a saved definition only when renamed."]
+  ] as const) server.registerTool(`${action}_product_workflow`, {
+    description: `${description} Supply last-read expectedVersion and reuse requestId for retries.`, inputSchema: schema.extend({ workflowId: productId })
+  }, async ({ workflowId, ...input }: { workflowId: string; requestId: string; expectedVersion: number; areaId?: string; name?: string }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
   server.registerTool("list_workflow_definitions", {
     description: "Read a bounded page of immutable saved versions, newest first. Cursor belongs to this workflow. Sequence orders saved versions; it is distinct from the workflow edit-lock version.", inputSchema: productListSchema.extend({ workflowId: productId })
   }, async ({ workflowId, ...input }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}/definitions?${new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))}`)));

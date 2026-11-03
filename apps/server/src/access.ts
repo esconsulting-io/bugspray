@@ -250,7 +250,7 @@ async function accessIdentity(assertion: string | null | undefined, verifier: Ac
 function serviceTokenRoute(req: express.Request) {
   const pathname = new URL(req.originalUrl, "http://bugspray.local").pathname;
   if ((["GET", "HEAD"].includes(req.method) && /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+|product-workflows(?:\/[^/]+(?:\/definitions(?:\/[^/]+)?)?)?)$/.test(pathname)) ||
-    (req.method === "POST" && (pathname === "/api/products" || /^\/api\/product-areas\/[^/]+\/workflows$/.test(pathname) || /^\/api\/products\/[^/]+\/areas$/.test(pathname))) ||
+    (req.method === "POST" && (/^\/api\/product-workflows\/[^/]+\/(?:move|archive|restore)$/.test(pathname) || pathname === "/api/products" || /^\/api\/product-areas\/[^/]+\/workflows$/.test(pathname) || /^\/api\/products\/[^/]+\/areas$/.test(pathname))) ||
     (req.method === "PATCH" && /^\/api\/(?:products|product-areas|product-workflows)\/[^/]+$/.test(pathname))) return true;
   if (req.method === "POST" && pathname === "/api/agent-feedback") return true;
   if (req.method === "POST" && pathname === "/api/findings") return true;

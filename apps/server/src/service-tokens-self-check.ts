@@ -27,7 +27,7 @@ assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "GET", "/
 assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "POST", "/api/products"));
 const submitOnly = bindingsWithToken("tenant-a", await hashToken(tenantAToken), ["submit"]);
 assert.equal(await authenticateManagedServiceToken(submitOnly, tenantAToken, "POST", "/api/products"), null);
-for (const [method, path] of [["POST", "/api/product-areas/a1/workflows"], ["POST", "/api/products/p1/areas"], ["PATCH", "/api/product-areas/a1"]]) {
+for (const [method, path] of [["POST", "/api/product-workflows/w1/move"], ["POST", "/api/product-workflows/w1/archive"], ["POST", "/api/product-workflows/w1/restore"], ["PATCH", "/api/product-workflows/w1"], ["POST", "/api/product-areas/a1/workflows"], ["POST", "/api/products/p1/areas"], ["PATCH", "/api/product-areas/a1"]]) {
   assert.equal(requiredServiceTokenScope(method, path), "mcp");
   assert.equal(await authenticateManagedServiceToken(submitOnly, tenantAToken, method, path), null);
   assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, method, path));

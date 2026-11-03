@@ -1,3 +1,4 @@
+import { checkLifecycle, checkLifecycleAdapter, checkLifecycleTools } from "./catalog-lifecycle-self-check.js";
 import { checkHistory, checkHistoryAdapter, checkHistoryTools } from "./catalog-history-self-check.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -37,11 +38,13 @@ export async function checkWorkflowAdapter(api: (path: string, init?: RequestIni
   assert.equal((await api(`/products/${p}`) as { workflowCount: number }).workflowCount, 2);
   assert.equal((await api(`/product-areas/${a}`) as { workflowCount: number }).workflowCount, 2);
   await checkHistoryAdapter(api, read.id, read.definitionId);
+  await checkLifecycleAdapter(api);
   return { productId: p, areaId: a, workflowId: read.id };
 }
 
 export async function checkWorkflows(store: CatalogStore) {
   await checkHistory(store);
+  await checkLifecycle(store);
   const context = { principal: "user:workflows", canWrite: true, baseUrl: "https://qa.example" };
   const owner = createCatalog(store, context);
   const p = (await owner.create({ requestId: "wf-parent", name: "Workflows" })).result.id;
@@ -135,5 +138,6 @@ export async function checkWorkflowTools(client: import("@modelcontextprotocol/s
   const wrong = await client.callTool({ name: "get_product_workflow", arguments: { workflowId: saved.result.id, productId: "wrong" } });
   assert.equal((wrong.structuredContent as { code: string }).code, "not_found");
   await checkHistoryTools(client, d.id, d.definitionId);
+  await checkLifecycleTools(client, productId, areaId);
   return d;
 }

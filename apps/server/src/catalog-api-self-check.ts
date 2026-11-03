@@ -86,6 +86,22 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     assert.equal((await request("read_only", "PATCH", edit, workflowDetail)).status, 403, "replays require current authorization");
     assert.equal((await request("reviewer", "DELETE", undefined, `${historyUrl}/${editId}`)).status, 403);
     assert.equal((await request("reviewer", "PATCH", { ...edit, requestId: "auth-stale" }, workflowDetail)).status, 409);
+    for (const action of ["move", "archive", "restore"]) {
+      const body = { requestId: `auth-${action}`, expectedVersion: 2, ...(action === "move" ? { areaId } : {}) };
+      assert.equal((await request("unknown", "POST", body, `${workflowDetail}/${action}`)).status, 401);
+      assert.equal((await request("read_only", "POST", body, `${workflowDetail}/${action}`)).status, 403);
+    }
+    const otherProduct = await (await request("reviewer", "POST", { requestId: "auth-other-product", name: "Other lifecycle product" })).json() as { result: { id: string } };
+    const otherArea = await (await request("reviewer", "POST", { requestId: "auth-other-area", name: "Other lifecycle area" }, `${url}/${otherProduct.result.id}/areas`)).json() as { result: { id: string } };
+    const invalidMove = await request("reviewer", "POST", { requestId: "auth-cross-product", expectedVersion: 2, areaId: otherArea.result.id }, `${workflowDetail}/move`);
+    assert.equal(invalidMove.status, 400); assert.equal((await invalidMove.json() as { code: string }).code, "invalid_parent");
+    assert.equal((await request("reviewer", "POST", { requestId: "auth-same-area", expectedVersion: 2, areaId }, `${workflowDetail}/move`)).status, 200);
+    const archive = { requestId: "auth-archive", expectedVersion: 2 };
+    assert.equal((await request("reviewer", "POST", archive, `${workflowDetail}/archive`)).status, 200);
+    assert.equal((await request("read_only", "POST", archive, `${workflowDetail}/archive`)).status, 403);
+    assert.equal((await request("read_only", "GET", undefined, `${historyUrl}/${editId}`)).status, 200);
+    assert.equal((await request("reviewer", "POST", { requestId: "auth-restore", expectedVersion: 3 }, `${workflowDetail}/restore`)).status, 200);
+    assert.equal((await request("reviewer", "GET", undefined, `${workflowDetail}/move`)).headers.get("allow"), "POST");
     const areaDetail = await (await request("read_only", "GET", undefined, detailUrl)).json() as { author: string; capabilities: { canUpdateArea: boolean } };
     assert.equal(areaDetail.author, "user:reviewer"); assert.equal(areaDetail.capabilities.canUpdateArea, false);
 
