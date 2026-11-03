@@ -6,6 +6,7 @@ import {
   createGitHubPullRequestComment,
   findGitHubCheckRun,
   getGitHubInstallation,
+  getGitHubManifestBlob,
   getGitHubPullRequestHead,
   getGitHubPullRequestStatus,
   getGitHubRepositoryTarball,
@@ -108,6 +109,14 @@ export default {
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/issues/update") return await githubIssueUpdate(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
+        if (url.pathname === "/internal/github/repository/manifest") {
+          const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+          const repository = githubRepositoryRef(body);
+          const result = await getGitHubManifestBlob(githubConfig(env), installationId, repository,
+            requiredCommitSha(body.candidate, "candidate"), typeof body.path === "string" ? body.path : "");
+          await auditBestEffort(env, tenant.id, "READ_GITHUB_MANIFEST", `${repository.fullName}@${body.candidate}`, 200);
+          return json(result);
+        }
         if (url.pathname === "/internal/github/pull-request/head") return await githubPullRequestHead(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/files") return await githubPullRequestFiles(env, tenant, body);
         if (url.pathname === "/internal/github/repository/tarball") return await githubRepositoryTarball(env, tenant, body);

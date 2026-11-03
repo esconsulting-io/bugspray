@@ -1,3 +1,4 @@
+import { SuiteInventoryPage } from "./suite-inventory";
 import { AFTable, AFModal } from "@useagentflow/ui/react/primitives";
 import type {
   AgentFeedback,
@@ -290,6 +291,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <Route path="/products/:productId/areas/:areaId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
           <Route path="/products/:productId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
           <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
+          <Route path="/suite-inventory" element={<SuiteInventoryPage />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/oauth/consent" element={<OAuthConsentPage />} />
@@ -434,6 +436,7 @@ export function AppNavigation({ showAdmin = false }: { showAdmin?: boolean }) {
 
   return (
     <nav aria-label="Application navigation" className="flex items-center gap-1">
+      <Link aria-current={pathname === "/suite-inventory" ? "page" : undefined} className="inline-flex h-9 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-950" to="/suite-inventory">Suites</Link>
       <Link aria-current={pathname === "/products" || pathname.startsWith("/products/") ? "page" : undefined} className="inline-flex h-9 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-950" to="/products">Products</Link>
       {showAdmin && (
         <Link

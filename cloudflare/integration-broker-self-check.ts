@@ -187,6 +187,8 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
     tokenRequests.push(body);
     return Response.json({ token: "installation-token" }, { status: 201 });
   }
+  if (url.pathname === `/repos/acme/widgets/git/trees/${"a".repeat(40)}`) return Response.json({ tree: [{ path: "suites.json", type: "blob", mode: "100644", sha: "b".repeat(40), size: 2 }] });
+  if (url.pathname === `/repos/acme/widgets/git/blobs/${"b".repeat(40)}`) return new Response("{}");
   if (url.pathname === "/repos/acme/widgets/pulls/77" && method === "GET") {
     return Response.json({
       html_url: "https://github.com/acme/widgets/pull/77",
@@ -569,6 +571,11 @@ try {
     "the archive minted exactly one token for exactly one repository"
   );
 
+  const importedManifest = await gate("/internal/github/repository/manifest", { ...target, candidate: headSha, path: "suites.json" });
+  assert.equal(importedManifest.status, 200);
+  assert.deepEqual(importedManifest.body, { status: "found", text: "{}" });
+  assert.equal((await gate("/internal/github/repository/manifest", { ...target, candidate: "main", path: "suites.json" })).status, 400);
+
   // Another tenant cannot borrow this installation, whichever gate endpoint it asks through.
   for (const pathname of [
     "/internal/github/check-runs/find",
@@ -580,7 +587,8 @@ try {
     "/internal/github/issues/update",
     "/internal/github/pull-request/head",
     "/internal/github/pull-request/files",
-    "/internal/github/repository/tarball"
+    "/internal/github/repository/tarball",
+    "/internal/github/repository/manifest"
   ]) {
     const borrowed = await gate(pathname, {
       ...target,

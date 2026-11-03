@@ -1,3 +1,4 @@
+import { REGISTRY_MAX_BYTES, registryBindingSchema, registryPath } from "../../shared/suite-registry.js";
 import type {
   FindingStatus,
   GitHubCheckRun,
@@ -414,6 +415,69 @@ export async function listGitHubPullRequestFiles(
     page += 1;
   }
   return { files, truncated: true };
+}
+
+export type GitHubManifestBlob = { status: "found"; text: string } | { status: "missing" | "invalid"; reason: string };
+
+/** Read ordinary Git blobs only; never follow symlinks, download URLs or mutable refs. */
+export async function getGitHubManifestBlob(config: GitHubAppConfig, installationId: number,
+  repository: GitHubRepositoryRef, candidate: string, path: string): Promise<GitHubManifestBlob> {
+  if (!registryBindingSchema.shape.candidateCommit.safeParse(candidate).success || !registryPath.safeParse(path).success) throw badRequest("Manifest reads require a full candidate SHA and safe relative path.");
+  const parts = path.split("/");
+  if (parts.length > 20) return { status: "invalid", reason: "Manifest path exceeds 20 segments." };
+  const token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions: { contents: "read" } });
+  const headers = { Authorization: `Bearer ${token}` };
+  const base = repositoryPath(repository.fullName);
+  let tree = candidate;
+  for (let index = 0; index < parts.length; index++) {
+    const response = await githubFetch(config, `${base}/git/trees/${tree}`, { headers });
+    const data = JSON.parse(await boundedGitHubText(response, 2 * 1024 * 1024)) as {
+      truncated?: boolean; tree?: { path: string; type: string; mode: string; sha: string; size?: number }[]
+    };
+    if (data.truncated || !Array.isArray(data.tree)) throw new GitHubApiError("GitHub tree listing is incomplete.");
+    const entry = data.tree.find(row => row.path === parts[index]);
+    if (!entry) return { status: "missing", reason: "Configured manifest path is absent at this candidate." };
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.sha)) throw new GitHubApiError("GitHub returned an invalid object identity.");
+    if (index < parts.length - 1) {
+      if (entry.type !== "tree" || entry.mode !== "040000") return { status: "invalid", reason: "Manifest parents must be Git directories." };
+      tree = entry.sha;
+      continue;
+    }
+    if (entry.type !== "blob" || !["100644", "100755"].includes(entry.mode)) return { status: "invalid", reason: "Manifest must be an ordinary Git file, not a symlink or submodule." };
+    if (!Number.isSafeInteger(entry.size) || entry.size! < 0 || entry.size! > REGISTRY_MAX_BYTES) return { status: "invalid", reason: "Manifest exceeds 256 KiB or has no size." };
+    const blob = await githubFetch(config, `${base}/git/blobs/${entry.sha}`, { headers: { ...headers, Accept: "application/vnd.github.raw+json" } });
+    try {
+      const text = await boundedGitHubText(blob, REGISTRY_MAX_BYTES);
+      if (new TextEncoder().encode(text).byteLength !== entry.size) throw new GitHubApiError("GitHub returned an incomplete manifest blob.");
+      return { status: "found", text };
+    }
+    catch (error) { if (error instanceof GitHubTextEncodingError || error instanceof RangeError) return { status: "invalid", reason: "Manifest must be UTF-8 and at most 256 KiB." }; throw error; }
+  }
+  throw new GitHubApiError("No manifest path supplied.");
+}
+
+class GitHubTextEncodingError extends Error {}
+
+async function boundedGitHubText(response: Response, limit: number) {
+  const reader = response.body?.getReader();
+  if (!reader) throw new GitHubApiError("GitHub returned no body.");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > limit) throw new RangeError("GitHub response exceeds the read limit.");
+      chunks.push(chunk.value);
+    }
+  } finally { await reader.cancel(); }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  // Preserve BOM bytes in the digest/text; JSON parsing rejects a BOM rather than losing bytes.
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
+  catch { throw new GitHubTextEncodingError("GitHub text is not valid UTF-8."); }
 }
 
 /**

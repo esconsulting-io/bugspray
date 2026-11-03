@@ -1,0 +1,30 @@
+import { createCandidateInventoryImports } from "./suite-inventory-import.js";
+import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
+import type { BugsprayBindings } from "./cloudflare-storage.js";
+import { getGitHubManifestBlob, getGitHubPullRequestHead, githubAppConfig } from "./github-app.js";
+import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker.js";
+import type { GitHubManifestBlob } from "./github-app.js";
+import type { InventoryProvider } from "./suite-inventory-import.js";
+
+export async function readInventoryProvider(env: BugsprayBindings, installationId: number): Promise<InventoryProvider | null> {
+  const broker = await readIntegrationBrokerConfig(env);
+  if (broker) {
+    return {
+      getPullRequestHead: (repo, pullRequestNumber) => brokerRequest<{ headSha: string }>(broker, "/internal/github/pull-request/head", env.BUGSPRAY_TENANT_ID,
+        { installationId, repositoryId: repo.id, repository: repo.fullName, pullRequestNumber }),
+      readManifest: (repo, candidate, path) => brokerRequest<GitHubManifestBlob>(broker, "/internal/github/repository/manifest", env.BUGSPRAY_TENANT_ID,
+        { installationId, repositoryId: repo.id, repository: repo.fullName, candidate, path })
+    };
+  }
+  const app = githubAppConfig(env);
+  return app ? {
+    getPullRequestHead: (repo, number) => getGitHubPullRequestHead(app, installationId, repo, number),
+    readManifest: (repo, candidate, path) => getGitHubManifestBlob(app, installationId, repo, candidate, path)
+  } : null;
+}
+
+export function workerCandidateInventoryImports(env: BugsprayBindings) {
+  return createCandidateInventoryImports({ store: createD1SuiteRegistryStore(env.DB),
+    config: { workspaceId: env.BUGSPRAY_TENANT_ID, productId: env.BUGSPRAY_SUITE_PRODUCT_ID, manifestPath: env.BUGSPRAY_SUITE_MANIFEST_PATH },
+    provider: installationId => readInventoryProvider(env, installationId) });
+}

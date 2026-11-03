@@ -1,3 +1,7 @@
+import { createCandidateInventoryImports } from "./suite-inventory-import.js";
+import { initializeSuiteRegistry, createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
+import { registerLocalInventoryWebhook, registerInventoryReadRoute } from "./suite-inventory-routes.js";
+import { getGitHubManifestBlob, getGitHubPullRequestHead } from "./github-app.js";
 import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT } from "../../shared/types.js";
 import type {
   Artifact,
@@ -361,6 +365,15 @@ fs.chmodSync(AUTH_PROFILE_DIR, 0o700);
 
 const db = new DatabaseSync(DB_PATH);
 initializeCatalog(db);
+initializeSuiteRegistry(db);
+db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0045_suite_inventory_imports.sql"), "utf8"));
+const candidateInventoryImports = createCandidateInventoryImports({ store: createSqliteSuiteRegistryStore(db),
+  config: { workspaceId: process.env.BUGSPRAY_TENANT_ID || "local", productId: process.env.BUGSPRAY_SUITE_PRODUCT_ID, manifestPath: process.env.BUGSPRAY_SUITE_MANIFEST_PATH },
+  provider: async installationId => GITHUB_CONFIG ? {
+    getPullRequestHead: (repo, number) => getGitHubPullRequestHead(GITHUB_CONFIG, installationId, repo, number),
+    readManifest: (repo, candidate, path) => getGitHubManifestBlob(GITHUB_CONFIG, installationId, repo, candidate, path)
+  } : null
+});
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -1749,6 +1762,7 @@ app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
   });
 });
 
+registerLocalInventoryWebhook(app, candidateInventoryImports, process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
 app.use(express.json({ limit: "3mb" }));
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
@@ -1909,6 +1923,7 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
 app.use("/api", accessControl.requireApiAccess);
 
 registerCatalogRoutes(app, createSqliteCatalogStore(db), PUBLIC_URL);
+registerInventoryReadRoute(app, candidateInventoryImports);
 
 app.get("/api/auth-profiles", (_req, res) => {
   res.json({ authProfiles: listAuthProfiles() });
