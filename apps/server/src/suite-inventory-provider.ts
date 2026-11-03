@@ -1,3 +1,7 @@
+import { createCatalog } from "./catalog.js";
+import { createD1CatalogStore } from "./catalog-d1.js";
+import { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js";
+import { readSuiteEvidenceProvider } from "./suite-planning-provider.js";
 import { createSuiteDiscovery } from "./suite-discovery.js";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
@@ -35,4 +39,10 @@ export function workerCandidateInventoryImports(env: BugsprayBindings) {
   return createCandidateInventoryImports({ store: createD1SuiteRegistryStore(env.DB),
     config: workerSuiteDiscovery(env).configuration,
     provider: installationId => readInventoryProvider(env, installationId) });
+}
+
+export function workerSuitePlanningCoordinator(env: BugsprayBindings) {
+  return createSuitePlanningCoordinator({ store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env),
+    catalog: createCatalog(createD1CatalogStore(env.DB), { principal: "suite-planner", canWrite: false, baseUrl: env.QA_SUITE_PUBLIC_URL }),
+    readPolicy: () => env.BUGSPRAY_SUITE_PLANNING_POLICY, provider: installationId => readSuiteEvidenceProvider(env, installationId) });
 }

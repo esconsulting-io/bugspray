@@ -1,3 +1,4 @@
+import { registryBindingSchema } from "../apps/shared/suite-registry.js";
 import { jwtVerify, SignJWT } from "jose";
 import type { FindingStatus, GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
 import {
@@ -8,6 +9,7 @@ import {
   getGitHubInstallation,
   getGitHubManifestBlob,
   getGitHubPullRequestHead,
+  getGitHubSuiteEvidence,
   getGitHubPullRequestStatus,
   getGitHubRepositoryTarball,
   githubInstallationUrl,
@@ -115,6 +117,15 @@ export default {
           const result = await getGitHubManifestBlob(githubConfig(env), installationId, repository,
             requiredCommitSha(body.candidate, "candidate"), typeof body.path === "string" ? body.path : "");
           await auditBestEffort(env, tenant.id, "READ_GITHUB_MANIFEST", `${repository.fullName}@${body.candidate}`, 200);
+          return json(result);
+        }
+        if (url.pathname === "/internal/github/pull-request/suite-evidence") {
+          const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+          const repository = githubRepositoryRef(body);
+          if (!registryBindingSchema.shape.candidateCommit.safeParse(body.candidate).success) throw badRequest("Suite evidence requires a full candidate SHA.");
+          const result = await getGitHubSuiteEvidence(githubConfig(env), installationId, repository,
+            requiredPositiveInteger(body.pullRequestNumber, "pullRequestNumber"), requiredCommitSha(body.candidate, "candidate"));
+          await auditBestEffort(env, tenant.id, "READ_GITHUB_SUITE_EVIDENCE", `${repository.fullName}#${body.pullRequestNumber}`, 200);
           return json(result);
         }
         if (url.pathname === "/internal/github/pull-request/head") return await githubPullRequestHead(env, tenant, body);

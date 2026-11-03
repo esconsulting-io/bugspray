@@ -277,7 +277,7 @@ function serviceTokenRoute(req: express.Request) {
   return pathname === "/api/ingestion-stats" ||
     pathname === "/api/operational-health" ||
     /^\/api\/agent-feedback\/[^/]+$/.test(pathname) ||
-    /^\/api\/suite-inventories(?:\/[^/]+)?$/.test(pathname) ||
+    /^\/api\/(?:suite-inventories|suite-planning)(?:\/[^/]+)?$/.test(pathname) ||
     /^\/api\/findings(?:\/[^/]+)?$/.test(pathname) ||
     /^\/api\/auth-profiles(?:\/[^/]+)?$/.test(pathname) ||
     /^\/api\/artifacts\/[^/]+$/.test(pathname) ||

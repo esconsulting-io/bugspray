@@ -22,6 +22,7 @@ import { createMcpArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { surfaceForgetSchema, surfaceReadSchema, surfaceRecordSchema, surfaceScopeSchema } from "./surface-coverage.js";
 import { registerCatalogVideoTools } from "./catalog-video-mcp.js";
+import { registerSuitePlanningTool } from "./suite-planning-mcp.js";
 import { registerCatalogTools } from "./catalog-mcp.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
@@ -538,6 +539,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }) as typeof server.server.setRequestHandler;
 
   registerCatalogTools(server, api);
+  registerSuitePlanningTool(server, api);
   registerCatalogVideoTools(server, api, artifactMode === "path");
   server.registerTool(
     "get_reporting_guide",

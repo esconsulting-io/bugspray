@@ -71,7 +71,7 @@ try {
     const rejected = await withModel(sampler(bad));
     assert.ok(!rejected.plan.selectedSuites.some(s => s.reasons.some(r => r.source === "planner")));
     assert.ok(rejected.plan.fallback);
-    assert.equal(rejected.plan.promptVersion, "registered-suites-v1");
+    assert.equal(rejected.plan.promptVersion, "registered-suites-v2");
     assert.equal(rejected.plan.modelVersion, "synthetic-host");
   }
   assert.ok((await withModel()).diagnostics.includes("sampling_host_unavailable"));
