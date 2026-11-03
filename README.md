@@ -8,6 +8,8 @@ bugspray provides both the self-describing MCP server and HTTP API documented be
 
 Hosted bugspray uses one isolated Cloudflare data plane per tenant: a dedicated Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, and path-scoped Cloudflare Access configuration. `bugspray.io` is the shared workspace entry point: it validates workspace names against the broker registry and remembers only the last workspace used by that browser. The hint never grants access; the selected tenant's Cloudflare Access policy still authenticates and authorizes every user. A shared integration broker enables this routing plus customer self-service Linear, Slack, and GitHub connection without distributing global provider secrets. See [the deployment guide](docs/deployment.md), [production observability runbook](docs/observability.md), and [tenant-isolation architecture](docs/tenant-isolation-plan.md).
 
+Tenant operators use `pnpm tenant:onboard` after the [one-time operator setup](docs/deployment.md#operator-configuration). The command provisions resources, opens the manifest PR, waits for the operator to merge it, and continues through the existing canary approval and deployment. It manages its own checkouts and loads only the credentials needed by each stage.
+
 ## Run Locally
 
 Requires Node.js 22.12+ and pnpm.

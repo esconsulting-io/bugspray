@@ -6,7 +6,6 @@ import {
   buildServicePolicy,
   ensureAccessApplicationForDomain,
   missingSecrets,
-  nextDeployCommand,
   parseOnboardArgs,
   provisioningSecretNames,
   upsertPolicy
@@ -140,15 +139,6 @@ assert.deepEqual(buildMcpPublicAccessPolicy("abccorp", "token"), {
   precedence: 1,
   include: [{ everyone: {} }]
 });
-assert.equal(
-  nextDeployCommand("abccorp", "production"),
-  "pnpm tenant:onboard -- abccorp --deploy --backup-dir /secure/bugspray-backups --canary canary"
-);
-assert.equal(
-  nextDeployCommand("canary", "canary"),
-  "pnpm tenant:onboard -- canary --deploy --backup-dir /secure/bugspray-backups"
-);
-
 const adoptedPolicy = {
   id: "orphaned-policy",
   name: "Bugspray abccorp people"

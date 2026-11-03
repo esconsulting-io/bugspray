@@ -133,7 +133,24 @@ The broker has its own Worker, D1 database, signing key, provider credentials, a
 
 ## Provision a tenant
 
-Run the resumable onboarding command with an immutable lowercase tenant ID, the bootstrap owner's exact identity-provider email, and any explicitly approved email addresses or domains:
+### Operator configuration
+
+Install and authenticate the GitHub CLI with write access to this repository. Create `~/.config/bugspray/operator.json` once, containing only absolute paths to existing protected operator storage:
+
+```json
+{
+  "envFile": "/secure/bugspray/operator.env",
+  "tenantSecretsDir": "/secure/bugspray-tenant-secrets",
+  "backupKeyFile": "/secure/bugspray/backup-key",
+  "backupDir": "/secure/bugspray-backups"
+}
+```
+
+Keep this file private (`0600`). The env file must contain `CLOUDFLARE_API_TOKEN` or `CF_API_TOKEN`; other values are not loaded. The backup-key file contains the existing base64url-encoded 32-byte `BUGSPRAY_BACKUP_KEY`. Both credential files must be owner-only (`0600`). Preserve the recovery directory and its existing canary bundle. Keep recovery and backup storage outside repository checkouts, in managed encrypted storage. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are respected.
+
+### Run onboarding
+
+From an existing repository checkout, run the command with an immutable lowercase tenant ID, the bootstrap owner's exact email, and any explicitly approved email addresses or domains:
 
 ```bash
 pnpm tenant:onboard -- abccorp "ABC Corp" abccorp.bugspray.io \
@@ -145,9 +162,9 @@ pnpm tenant:onboard -- abccorp "ABC Corp" abccorp.bugspray.io \
 
 The command creates and claims the tenant's Cloudflare Access application, human allow policy, tenant-specific runner service token, and service policy. It also creates four narrowly scoped, more-specific Access applications with `Bypass` policies for `/.well-known/*`, `/oauth/register`, `/oauth/token`, and `/mcp`. Those protocol endpoints must be reachable before an MCP client has either a Bugspray or Cloudflare Access session. The `/mcp` namespace also serves MCP-issued artifact downloads under `/mcp/artifacts/*`; the Worker accepts only artifact-bound signatures that expire after five minutes. The Worker still authenticates `/mcp`, throttles registration, and validates every OAuth grant. `/oauth/authorize`, `/oauth/authorization-request`, the consent UI, and the rest of Bugspray remain behind human Access policy enforcement.
 
-It then discovers the account's Access team domain and application audience, creates or verifies the isolated D1 database, private R2 bucket, Queue, and undeployed Worker service, generates the tenant secrets, writes their recovery bundle to `BUGSPRAY_TENANT_SECRETS_DIR`, configures broker metadata, registers the tenant with the integration broker, applies migrations, and runs the build and deployment dry check. Existing Cloudflare Access tenants must rerun the prepare form of `tenant:onboard` once to claim these MCP protocol applications before deploying an OAuth-capable release. Tenant configuration now fail-closes when any of those application or policy claims is missing.
+It then discovers the account's Access team domain and application audience, creates or verifies the isolated D1 database, private R2 bucket, Queue, and undeployed Worker service, generates the tenant secrets, writes their recovery bundle to the configured directory, configures broker metadata, registers the tenant with the integration broker, applies migrations, and runs the build and deployment dry check. Existing Cloudflare Access tenants must rerun onboarding with the full tenant arguments once to claim these MCP protocol applications before deploying an OAuth-capable release. Tenant configuration fail-closes when any of those application or policy claims is missing.
 
-Rerunning the same command updates the human policy and resumes from the claimed resource IDs without replacing the data key. It refuses to adopt an existing same-hostname Access app, same-name service token, D1 database, R2 bucket, or Queue that is not already claimed by the manifests.
+Resuming an incomplete provisioning stage reapplies the human policy and continues from the claimed resource IDs without replacing the data key. It refuses to adopt an existing same-hostname Access app, same-name service token, D1 database, R2 bucket, or Queue that is not already claimed by the manifests.
 
 Create the non-customer canary once with a final `canary` argument:
 
@@ -156,25 +173,15 @@ pnpm tenant:onboard -- canary "Bugspray Canary" canary.bugspray.io canary \
   --owner bugspray-ops@example.com
 ```
 
-Provisioning records resource ownership in `tenants/<id>.json` and refuses to adopt an unclaimed same-name resource or recreate a claimed resource that disappears. Review and merge that manifest before deployment. The lower-level `tenant:*` and `broker:register-tenant` commands remain available for recovery, but ordinary onboarding should use `tenant:onboard`.
+The command creates an operations worktree from fetched `origin/main`, installs locked dependencies, and records resource ownership in `tenants/<id>.json`. It commits only that generated manifest, opens its PR, prints the review URL and waits. Review and merge the PR yourself; the command never merges it or requests a reviewer.
 
-After the manifest is merged, resume from clean, fetched `main`. Deploy and observe the canary:
+After merge, it checks that the approved manifest matches the provisioned configuration, prepares a separate clean `main` checkout and continues deployment. For production tenants it deploys the canary at the exact release commit, pauses for your smoke-check confirmation, then deploys the customer through the existing canary verification gate. On success it prints the tenant URL. No second terminal command, manual credential export or checkout switch is required.
 
-```bash
-pnpm tenant:onboard -- canary --deploy --backup-dir /secure/bugspray-backups
-```
+Operations and release checkouts are retained under `~/.local/share/bugspray/onboarding/<owner>--<repo>/<tenant>/`, alongside a private `request.json` containing the original normalized arguments. Your original checkout is left unchanged. If interrupted or a stage fails, rerun the same command from the original checkout: partial resource claims remain available, and an existing PR resumes without repeating provisioning. Changed owner/access options stop resumption for review. A closed, unmerged PR stops deployment; reopen it before resuming. Unrelated local changes or changes to the PR head/base or approved resource claims also stop the operation.
 
-Deploy the customer through the canary gate:
+The lower-level `tenant:*`, `broker:register-tenant`, and explicit `tenant:onboard -- <id> --deploy --backup-dir <path> --canary canary` recovery paths remain available. Explicit deployment still requires clean, fetched `main`; it reads the same operator configuration. Automated releases should keep using the staged `release:tenants` commands.
 
-```bash
-pnpm tenant:onboard -- abccorp --deploy \
-  --backup-dir /secure/bugspray-backups \
-  --canary canary
-```
-
-For a production tenant, this one command deploys the canary on the exact release commit, pauses for smoke-check confirmation, then deploys the customer through the existing canary verification gate. The separate canary command above is needed only when initially onboarding or directly testing the canary.
-
-The deploy phase requires `BUGSPRAY_BACKUP_KEY` and `CLOUDFLARE_API_TOKEN`. It loads each tenant's distinct Access verification credential from that tenant's recovery bundle, including separate credentials for the canary and production target. Production onboarding is intentionally interactive at the canary observation gate; automated releases should keep using the lower-level staged `release:tenants` commands. The data key encrypts Linear and Slack OAuth tokens and browser authentication state; preserve the recovery directory separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, tenant runner service token, or Access audience between tenants.
+Each stage receives only its required credentials. Deployment loads distinct Access verification credentials from the canary and target recovery bundles. The data key encrypts Linear and Slack OAuth tokens and browser authentication state; preserve the recovery directory separately from database and artifact backups. Never reuse a database, bucket, Queue, data key, agent token, tenant runner service token, or Access audience between tenants.
 
 ## First owner and tenant-managed setup
 

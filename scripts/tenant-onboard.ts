@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   CloudflareAccessApi,
@@ -23,6 +22,7 @@ import {
   writeTenantSecretBundle
 } from "./tenant-secret-store.js";
 import { cleanSensitiveEnvironment as cleanOnboardingEnvironment } from "./sensitive-environment.js";
+import { runMain } from "./run-main.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 const brokerManifestFile = path.join(root, "broker", "manifest.json");
@@ -145,11 +145,6 @@ export function missingSecrets(required: readonly string[], existing: Set<string
 
 export function provisioningSecretNames(existing: Set<string> | null) {
   return existing || new Set<string>();
-}
-
-export function nextDeployCommand(id: string, tier: "canary" | "production") {
-  const canary = tier === "production" ? " --canary canary" : "";
-  return `pnpm tenant:onboard -- ${id} --deploy --backup-dir /secure/bugspray-backups${canary}`;
 }
 
 export function buildHumanPolicy(args: Pick<PrepareArgs, "id" | "ownerEmail" | "allowedEmails" | "allowedDomains">) {
@@ -362,8 +357,6 @@ async function main() {
 
   console.log(`Tenant ${args.id} is provisioned, migrated, configured, and ready for manifest review.`);
   console.log(`The recovery bundle is stored at ${secretBundleFile}; its values were not printed.`);
-  console.log(`After merging tenants/${args.id}.json, resume from clean main with:`);
-  console.log(nextDeployCommand(args.id, manifest.deploymentTier));
 }
 
 async function deployTenant(args: DeployArgs) {
@@ -538,7 +531,7 @@ function createTenantSecretBundle(args: PrepareArgs, serviceToken: ServiceTokenC
   });
 }
 
-function saveAccess(id: string, teamDomain: string, audience: string, resources: AccessResources) {
+function saveAccess(id: string, teamDomain: string, audience: string, resources: TenantAccessResources) {
   run("pnpm", [
     "tenant:access",
     "--",
@@ -682,9 +675,4 @@ function prepareUsage() {
     "[--allow-email <email>] [--allow-domain <domain>].";
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  await main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
-}
+await runMain(import.meta.url, main);
