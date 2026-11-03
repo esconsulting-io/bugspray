@@ -26,6 +26,7 @@ assert.equal((await check({ ...result, outcomes: [] })).status, "partial");
 assert.equal((await check({ ...result, outcomes: [result.outcomes[0]] })).status, "partial", "unchanged suites must execute");
 for (const status of ["failed", "blocked"] as const) assert.equal((await check({ ...result, outcomes: [{ ...result.outcomes[0], status }] })).status, status);
 assert.equal((await check(result, { ...current, identity: { ...body.identity, candidate: { ...body.identity.candidate, headCommit: "e".repeat(40) } } })).status, "superseded");
+assert.equal((await check({ ...result, requestId: "e".repeat(64) }, { ...current, requestId: "f".repeat(64) })).status, "rejected", "stale state cannot admit another request's result");
 assert.equal((await check(result, { ...current, planId: "e".repeat(64) })).status, "superseded");
 assert.equal((await check(result, { ...current, identity: { ...body.identity, inventoryId: "e".repeat(64) } })).status, "superseded");
 assert.equal((await check(result, { ...current, identity: { ...body.identity, scope: { ...scope, workspaceId: "other" } } })).status, "rejected");

@@ -1,3 +1,4 @@
+import { initializeSuiteCiDelivery } from "./suite-ci-delivery-sqlite.js";
 import { createSuiteDiscovery } from "./suite-discovery.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
@@ -371,6 +372,7 @@ fs.chmodSync(AUTH_PROFILE_DIR, 0o700);
 const db = new DatabaseSync(DB_PATH);
 initializeCatalog(db);
 initializeSuiteRegistry(db);
+initializeSuiteCiDelivery(db);
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0045_suite_inventory_imports.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0046_suite_discovery_settings.sql"), "utf8"));
 const suiteDiscovery = createSuiteDiscovery({ store: createSqliteSuiteRegistryStore(db),

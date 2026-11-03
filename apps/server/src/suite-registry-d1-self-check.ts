@@ -1,3 +1,4 @@
+import { checkSuiteCiDelivery } from "./suite-ci-delivery-contract.js";
 import { checkSuiteDiscoveryStore } from "./suite-discovery-contract.js";
 import { checkAutomaticInventoryStore } from "./suite-inventory-import-contract.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -15,6 +16,9 @@ try {
   const sql = await readFile(new URL("../../../migrations/0044_suite_registry.sql", import.meta.url), "utf8");
   for (let i = 0; i < 2; i++) await proxy.env.DB.batch(unstable_splitSqlQuery(sql).map(s => proxy.env.DB.prepare(s)));
   await checkSuiteRegistry(createD1SuiteRegistryStore(proxy.env.DB));
+  const ciMigration = await readFile(new URL("../../../migrations/0047_suite_ci_deliveries.sql", import.meta.url), "utf8");
+  for (let i = 0; i < 2; i++) await proxy.env.DB.batch(unstable_splitSqlQuery(ciMigration).map(s => proxy.env.DB.prepare(s)));
+  await checkSuiteCiDelivery(createD1SuiteRegistryStore(proxy.env.DB));
   for (const file of ["0043_product_workflow_catalog.sql", "0045_suite_inventory_imports.sql", "0046_suite_discovery_settings.sql"]) {
     const migration = await readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8");
     await proxy.env.DB.batch(unstable_splitSqlQuery(migration).map(s => proxy.env.DB.prepare(s)));

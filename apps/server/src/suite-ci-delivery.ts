@@ -1,0 +1,172 @@
+import { z } from "zod";
+import { registryBindingSchema, registryScopeSchema, type RegistryBinding, type SuiteInventory } from "../../shared/suite-registry.js";
+import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
+import type { SuiteCiReceipt } from "../../shared/suite-ci-delivery.js";
+import type { SuiteRegistryStore } from "./suite-registry-store.js";
+import { checkSuiteCiRequest, correlateSuiteCiResult, parseSuiteCiArtifact, suiteCiValueDigest, type SuiteCiCurrent } from "./suite-ci.js";
+import { suiteCiReadiness } from "./suite-ci-readiness.js";
+
+export type SuiteCiTransport = {
+  // Implement using an authorized CI provider; never interpret manifest locators as commands.
+  dispatch(request: SuiteCiRequest, signal: AbortSignal): Promise<void>;
+  // Fetch authenticated, size-bounded CI evidence. No public callback or arbitrary URL fetch.
+  readResult(request: SuiteCiRequest, signal: AbortSignal): Promise<string | null>;
+};
+export type SuiteCiActive = { status: "blocked"; blockers: string[] } | { status: "available"; current: SuiteCiCurrent };
+const prSchema = suiteCiRequestSchema.shape.pullRequestNumber;
+const requestIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+// Library boundary only. No production factory, webhook, provider credentials or trigger is wired.
+// The context is established by a trusted authorized coordinator, never from request-body fields.
+export function createSuiteCiDelivery(context: {
+  scope: unknown; store: SuiteRegistryStore;
+  readCurrent(pr: number, signal: AbortSignal): Promise<SuiteCiActive>;
+  readInventory(binding: RegistryBinding): Promise<SuiteInventory>;
+  readPolicy(signal: AbortSignal): Promise<unknown>;
+  attest(request: SuiteCiRequest, signal: AbortSignal): Promise<unknown>;
+  transport: SuiteCiTransport; now?: () => number;
+}) {
+  const scope = registryScopeSchema.parse(context.scope), store = context.store;
+  const values = [scope.workspaceId, scope.repository, scope.productId];
+  const where = "workspace_id=? AND repository=? AND product_id=?";
+  const now = context.now ?? Date.now;
+  function bounded<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => { controller.abort(); reject(new Error("suite_ci_provider_deadline")); }, 15000);
+      Promise.resolve().then(() => operation(controller.signal)).then(resolve, () => reject(new Error("suite_ci_provider_unavailable"))).finally(() => clearTimeout(timer));
+    });
+  }
+  function checkScope(request: SuiteCiRequest) {
+    if (request.identity.scope.workspaceId !== scope.workspaceId || request.identity.scope.repository !== scope.repository || request.identity.scope.productId !== scope.productId) throw new Error("suite_ci_scope_mismatch");
+  }
+  async function row(id: string) {
+    requestIdSchema.parse(id);
+    return (await store.all(`SELECT * FROM suite_ci_deliveries WHERE ${where} AND request_id=?`, [...values, id]))[0];
+  }
+  async function active(request: SuiteCiRequest) {
+    const latest = await bounded(signal => context.readCurrent(request.pullRequestNumber, signal));
+    if (latest.status === "blocked") return latest;
+    if (!latest.current.requiredSuiteIds.length) return { status: "blocked" as const, blockers: ["mandatory_smoke_unavailable"] };
+    const check = await checkSuiteCiRequest(request, latest.current);
+    return check.status === "current" ? latest : check;
+  }
+  async function readiness(request: SuiteCiRequest) {
+    const [inventory, policy, attestation] = await Promise.all([
+      bounded(() => context.readInventory(registryBindingSchema.parse(request.identity.inventory))),
+      bounded(signal => context.readPolicy(signal)), bounded(signal => context.attest(request, signal))
+    ]);
+    return suiteCiReadiness(request, inventory, policy, attestation, now());
+  }
+  async function deliveryState(id: string, token: string, state: string, blockers: string[] = []) {
+    await store.batch([{ sql: `UPDATE suite_ci_deliveries SET delivery_status=?,blockers_json=? WHERE ${where} AND request_id=? AND claim_token=? AND delivery_status='reserved'`, values: [state, JSON.stringify(blockers), ...values, id, token] }]);
+  }
+  return {
+    async dispatch(requestJson: string) {
+      const request = parseSuiteCiArtifact(suiteCiRequestSchema, requestJson); checkScope(request);
+      const current = await active(request).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      if (current.status !== "available") return current;
+      const blockers = await readiness(request).catch(() => ["ci_readiness_unavailable"]);
+      const token = crypto.randomUUID();
+      await store.batch([{ sql: `INSERT INTO suite_ci_deliveries
+        (workspace_id,repository,product_id,request_id,pull_request_number,plan_id,attempt,request_json,claim_token,delivery_status,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,'reserved',?) ON CONFLICT DO NOTHING`,
+        values: [...values, request.requestId, request.pullRequestNumber, request.planId, request.attempt, JSON.stringify(request), token, new Date(now()).toISOString()] }]);
+      const claimed = await row(request.requestId);
+      if (!claimed) return { status: "rejected" as const, reason: "attempt_already_reserved" };
+      if (claimed.claim_token !== token) return { status: "duplicate" as const, deliveryStatus: String(claimed.delivery_status) };
+      if (blockers.length) { await deliveryState(request.requestId, token, "blocked", blockers); return { status: "blocked" as const, blockers }; }
+      let invoked = false;
+      // Re-read after reservation; a stale preflight cannot launch a new candidate's work.
+      try {
+        const latest = await active(request);
+        if (latest.status !== "available") {
+          await deliveryState(request.requestId, token, latest.status === "superseded" ? "superseded" : "blocked");
+          return latest;
+        }
+        const nextBlockers = await readiness(request);
+        if (nextBlockers.length) { await deliveryState(request.requestId, token, "blocked", nextBlockers); return { status: "blocked" as const, blockers: nextBlockers }; }
+        invoked = true;
+        await bounded(signal => context.transport.dispatch(request, signal));
+      } catch {
+        // A timeout/exception can follow remote acceptance. Never automatically resend this ID.
+        if (!invoked) {
+          const unavailable = ["ci_preflight_unavailable"];
+          await deliveryState(request.requestId, token, "blocked", unavailable);
+          return { status: "blocked" as const, blockers: unavailable };
+        }
+        await deliveryState(request.requestId, token, "delivery_unknown");
+        return { status: "delivery_unknown" as const, requestId: request.requestId };
+      }
+      const after = await active(request).catch(() => null);
+      const state = after?.status === "superseded" ? "superseded" : after?.status === "available" ? "delivered" : "delivery_unknown";
+      await deliveryState(request.requestId, token, state);
+      return { status: state, requestId: request.requestId };
+    },
+    async collect(requestId: string) {
+      const stored = await row(requestId);
+      if (!stored) return { status: "not_found" as const };
+      const request = parseSuiteCiArtifact(suiteCiRequestSchema, String(stored.request_json)); checkScope(request);
+      const read = await bounded(signal => context.transport.readResult(request, signal)).then(json => ({ json }), () => null);
+      if (!read) return { status: "blocked" as const, blockers: ["ci_evidence_unavailable"] };
+      const json = read.json;
+      if (json === null) return { status: "pending" as const };
+      const result = parseSuiteCiArtifact(suiteCiResultSchema, json);
+      let latest = await bounded(signal => context.readCurrent(request.pullRequestNumber, signal)).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      if (latest.status !== "available") return latest;
+      let correlated = await correlateSuiteCiResult({ request: JSON.stringify(request), result: json, current: latest.current });
+      if (correlated.status === "rejected" || correlated.status === "duplicate") return correlated;
+      const blockers = correlated.status === "superseded" ? [] : await readiness(request).catch(() => ["ci_readiness_unavailable"]);
+      // Refresh once more after asynchronous readiness reads; do not persist a stale success.
+      latest = await bounded(signal => context.readCurrent(request.pullRequestNumber, signal)).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      if (latest.status !== "available") return latest;
+      correlated = await correlateSuiteCiResult({ request: JSON.stringify(request), result: json, current: latest.current });
+      if (correlated.status === "rejected" || correlated.status === "duplicate") return correlated;
+      const status = correlated.status === "superseded" ? "superseded" : blockers.length ? "invalidated" as const : correlated.status;
+      const receipt: SuiteCiReceipt = {
+        status, reason: blockers.length ? blockers.join(",") : "reason" in correlated ? correlated.reason ?? null : null,
+        artifactUrl: result.artifactUrl, runId: result.runId, runAttempt: result.runAttempt,
+        suites: request.suiteIds.map(suiteId => {
+          const outcome = result.outcomes.find(s => s.suiteId === suiteId);
+          return { suiteId, reportedStatus: outcome?.status ?? "not_run", tests: outcome?.tests ?? 0, skipped: outcome?.skipped ?? 0, durationMs: outcome?.durationMs ?? 0 };
+        })
+      };
+      const digest = await suiteCiValueDigest(result), token = crypto.randomUUID();
+      await store.batch([{ sql: `UPDATE suite_ci_deliveries SET receipt_digest=?,receipt_json=?,summary_digest=?,receipt_claim=? WHERE ${where} AND request_id=? AND receipt_digest IS NULL`,
+        values: [digest, JSON.stringify(receipt), await suiteCiValueDigest(receipt), token, ...values, requestId] }]);
+      const saved = (await row(requestId))!;
+      if (saved.receipt_digest !== digest) return { status: "rejected" as const, reason: "conflicting_callback" };
+      return { status: saved.receipt_claim === token ? "recorded" as const : "duplicate" as const, receipt };
+    },
+    async report(rawPr: number) {
+      const pr = prSchema.parse(rawPr);
+      const rows = await store.all(`SELECT * FROM suite_ci_deliveries WHERE ${where} AND pull_request_number=? ORDER BY created_at DESC,request_id LIMIT 31`, [...values, pr]);
+      const latest = await bounded(signal => context.readCurrent(pr, signal)).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      const attempts = [];
+      for (const stored of rows.slice(0, 30)) {
+        const request = parseSuiteCiArtifact(suiteCiRequestSchema, String(stored.request_json)); checkScope(request);
+        const receipt: SuiteCiReceipt | null = stored.receipt_json ? JSON.parse(String(stored.receipt_json)) : null;
+        if (receipt && await suiteCiValueDigest(receipt) !== stored.summary_digest) throw new Error("suite_ci_corrupt_receipt");
+        const check = latest.status === "available" ? await checkSuiteCiRequest(request, latest.current) : latest;
+        const blockers = [...new Set([...JSON.parse(String(stored.blockers_json)), ...(check.status === "current" ? await readiness(request).catch(() => ["ci_readiness_unavailable"]) : [])])] as string[];
+        const status = check.status !== "current" ? check.status : blockers.length ? (receipt ? "invalidated" : "blocked") : receipt?.status ?? "not_run";
+        const usable = ["passed", "failed", "partial"].includes(status) || (status === "blocked" && receipt?.reason === null);
+        const suites = request.suiteIds.map(suiteId => ({ suiteId,
+          status: usable ? receipt?.suites.find(s => s.suiteId === suiteId)?.reportedStatus ?? "not_run" : status
+        }));
+        attempts.push({ request, suites, deliveryStatus: String(stored.delivery_status), status, receipt, blockers: check.status === "blocked" ? check.blockers : blockers,
+          evidenceDigest: stored.receipt_digest ?? null });
+      }
+      const finalCurrent = await bounded(signal => context.readCurrent(pr, signal)).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      for (const attempt of attempts) {
+        const finalCheck = finalCurrent.status === "available" ? await checkSuiteCiRequest(attempt.request, finalCurrent.current) : finalCurrent;
+        if (finalCheck.status !== "current") {
+          attempt.status = finalCheck.status;
+          attempt.suites = attempt.suites.map(s => ({ ...s, status: finalCheck.status }));
+          if (finalCheck.status === "blocked") attempt.blockers = finalCheck.blockers;
+        }
+      }
+      return { attempts, hasMore: rows.length > 30, canSkip: false as const, canAutoMerge: false as const };
+    }
+  };
+}
