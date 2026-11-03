@@ -1,11 +1,31 @@
 import assert from "node:assert/strict";
-import { defaultMcpAuthentication, mcpClientSetup } from "./components/mcp-setup-card.js";
+import {
+  additionalMcpClients,
+  authenticationAfterClientSelection,
+  clientRequiresOauth,
+  defaultMcpAuthentication,
+  featuredMcpClients,
+  isMcpClientAvailable,
+  mcpClientSetup
+} from "./components/mcp-setup-card.js";
 import { oauthReturnPath } from "./oauth-return.js";
 
 const endpoint = "https://mcp.bugspray.io/mcp";
 
 assert.equal(defaultMcpAuthentication(true), "oauth");
 assert.equal(defaultMcpAuthentication(false), "service_token");
+assert.deepEqual(featuredMcpClients, ["Codex", "Claude Desktop", "Claude Code", "Cursor", "VS Code", "Antigravity"]);
+assert.deepEqual(additionalMcpClients, ["OpenCode", "Windsurf (Cascade)", "Gemini CLI", "Other MCP client"]);
+assert.equal(clientRequiresOauth("Claude Desktop"), true);
+assert.equal(clientRequiresOauth("Antigravity"), true);
+assert.equal(clientRequiresOauth("VS Code"), false);
+assert.equal(isMcpClientAvailable("Antigravity", false), false);
+assert.equal(isMcpClientAvailable("Claude Desktop", false), false);
+assert.equal(isMcpClientAvailable("Antigravity", true), true);
+assert.equal(isMcpClientAvailable("Windsurf (Cascade)", false), true);
+assert.equal(authenticationAfterClientSelection("Antigravity", "service_token"), "oauth");
+assert.equal(authenticationAfterClientSelection("Claude Desktop", "service_token"), "oauth");
+assert.equal(authenticationAfterClientSelection("Windsurf (Cascade)", "service_token"), "service_token");
 
 const codexOauth = mcpClientSetup("Codex", endpoint, "oauth");
 assert.match(codexOauth.content, /codex mcp add bugspray --url https:\/\/mcp\.bugspray\.io\/mcp/);
@@ -73,6 +93,26 @@ assert.equal(cursorOauth.action?.label, "Install in Cursor");
 assert.match(cursorOauth.action?.url || "", /^https:\/\/cursor\.com\/en\/install-mcp\?name=bugspray&config=/);
 assert.match(mcpClientSetup("Cursor", endpoint, "service_token").content, /BUGSPRAY_MCP_TOKEN/);
 
+const vsCodeOauth = mcpClientSetup("VS Code", endpoint, "oauth");
+assert.doesNotMatch(vsCodeOauth.content, /Authorization|TOKEN/);
+assert.equal(vsCodeOauth.action?.label, "Install in VS Code");
+const vsCodeInstallUrl = new URL(vsCodeOauth.action?.url || "");
+assert.equal(vsCodeInstallUrl.protocol, "vscode:");
+assert.equal(vsCodeInstallUrl.pathname, "mcp/install");
+const vsCodeInstallConfig = JSON.parse(decodeURIComponent(vsCodeInstallUrl.search.slice(1)));
+assert.deepEqual(vsCodeInstallConfig, { name: "bugspray", type: "http", url: endpoint });
+const vsCodeAutomation = mcpClientSetup("VS Code", endpoint, "service_token");
+assert.match(vsCodeAutomation.content, /BUGSPRAY_MCP_TOKEN/);
+assert.doesNotMatch(vsCodeAutomation.content, /QA_SUITE_TOKEN/);
+
+const antigravityOauth = mcpClientSetup("Antigravity", endpoint, "oauth");
+assert.match(antigravityOauth.content, /"serverUrl": "https:\/\/mcp\.bugspray\.io\/mcp"/);
+assert.doesNotMatch(antigravityOauth.content, /Authorization|TOKEN/);
+assert.match(antigravityOauth.help, /Authenticate/);
+const antigravityAutomation = mcpClientSetup("Antigravity", endpoint, "service_token");
+assert.equal(antigravityAutomation.kind, "OAuth required");
+assert.doesNotMatch(antigravityAutomation.content + antigravityAutomation.help, /QA_SUITE_TOKEN|bearer/i);
+
 const geminiOauth = mcpClientSetup("Gemini CLI", endpoint, "oauth");
 assert.doesNotMatch(geminiOauth.content, /Authorization|TOKEN/);
 assert.match(geminiOauth.content, /gemini mcp add bugspray .* --transport http --scope user/);
@@ -84,6 +124,26 @@ assert.doesNotMatch(openCodeOauth.content, /Authorization|TOKEN/);
 const openCodeAutomation = mcpClientSetup("OpenCode", endpoint, "service_token");
 assert.match(openCodeAutomation.content, /"oauth": false/);
 assert.match(openCodeAutomation.content, /BUGSPRAY_MCP_TOKEN/);
+
+const windsurfOauth = mcpClientSetup("Windsurf (Cascade)", endpoint, "oauth");
+assert.match(windsurfOauth.content, /"serverUrl": "https:\/\/mcp\.bugspray\.io\/mcp"/);
+assert.doesNotMatch(windsurfOauth.content, /Authorization|TOKEN/);
+assert.match(windsurfOauth.help, /Cascade/);
+assert.match(windsurfOauth.help, /Windsurf Settings/);
+assert.doesNotMatch(windsurfOauth.help, /Devin Desktop/);
+const windsurfAutomation = mcpClientSetup("Windsurf (Cascade)", endpoint, "service_token");
+assert.match(windsurfAutomation.content, /\$\{env:BUGSPRAY_MCP_TOKEN\}/);
+
+const otherOauth = mcpClientSetup("Other MCP client", endpoint, "oauth");
+assert.match(otherOauth.content, /Transport: Streamable HTTP/);
+assert.match(otherOauth.content, /Authentication: OAuth/);
+assert.doesNotMatch(otherOauth.content, /TOKEN|bearer/i);
+const otherAutomation = mcpClientSetup("Other MCP client", endpoint, "service_token");
+assert.match(otherAutomation.content, /Credential environment variable: BUGSPRAY_MCP_TOKEN/);
+assert.match(otherAutomation.content, /Runtime header value: Bearer plus the value read from BUGSPRAY_MCP_TOKEN/);
+assert.match(otherAutomation.content, /never paste the token into saved config/i);
+assert.doesNotMatch(otherAutomation.content, /<BUGSPRAY_MCP_TOKEN value>/);
+assert.doesNotMatch(otherAutomation.content, /QA_SUITE_TOKEN/);
 
 assert.equal(
   oauthReturnPath("?oauth_return=%2Foauth%2Fauthorize%3Fclient_id%3Dclient_1%26state%3Dcodex"),
