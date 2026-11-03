@@ -1,3 +1,4 @@
+import { WorkflowActions } from "./catalog-workflow-actions";
 import { WorkflowHistoryView } from "./catalog-workflow-history";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -63,7 +64,7 @@ export function WorkflowForm({ area, workflow, onClose, onSaved }: { area?: Prod
   </AFModal>;
 }
 
-export function AreaWorkflows({ area, canAuthor }: { area: ProductArea; canAuthor: boolean }) {
+export function AreaWorkflows({ area, canAuthor, onChanged }: { area: ProductArea; canAuthor: boolean; onChanged?: () => void }) {
   const [params, setParams] = useSearchParams(), cursor = params.get("cursor");
   const [data, setData] = useState<WorkflowList | null>(null), [error, setError] = useState(""), [creating, setCreating] = useState(false), [revision, refresh] = useState(0);
   useEffect(() => {
@@ -72,7 +73,7 @@ export function AreaWorkflows({ area, canAuthor }: { area: ProductArea; canAutho
     return () => controller.abort();
   }, [area.id, area.productId, cursor, revision]);
   return <section aria-label="Area workflows" className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Workflows · {area.workflowCount}</h2>{canAuthor && area.capabilities.canCreateWorkflow && <Button onClick={() => setCreating(true)}>New workflow</Button>}</div>
-    {error ? <div role="alert"><p>{error}</p><Button variant="secondary" onClick={() => refresh(n => n + 1)}>Retry workflows</Button></div> : !data ? <Skeleton className="h-24 w-full" /> : !data.items.length ? <EmptyState>No workflows yet. Describe behavior and its expected result to start.</EmptyState> : <Table columns={[{ key: "workflow", label: "Workflow" }, { key: "definition", label: "Saved version" }]} rows={data.items.map(w => ({ workflow: <Link className="break-words font-semibold hover:underline" to={`/products/${encodeURIComponent(w.productId)}/workflows/${encodeURIComponent(w.id)}`}>{w.name}</Link>, definition: <span className="text-xs text-slate-500">Saved version {w.sequence}<br />Updated {new Date(w.updatedAt).toLocaleDateString()}</span> }))} />}
+    {error ? <div role="alert"><p>{error}</p><Button variant="secondary" onClick={() => refresh(n => n + 1)}>Retry workflows</Button></div> : !data ? <Skeleton className="h-24 w-full" /> : !data.items.length ? <EmptyState>No workflows yet. Describe behavior and its expected result to start.</EmptyState> : <Table columns={[{ key: "workflow", label: "Workflow" }, { key: "definition", label: "Saved version" }, { key: "actions", label: "Actions" }]} rows={data.items.map(w => ({ actions: canAuthor ? <WorkflowActions workflow={w} onSaved={onChanged ?? (() => refresh(n => n + 1))} /> : null, workflow: <Link className="break-words font-semibold hover:underline" to={`/products/${encodeURIComponent(w.productId)}/workflows/${encodeURIComponent(w.id)}`}>{w.name}</Link>, definition: <span className="text-xs text-slate-500">Saved version {w.sequence}<br />Updated {new Date(w.updatedAt).toLocaleDateString()}</span> }))} />}
     <div className="flex gap-3">{cursor && <Button variant="secondary" onClick={() => setParams({})}>First page</Button>}{data?.nextCursor && <Button variant="secondary" onClick={() => setParams({ cursor: data.nextCursor! })}>Next page</Button>}</div>
     {creating && <WorkflowForm area={area} onClose={() => setCreating(false)} />}
   </section>;
@@ -107,6 +108,6 @@ export function CatalogWorkflowPage() {
     return () => controller.abort();
   }, [productId, workflowId, selectedId, revision]);
   return <div className="mx-auto max-w-4xl space-y-6"><nav aria-label="Catalog breadcrumb" className="flex flex-wrap gap-2 text-sm"><Link className="hover:underline" to="/products">Products</Link>{workflow && <><span>/</span><Link className="hover:underline" to={`/products/${encodeURIComponent(workflow.productId)}`}>{workflow.productName}</Link><span>/</span><Link className="hover:underline" to={`/products/${encodeURIComponent(workflow.productId)}/areas/${encodeURIComponent(workflow.areaId)}`}>{workflow.areaName}</Link><span>/</span><span aria-current="page">{workflow.name}</span></>}</nav>
-    {error ? <div role="alert" className="space-y-4"><p>{error}</p><Button onClick={() => refresh(n => n + 1)}>Retry</Button></div> : !workflow ? <Skeleton className="h-32 w-full" /> : <><h1 className="break-words text-2xl font-semibold">{workflow.name}</h1>{selectedId === null && workflow.capabilities.canUpdateWorkflow && <Button onClick={() => setEditing(true)}>Edit workflow</Button>}{workflow.effectiveArchived && <p role="status">{workflow.ownArchivedAt ? "This workflow is archived." : "This workflow’s product or area is archived."}</p>}<WorkflowHistoryView key={`${workflow.id}:${revision}`} workflow={workflow} />{editing && <WorkflowForm workflow={workflow} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(n => n + 1); }} />}</>}
+    {error ? <div role="alert" className="space-y-4"><p>{error}</p><Button onClick={() => refresh(n => n + 1)}>Retry</Button></div> : !workflow ? <Skeleton className="h-32 w-full" /> : <><h1 className="break-words text-2xl font-semibold">{workflow.name}</h1>{selectedId === null && workflow.capabilities.canUpdateWorkflow && <Button onClick={() => setEditing(true)}>Edit workflow</Button>}<WorkflowActions workflow={workflow} onSaved={() => refresh(n => n + 1)} />{workflow.effectiveArchived && <p role="status">{workflow.ownArchivedAt ? "This workflow is archived and hidden from active browsing. Its direct link and earlier saved versions remain available." : "This workflow’s product or area is archived."}</p>}<WorkflowHistoryView key={`${workflow.id}:${revision}`} workflow={workflow} />{editing && <WorkflowForm workflow={workflow} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(n => n + 1); }} />}</>}
   </div>;
 }

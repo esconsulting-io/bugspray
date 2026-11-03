@@ -1,3 +1,4 @@
+import { WorkflowActions } from "./catalog-workflow-actions.js";
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
@@ -41,3 +42,8 @@ assert.match(historical, /Saved version 1/);
 assert.match(historical, /definitionId=definition-stable/);
 assert.match(historical, /Copy saved version link/);
 assert.doesNotMatch(historical, /Saved version 2/);
+
+const readerActions = renderToStaticMarkup(<WorkflowActions workflow={workflow} onSaved={() => {}} />);
+assert.equal(readerActions, "");
+const authorActions = renderToStaticMarkup(<WorkflowActions workflow={{ ...workflow, capabilities: { ...workflow.capabilities, canMoveWorkflow: true, canArchiveWorkflow: true } }} onSaved={() => {}} />);
+assert.match(authorActions, /Workflow actions/);

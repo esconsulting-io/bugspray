@@ -1,3 +1,4 @@
+import { checkLifecycleTools } from "./catalog-lifecycle-self-check.js";
 import { checkWorkflowTools } from "./catalog-workflow-self-check.js";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -51,4 +52,17 @@ await withCatalogServer(async base => {
     } finally { await client.close(); await server.close(); }
   }
 });
+await withCatalogServer(async base => {
+  const server = createBugsprayMcpServer({ apiBaseUrl: base, apiToken: "catalog-test-bootstrap-token-32-characters", authenticatedDiscovery: false });
+  const client = new Client({ name: "catalog-authenticated-lifecycle", version: "1.0" });
+  const [local, remote] = InMemoryTransport.createLinkedPair(); await server.connect(remote); await client.connect(local);
+  try {
+    const product = await client.callTool({ name: "create_product", arguments: { requestId: "auth-lc-product", name: "Authenticated lifecycle" } });
+    assert.ok(!product.isError, JSON.stringify(product));
+    const productId = (product.structuredContent as { result: { id: string } }).result.id;
+    const area = await client.callTool({ name: "create_product_area", arguments: { productId, requestId: "auth-lc-area", name: "Source" } });
+    assert.ok(!area.isError, JSON.stringify(area));
+    await checkLifecycleTools(client, productId, (area.structuredContent as { result: { id: string } }).result.id);
+  } finally { await client.close(); await server.close(); }
+}, true);
 console.log("Local and hosted-discovery tool registration, real HTTP UI/MCP parity and structured conflicts passed");

@@ -84,6 +84,7 @@ try {
     assert.equal((await reader(`/product-workflows/${workflow.id}`) as { id: string }).id, workflow.id);
     assert.equal((await reader(`/product-workflows/${workflow.id}/definitions/${workflow.definitionId}`) as { id: string }).id, workflow.definitionId);
     await assert.rejects(reader(`/product-workflows/${workflow.id}`, { method: "PATCH", body: JSON.stringify({ requestId: "denied-workflow-edit", expectedVersion: 2, expectedResult: "Denied" }) }), /role cannot perform/);
+    for (const action of ["move", "archive", "restore"]) await assert.rejects(reader(`/product-workflows/${workflow.id}/${action}`, { method: "POST", body: JSON.stringify({ requestId: `denied-${action}`, expectedVersion: 3, ...(action === "move" ? { areaId } : {}) }) }), /role cannot perform/);
     await assert.rejects(reader(`/product-areas/${areaId}/workflows`, { method: "POST", body: JSON.stringify({ requestId: "denied-workflow", name: "Denied", behavior: "Open", expectedResult: "Visible" }) }), /role cannot perform/);
     await assert.rejects(reader("/products", { method: "POST", body: JSON.stringify({ requestId: "denied", name: "Denied" }) }), /role cannot perform/);
   } finally { await client.close(); await server.close(); }

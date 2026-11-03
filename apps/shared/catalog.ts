@@ -13,7 +13,7 @@ export const workflowContentSchema = z.object({ name: catalogName, behavior: z.s
 export const createProductWorkflowSchema = workflowContentSchema.safeExtend({ requestId: catalogRequestId });
 export const updateProductWorkflowSchema = z.object({ requestId: catalogRequestId, expectedVersion: catalogVersion, name: catalogName.optional(), behavior: workflowContentSchema.shape.behavior.optional(), expectedResult: workflowContentSchema.shape.expectedResult.optional(), prerequisites: workflowContentSchema.shape.prerequisites, steps: workflowContentSchema.shape.steps.removeDefault().optional() }).strict();
 export const workflowListSchema = productListSchema.extend({ productId: z.string().min(1), areaId: z.string().min(1).optional() });
-export const catalogCapabilitiesSchema = z.object({ canCreateProduct: z.boolean(), canUpdateProduct: z.boolean(), canCreateArea: z.boolean().default(false), canUpdateArea: z.boolean().default(false), canCreateWorkflow: z.boolean().optional(), canUpdateWorkflow: z.boolean().optional() });
+export const catalogCapabilitiesSchema = z.object({ canCreateProduct: z.boolean(), canUpdateProduct: z.boolean(), canCreateArea: z.boolean().default(false), canUpdateArea: z.boolean().default(false), canCreateWorkflow: z.boolean().optional(), canUpdateWorkflow: z.boolean().optional(), canMoveWorkflow: z.boolean().optional(), canArchiveWorkflow: z.boolean().optional(), canRestoreWorkflow: z.boolean().optional() });
 const identity = { id: z.string(), name: z.string(), description: z.string().nullable(), ownArchivedAt: z.string().nullable(), effectiveArchived: z.boolean(), version: catalogVersion, author: z.string(), createdAt: z.string(), updatedAt: z.string(), url: z.string(), capabilities: catalogCapabilitiesSchema };
 export const productSchema = z.object({ ...identity, areaCount: z.number().int().nonnegative().default(0), workflowCount: z.number().int().nonnegative().default(0) });
 export const productAreaSchema = productSchema.extend({ productId: z.string() });
@@ -43,3 +43,7 @@ export type WorkflowDefinitionList = z.infer<typeof workflowDefinitionListSchema
 export const workflowDefinitionDetailSchema = workflowDefinitionSchema.extend({ version: catalogVersion, currentDefinitionId: z.string(), url: z.string() });
 
 export type WorkflowDefinitionDetail = z.infer<typeof workflowDefinitionDetailSchema>;
+
+export const archiveProductWorkflowSchema = z.object({ requestId: catalogRequestId, expectedVersion: catalogVersion }).strict();
+export const moveProductWorkflowSchema = archiveProductWorkflowSchema.extend({ areaId: z.string().min(1) });
+export const restoreProductWorkflowSchema = archiveProductWorkflowSchema.extend({ name: catalogName.optional() });

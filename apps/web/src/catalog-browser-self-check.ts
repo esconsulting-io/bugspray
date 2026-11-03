@@ -1,3 +1,4 @@
+import { checkLifecycleBrowser } from "./catalog-lifecycle-browser-check.js";
 import { checkHistoryBrowser } from "./catalog-history-browser-check.js";
 import { minimalWorkflow, optionalWorkflow } from "../../server/src/catalog-workflow-self-check.js";
 import type { WorkflowDetail, CatalogMutation } from "../../shared/catalog.js";
@@ -253,11 +254,12 @@ await withCatalogServer(async base => {
       await expect(page.getByRole("heading", { name: "UI optional steps", exact: true })).toBeVisible();
       assert.deepEqual(await page.locator("ol li").allTextContents(), ["Second", "First"]);
       await checkHistoryBrowser(page, mcpClient, base, id, areaId, screenshots);
+      await checkLifecycleBrowser(page, mcpClient, base, id, areaId, screenshots);
       await page.goto(`${base}/products/wrong/workflows/${workflowId}`);
       await expect(page.getByRole("alert")).toContainText(/not found/i);
       await page.goto(areaUrl);
       const list = await mcpClient.callTool({ name: "list_product_areas", arguments: { productId: id } });
-      assert.equal((list.structuredContent as { items: unknown[] }).items.length, 2);
+      assert.equal((list.structuredContent as { items: unknown[] }).items.length, 3);
       const read = await mcpClient.callTool({ name: "get_product_area", arguments: { areaId, productId: id } });
       assert.equal((read.structuredContent as { name: string }).name, "Area draft");
       const saved = await mcpClient.callTool({ name: "update_product_area", arguments: { areaId, requestId: "browser-mcp-rename", expectedVersion: 3, name: "Area renamed via MCP" } });

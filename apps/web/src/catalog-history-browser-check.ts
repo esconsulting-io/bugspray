@@ -81,12 +81,13 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     await page.goto(`${base}/products/${productId}/workflows/missing?definitionId=${old.id}`);
     await expect(page.getByRole("alert")).toContainText(/not found/i);
     await page.route(`**/api/product-workflows/${workflowId}?*`, async route => {
-      const response = await route.fetch(); const data = await response.json(); data.capabilities.canUpdateWorkflow = false;
+      const response = await route.fetch(); const data = await response.json(); data.capabilities.canUpdateWorkflow = false; data.capabilities.canMoveWorkflow = false; data.capabilities.canArchiveWorkflow = false; data.capabilities.canRestoreWorkflow = false;
       await route.fulfill({ response, json: data });
     });
     await page.goto(url);
     await expect(page.getByRole("heading", { name: "Illustrative Records filtered view", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit workflow", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Actions for Illustrative Records filtered view", exact: true })).toHaveCount(0);
     await page.unroute(`**/api/product-workflows/${workflowId}?*`);
   } finally { await second.close(); }
 }

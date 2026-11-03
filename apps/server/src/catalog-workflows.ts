@@ -1,3 +1,4 @@
+import { workflowLifecycle } from "./catalog-workflow-lifecycle.js";
 import { workflowHistory } from "./catalog-workflow-history.js";
 import { catalogNameKey, createProductWorkflowSchema, workflowListSchema, type ProductWorkflow, type WorkflowDetail } from "../../shared/catalog.js";
 import { catalogCursor, catalogPage } from "./catalog-pagination.js";
@@ -26,7 +27,7 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
       version: Number(row.version), definitionId: String(row.definition_id), sequence: Number(row.sequence),
       author: String(row.author), createdAt: String(row.created_at), updatedAt: String(row.updated_at),
       url: url(String(row.product_id), String(row.id)),
-      capabilities: { canCreateProduct: context.canWrite, canUpdateProduct: false, canCreateArea: false, canUpdateArea: false, canCreateWorkflow: false, canUpdateWorkflow: context.canWrite && [row.archived_at, row.area_archived_at, row.product_archived_at].every(value => value === null) } };
+      capabilities: { canCreateProduct: context.canWrite, canUpdateProduct: false, canCreateArea: false, canUpdateArea: false, canCreateWorkflow: false, canMoveWorkflow: context.canWrite && [row.archived_at, row.area_archived_at, row.product_archived_at].every(value => value === null), canArchiveWorkflow: context.canWrite && [row.archived_at, row.area_archived_at, row.product_archived_at].every(value => value === null), canRestoreWorkflow: context.canWrite && row.archived_at !== null && [row.area_archived_at, row.product_archived_at].every(value => value === null), canUpdateWorkflow: context.canWrite && [row.archived_at, row.area_archived_at, row.product_archived_at].every(value => value === null) } };
   }
   async function parent(areaId: string, productId?: string) {
     const row = await one(`SELECT a.product_id, a.archived_at, p.archived_at AS product_archived_at
@@ -93,5 +94,5 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
       throw new CatalogError(409, "parent_archived", "The workflow’s area or product is archived.");
     }
   };
-  return { ...workflows, ...workflowHistory(store, context, workflows.getWorkflow) };
+  return { ...workflows, ...workflowHistory(store, context, workflows.getWorkflow), ...workflowLifecycle(store, context, workflows.getWorkflow) };
 }

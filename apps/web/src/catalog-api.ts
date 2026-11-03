@@ -1,6 +1,7 @@
 import { api } from "./api";
 import type { CatalogMutation, Product, ProductList, ProductArea, ProductAreaList, WorkflowDetail, WorkflowList, WorkflowDefinitionDetail, WorkflowDefinitionList } from "@shared/catalog";
 export const catalogApi = {
+  lifecycle: (id: string, action: "move" | "archive" | "restore", body: unknown) => api<CatalogMutation>(`/api/product-workflows/${encodeURIComponent(id)}/${action}`, { method: "POST", body: JSON.stringify(body) }),
   updateWorkflow: (id: string, body: unknown) => api<CatalogMutation>(`/api/product-workflows/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
   getDefinition: (id: string, definitionId: string, signal?: AbortSignal) => api<WorkflowDefinitionDetail>(`/api/product-workflows/${encodeURIComponent(id)}/definitions/${encodeURIComponent(definitionId)}`, { signal }),
   listDefinitions: (id: string, cursor: string | null, signal?: AbortSignal) => api<WorkflowDefinitionList>(`/api/product-workflows/${encodeURIComponent(id)}/definitions?${new URLSearchParams({ limit: "20", ...(cursor ? { cursor } : {}) })}`, { signal }),
