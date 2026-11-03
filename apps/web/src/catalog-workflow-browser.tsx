@@ -11,11 +11,10 @@ import { WorkflowActions } from "./catalog-workflow-actions";
 export function WorkflowResults({ data, filtered, canAuthor, onChanged, includeArchived = false }: { data: WorkflowList; filtered: boolean; canAuthor: boolean; includeArchived?: boolean; onChanged: () => void }) {
   return <CatalogTable className="catalog-workflow-table" columns={["minmax(260px, 530fr)", "minmax(160px, 250fr)", "minmax(180px, 275fr)", 65]}>
     <CatalogRow header height={42}><span>Workflow</span><span>Location</span><span>Saved version</span><span>Actions</span></CatalogRow>
-    {!data.items.length ? <EmptyState title={filtered ? "No matching workflows" : includeArchived ? "No workflows yet" : "No active workflows"} description={filtered ? "Try different words, change the area, or include archived records." : "Include archived workflows to find inactive records, or describe behavior and its expected result to start."} /> : data.items.map(w => <CatalogRow key={w.id} height={82} className={w.effectiveArchived ? "catalog-record-archived" : ""}>
+    {!data.items.length ? <EmptyState title={filtered ? "No matching workflows" : includeArchived ? "No workflows yet" : "No active workflows"} description={filtered ? "Try different words, change the area, or include archived records." : "Include archived workflows to find inactive records, or describe behavior and its expected result to start."} /> : data.items.map(w => <CatalogRow key={w.id} height={82} actions={canAuthor ? <WorkflowActions workflow={w} onSaved={onChanged} /> : null} className={w.effectiveArchived ? "catalog-record-archived" : ""}>
       <div className="catalog-workflow-identity"><Workflow size={18} aria-hidden="true" /><Link to={`/products/${encodeURIComponent(w.productId)}/workflows/${encodeURIComponent(w.id)}`}>{w.name}</Link></div>
       <span className="catalog-workflow-location"><Link to={`/products/${encodeURIComponent(w.productId)}`}>{w.productName}</Link> / <Link to={`/products/${encodeURIComponent(w.productId)}/areas/${encodeURIComponent(w.areaId)}`}>{w.areaName}</Link></span>
       <div className="catalog-workflow-version"><span>Version {w.sequence}</span><span>Updated {new Date(w.updatedAt).toLocaleDateString("en-US", {month: "short", day: "numeric", year: "numeric"})}</span>{w.effectiveArchived && <span>{w.ownArchivedAt ? "Individually archived" : "Hidden by archived ancestor"}</span>}</div>
-      <div className="catalog-row-end">{canAuthor && <WorkflowActions workflow={w} onSaved={onChanged} />}</div>
     </CatalogRow>)}
   </CatalogTable>;
 }

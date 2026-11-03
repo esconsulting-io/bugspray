@@ -1,10 +1,9 @@
 import { useId, useRef, useState } from "react";
-import { AFDropdown, AFField, AFFieldError, AFFieldLabel } from "@useagentflow/ui/react/primitives";
+import { AFField, AFFieldError, AFFieldLabel } from "@useagentflow/ui/react/primitives";
 import type { Product } from "@shared/catalog";
 import { ApiError, errorMessage } from "./api";
 import { catalogApi } from "./catalog-api";
-import { CatalogButton as Button, CatalogInput as Input, CatalogDialog as AFModal } from "./catalog-ui";
-import { MoreHorizontal } from "lucide-react";
+import { CatalogActionMenu, CatalogButton as Button, CatalogInput as Input, CatalogDialog as AFModal } from "./catalog-ui";
 
 export function ArchiveBanner({ record }: { record: Product }) {
   if (!record.effectiveArchived) return null;
@@ -34,7 +33,7 @@ export function EntityActions({ record, area = false, onSaved, compact = false }
   }
   const feedback = <>{error && <p role="alert" className="text-sm text-red-700">{error}</p>}{stale && <><p>Your input is preserved. Close and refresh the record before trying again.</p><Button variant="secondary" onClick={() => { setAction(null); onSaved(); }}>Refresh saved {label}</Button></>}</>;
   return <>
-    {canArchive && (compact ? <AFDropdown portalContainer={() => document.querySelector(".catalog-shell")} className="catalog-action-menu" showTriggerChevron={false} aria-label={`Actions for ${record.name}`} triggerLabel={<MoreHorizontal size={18} aria-hidden="true" />} value="" options={[{value: "archive", label: `Archive ${label}`}]} onValueChange={() => open("archive")} /> : <Button variant="secondary" onClick={() => open("archive")}>Archive {label}</Button>)}
+    {canArchive && (compact ? <CatalogActionMenu portalContainer={() => document.querySelector(".catalog-shell")} aria-label={`Actions for ${record.name}`} value="" options={[{value: "archive", label: `Archive ${label}`}]} onValueChange={() => open("archive")} /> : <Button variant="secondary" onClick={() => open("archive")}>Archive {label}</Button>)}
     {canRestore && <Button variant="secondary" aria-label={`Restore ${label}`} onClick={() => open("restore")}>{compact ? "Restore" : `Restore ${label}`}</Button>}
     {action === "archive" && <AFModal open title={`Archive ${label}?`} onClose={() => !busy && setAction(null)} closeOnOverlayClick={false} footer={<><Button variant="secondary" disabled={busy} onClick={() => setAction(null)}>Cancel</Button><Button disabled={busy || stale} onClick={() => void save()}>{busy ? "Archiving…" : `Archive ${label}`}</Button></>}><div className="catalog-lifecycle-copy"><p>Archive “{record.name}”? Its {area ? "workflows" : "areas and workflows"} will be hidden from active browsing. Direct links and saved versions remain available.</p><p>Restoring this {label} revives only otherwise active descendants. Independently archived records stay archived.</p>{feedback}</div></AFModal>}
     {action === "restore" && <AFModal open title={`Restore ${label}`} description="Choose a replacement name if an active sibling already uses this name. Independently archived descendants stay archived." closeOnOverlayClick={false} onClose={() => !busy && setAction(null)} footer={<><Button variant="secondary" disabled={busy} onClick={() => setAction(null)}>Cancel</Button><Button disabled={busy || stale} onClick={() => void save()}>{busy ? "Restoring…" : `Restore ${label}`}</Button></>}>

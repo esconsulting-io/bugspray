@@ -1,8 +1,8 @@
 import { createContext, useContext, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
-import { ArrowLeft, ChevronRight, PanelsTopLeft } from "lucide-react";
-import { AFModal } from "@useagentflow/ui/react/primitives";
+import { ArrowLeft, ChevronRight, MoreHorizontal, PanelsTopLeft } from "lucide-react";
+import { AFDropdown, AFModal } from "@useagentflow/ui/react/primitives";
 import { Button, Input, TextArea, cn } from "../components/ui";
 
 const BreadcrumbHost = createContext<HTMLElement | null>(null);
@@ -39,6 +39,9 @@ export function CatalogPageHeading({ title, description, actions, className }: {
   return <div className={cn("catalog-page-heading", className)}><div><h1>{title}</h1>{description && <div className="catalog-page-description">{description}</div>}</div>{actions && <div className="catalog-page-actions">{actions}</div>}</div>;
 }
 export function CatalogButton({ className, ...props }: ComponentProps<typeof Button>) { return <Button {...props} className={cn("catalog-button", className)} />; }
+export function CatalogActionMenu({ className, triggerText = "Actions", ...props }: Omit<ComponentProps<typeof AFDropdown>, "triggerLabel" | "showTriggerChevron"> & { triggerText?: string }) {
+  return <AFDropdown {...props} className={cn("catalog-action-menu", className)} showTriggerChevron={false} triggerLabel={<><MoreHorizontal size={18} aria-hidden="true" /><span className="sr-only">{triggerText}</span></>} />;
+}
 export function CatalogInput({ className, ...props }: ComponentProps<typeof Input>) { return <Input {...props} className={cn("catalog-input", className)} />; }
 export function CatalogTextarea({ className, ...props }: ComponentProps<typeof TextArea>) { return <TextArea {...props} className={cn("catalog-textarea", className)} />; }
 export function CatalogField({ label, htmlFor, optional, error, hint, children, className }: { label: ReactNode; htmlFor: string; optional?: boolean; error?: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
@@ -53,7 +56,7 @@ export const CatalogModal = CatalogDialog;
 export function CatalogSheet({ className, width = 624, ...props }: CatalogDialogProps) { return <CatalogDialog {...props} width={width} className={cn("catalog-sheet", className)} />; }
 
 export function CatalogTable({ columns, children, className }: { columns?: Array<number | string>; children: ReactNode; className?: string }) { return <div role="table" className={cn("catalog-table", className)} style={columns ? { "--catalog-columns": columns.map(value => typeof value === "number" ? `${value}px` : value).join(" ") } as CSSProperties : undefined}>{children}</div>; }
-export function CatalogRow({ children, header, height, className }: { children: ReactNode; header?: boolean; height?: number; className?: string }) { return <div role="row" className={cn("catalog-row", header && "catalog-row-header", className)} style={height ? { minHeight: height } : undefined}>{children}</div>; }
+export function CatalogRow({ children, actions, header, height, className }: { children: ReactNode; actions?: ReactNode; header?: boolean; height?: number; className?: string }) { return <div role="row" className={cn("catalog-row", header && "catalog-row-header", className)} style={height ? { minHeight: height } : undefined}>{children}{actions !== undefined && <div className="catalog-row-end">{actions}</div>}</div>; }
 export function CatalogStatus({ children, tone = "neutral", className }: { children: ReactNode; tone?: "neutral" | "success" | "warning" | "danger" | "accent"; className?: string }) { return <span className={cn("catalog-status", className)} data-tone={tone}>{children}</span>; }
 export function CatalogEmptyState({ title, description, action, children }: { title: ReactNode; description?: ReactNode; action?: ReactNode; children?: ReactNode }) { return <div className="catalog-empty"><h2>{title}</h2>{description && <p>{description}</p>}{children}{action && <div>{action}</div>}</div>; }
 export function CatalogLoadingState({ label = "Loading…", rows = 3 }: { label?: string; rows?: number }) { return <div role="status" aria-label={label} aria-busy="true" className="catalog-loading"><span className="sr-only">{label}</span>{Array.from({ length: rows }, (_, index) => <div key={index} className="catalog-skeleton" />)}</div>; }

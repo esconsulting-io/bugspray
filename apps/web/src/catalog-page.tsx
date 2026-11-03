@@ -12,10 +12,9 @@ import { CatalogField, CatalogBreadcrumbs, CatalogButton as Button, CatalogDialo
 export function ProductsView({ data, onChanged, canAuthor = false }: { data: ProductList; onChanged?: () => void; canAuthor?: boolean }) {
   return !data.items.length ? <EmptyState title="No products yet" description="Create a product to start your application catalog." /> : <CatalogTable className="catalog-products-table" columns={[580, 130, 155, 190, 65]}>
     <CatalogRow header height={46}><span>All products</span><span>Areas</span><span>Workflows</span><span>Updated</span><span /></CatalogRow>
-    {data.items.map((product, index) => <CatalogRow key={product.id} height={112} className={product.effectiveArchived ? "catalog-record-archived" : ""}>
+    {data.items.map((product, index) => <CatalogRow key={product.id} height={112} actions={product.effectiveArchived && canAuthor && onChanged ? <EntityActions record={product} onSaved={onChanged} compact /> : <Link aria-label={`View product ${product.name}`} to={`/products/${encodeURIComponent(product.id)}`}><ArrowRight size={18} aria-hidden="true" /></Link>} className={product.effectiveArchived ? "catalog-record-archived" : ""}>
       <div className="catalog-product-identity"><div className={`catalog-product-monogram ${index === 0 && !product.effectiveArchived ? "catalog-product-monogram-accent" : ""}`} aria-hidden="true">{product.name.slice(0, 1).toUpperCase()}</div><div className="catalog-record-copy"><Link className="catalog-product-name" to={`/products/${encodeURIComponent(product.id)}`}>{product.name}</Link><p>{product.description || "No description added."}</p>{product.effectiveArchived && <span className="catalog-archive-label">Archived</span>}</div></div>
       <span>{product.areaCount}{product.effectiveArchived ? " active" : ""}</span><span>{product.workflowCount}{product.effectiveArchived ? " active" : ""}</span><span className="catalog-date">{catalogDate(product.updatedAt)}</span>
-      <div className="catalog-row-end">{product.effectiveArchived && canAuthor && onChanged ? <EntityActions record={product} onSaved={onChanged} compact /> : <Link aria-label={`View product ${product.name}`} to={`/products/${encodeURIComponent(product.id)}`}><ArrowRight size={18} aria-hidden="true" /></Link>}</div>
     </CatalogRow>)}
   </CatalogTable>;
 }
