@@ -1,3 +1,4 @@
+import { createSuiteDiscovery } from "./suite-discovery.js";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
@@ -23,8 +24,15 @@ export async function readInventoryProvider(env: BugsprayBindings, installationI
   } : null;
 }
 
+export function workerSuiteDiscovery(env: BugsprayBindings) {
+  return createSuiteDiscovery({ store: createD1SuiteRegistryStore(env.DB),
+    defaults: { workspaceId: env.BUGSPRAY_TENANT_ID, productId: env.BUGSPRAY_SUITE_PRODUCT_ID, manifestPath: env.BUGSPRAY_SUITE_MANIFEST_PATH },
+    providerReady: async installationId => Boolean(await readInventoryProvider(env, installationId)),
+    webhookReady: Boolean(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET?.trim())
+  });
+}
 export function workerCandidateInventoryImports(env: BugsprayBindings) {
   return createCandidateInventoryImports({ store: createD1SuiteRegistryStore(env.DB),
-    config: { workspaceId: env.BUGSPRAY_TENANT_ID, productId: env.BUGSPRAY_SUITE_PRODUCT_ID, manifestPath: env.BUGSPRAY_SUITE_MANIFEST_PATH },
+    config: workerSuiteDiscovery(env).configuration,
     provider: installationId => readInventoryProvider(env, installationId) });
 }

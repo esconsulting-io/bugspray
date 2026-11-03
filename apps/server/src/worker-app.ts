@@ -1,5 +1,6 @@
+import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
-import { workerCandidateInventoryImports } from "./suite-inventory-provider.js";
+import { workerCandidateInventoryImports, workerSuiteDiscovery } from "./suite-inventory-provider.js";
 import {
   AGENT_FEEDBACK_RECENT_LIMIT,
   isTenantRole,
@@ -3240,6 +3241,7 @@ function registerApplicationRoutes(
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   registerInventoryReadRoute(app, workerCandidateInventoryImports(env));
+  registerSuiteDiscoveryRoutes(app, workerSuiteDiscovery(env), res => writeAuditEvent(env, responseActor(res), "UPDATE_SUITE_DISCOVERY", "/api/suite-discovery", 200));
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
     const detail = await getPrRunDetail(env, routeParam(req.params.id));
     if (!detail) return res.status(404).json({ error: "PR gate run not found." });
