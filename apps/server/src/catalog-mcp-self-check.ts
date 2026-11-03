@@ -1,3 +1,4 @@
+import { checkWorkflowTools } from "./catalog-workflow-self-check.js";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -14,7 +15,7 @@ await withCatalogServer(async base => {
     try {
       const names = (await client.listTools()).tools.map(t => t.name);
       for (const name of ["list_products", "get_product", "create_product", "update_product", "list_product_areas", "get_product_area", "create_product_area", "update_product_area"]) assert.ok(names.includes(name));
-      assert.ok(!names.includes("create_product_workflow"));
+      for (const name of ["create_product_workflow", "get_product_workflow", "list_product_workflows"]) assert.ok(names.includes(name));
       const created = await client.callTool({ name: "create_product", arguments: { requestId: `mcp-${authenticatedDiscovery}`, name: `MCP ${authenticatedDiscovery}` } });
       assert.ok(!created.isError, JSON.stringify(created));
       const id = (created.structuredContent as { result: { id: string } }).result.id;
@@ -38,6 +39,7 @@ await withCatalogServer(async base => {
       const replay = await client.callTool({ name: "create_product_area", arguments: areaInput });
       assert.equal((replay.structuredContent as { replayed: boolean }).replayed, true);
       assert.equal((await fetch(`${base}/api/product-areas/${areaId}`).then(r => r.json()) as { productId: string }).productId, id);
+      await checkWorkflowTools(client, areaId, id);
       const areaEdit = await client.callTool({ name: "update_product_area", arguments: { areaId, requestId: `area-edit-${authenticatedDiscovery}`, expectedVersion: 1, name: "Area renamed through MCP" } });
       assert.ok(!areaEdit.isError, JSON.stringify(areaEdit));
       const areaStale = await client.callTool({ name: "update_product_area", arguments: { areaId, requestId: `area-stale-${authenticatedDiscovery}`, expectedVersion: 1, name: "Stale" } });

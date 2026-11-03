@@ -31,7 +31,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
     /^\/api\/findings\/[^/]+\/(?:repro|fix-verifications)$/.test(routePath)
   ) return "admin";
   if (
-    (method === "POST" && (routePath === "/api/products" || /^\/api\/products\/[^/]+\/areas$/.test(routePath))) ||
+    (method === "POST" && (routePath === "/api/products" || /^\/api\/product-areas\/[^/]+\/workflows$/.test(routePath) || /^\/api\/products\/[^/]+\/areas$/.test(routePath))) ||
     (method === "PATCH" && /^\/api\/(?:products|product-areas)\/[^/]+$/.test(routePath)) ||
     (["POST", "DELETE"].includes(method) && routePath === "/api/surface-coverage") ||
     (method === "PATCH" && /^\/api\/agent-feedback\/[^/]+$/.test(routePath)) ||
