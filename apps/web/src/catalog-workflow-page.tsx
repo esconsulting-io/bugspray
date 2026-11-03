@@ -73,8 +73,13 @@ export function WorkflowForm({ area, workflow, productName, onClose, onSaved }: 
 
 export function AreaWorkflows({ product, area, canAuthor, onChanged }: { product: Product; area: ProductArea; canAuthor: boolean; onChanged?: () => void }) {
   const [creating, setCreating] = useState(false);
-  return <section aria-label="Area workflows" className="workflow-area-section"><div className="workflow-area-section-heading"><h2>Workflows</h2>{canAuthor && area.capabilities.canCreateWorkflow && <Button onClick={() => setCreating(true)}><Plus size={16} />New workflow</Button>}</div>
-    <WorkflowBrowser product={product} area={area} canAuthor={canAuthor} onChanged={onChanged} />
+  const [params] = useSearchParams(), toolbarId = useId();
+  const searchState = JSON.stringify([params.get("query"), params.get("includeArchived"), params.get("cursor")]);
+  const hasSearchState = ["query", "includeArchived", "cursor"].some(key => params.has(key));
+  const [searchOpen, setSearchOpen] = useState(hasSearchState);
+  useEffect(() => { if (hasSearchState) setSearchOpen(true); }, [searchState, hasSearchState]);
+  return <section aria-label="Area workflows" className="workflow-area-section"><div className="workflow-area-section-heading"><h2>Workflows</h2><div className="workflow-area-section-actions"><Button variant="secondary" aria-label="Search workflows" aria-expanded={searchOpen} aria-controls={toolbarId} onClick={() => setSearchOpen(open => !open)}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6" /><path d="m15 15 6 6" /></svg>Search</Button>{canAuthor && area.capabilities.canCreateWorkflow && <Button onClick={() => setCreating(true)}><Plus size={16} />New workflow</Button>}</div></div>
+    <WorkflowBrowser product={product} area={area} canAuthor={canAuthor} onChanged={onChanged} toolbarVisible={searchOpen} toolbarId={toolbarId} />
     {creating && <WorkflowForm area={area} productName={product.name} onClose={() => setCreating(false)} />}
   </section>;
 }
@@ -97,7 +102,7 @@ export function CatalogWorkflowPage() {
     try { await navigator.clipboard.writeText(window.location.href); setCopyStatus("Link copied."); }
     catch { setCopyStatus("Could not use the clipboard. Copy this page’s address instead."); }
   }
-  return <div className="workflow-page"><CatalogBreadcrumbs items={[{ label: "Products", to: "/products" }, ...(workflow ? [{ label: workflow.productName, to: `/products/${encodeURIComponent(workflow.productId)}` }, { label: workflow.areaName, to: `/products/${encodeURIComponent(workflow.productId)}/areas/${encodeURIComponent(workflow.areaId)}` }] : []), { label: "Workflow" }]} trailing={<Button variant="secondary" onClick={() => void copyLink()}><LinkIcon size={16} />Copy link</Button>} />
+  return <div className="workflow-page"><CatalogBreadcrumbs items={[{ label: "Products", to: "/products" }, ...(workflow ? [{ label: workflow.productName, to: `/products/${encodeURIComponent(workflow.productId)}` }, { label: workflow.areaName, to: `/products/${encodeURIComponent(workflow.productId)}/areas/${encodeURIComponent(workflow.areaId)}` }] : []), { label: "Workflow" }]} trailing={<Button variant="secondary" onClick={() => void copyLink()}><LinkIcon size={16} />{selectedId !== null ? "Copy version link" : "Copy link"}</Button>} />
     <div className="workflow-content">{copyStatus && <p role="status" className="sr-only">{copyStatus}</p>}
       {error ? <div role="alert" className="workflow-error"><p>{error}</p><Button onClick={() => refresh(n => n + 1)}>Retry</Button></div> : !workflow ? <Skeleton className="h-32 w-full" /> : <><WorkflowHistoryView key={`${workflow.id}:${revision}`} workflow={workflow} onEdit={() => setEditing(true)} actions={<WorkflowActions workflow={workflow} onSaved={() => refresh(n => n + 1)} />} />{editing && <WorkflowForm workflow={workflow} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(n => n + 1); }} />}</>}
     </div>
