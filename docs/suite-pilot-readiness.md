@@ -1,0 +1,28 @@
+# Pilot readiness evidence — November 3, 2026
+
+Status: **blocked; no established browser E2E pilot selected**. This bounded inspection found a usable frontend unit/component baseline and backend flow candidates, but no adequate handful of real preview-based end-to-end suites with repeatable isolated fixtures and a fixed executable smoke floor. No test declarations, workflow mappings, smoke IDs or passing pilot results were invented. This is a readiness assessment, not the SYN-1433 selector-quality assessment.
+
+## Inspected sources
+
+| Repository / source revision | Executable evidence | Implication |
+| --- | --- | --- |
+| `SynclyUS/snc-spa`, `origin/dev-next` `81a6807fb` | `package.json`, `vitest.config.js`, `.github/workflows/pr-build-dev-next.yml`, `scripts/run-pr-vitest.mjs`, `instructions/TESTING_GUIDE.md` | Vitest runs source-tree tests in happy-dom. Existing PR wrapper exits successfully without changed tests or runs only changed test files. Full `npm run test:unit` is available. Retired Cypress flows require future fixture/auth work and must not be portrayed as current browser suites. |
+| Frontend Records | `src/router/views/records/utils/__tests__/filterTransformations.spec.js`, `columnUtils.spec.js`, `src/router/__tests__/legacy-e2e-route-coverage.spec.ts`, source-tree Records/store tests | Lower-level transformation and route metadata coverage exists. These do not execute save/reopen persistence through browser + API. No current Records saved-view browser E2E runner/fixture was established in this pass. |
+| `SynclyUS/api`, local inspected head `658a44d6c186691a970945fb42187c3ba3aa4d20` | `tests/flows/jest.flow.accounts-bidirectional-sync.config.js`, `accounts-bidirectional-sync/02-search-accounts.test.ts`, `03-field-edit-sync.test.ts`, `tests/setup/fixtures.ts` | Existing Jest Accounts flow needs prior pipeline data, MySQL, Elasticsearch, GraphQL and Salesforce/Snowflake setup. It uses an existing named integration tenant and can mutate records. Several assertions return early for missing account, field, integration or external ID; a green runner status is insufficient. Generic seeded factory data does not establish a repeatable complete Records fixture. No backend flows were executed. |
+
+The existing Records survey was read only as supporting evidence; its proposed expectations, manual observations and draft mapping keys were not imported. Its manual app build identifier did not establish full frontend/API/AgentFlow parity. Contacts/Opportunities flows were located, not validated as alternative pilots. AgentFlow is not proposed as an alternate pilot based on adjacent mocked tests. The inspection was focused; it does not claim no useful suites exist anywhere in the organization.
+
+## Narrow frontend baseline correction
+
+A companion frontend preparation change retains `collectPrTestCoverage` / `formatPrTestCoverageErrors` and the existing PR workflow, but changes `test:unit:pr` to invoke unfiltered `vitest run`, including when no test files changed. The workflow step label and testing guide identify the full baseline. It adds no runner, credentials, deploy, dispatch trigger or selected-subset behavior. The first full run reached 481 files / 3,831 passing tests / 3 todo but failed on two uncaught delayed-counter `requestAnimationFrame` calls after `AgentFlowDiagramInitialization.spec.ts` teardown. The companion change adds automatic wrapper unmounting and scoped timer draining to that fixture, preserving all assertions and error handling. The baseline is unit/component validation, not preview E2E proof. This correction needs normal review/merge; no workflow was manually launched in this pass.
+
+## Readiness decisions before activation
+
+1. Locate an already established browser journey runner and a small real suite set, or explicitly resolve the missing automation prerequisite in separate scoped work. Records saved-view/filtering remains a candidate only. Do not register survey drafts or illustrative registry fixtures as executable suites.
+2. Verify repeatable isolated data, fixture versions, affirmative missing-fixture failures and cleanup; establish a nonempty fixed executable smoke floor and trusted broader/full fallback. Existing Accounts flows need specific investigation of early-return behavior and data mutation before eligibility.
+3. Approve CI-owned ID-to-command mapping and environment requirements at a trusted revision. Verify served candidate and deployment identity, all required service versions, changed-service candidates, credentials and authorized origins. No existing tenant or CI execution is activated by preparation.
+4. Integrate verified merged SYN-1427/SYN-1430 contracts. Foundation plans are blocked and cannot dispatch. Complete SYN-1429 remaining workflow resolution/reverse links independently; suite inventory UI stays on Suites.
+5. Observe full established suites and unchanged frontend baseline on the same candidate/environment; retain selection, attempts, flakes/blocked rates, runtime/cost and planning latency. Exercise new-commit invalidation, wrong preview/service revision and deployment replacement. Historical or controlled regressions must distinguish selector misses from missing tests and environment failures. Green PRs alone cannot establish recall.
+6. Add the consolidated report under SYN-1432 and publish an evidence-based pilot assessment before any separate explicit promotion decision. Test skipping and auto-merge stay disabled.
+
+No complete PR pilot flow, real-suite execution, missed-regression rate, coverage recall, cost improvement or end-to-end acceptance is claimed. SYN-1431 and SYN-1433 must remain open. The offline [artifact contract](suite-ci-handoff.md) is independently testable preparation only.

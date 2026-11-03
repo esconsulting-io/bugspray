@@ -1,3 +1,4 @@
+import { checkSuiteDiscoveryStore } from "./suite-discovery-contract.js";
 import { checkAutomaticInventoryStore } from "./suite-inventory-import-contract.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,12 +15,13 @@ try {
   const sql = await readFile(new URL("../../../migrations/0044_suite_registry.sql", import.meta.url), "utf8");
   for (let i = 0; i < 2; i++) await proxy.env.DB.batch(unstable_splitSqlQuery(sql).map(s => proxy.env.DB.prepare(s)));
   await checkSuiteRegistry(createD1SuiteRegistryStore(proxy.env.DB));
-  for (const file of ["0043_product_workflow_catalog.sql", "0045_suite_inventory_imports.sql"]) {
+  for (const file of ["0043_product_workflow_catalog.sql", "0045_suite_inventory_imports.sql", "0046_suite_discovery_settings.sql"]) {
     const migration = await readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8");
     await proxy.env.DB.batch(unstable_splitSqlQuery(migration).map(s => proxy.env.DB.prepare(s)));
   }
   await proxy.env.DB.exec("CREATE TABLE settings (id INTEGER PRIMARY KEY, github_installation_id INTEGER, github_repository_id INTEGER, github_repository TEXT); INSERT INTO settings (id) VALUES (1)");
   await proxy.env.DB.exec("CREATE TABLE artifacts (id TEXT PRIMARY KEY)");
   await checkAutomaticInventoryStore(createD1SuiteRegistryStore(proxy.env.DB));
+  await checkSuiteDiscoveryStore(createD1SuiteRegistryStore(proxy.env.DB));
   console.log("Suite registry actual local D1: same validation, scope, freshness, concurrency and immutability contract passed");
 } finally { await proxy.dispose(); await rm(directory, { recursive: true, force: true }); }

@@ -26,6 +26,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return "read_only";
   if (
     routePath === "/api/settings" ||
+    routePath === "/api/suite-discovery" ||
     routePath.startsWith("/api/auth-profiles/") ||
     routePath === "/api/auth-profiles" ||
     routePath.startsWith("/api/repro-runs/") ||

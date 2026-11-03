@@ -1,7 +1,6 @@
 import { SuiteWorkflowLinks } from "./catalog-suite-links";
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import type { CandidateInventoryView, CandidateInventoryList } from "@shared/suite-inventory-import";
+import type { CandidateInventoryView } from "@shared/suite-inventory-import";
 import { api, errorMessage } from "./api";
 import { Button, Card, CardContent, CardHeader, CardTitle, EmptyState } from "./components/ui";
 
@@ -58,19 +57,4 @@ export function CandidateInventoryCard({ candidate, pr, repository }: { candidat
     <CardContent>{error ? <p role="alert">Inventory unavailable: {error}</p> : data ? <InventoryStatus data={data} /> : <p role="status">Loading exact-candidate inventory…</p>}</CardContent>
   </Card>;
 }
-export function SuiteInventoryPage() {
-  const [params] = useSearchParams();
-  const candidate = params.get("candidate"), pr = Number(params.get("pr"));
-  const [list, setList] = useState<CandidateInventoryList | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => { let active = true; api<CandidateInventoryList>("/api/suite-inventories").then(data => { if (active) setList(data); }).catch(error => { if (active) setError(errorMessage(error)); }); return () => { active = false; }; }, []);
-  return <div className="space-y-4"><Card><CardHeader><CardTitle>Repository suite inventories</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
-    <p>Recent candidate imports from the configured repository manifest. Open a snapshot to inspect its declarations and verify whether its candidate is still the PR head.</p>
-    {list?.scope && <p>Repository: {list.scope.repository} · Product: <code>{list.scope.productId}</code> · Manifest: <code>{list.manifestPath}</code></p>}
-    {error && <p role="alert">{error}</p>}
-    {!list && !error && <p role="status">Loading candidate imports…</p>}
-    {list && list.status !== "enabled" && <InventoryStatus data={list} />}
-    {list?.status === "enabled" && list.candidates.length === 0 && <EmptyState>No candidate imports yet. Opening or updating a PR will discover {list.manifestPath}.</EmptyState>}
-    <ul className="space-y-2">{list?.candidates.map(row => <li key={`${row.pullRequestNumber}:${row.candidateCommit}`}><Link className="text-blue-700 hover:underline" to={`/suite-inventory?candidate=${row.candidateCommit}&pr=${row.pullRequestNumber}`}>PR #{row.pullRequestNumber} · {row.candidateCommit.slice(0,12)} · {labels[row.status] || row.status}</Link></li>)}</ul>
-  </CardContent></Card>{candidate && Number.isSafeInteger(pr) && pr > 0 && <CandidateInventoryCard key={`${candidate}:${pr}`} candidate={candidate} pr={pr} />}</div>;
-}
+export { SuiteInventoryPage } from "./suite-catalog";

@@ -11,21 +11,23 @@ export type InventoryProvider = {
   getPullRequestHead(repository: GitHubRepositoryRef, number: number): Promise<{ headSha: string }>;
   readManifest(repository: GitHubRepositoryRef, candidate: string, path: string): Promise<GitHubManifestBlob>;
 };
-export type InventoryImportConfig = { workspaceId?: string; productId?: string; manifestPath?: string };
+export type InventoryImportConfig = { workspaceId?: string; productId?: string; manifestPath?: string; installationId?: number; repositoryId?: number; repository?: string };
 export type InventoryImportContext = {
   store: SuiteRegistryStore;
-  config: InventoryImportConfig;
+  config: InventoryImportConfig | (() => Promise<InventoryImportConfig>);
   provider(installationId: number): Promise<InventoryProvider | null>;
 };
 const automaticActions = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
 
 export function createCandidateInventoryImports(context: InventoryImportContext) {
-  const { store, config } = context;
+  const { store } = context;
   async function target(requireActive = true) {
+    const config = typeof context.config === "function" ? await context.config() : context.config;
     if (!config.productId && !config.manifestPath) return null;
     const settings = (await store.all("SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1", []))[0] || {};
     const connection = githubRepositoryTarget(settings);
     if (!connection) throw new Error("Select a connected GitHub repository before enabling automatic suite inventory.");
+    if (config.repositoryId !== undefined && (config.repositoryId !== connection.repository.id || config.installationId !== connection.installationId || config.repository?.toLowerCase() !== connection.repository.fullName.toLowerCase())) throw new Error("The GitHub connection changed. Review and save the repository-to-product binding again.");
     const scope = registryScopeSchema.parse({ workspaceId: config.workspaceId, repository: connection.repository.fullName, productId: config.productId });
     const path = registryPath.parse(config.manifestPath || ".bugspray/suites.json");
     const product = (await store.all(`SELECT id FROM products WHERE id = ? ${requireActive ? "AND archived_at IS NULL" : ""}`, [scope.productId]))[0];

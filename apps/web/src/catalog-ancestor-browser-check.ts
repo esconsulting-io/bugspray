@@ -13,8 +13,9 @@ export async function checkAncestorBrowser(page: Page, base: string, screenshots
   for (const entity of ["area", "product"] as const) {
     const url = entity === "area" ? areaUrl : productUrl;
     await page.goto(url);
-    await page.getByRole("button", { name: `Archive ${entity}`, exact: true }).click();
-    await expect(page.getByRole("dialog")).toContainText("independently archived records stay archived");
+    await page.getByRole("button", { name: entity === "area" ? "Actions for Review section" : "Actions for Lifecycle review", exact: true }).click();
+    await page.getByRole("option", { name: `Archive ${entity}`, exact: true }).click();
+    await expect(page.getByRole("dialog")).toContainText(/independently archived records stay archived/i);
     await page.screenshot({ animations: "disabled", path: `${screenshots}/${entity}-archive-impact.png` });
     await page.getByRole("dialog").getByRole("button", { name: `Archive ${entity}`, exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -50,9 +51,11 @@ export async function checkAncestorBrowser(page: Page, base: string, screenshots
     await page.getByRole("dialog").getByRole("button", { name: `Restore ${entity}`, exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await page.goto(areaUrl);
-    await expect(page.getByRole("heading", { name: "Workflows · 1", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Workflows", exact: true })).toBeVisible();
+    await expect(page.locator(".catalog-area-context")).toContainText("1 active workflow");
     await expect(page.getByRole("link", { name: "Active expectation", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: "Retired expectation", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Search workflows", exact: true }).click();
     await page.getByRole("checkbox", { name: "Include archived workflows", exact: true }).click();
     await expect(page.getByRole("checkbox", { name: "Include archived workflows", exact: true })).toBeChecked();
     await page.getByRole("link", { name: "Retired expectation", exact: true }).click();

@@ -14,3 +14,24 @@ assert.match(renderToStaticMarkup(<InventoryStatus data={{...data,inventory:{...
 assert.match(renderToStaticMarkup(<InventoryStatus data={{status:"not_imported"}}/>),/Pending inventory/);
 assert.match(renderToStaticMarkup(<InventoryStatus data={{status:"disabled"}}/>),/Automatic import disabled/);
 console.log("Suite inventory UI self-check passed");
+
+// The dedicated catalog view preserves candidate provenance and read-only declarations.
+const { CandidateDetails, SuiteDeclaration, InventoryNotice, SnapshotList } = await import("./suite-catalog.js");
+const { MemoryRouter } = await import("react-router-dom");
+const candidateMarkup = renderToStaticMarkup(<CandidateDetails data={data} productName="Synthetic product" onSelect={() => {}}/>);
+for (const literal of [data.candidateCommit!,data.manifestDigest!,data.scope!.workspaceId,data.scope!.productId,"Synthetic product","Current when checked"]) assert.ok(candidateMarkup.includes(literal));
+const declarationMarkup = renderToStaticMarkup(<SuiteDeclaration suite={manifest.suites[0]} data={data} pr={7}/>);
+assert.match(declarationMarkup,/Resolving workflow references/);
+assert.match(declarationMarkup,/Read-only declaration/);
+assert.match(declarationMarkup,new RegExp(`/blob/${data.candidateCommit}/.bugspray/suites.json`));
+assert.match(declarationMarkup,/Current intent: stable workflow references/);
+assert.doesNotMatch(declarationMarkup,/<input|<form|<select/);
+for (const status of ["missing","invalid","not_imported","disabled","configuration_error","scope_mismatch","provider_unavailable"]) {
+  const notice=renderToStaticMarkup(<InventoryNotice data={{status,reason:"Synthetic <rejection>"}}/>);
+  assert.match(notice,/Synthetic &lt;rejection&gt;/); assert.doesNotMatch(notice,/<main/);
+}
+const snapshotMarkup=renderToStaticMarkup(<MemoryRouter><SnapshotList data={{status:"enabled",scope:data.scope,manifestPath:data.manifestPath,candidates:[{candidateCommit:data.candidateCommit!,pullRequestNumber:7,status:"ready",checkedAt:"2026-11-03T13:18:00Z"}]}}/></MemoryRouter>);
+assert.match(snapshotMarkup,/repository=example%2Fsynthetic-app/);
+assert.match(snapshotMarkup,/pr=7/);
+assert.match(snapshotMarkup,/Product unavailable/);
+console.log("Dedicated suite catalog provenance and state checks passed");

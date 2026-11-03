@@ -25,7 +25,7 @@ function freeze<T>(value: T): T {
 export async function planSuites(options: {
   input: unknown; policy: unknown;
   readInventory: (binding: RegistryBinding) => Promise<SuiteInventory>;
-  planner: { status: "available"; output: unknown } | { status: "unavailable" | "budget_exhausted" };
+  planner: { status: "available"; output: unknown } | { status: "unavailable" | "budget_exhausted"; modelVersion?: string; promptVersion?: string; reason?: "stale_candidate_input_inventory_or_policy" | "current_identity_unavailable" | "sampling_host_unavailable" | "model_input_unavailable_or_stale" | "request_budget_exhausted" | "response_budget_exhausted" | "model_timeout" | "model_incomplete_response" | "model_or_input_failure" };
 }) {
   const input = planningInputSchema.parse(options.input);
   const policy = suitePlanningPolicySchema.parse(options.policy);
@@ -50,7 +50,7 @@ export async function planSuites(options: {
   const parsed = options.planner.status === "available" ? suiteProposalSchema.safeParse(options.planner.output) : null;
   let proposal = parsed?.success ? parsed.data : undefined;
   const plannerIssues: string[] = parsed && !parsed.success
-    ? parsed.error.issues.slice(0, 100).map(i => `${i.path.join(".") || "proposal"}: ${i.message}`.slice(0, 4000).trim()) : [];
+    ? parsed.error.issues.slice(0, 100).map(i => `${i.path.join(".") || "proposal"}: ${i.message}`.slice(0, 4000).trim()) : options.planner.status !== "available" && options.planner.reason ? [options.planner.reason] : [];
   if (proposal) {
     if (canonical(proposal.identity) !== canonical(identity)) plannerIssues.push("stale_candidate_input_inventory_or_policy");
     for (const selection of proposal.selections) if (!suites.has(selection.suiteId)) plannerIssues.push(`unknown_suite:${selection.suiteId}`);
@@ -87,7 +87,8 @@ export async function planSuites(options: {
     selectedSuites: [...selected.values()].sort((a, b) => a.suiteId < b.suiteId ? -1 : 1),
     observationSuiteIds: [...suites.keys()].sort(), fallback, decisions: [...new Set(decisions)], blockers: [...new Set(blockers)],
     gaps: [...new Set([...gaps, ...(proposal?.missingCoverage ?? [])])], exactDefinitions: input.exactDefinitions,
-    advisoryScenarios: proposal?.advisoryScenarios ?? [], modelVersion: parsed?.success ? parsed.data.modelVersion : null, promptVersion: parsed?.success ? parsed.data.promptVersion : null,
+    advisoryScenarios: proposal?.advisoryScenarios ?? [], modelVersion: parsed?.success ? parsed.data.modelVersion : options.planner.status !== "available" ? options.planner.modelVersion ?? null : null,
+    promptVersion: parsed?.success ? parsed.data.promptVersion : options.planner.status !== "available" ? options.planner.promptVersion ?? null : null,
     budgets: input.budgets, canSkip: false as const, canAutoMerge: false as const, executionEvidence: "not_run" as const
   };
   return freeze(suitePlanSchema.parse({ ...body, id: await planningDigest(body) }));
