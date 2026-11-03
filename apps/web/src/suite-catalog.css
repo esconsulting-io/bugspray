@@ -2,7 +2,9 @@
 .suite-catalog code,.suite-declaration code { font-family:"Geist Mono",system-ui,sans-serif; font-size:12px; overflow-wrap:anywhere; }
 .suite-catalog h2,.suite-declaration h3 { margin:0; font-weight:500; }
 .suite-catalog p,.suite-declaration p { margin:0; }
-.suite-help-link { position:absolute; top:95px; padding:0; border:0; color:#315beb; background:none; font:400 13px/20px system-ui,sans-serif; display:flex; align-items:center; gap:7px; text-decoration:none; }
+.suite-help-link { margin-top:17px; padding:0; border:0; color:#315beb; background:none; font:400 13px/20px system-ui,sans-serif; display:flex; align-items:center; gap:7px; text-decoration:none; }
+.suite-overview-content { padding-top:15px; }
+.suite-overview-content > :first-child { margin-top:0; }
 .suite-binding { margin-top:52px; border-block:1px solid #e4e4e7; padding-block:18px; display:flex; align-items:center; justify-content:space-between; gap:20px; font-size:13px; line-height:16px; min-height:62px; }
 .suite-binding>div { display:flex; align-items:center; gap:30px; min-width:0; flex-wrap:wrap; }
 .suite-binding>div>span+span,.suite-binding>div>code { color:#71717a; }

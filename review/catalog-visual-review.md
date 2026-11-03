@@ -4,6 +4,10 @@ Reviewed against the [approved Paper file](https://app.paper.design/file/01M6GCR
 
 ## Result and limits
 
+### Follow-up: overview notice overlap
+
+The user found a missed state after the initial review: without a configured repository binding, the disabled inventory notice overlapped the absolutely positioned learning link. The overview now keeps the link and its content in normal document flow, with a 15px gap. Existing configured-view reference positions remain unchanged. Browser checks cover no-scope disabled/configuration/provider notices, empty inventory, request failure and pending loading at 1440px and 390px, and verify the disabled-state explainer remains usable. Restoring the old positioning makes the overlap assertion fail. This suite browser check now runs through `pnpm test:catalog` and therefore the normal full test command.
+
 The integrated supported Catalog screens have been clicked through in an actual browser by the integration and design coordinators. The independent clean-browser review found no remaining blocker in Products, areas, current/historical workflow navigation, editor, suite candidate/drawer or explainer. A final measured modal sweep identified and corrected the missing Move dialog Current location group in bbf3ed6. This report does not claim universal pixel parity.
 
 SYN-1328 [PR390](https://github.com/SynclyUS/bugspray/pull/390) and SYN-1427 [PR391](https://github.com/SynclyUS/bugspray/pull/391) remain open and outside main. Video playback/attachment (21–22), resolved suite→workflow links and reverse workflow references (23) require those real interfaces. No unfinished backend implementation, dormant adapter, fake upload/resolution or execution claim was added.
