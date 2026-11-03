@@ -24,6 +24,7 @@ export type BugsprayBindings = {
   BUGSPRAY_DATA_KEY: string;
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
   BUGSPRAY_HUMAN_AUTH_MODE?: string;
+  BUGSPRAY_SIGNUP_DOMAINS?: string;
   BUGSPRAY_RELEASE_SHA?: string;
   BUGSPRAY_SUSPENDED?: string;
   BUGSPRAY_TENANT_ID: string;

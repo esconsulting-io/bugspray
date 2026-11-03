@@ -104,6 +104,7 @@ try {
       mode: "cloudflare-access",
       teamDomain: "https://syncly.cloudflareaccess.com",
       audience: "tenant-cli-access-audience",
+      signupDomains: ["DataRobot.com"],
       applicationId: "11111111-1111-4111-8111-111111111111",
       humanPolicyId: "22222222-2222-4222-8222-222222222222",
       serviceTokenId: "33333333-3333-4333-8333-333333333333",
@@ -127,6 +128,11 @@ try {
   assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_SUITE_MANIFEST_PATH, manifest.suiteInventory.manifestPath);
   assert.deepEqual(external.services, [{ binding: "INTEGRATION_BROKER", service: "bugspray-integrations" }]);
   assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_HUMAN_AUTH_MODE, "cloudflare-access");
+  assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_SIGNUP_DOMAINS, '["datarobot.com"]');
+  const refreshed = spawnSync("pnpm", ["exec", "tsx", "scripts/tenant.ts", "access", "--", externalId,
+    "https://syncly.cloudflareaccess.com", "tenant-cli-access-audience"], { cwd: root, encoding: "utf8" });
+  assert.equal(refreshed.status, 0, refreshed.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(externalManifest, "utf8")).humanAccess.signupDomains, ["datarobot.com"]);
   assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS, undefined);
   assert.notEqual(external.name, config.name);
   assert.notEqual(

@@ -67,6 +67,7 @@ const manifestSchema = z.object({
       mode: z.literal("cloudflare-access"),
       teamDomain: z.string(),
       audience: z.string(),
+      signupDomains: z.array(z.string().toLowerCase().regex(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)).max(20).optional(),
       applicationId: z.string().regex(cloudflareResourceIdPattern).optional(),
       humanPolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
       serviceTokenId: z.string().regex(cloudflareResourceIdPattern).optional(),
@@ -253,6 +254,7 @@ function configureAccess(
     mode: "cloudflare-access",
     teamDomain,
     audience,
+    signupDomains: existing?.signupDomains,
     applicationId: resources.applicationId || existing?.applicationId,
     humanPolicyId: resources.humanPolicyId || existing?.humanPolicyId,
     serviceTokenId: resources.serviceTokenId || existing?.serviceTokenId,
@@ -511,7 +513,10 @@ function renderConfig(manifest: TenantManifest) {
       } : {}),
       ...(manifest.humanAccess.mode === "cloudflare-access" ? {
         BUGSPRAY_ACCESS_TEAM_DOMAIN: manifest.humanAccess.teamDomain,
-        BUGSPRAY_ACCESS_AUD: manifest.humanAccess.audience
+        BUGSPRAY_ACCESS_AUD: manifest.humanAccess.audience,
+        ...(manifest.humanAccess.signupDomains?.length ? {
+          BUGSPRAY_SIGNUP_DOMAINS: JSON.stringify(manifest.humanAccess.signupDomains)
+        } : {})
       } : {})
     }
   };
