@@ -1773,7 +1773,7 @@ app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
 });
 
 registerLocalInventoryWebhook(app, candidateInventoryImports, process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
-app.post("/api/product-workflows/:workflowId/videos", accessControl.requireApiAccess, catalogVideoJsonParser);
+app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
 app.use(express.json({ limit: "3mb" }));
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");

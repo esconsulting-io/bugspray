@@ -18,3 +18,14 @@ export const attachWorkflowVideoSchema = z.object({
 }).strict();
 export const workflowVideoQuerySchema = z.object({ definitionId: z.string().min(1).max(200).optional() }).strict();
 export type WorkflowVideo = z.infer<typeof catalogVideoSchema>;
+
+export const detachWorkflowVideoSchema = z.object({ requestId: catalogRequestId, expectedVersion: catalogVersion }).strict();
+export const updateWorkflowVideoSchema = detachWorkflowVideoSchema.extend({
+  title: attachWorkflowVideoSchema.shape.title.optional(), note: attachWorkflowVideoSchema.shape.note,
+  illustratedDefinitionId: attachWorkflowVideoSchema.shape.illustratedDefinitionId
+}).refine(v => v.title !== undefined || v.note !== undefined || v.illustratedDefinitionId !== undefined, "Change the title, note or illustrated saved version.");
+
+export function isCatalogVideoMutation(method: string, pathname: string) {
+  return (["PATCH", "DELETE"].includes(method) && /^\/api\/product-workflows\/[^/]+\/videos\/[^/]+$/.test(pathname)) ||
+    (method === "POST" && /^\/api\/product-workflows\/[^/]+\/videos\/[^/]+\/replace$/.test(pathname));
+}

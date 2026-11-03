@@ -1,3 +1,4 @@
+import { CatalogVideoActions } from "./catalog-video-actions";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { WorkflowDefinition, WorkflowDetail, CatalogMutation } from "@shared/catalog";
@@ -45,10 +46,11 @@ export function CatalogVideoPanel({ workflow, definition, onSaved }: { workflow:
     {!definition.videos.length && <p className="text-sm">No reference videos for this saved version.</p>}
     {definition.videos.map(video => <section key={video.artifactId} aria-label={`Reference video: ${video.title}`} className="space-y-3">
       <h3 className="font-semibold">{video.title}</h3>{video.note && <p className="whitespace-pre-wrap break-words text-sm">{video.note}</p>}
-      <p className="text-sm text-slate-500">Uploaded by {video.author} · {new Date(video.createdAt).toLocaleString()}</p>
+      <p className="text-sm text-slate-500">Attachment metadata by {video.author} · {new Date(video.createdAt).toLocaleString()}</p>
       <p className="text-sm">Illustrates <Link className="underline" to={`?definitionId=${encodeURIComponent(video.illustratedDefinitionId)}`}>saved version {video.illustratedSequence}</Link>{video.illustratedDefinitionId !== definition.id ? " · Earlier expectations" : ""}</p>
       {video.capturedAt && <p className="text-sm">Captured {new Date(video.capturedAt).toLocaleString()}</p>}{video.captureContext && <p className="whitespace-pre-wrap break-words text-sm">Capture context: {video.captureContext}</p>}
       <VideoPlayer artifact={{ id: video.artifactId, url: video.url }} />
+      {canAttach && <CatalogVideoActions key={`${video.artifactId}:${definition.id}`} workflow={workflow} video={video} onSaved={onSaved} />}
     </section>)}
     {canAttach && <form className="space-y-4 border-t pt-4" onSubmit={e => { e.preventDefault(); void attach(); }}>
       <p className="text-sm">Attach one MP4 or WebM, up to 25 MiB. At most 10 videos per saved version. Workflow text saves separately.</p>

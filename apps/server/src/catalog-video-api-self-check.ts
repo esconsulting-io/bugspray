@@ -1,3 +1,4 @@
+import { checkVideoHistoryAdapter, checkVideoHistoryTools } from "./catalog-video-history-adapter-self-check.js";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -14,6 +15,7 @@ export async function checkVideoApi(base: string) {
     const response = await fetch(`${base}/api${path}`, body ? jsonRequest(method, body) : { method });
     assert.ok(response.ok, `${response.status} ${await response.clone().text()}`); return response.json() as Promise<T>;
   }
+  await checkVideoHistoryAdapter((path, init) => api(path, init?.method, init?.body ? JSON.parse(String(init.body)) : undefined));
   const p = (await api<CatalogMutation>("/products", "POST", { requestId: "video-api-p", name: "Video API" })).result.id;
   const a = (await api<CatalogMutation>(`/products/${p}/areas`, "POST", { requestId: "video-api-a", name: "References" })).result.id;
   const w = (await api<CatalogMutation>(`/product-areas/${a}/workflows`, "POST", { requestId: "video-api-w", name: "Video API workflow", behavior: "Read", expectedResult: "Visible" })).result.id;
@@ -37,6 +39,7 @@ export async function checkVideoApi(base: string) {
   const client = new Client({ name: "video-check", version: "1" }), [one, two] = InMemoryTransport.createLinkedPair();
   await server.connect(two); await client.connect(one);
   try {
+    await checkVideoHistoryTools(client);
     const tools = await client.listTools();
     for (const name of ["attach_workflow_video", "list_workflow_videos", "get_workflow_video_download"]) assert.ok(tools.tools.some(t => t.name === name));
     const mcp = await client.callTool({ name: "attach_workflow_video", arguments: { workflowId: w, requestId: "video-api-mcp", expectedVersion: 2, title: "MCP WebM", video: await videoFixture("webm") } });

@@ -841,7 +841,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
 
   registerPublicBrokerRoutes(app, env);
   registerPublicGitHubWebhookRoute(app, env, stopRunnerJob);
-  app.post("/api/product-workflows/:workflowId/videos", accessControl.requireApiAccess, catalogVideoJsonParser);
+  app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
   app.use(express.json({ limit: "42mb" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -2219,7 +2219,7 @@ export function createWorkerMcpApiRequest(
         videoStorage: r2CatalogVideoStorage(env), downloadKey: env.QA_SUITE_TOKEN,
         principal: `${activityActor.type}:${activityActor.id}`, canWrite: actorRole !== "read_only", baseUrl: env.QA_SUITE_PUBLIC_URL
       });
-      return dispatchCatalog(catalog, method, url.pathname, Object.fromEntries(url.searchParams), ["POST", "PATCH"].includes(method) ? parseMcpJsonBody(init?.body) : undefined);
+      return dispatchCatalog(catalog, method, url.pathname, Object.fromEntries(url.searchParams), ["POST", "PATCH", "DELETE"].includes(method) ? parseMcpJsonBody(init?.body) : undefined);
     }
     if (method === "GET" && url.pathname === "/api/settings") {
       // The MCP guide needs only this public policy flag, not integration credentials/settings.

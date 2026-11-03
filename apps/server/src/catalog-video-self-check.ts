@@ -138,6 +138,9 @@ export async function checkVideos(store: CatalogStore, storage?: CatalogVideoSto
   await fails(owner.attachWorkflowVideo(w, { ...input, requestId: "video-limit-over", expectedVersion: 14 }), "attachment_limit");
   assert.equal((await owner.getWorkflow(w)).definition.videos.length, 10);
   assert.deepEqual((await owner.getWorkflowDefinition(w, attached.definitionId)).videos, attached.definition.videos);
+  await owner.replaceWorkflowVideo(w, first.artifactId, { ...input, requestId: "video-replace-at-limit", expectedVersion: 14 });
+  assert.equal((await owner.getWorkflow(w)).definition.videos.length, 10, "replacement swaps one association at the attachment limit");
+  assert.deepEqual((await owner.getWorkflowDefinition(w, attached.definitionId)).videos, attached.definition.videos);
   return { owner, reader, workflowId: w, first };
 }
 if (import.meta.url === `file://${process.argv[1]}`) {

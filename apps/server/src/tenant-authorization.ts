@@ -1,3 +1,4 @@
+import { isCatalogVideoMutation } from "../../shared/catalog-videos.js";
 import { isCatalogBatchRead } from "../../shared/catalog-retrieval.js";
 import type { TenantRole } from "../../shared/types.js";
 
@@ -15,6 +16,7 @@ export function tenantRoleAllowsRequest(role: TenantRole, method: string, pathna
 
 function requiredRole(method: string, pathname: string): TenantRole {
   const routePath = pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  if (isCatalogVideoMutation(method, routePath)) return "reviewer";
   if (isCatalogBatchRead(method, routePath)) return "read_only";
   if (method === "POST" && /^\/api\/product-workflows\/[^/]+\/videos\/[^/]+\/download$/.test(routePath)) return "read_only";
   if (method === "POST" && /^\/api\/product-workflows\/[^/]+\/videos$/.test(routePath)) return "reviewer";

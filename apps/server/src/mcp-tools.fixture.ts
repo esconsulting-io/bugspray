@@ -7,6 +7,7 @@ export const expectedRemoteMcpToolNames = [
   "create_product",
   "create_product_area",
   "create_product_workflow",
+  "detach_workflow_video",
   "get_feedback",
   "get_finding",
   "get_finding_video_download",
@@ -25,6 +26,7 @@ export const expectedRemoteMcpToolNames = [
   "list_workflow_videos",
   "move_product_workflow",
   "replace_repro_script",
+  "replace_workflow_video",
   "resolve_current_workflows",
   "resolve_workflow_definitions",
   "restore_product",
@@ -41,7 +43,8 @@ export const expectedRemoteMcpToolNames = [
   "update_product",
   "update_product_area",
   "update_product_workflow",
+  "update_workflow_video",
   "validate_repro_script",
   "wait_for_findings",
-  "withdraw_validation_draft"
+  "withdraw_validation_draft",
 ];

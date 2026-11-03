@@ -76,6 +76,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       assert.equal((await request("read_only", "POST", body, target)).status, 200);
       assert.equal((await request("read_only", "GET", undefined, target)).status, 405);
     }
+    for (const [suffix, method] of [["/videos/unknown", "PATCH"], ["/videos/unknown", "DELETE"], ["/videos/unknown/replace", "POST"]]) {
+      const target = `${url.replace(/products$/, "product-workflows")}/${workflowId}${suffix}`;
+      const body = { requestId: "denied-video-change", expectedVersion: 1 };
+      assert.equal((await request("unknown", method, body, target)).status, 401);
+      assert.equal((await request("read_only", method, body, target)).status, 403);
+    }
     const workflowDetail = `${url.replace(/products$/, "product-workflows")}/${workflowId}`;
     const videoWorkflowResponse = await request("reviewer", "POST", { ...workflowInput, requestId: "video-auth-workflow", name: "Video authorization", behavior: "Watch the synthetic reference" }, workflowUrl);
     const videoWorkflowId = (await videoWorkflowResponse.json() as { result: { id: string } }).result.id;
