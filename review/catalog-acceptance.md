@@ -6,7 +6,7 @@ Source: [approved Paper](https://app.paper.design/file/01M6GCR348J80MVS050BGNSC8
 
 Foundation owns `catalog-ui` and App shell wiring. Catalog routes keep their existing URLs. Legacy Findings, PR runs, sessions, settings retain the legacy shell; one Catalog navigation item opens Products, with Products/Test suites and Back to Bugspray in the catalog shell. Breadcrumbs portal into the top bar. Local feature styles stay scoped.
 
-Resolved Paper: system-ui, sans-serif; 1440×900; sidebar 224px (#FAFAFA, 1px #E4E4E7); header 72px; content lanes start x272 and end x1392 (48px gutters). Product headline 36/42px weight600, tracking -.045em; description15/23px #71717A. Product table header y254/h46, rows h112. Dialog default540/r14; workflow dialog860; declaration drawer624. JSX and computed styles, never screenshot estimates, determine remaining metrics.
+Resolved Paper: system-ui, sans-serif; 1440×900; sidebar 224px (#FAFAFA, 1px #E4E4E7), normalized Products y156/Test suites y201/h40; header 72px; content lanes start x272 and end x1392 (48px gutters). Product headline 36/42px weight600, tracking -.045em; description15/23px #71717A. Product table header y254/h46, rows h112. Dialog default540/r14; workflow dialog860; declaration drawer624. JSX and computed styles, never screenshot estimates, determine remaining metrics.
 
 ## Screen and behavior matrix
 
@@ -14,7 +14,7 @@ Resolved Paper: system-ui, sans-serif; 1440×900; sidebar 224px (#FAFAFA, 1px #E
 |---|---|---|---|
 | 01,15 | `/products`, `?includeArchived=true`, cursor | Fixed product lanes, real counts/timestamps; create capability; archived badge/restore; next/first page; no sample data hardcoded | Browsing |
 | 02 | `/products/:productId` | Product heading, Areas/Workflows URL tabs; area rows; create/edit product/area; independent areaCursor | Browsing |
-| 03 | `/products/:productId/areas/:areaId` | CatalogPage owns fetched area heading/breadcrumb/Edit area; AreaWorkflows owns section heading/New workflow; WorkflowBrowser owns filter/table; fixed scope; creation capability | Workflow + Browsing |
+| 03 | `/products/:productId/areas/:areaId` | CatalogPage owns fetched area heading/breadcrumb/Edit area; AreaWorkflows owns section heading/Search disclosure/New workflow; WorkflowBrowser owns mounted filter/table; fixed scope; creation capability. Final approved disclosure opens for URL search state and retains drafts/params when closed | Workflow + Browsing |
 | 12,16 | product/area search query, areaId, includeArchived, workflowCursor | Literal normalized search, URL restoration, scoped filtering, empty/clear/include-archived, pagination without losing unrelated params | Browsing |
 | 04 | `/products/:productId/workflows/:workflowId` | Current expectations, rail history, stable IDs/reference copying, editable only by capabilities | Workflow |
 | 05 | same plus `definitionId` | Exact immutable historical definition; URL/reload; no latest fallback; read-only historical expectations | Workflow |
@@ -45,8 +45,10 @@ Initial check: SYN-1328 PR390 and SYN-1427 PR391 remain OPEN, not in a0227fa. Do
 
 | Component | Dependency commits | Owned commits | Integration status |
 |---|---|---|---|
-| Foundation | a0227fa base | d082e1c | applied as e2f0dfa; font/QA followup pending |
-| Browsing | foundation pending | pending | waiting |
-| Workflow | foundation pending | pending | waiting |
-| Suites | foundation pending | pending | waiting |
-| Integration / visual QA | above | pending | acceptance matrix created |
+| Foundation | a0227fa base | d082e1c,9e8ce47,411a5ae | e2f0dfa,9c2000a,aa9eae1 |
+| Browsing | foundation + workflow for owner QA only | 281b43b,952c33a,55ec173,a40c004,b549b34,09ce2b1 | eaf4afe,5a9940d,5c5b838,d6d3d05,ca3b433,bbf3ed6 |
+| Workflow | foundation + browsing for final owner QA only | 53f7cd4,764cc68,be8a618 | 1c21e06,8a4e8a2,40c7ad8 |
+| Suites | foundation | d372036,10bb955 | 486f0cd,3b193fd |
+| Integration / visual QA | above, shared foundation integrated once | fbb838f,a87c6d5,ea2f9b2,1f7a20a,7e11b90 | matrix, shared action/row contracts, preserved regression coverage, label correction, same-content visual fixtures; final evidence report follows |
+
+Distinct authored feature commits were cherry-picked in dependency order; owner-local foundation and cross-feature QA cherry-picks were not duplicated. Additive main.tsx stylesheet conflicts retained all three feature imports. Workflow row overlaps retained both area-specific lanes and the shared trailing action slot.

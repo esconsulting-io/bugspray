@@ -7,6 +7,7 @@ const base = process.argv[2] || "http://127.0.0.1:3764";
 if (!["127.0.0.1", "localhost"].includes(new URL(base).hostname)) throw new Error("Local preview only");
 const out = process.argv[3] || "/Users/tobi/Documents/Code/syncly/survey-output/catalog-redesign-qa/integrated";
 const seed = JSON.parse(await readFile("/tmp/catalog-redesign-seed-lifecycle.json", "utf8"));
+const workflowFixture = (url: URL) => url.pathname === `/api/product-workflows/${seed.ids.moved}`;
 await mkdir(out, { recursive: true });
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, reducedMotion: "reduce" });
@@ -52,7 +53,7 @@ try {
   for (const [label, name] of [["Move workflow", "13-move-workflow"], ["Archive workflow", "archive-workflow"]]) {
     await page.getByRole("button", { name: /^Actions for / }).click(); await page.getByRole("option", { name: label, exact: true }).click(); await shot(name); await close();
   }
-  await page.route(`**/api/product-workflows/${seed.ids.moved}`, async route => {
+  await page.route(workflowFixture, async route => {
     const response = await route.fetch(); const data = await response.json();
     await route.fulfill({ response, json: { ...data, name: "Restore a saved view", productName: "Syncly", areaName: "Records", areaId: seed.ids.records, definition: { ...data.definition, name: "Restore a saved view" } } });
   });
@@ -66,7 +67,7 @@ try {
   await page.getByRole("button", { name: "Destination area", exact: true }).click();
   await page.getByRole("option", { name: "Journeys", exact: true }).click();
   await shot("13-move-equivalent"); await close();
-  await page.unroute(`**/api/product-workflows/${seed.ids.moved}`); await page.unroute(`**/api/products/${seed.ids.product}/areas*`);
+  await page.unroute(workflowFixture); await page.unroute(`**/api/products/${seed.ids.product}/areas*`);
   await go(local(seed.historicalUrl)); await shot("05-workflow-historical");
   await go(local(seed.restoreConflictUrl)); await page.getByRole("button", { name: /^Actions for / }).click(); await page.getByRole("option", { name: "Restore workflow", exact: true }).click(); await shot("restore-workflow"); await close();
   await go(`${base}/products/${seed.ids.product}?query=missing-literal`); await shot("16-filtered-empty");
