@@ -1,40 +1,27 @@
-import { catalogMcpCall as call } from "./catalog-mcp-call.js";
+import path from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { attachWorkflowVideoSchema, updateWorkflowVideoSchema, detachWorkflowVideoSchema, workflowVideoQuerySchema, CATALOG_VIDEO_MAX_BYTES } from "../../shared/catalog-videos.js";
-import { open } from "node:fs/promises";
-import path from "node:path";
+import { attachWorkflowVideoSchema, updateWorkflowVideoSchema, detachWorkflowVideoSchema, workflowVideoQuerySchema } from "../../shared/catalog-videos.js";
+import { prepareUpload, uploadStagedFiles } from "./staged-upload-client.js";
+import { catalogMcpCall as call } from "./catalog-mcp-call.js";
 export function registerCatalogVideoTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>, localFiles: boolean) {
   const id = z.string().min(1).max(200), base = (workflowId: string) => `/product-workflows/${encodeURIComponent(workflowId)}/videos`;
   server.registerTool("attach_workflow_video", {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-    description: "Attach one optional reference video to a saved workflow. MP4/WebM only, raw file <=25 MiB, JSON <=40 MiB, at most 10 per saved version. Supply last-read expectedVersion and reuse requestId for retries. Text saves independently; this creates no finding or test result. Capture date/context are optional. Local stdio may supply videoPath instead of inline video; hosted accepts video {filename,mimeType,dataBase64} only.",
-    inputSchema: attachWorkflowVideoSchema.omit({ video: true }).extend({ workflowId: id, video: attachWorkflowVideoSchema.shape.video.optional(), ...(localFiles ? { videoPath: z.string().min(1).optional() } : {}) }).strict()
-  }, async input => call(async () => {
-    const { workflowId, video, ...rest } = input;
+    description: `Attach one optional MP4/WebM reference video, at most 10 per saved version. Inline video is capped at 25 MiB/40 MiB JSON. ${localFiles ? "Local stdio videoPath streams up to 500 MiB in resumable 20-MiB parts." : "Hosted inline MCP accepts only bounded video bytes or a completed owned uploadId; large binary transfer uses the UI/stdio or authenticated REST."} Supply exactly one of video, uploadId${localFiles ? ", videoPath" : ""}, last-read expectedVersion, and a stable requestId for retry. Capture metadata is optional. Creates no finding or test outcome.`,
+    inputSchema: attachWorkflowVideoSchema.omit({ video: true }).extend({ workflowId: id, uploadId: id.optional(), video: attachWorkflowVideoSchema.shape.video.optional(), ...(localFiles ? { videoPath: z.string().min(1).optional() } : {}) }).strict()
+  }, async (input, extra) => call(async () => {
+    const { workflowId, video, uploadId, ...rest } = input;
     const local = rest as typeof rest & { videoPath?: string }, { videoPath, ...metadata } = local;
-    if (Boolean(video) === Boolean(videoPath)) throw new Error("Supply exactly one inline video or supported local videoPath.");
-    let payload = video;
+    if ([video,uploadId,videoPath].filter(Boolean).length !== 1) throw new Error("Supply exactly one inline video, completed uploadId or supported local videoPath.");
+    let staged = uploadId;
     if (videoPath) {
       if (!localFiles) throw new Error("Local paths are unavailable on hosted MCP.");
-      const descriptor = await open(videoPath, "r");
-      let bytes: Buffer;
-      try {
-        const info = await descriptor.stat();
-        if (!info.isFile() || info.size > CATALOG_VIDEO_MAX_BYTES) throw new Error("Supply a regular MP4/WebM file at most 25 MiB.");
-        const buffer = Buffer.alloc(CATALOG_VIDEO_MAX_BYTES + 1);
-        let length = 0;
-        while (length < buffer.length) {
-          const { bytesRead } = await descriptor.read(buffer, length, buffer.length - length, null);
-          if (!bytesRead) break;
-          length += bytesRead;
-        }
-        if (length > CATALOG_VIDEO_MAX_BYTES) throw new Error("Reference videos must be at most 25 MiB.");
-        bytes = buffer.subarray(0, length);
-      } finally { await descriptor.close(); }
-      payload = { filename: path.basename(videoPath), mimeType: /\.mp4$/i.test(videoPath) ? "video/mp4" : "video/webm", dataBase64: bytes.toString("base64") };
+      const file = await prepareUpload("video",path.resolve(videoPath));
+      const transferRequest = Buffer.from(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(`workflow-video:${metadata.requestId}`))).toString("hex");
+      [staged] = await uploadStagedFiles(api,[file],{catalogBasePath:`/product-workflows/${encodeURIComponent(workflowId)}/video-uploads`,requestId:transferRequest,signal:extra.signal});
     }
-    return api(base(workflowId), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...metadata, video: payload }) });
+    return api(base(workflowId), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...metadata, ...(staged ? { uploadId: staged } : { video }) }) });
   }));
   server.registerTool("update_workflow_video", {
     description: "Edit a current reference-video title, note or illustratedDefinitionId within the same workflow. Appends a saved definition; earlier metadata and bytes remain unchanged. Supply expectedVersion and retry requestId.",

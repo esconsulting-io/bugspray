@@ -1,4 +1,8 @@
 import { catalogVideoEdits, catalogVideoReplay, activeVideoWorkflow, videoSnapshotAttempt } from "./catalog-video-edits.js";
+import { attachStagedCatalogVideo } from "./catalog-video-staged-attachment.js";
+import { cleanCatalogMultipartUpload, cleanConsumedCatalogVideoParts } from "./catalog-video-transfers.js";
+import { CATALOG_VIDEO_STAGED_MAX_BYTES, CATALOG_VIDEO_PART_BYTES } from "../../shared/catalog-video-transfers.js";
+import type { CatalogMultipartStorage } from "./catalog-video-transfer-storage.js";
 import { Buffer } from "node:buffer";
 import { attachWorkflowVideoSchema, CATALOG_VIDEO_MAX_BYTES, CATALOG_VIDEO_MAX_ATTACHMENTS, workflowVideoQuerySchema } from "../../shared/catalog-videos.js";
 import { CatalogError, catalogReceipt, parseCatalog, type CatalogContext } from "./catalog-common.js";
@@ -10,6 +14,7 @@ import { createMcpArtifactDownloadUrl } from "./access.js";
 
 export interface CatalogVideoStorage {
   column: "storage_path" | "object_key";
+  multipart?: CatalogMultipartStorage;
   key?: (namespaceKey: string) => string;
   put(key: string, bytes: Uint8Array, mimeType: string): Promise<void>;
   delete(key: string): Promise<void>;
@@ -55,7 +60,7 @@ export function catalogVideos(store: CatalogStore, context: CatalogVideoContext,
   async function listWorkflowVideos(workflowId: string, raw: unknown = {}) {
     const query = parseCatalog(workflowVideoQuerySchema, raw);
     const current = await workflows.getWorkflow(workflowId);
-    return { items: await readWorkflowVideos(store, workflowId, query.definitionId ?? current.definitionId), limits: { maxBytes: CATALOG_VIDEO_MAX_BYTES, maxAttachments: CATALOG_VIDEO_MAX_ATTACHMENTS, formats: ["video/mp4", "video/webm"], transport: "inline" } };
+    return { items: await readWorkflowVideos(store, workflowId, query.definitionId ?? current.definitionId), limits: { maxBytes: CATALOG_VIDEO_MAX_BYTES, maxAttachments: CATALOG_VIDEO_MAX_ATTACHMENTS, formats: ["video/mp4", "video/webm"], transport: "inline", ...(context.videoStorage?.multipart ? { staged: { maxBytes: CATALOG_VIDEO_STAGED_MAX_BYTES, partSize: CATALOG_VIDEO_PART_BYTES } } : {}) } };
   }
   return {
     ...catalogVideoEdits(store, context, workflows),
@@ -66,7 +71,7 @@ export function catalogVideos(store: CatalogStore, context: CatalogVideoContext,
       if (!context.downloadKey) throw new CatalogError(503, "download_unavailable", "Video download signing is unavailable.");
       return createMcpArtifactDownloadUrl(context.baseUrl, artifactId, context.downloadKey);
     },
-    attachWorkflowVideo: (workflowId: string, raw: unknown) => attach(workflowId, raw),
+    attachWorkflowVideo: (workflowId: string, raw: unknown) => raw && typeof raw === "object" && "uploadId" in raw ? attachStagedCatalogVideo(store, context, workflowId, raw, workflows, consumeCatalogVideo) : attach(workflowId, raw),
     replaceWorkflowVideo: (workflowId: string, artifactId: string, raw: unknown) => attach(workflowId, raw, artifactId)
   };
   async function attach(workflowId: string, raw: unknown, replaceArtifactId?: string) {
@@ -146,14 +151,15 @@ export async function consumeCatalogVideo(store: CatalogStore, context: CatalogV
 }
 
 export async function cleanupCatalogVideos(store: CatalogStore, storage: CatalogVideoStorage, now = new Date().toISOString(), limit = 25) {
+  await cleanConsumedCatalogVideoParts(store, storage, now, Math.min(100, Math.max(1, limit)));
   const rows = await store.all(`SELECT id FROM catalog_video_uploads WHERE state IN ('pending','completed','expiring') AND expires_at <= ? ORDER BY CASE WHEN state = 'expiring' THEN 1 ELSE 0 END, updated_at, id LIMIT ?`, [now, Math.min(100, Math.max(1, limit))]);
   for (const row of rows) {
     // Keep expiring tombstones so a late/crashed storage write remains discoverable next sweep.
     await store.batch([{ sql: `UPDATE catalog_video_uploads SET state = 'expiring', updated_at = ? WHERE id = ? AND state IN ('pending','completed','expiring') AND expires_at <= ?`, values: [now, String(row.id), now] }]);
-    const claimed = (await store.all(`SELECT storage_key FROM catalog_video_uploads u WHERE id = ? AND state = 'expiring'
+    const claimed = (await store.all(`SELECT u.* FROM catalog_video_uploads u WHERE id = ? AND state = 'expiring'
       AND NOT EXISTS (SELECT 1 FROM artifacts a JOIN workflow_definition_videos v ON v.artifact_id = a.id WHERE a.${storage.column} = u.storage_key)`, [String(row.id)]))[0];
     if (!claimed) continue;
-    try { await storage.delete(String(claimed.storage_key)); }
+    try { await cleanCatalogMultipartUpload(store, storage, claimed); await storage.delete(String(claimed.storage_key)); }
     catch (error) { console.error("Could not clean catalog video upload", String(row.id), error); }
   }
 }

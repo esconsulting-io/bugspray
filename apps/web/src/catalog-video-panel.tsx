@@ -1,4 +1,6 @@
 import { CatalogVideoActions } from "./catalog-video-actions";
+import { CATALOG_VIDEO_STAGED_MAX_BYTES } from "@shared/catalog-video-transfers";
+import { catalogVideoResume, clearCatalogVideoResume, uploadCatalogVideoFile } from "./catalog-video-upload";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { WorkflowDefinition, WorkflowDetail, CatalogMutation } from "@shared/catalog";
@@ -10,8 +12,10 @@ import { CatalogButton as Button, CatalogInput as Input, CatalogTextarea as Text
 import { VideoPlayer } from "./components/video-player";
 
 export function CatalogVideoPanel({ workflow, definition, onSaved }: { workflow: WorkflowDetail; definition: WorkflowDefinition; onSaved?: () => void }) {
-  const [file, setFile] = useState<File | null>(null), [title, setTitle] = useState(""), [note, setNote] = useState("");
-  const [capturedAt, setCapturedAt] = useState(""), [captureContext, setCaptureContext] = useState("");
+  const [resume, setResume] = useState(() => catalogVideoResume(workflow.id));
+  const [progress, setProgress] = useState(0), transfer = useRef<AbortController | null>(null);
+  const [file, setFile] = useState<File | null>(null), [title, setTitle] = useState(resume?.draft.title ?? ""), [note, setNote] = useState(resume?.draft.note ?? "");
+  const [capturedAt, setCapturedAt] = useState(resume?.draft.capturedAt ?? ""), [captureContext, setCaptureContext] = useState(resume?.draft.captureContext ?? "");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [stale, setStale] = useState(false), [latest, setLatest] = useState<WorkflowDetail | null>(null);
   const request = useRef<{ key: string; id: string; file: File } | null>(null), pending = useRef(false);
@@ -19,21 +23,30 @@ export function CatalogVideoPanel({ workflow, definition, onSaved }: { workflow:
   async function attach() {
     if (pending.current || stale) return;
     if (!file || !title.trim()) { setError("Choose a video and enter its title."); return; }
-    if (file.size > CATALOG_VIDEO_MAX_BYTES) { setError("Reference videos must be at most 25 MiB. Your saved text is unchanged."); return; }
+    if (file.size > CATALOG_VIDEO_STAGED_MAX_BYTES) { setError("Reference videos must be at most 500 MiB. Your saved text is unchanged."); return; }
     if (!/\.(mp4|webm)$/i.test(file.name)) { setError("Choose an MP4 or WebM file. Your saved text is unchanged."); return; }
     pending.current = true; setBusy(true); setError("");
     try {
-      const dataBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader(); reader.onerror = () => reject(new Error("Could not read this video."));
-        reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.readAsDataURL(file);
-      });
-      const body = { expectedVersion: latest?.version ?? workflow.version, title, note: note || null, capturedAt: capturedAt ? new Date(capturedAt).toISOString() : null, captureContext: captureContext || null, video: { filename: file.name, mimeType: /\.mp4$/i.test(file.name) ? "video/mp4" : "video/webm", dataBase64 } };
-      const key = JSON.stringify([title, note, capturedAt, captureContext]);
-      if (request.current?.key !== key || request.current.file !== file) request.current = { key, file, id: crypto.randomUUID() };
-      await api<CatalogMutation>(`/api/product-workflows/${encodeURIComponent(workflow.id)}/videos`, { method: "POST", body: JSON.stringify({ ...body, requestId: request.current.id }) });
+      const key = JSON.stringify([title,note,capturedAt,captureContext]);
+      const recovering = resume && resume.filename === file.name && resume.sizeBytes === file.size && resume.metadataKey === key ? resume : null;
+      if (request.current?.key !== key || request.current.file !== file) request.current = { key,file,id:recovering?.attachmentRequestId ?? crypto.randomUUID() };
+      const expectedVersion = latest?.version ?? recovering?.expectedVersion ?? workflow.version;
+      let video: { filename: string; mimeType: string; dataBase64: string } | undefined, uploadId: string | undefined;
+      if (file.size > CATALOG_VIDEO_MAX_BYTES) {
+        transfer.current = new AbortController();
+        uploadId = await uploadCatalogVideoFile(workflow.id,file,{attachmentRequestId:request.current.id,expectedVersion,metadataKey:key,draft:{title,note,capturedAt,captureContext}}, {signal:transfer.current.signal,onProgress:bytes=>setProgress(bytes),onState:setResume});
+      } else {
+        const dataBase64 = await new Promise<string>((resolve,reject)=>{
+          const reader=new FileReader(); reader.onerror=()=>reject(new Error("Could not read this video.")); reader.onload=()=>resolve(String(reader.result).split(",")[1]); reader.readAsDataURL(file);
+        });
+        video={filename:file.name,mimeType:/\.mp4$/i.test(file.name)?"video/mp4":"video/webm",dataBase64};
+      }
+      const body={requestId:request.current.id,expectedVersion,title,note:note||null,capturedAt:capturedAt?new Date(capturedAt).toISOString():null,captureContext:captureContext||null,...(uploadId?{uploadId}:{video})};
+      await api<CatalogMutation>(`/api/product-workflows/${encodeURIComponent(workflow.id)}/videos`,{method:"POST",signal:transfer.current?.signal,body:JSON.stringify(body)});
+      clearCatalogVideoResume(workflow.id); setResume(null); setProgress(0);
       setFile(null); setTitle(""); setNote(""); setCapturedAt(""); setCaptureContext(""); request.current = null; onSaved?.();
-    } catch (e) { setError(`${errorMessage(e)} Your saved text and attachment draft are preserved.`); if (e instanceof ApiError && e.response.code === "version_conflict") setStale(true); }
-    finally { pending.current = false; setBusy(false); }
+    } catch (e) { setError(`${e instanceof DOMException && e.name === "AbortError" ? "Transfer cancelled. Resume with the same file when ready." : errorMessage(e)} Your saved text and attachment draft are preserved.`); if (e instanceof ApiError && e.response.code === "version_conflict") setStale(true); }
+    finally { pending.current = false; setBusy(false); transfer.current = null; }
   }
   function refreshSaved() {
     setBusy(true);
@@ -53,8 +66,10 @@ export function CatalogVideoPanel({ workflow, definition, onSaved }: { workflow:
       {canAttach && <CatalogVideoActions key={`${video.artifactId}:${definition.id}`} workflow={workflow} video={video} onSaved={onSaved} />}
     </section>)}
     {canAttach && <form className="space-y-4 border-t pt-4" onSubmit={e => { e.preventDefault(); void attach(); }}>
-      <p className="text-sm">Attach one MP4 or WebM, up to 25 MiB. At most 10 videos per saved version. Workflow text saves separately.</p>
+      <p className="text-sm">Attach one MP4 or WebM, up to 500 MiB. Files over 25 MiB use resumable parts. At most 10 videos per saved version. Workflow text saves separately.</p>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {resume && <div className="space-y-2 text-sm"><p>Resumable transfer: {resume.filename}. Choose the same file to continue after an interruption or reload.</p><Button type="button" variant="secondary" disabled={busy} onClick={() => { clearCatalogVideoResume(workflow.id); setResume(null); setProgress(0); request.current=null; }}>Start a new transfer</Button></div>}
+      {busy && file && file.size > CATALOG_VIDEO_MAX_BYTES && <div className="space-y-2"><progress aria-label="Video upload progress" value={progress} max={file.size} className="w-full" /><p className="text-sm">Uploaded {(progress/1024/1024).toFixed(1)} of {(file.size/1024/1024).toFixed(1)} MiB</p><Button type="button" variant="secondary" onClick={() => transfer.current?.abort()}>Cancel transfer</Button></div>}
       {stale && <Button type="button" variant="secondary" disabled={busy} onClick={() => void refreshSaved()}>Refresh saved expectations for attachment</Button>}
       {latest && <section aria-label="Current expectations for attachment" className="space-y-2 rounded border p-3 text-sm"><p className="font-semibold">Review current saved version {latest.sequence} before retrying.</p><p>{latest.definition.name}</p><p className="whitespace-pre-wrap break-words">{latest.definition.behavior}</p><p className="whitespace-pre-wrap break-words">{latest.definition.expectedResult}</p>{latest.definition.prerequisites && <p className="whitespace-pre-wrap break-words">{latest.definition.prerequisites}</p>}{latest.definition.steps.length > 0 && <ol className="list-decimal pl-5">{latest.definition.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>}<p>Your attachment draft is unchanged.</p></section>}
       <AFField><AFFieldLabel htmlFor="workflow-video-file">Reference video file</AFFieldLabel><input id="workflow-video-file" type="file" accept="video/mp4,video/webm,.mp4,.webm" disabled={busy} onChange={e => setFile(e.target.files?.[0] ?? null)} /></AFField>

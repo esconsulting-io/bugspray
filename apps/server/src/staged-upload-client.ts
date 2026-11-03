@@ -1,3 +1,4 @@
+import { CATALOG_VIDEO_PART_BYTES, CATALOG_VIDEO_STAGED_MAX_BYTES, type CatalogVideoUploadStatus } from "../../shared/catalog-video-transfers.js";
 import { open, stat } from "node:fs/promises";
 import path from "node:path";
 
@@ -32,14 +33,19 @@ export function isRemoteBugsprayUrl(url: URL) {
   return hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "[::1]";
 }
 
-export async function uploadStagedFiles(api: ApiRequest, files: PreparedUpload[]) {
+export type CatalogUploadOptions = { catalogBasePath: string; requestId: string; signal?: AbortSignal; onProgress?: (bytes: number,total: number) => void };
+export async function uploadStagedFiles(api: ApiRequest, files: PreparedUpload[], options?: CatalogUploadOptions) {
+  if (options && (!/^\/product-workflows\/[^/]+\/video-uploads$/.test(options.catalogBasePath) || files.length !== 1 || files[0].field !== "video")) throw new Error("Catalog staging accepts one video at its workflow upload path.");
+  const basePath = options?.catalogBasePath ?? "/uploads";
   const uploadIds: string[] = [];
   for (const file of files) {
-    const created = await api("/uploads", {
+    if (options && (file.sizeBytes < 1 || file.sizeBytes > CATALOG_VIDEO_STAGED_MAX_BYTES)) throw new Error("Staged workflow videos must be at most 500 MiB.");
+    const created = await api(basePath, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      ...(options?.signal ? { signal: options.signal } : {}),
       body: JSON.stringify({
-        field: file.field,
+        ...(options ? { requestId: options.requestId } : { field: file.field }),
         filename: file.filename,
         mimeType: file.mimeType,
         sizeBytes: file.sizeBytes
@@ -49,27 +55,43 @@ export async function uploadStagedFiles(api: ApiRequest, files: PreparedUpload[]
       throw new Error("bugspray returned an invalid staged upload response.");
     }
     const partSize = Number(created.partSize);
+    if (options && partSize !== CATALOG_VIDEO_PART_BYTES) throw new Error("The catalog upload part size is unsupported.");
+    const status = options ? await api(`${basePath}/${encodeURIComponent(created.id)}`, { signal: options.signal }) as CatalogVideoUploadStatus : undefined;
+    const alreadyComplete = status && ["completed","consumed"].includes(status.state);
+    const completedParts = new Map(status?.parts.map(p => [p.partNumber,p]) ?? []);
     const handle = await open(file.path, "r");
     try {
+      const original = options ? await handle.stat() : undefined;
+      if (original && original.size !== file.sizeBytes) throw new Error("The video changed size before transfer. Start a new request with the current file.");
       let offset = 0;
       let partNumber = 1;
       while (offset < file.sizeBytes) {
         const length = Math.min(partSize, file.sizeBytes - offset);
         const bytes = Buffer.allocUnsafe(length);
-        const { bytesRead } = await handle.read(bytes, 0, length, offset);
-        if (bytesRead !== length) throw new Error(`Could not read all bytes from ${file.path}.`);
-        await api(`/uploads/${encodeURIComponent(created.id)}/parts/${partNumber}`, {
+        let bytesRead = 0;
+        while (bytesRead < length) {
+          const read = await handle.read(bytes, bytesRead, length - bytesRead, offset + bytesRead);
+          if (!read.bytesRead) throw new Error(`Could not read all bytes from ${file.path}.`);
+          bytesRead += read.bytesRead;
+        }
+        const prior = completedParts.get(partNumber);
+        if (prior && prior.contentHash !== Buffer.from(await crypto.subtle.digest("SHA-256",bytes)).toString("hex")) throw new Error("This file does not match the uploaded parts. Choose the original file or start a new transfer.");
+        if (alreadyComplete && !prior) throw new Error("Completed upload part metadata is unavailable.");
+        if (!prior) await api(`${basePath}/${encodeURIComponent(created.id)}/parts/${partNumber}`, {
           method: "PUT",
+          ...(options?.signal ? { signal: options.signal } : {}),
           headers: { "Content-Type": "application/octet-stream" },
           body: new Blob([new Uint8Array(bytes)])
         });
         offset += bytesRead;
+        options?.onProgress?.(offset,file.sizeBytes);
         partNumber += 1;
       }
+      if (original) { const after = await handle.stat(); if (after.size !== original.size || after.mtimeMs !== original.mtimeMs) throw new Error("The video changed during transfer. Start a new request with a stable file."); }
     } finally {
       await handle.close();
     }
-    await api(`/uploads/${encodeURIComponent(created.id)}/complete`, { method: "POST" });
+    if (!alreadyComplete) await api(`${basePath}/${encodeURIComponent(created.id)}/complete`, { method: "POST", ...(options?.signal ? { signal: options.signal } : {}) });
     uploadIds.push(created.id);
   }
   return uploadIds;

@@ -9,7 +9,7 @@ import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { initializeSuiteRegistry, createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import { registerLocalInventoryWebhook, registerInventoryReadRoute } from "./suite-inventory-routes.js";
 import { getGitHubManifestBlob, getGitHubPullRequestHead } from "./github-app.js";
-import { catalogVideoJsonParser } from "./catalog-video-body.js";
+import { catalogVideoJsonParser, catalogVideoPartParser } from "./catalog-video-body.js";
 import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT } from "../../shared/types.js";
 import type {
   Artifact,
@@ -1780,6 +1780,7 @@ app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
 
 registerLocalInventoryWebhook(app, candidateInventoryImports, process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
 app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
+app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
 app.use(express.json({ limit: "3mb" }));
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");

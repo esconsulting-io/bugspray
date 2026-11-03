@@ -1,3 +1,4 @@
+import { catalogVideoTransfers } from "./catalog-video-transfers.js";
 import { CatalogError, catalogReceipt, catalogWriteError, parseCatalog, type CatalogContext } from "./catalog-common.js";
 export { CatalogError, type CatalogContext } from "./catalog-common.js";
 import { catalogVideos, type CatalogVideoContext } from "./catalog-videos.js";
@@ -129,7 +130,7 @@ export function createCatalog(store: CatalogStore, context: CatalogVideoContext)
     if (!row || (productId !== undefined && row.product_id !== productId)) throw new CatalogError(404, "not_found", "Area not found in this product.");
     return String(row.product_id);
   }
-  return { ...products, ...workflows, ...catalogVideos(store, context, workflows),
+  return { ...products, ...workflows, ...catalogVideos(store, context, workflows), ...catalogVideoTransfers(store, context),
     createArea: (productId: string, input: unknown) => entities(store, context, productId).create(input),
     listAreas: (productId: string, input: unknown = {}) => entities(store, context, productId).list(input),
     async getArea(id: string, productId?: string): Promise<ProductArea> { return await entities(store, context, await areaParent(id, productId)).get(id) as ProductArea; },

@@ -3,6 +3,7 @@ import { checkVideoHistory } from "./catalog-video-history-self-check.js";
 import { once } from "node:events";
 import { checkPlanningCoordinator } from "./suite-planning-coordinator-contract.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
+import { checkVideoTransfers } from "./catalog-video-transfer-self-check.js";
 import { checkRetrieval, checkRetrievalAdapter, checkRetrievalTools } from "./catalog-retrieval-self-check.js";
 import { checkSearch, checkSearchAdapter, checkSearchTools } from "./catalog-search-self-check.js";
 import { r2CatalogVideoStorage } from "./catalog-video-storage.js";
@@ -50,6 +51,7 @@ try {
   const planningFixture = await checkPlanningCoordinator(createD1SuiteRegistryStore(db), store);
   await checkAncestors(store);
   await checkAncestorRaces(store);
+  await checkVideoTransfers(store, r2CatalogVideoStorage(proxy.env));
   const videoProof = await checkVideos(store, r2CatalogVideoStorage(proxy.env));
   const retained = await db.prepare("SELECT object_key FROM artifacts WHERE id = ?").bind(videoProof.first.artifactId).first<{ object_key: string }>();
   assert.ok(retained && await proxy.env.ARTIFACTS.head(retained.object_key), "actual local R2 retains historical referenced video after cleanup");
