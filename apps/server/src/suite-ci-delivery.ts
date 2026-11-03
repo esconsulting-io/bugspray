@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { registryBindingSchema, registryScopeSchema, type RegistryBinding, type SuiteInventory } from "../../shared/suite-registry.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
-import type { SuiteCiReceipt } from "../../shared/suite-ci-delivery.js";
+import type { SuiteCiReceipt, SuiteCiReport } from "../../shared/suite-ci-delivery.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import { checkSuiteCiRequest, correlateSuiteCiResult, parseSuiteCiArtifact, suiteCiValueDigest, type SuiteCiCurrent } from "./suite-ci.js";
 import { suiteCiReadiness } from "./suite-ci-readiness.js";
@@ -138,7 +138,7 @@ export function createSuiteCiDelivery(context: {
       if (saved.receipt_digest !== digest) return { status: "rejected" as const, reason: "conflicting_callback" };
       return { status: saved.receipt_claim === token ? "recorded" as const : "duplicate" as const, receipt };
     },
-    async report(rawPr: number) {
+    async report(rawPr: number): Promise<SuiteCiReport> {
       const pr = prSchema.parse(rawPr);
       const rows = await store.all(`SELECT * FROM suite_ci_deliveries WHERE ${where} AND pull_request_number=? ORDER BY created_at DESC,request_id LIMIT 31`, [...values, pr]);
       const latest = await bounded(signal => context.readCurrent(pr, signal)).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
@@ -155,7 +155,7 @@ export function createSuiteCiDelivery(context: {
           status: usable ? receipt?.suites.find(s => s.suiteId === suiteId)?.reportedStatus ?? "not_run" : status
         }));
         attempts.push({ request, suites, deliveryStatus: String(stored.delivery_status), status, receipt, blockers: check.status === "blocked" ? check.blockers : blockers,
-          evidenceDigest: stored.receipt_digest ?? null });
+          evidenceDigest: stored.receipt_digest == null ? null : String(stored.receipt_digest) });
       }
       const finalCurrent = await bounded(signal => context.readCurrent(pr, signal)).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
       for (const attempt of attempts) {

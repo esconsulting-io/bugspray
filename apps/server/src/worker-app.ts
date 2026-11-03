@@ -1,3 +1,5 @@
+import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
+import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { registerSuitePlanningRoute, planningRouteInput } from "./suite-planning-routes.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
@@ -3251,6 +3253,7 @@ function registerApplicationRoutes(
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   registerInventoryReadRoute(app, workerCandidateInventoryImports(env));
+  registerPrSuiteReportRoute(app, { store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env) });
   registerSuitePlanningRoute(app, workerSuitePlanningCoordinator(env));
   registerSuiteDiscoveryRoutes(app, workerSuiteDiscovery(env), res => writeAuditEvent(env, responseActor(res), "UPDATE_SUITE_DISCOVERY", "/api/suite-discovery", 200));
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
