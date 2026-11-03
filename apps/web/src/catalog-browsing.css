@@ -109,3 +109,13 @@
 .catalog-search-input .afui-design-input { display:contents; }
 .catalog-search-input .afui-design-input__prefix { display:none; }
 .catalog-search-input .afui-design-field__control { min-height:0; }
+
+.catalog-workflow-name { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.catalog-workflow-name > span { color:var(--catalog-muted); font-size:13px; line-height:16px; }
+.catalog-area-workflow-version { font-size:13px; line-height:16px; }
+
+.catalog-copy-status { padding-top:12px; color:var(--catalog-muted); font-size:12px; line-height:16px; }
+
+.catalog-workflow-toolbar[hidden], .catalog-search-scope[hidden] { display:none; }
+.catalog-workflow-toolbar-hidden { padding-top:0; }
+.catalog-workflow-toolbar-hidden .catalog-pagination { padding-top:30px; }
