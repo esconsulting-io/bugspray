@@ -1,7 +1,7 @@
 import { WorkflowBrowser } from "./catalog-workflow-browser";
 import { ArchiveBanner, EntityActions } from "./catalog-entity-actions";
 import { AreaWorkflows } from "./catalog-workflow-page";
-import { ArrowRight, Layers, Pencil, Plus } from "lucide-react";
+import { ArrowRight, Layers, Link2, Pencil, Plus } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { createProductSchema, type Product, type ProductList, type ProductArea, type ProductAreaList } from "@shared/catalog";
@@ -30,6 +30,7 @@ export function CatalogPage({ canAuthor = true }: { canAuthor?: boolean }) {
   const [data, setData] = useState<ProductList | null>(null), [product, setProduct] = useState<Product | null>(null);
   const [loading, setLoading] = useState(true), [error, setError] = useState(""), [revision, refresh] = useState(0), [editing, setEditing] = useState(false);
   const navigate = useNavigate();
+  const [copyStatus, setCopyStatus] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     const keepWorkflowContext = productId && product?.id === productId && (areaId ? area?.id === areaId : params.get("tab") === "workflows" || params.has("query") || params.has("areaId") || params.has("cursor"));
@@ -46,8 +47,9 @@ export function CatalogPage({ canAuthor = true }: { canAuthor?: boolean }) {
   const selectTab = (tab: "areas" | "workflows") => { const next = new URLSearchParams(params); next.set("tab", tab); setParams(next); };
   const record = area || product;
   return <div className={`catalog-browsing ${productId ? `catalog-product-page${areaId ? " catalog-area-page" : ""}` : "catalog-products-page"}`}>
-    <CatalogBreadcrumbs items={productId ? [{ label: "Products", to: "/products" }, { label: product?.name || "Product", ...(areaId ? { to: `/products/${encodeURIComponent(productId)}` } : {}) }, ...(areaId ? [{ label: area?.name || "Area" }] : [])] : [{ label: "Workspace" }, { label: "Products" }]} trailing={!productId ? "Product catalog" : undefined} />
+    <CatalogBreadcrumbs items={productId ? [{ label: "Products", to: "/products" }, { label: product?.name || "Product", ...(areaId ? { to: `/products/${encodeURIComponent(productId)}` } : {}) }, ...(areaId ? [{ label: area?.name || "Area" }] : [])] : [{ label: "Workspace" }, { label: "Products" }]} trailing={!productId ? "Product catalog" : record ? <Button variant="secondary" onClick={() => { void navigator.clipboard.writeText(record.url).then(() => setCopyStatus("Link copied."), () => setCopyStatus("Could not copy the link. Copy the current page address from your browser.")); }}><Link2 size={16} aria-hidden="true" />Copy link</Button> : undefined} />
     <CatalogPageHeading title={areaId ? area?.name || "Area" : productId ? product?.name || "Product" : "Your products, clearly defined."} description={record ? record.description || "No description added." : !productId ? "A shared home for what your products do—and how they should behave." : undefined} actions={<>{editable && <Button variant={productId ? "secondary" : "primary"} onClick={() => setEditing(true)}>{productId ? <Pencil size={16} aria-hidden="true" /> : <Plus size={16} aria-hidden="true" />}{areaId ? "Edit area" : productId ? "Edit product" : "New product"}</Button>}{record && canAuthor && <EntityActions key={`${record.id}:${record.version}`} record={record} area={Boolean(area)} onSaved={changed} compact />}</>} />
+    {copyStatus && <p role="status" className="catalog-copy-status">{copyStatus}</p>}
     {area && <p className="catalog-area-context">An area in {product?.name} · {area.workflowCount} active workflows</p>}
     {record && <ArchiveBanner record={record} />}
     {loading ? <CatalogLoadingState label="Loading products" /> : error ? <div className="catalog-request-error"><p role="alert">{error}</p><Button variant="secondary" onClick={changed}>Retry</Button>{listCursor && <Button variant="ghost" onClick={() => setParams(pageParams())}>First page</Button>}</div> : area ? <AreaWorkflows product={product!} area={area} canAuthor={canAuthor} onChanged={changed} /> : product ? <>
@@ -58,11 +60,11 @@ export function CatalogPage({ canAuthor = true }: { canAuthor?: boolean }) {
       <ProductsView data={data} canAuthor={canAuthor} onChanged={changed} /><div className="catalog-pagination catalog-products-footer"><span>Products contain areas. Areas contain workflows.</span><span>{data.items.length} products on this page</span><div>{listCursor && <Button variant="secondary" onClick={() => setParams(pageParams())}>First page</Button>}{data.nextCursor && <Button variant="secondary" onClick={() => setParams(pageParams(data.nextCursor!))}>Next page</Button>}</div></div>{includeArchived && <p className="catalog-inventory-note">Archived products remain reachable by direct link. Counts show active records.</p>}
     </> : null}
     {!loading && !error && !editable && !record?.effectiveArchived && <p className="catalog-inventory-note">You can browse products. Your current access does not allow editing.</p>}
-    {(editing || creatingArea) && <ProductForm product={creatingArea ? undefined : area || product || undefined} areaProductId={areaId || creatingArea ? productId : undefined} onClose={() => { setEditing(false); setCreatingArea(false); }} onSaved={id => { setEditing(false); setCreatingArea(false); if (areaId === id) changed(); else if (areaId || creatingArea) navigate(`/products/${encodeURIComponent(productId!)}/areas/${encodeURIComponent(id)}`); else if (productId === id) changed(); else navigate(`/products/${encodeURIComponent(id)}`); }} />}
+    {(editing || creatingArea) && <ProductForm product={creatingArea ? undefined : area || product || undefined} areaProductName={product?.name} areaProductId={areaId || creatingArea ? productId : undefined} onClose={() => { setEditing(false); setCreatingArea(false); }} onSaved={id => { setEditing(false); setCreatingArea(false); if (areaId === id) changed(); else if (areaId || creatingArea) navigate(`/products/${encodeURIComponent(productId!)}/areas/${encodeURIComponent(id)}`); else if (productId === id) changed(); else navigate(`/products/${encodeURIComponent(id)}`); }} />}
   </div>;
 }
 
-export function ProductForm({ product, areaProductId, onClose, onSaved }: { areaProductId?: string; product?: Product; onClose: () => void; onSaved: (id: string) => void }) {
+export function ProductForm({ product, areaProductId, areaProductName, onClose, onSaved }: { areaProductName?: string; areaProductId?: string; product?: Product; onClose: () => void; onSaved: (id: string) => void }) {
   const label = areaProductId ? "area" : "product";
   const uid = useId(), nameRef = useRef<HTMLInputElement>(null), busyRef = useRef(false);
   const [name, setName] = useState(product?.name || ""), [description, setDescription] = useState(product?.description || "");
@@ -93,13 +95,13 @@ export function ProductForm({ product, areaProductId, onClose, onSaved }: { area
     catch (e) { setError(errorMessage(e)); }
     finally { busyRef.current = false; setBusy(false); }
   }
-  return <AFModal open onClose={() => !busy && onClose()} closeOnOverlayClick={false} title={`${product ? "Edit" : "New"} ${label}`} className="catalog-entity-form" description={product ? `Update this ${label}. Earlier saved workflows stay available.` : areaProductId ? "Organize related workflows within this product." : "Start with the application your team builds and tests."} footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button><Button type="submit" form={uid} disabled={busy || stale}>{busy ? "Saving…" : `${product ? "Save" : "Create"} ${label}`}</Button></>}>
+  return <AFModal open onClose={() => !busy && onClose()} closeOnOverlayClick={false} title={`${product ? "Edit" : "New"} ${label}`} className="catalog-entity-form" description={product ? `Update this ${label}. Earlier saved workflows stay available.` : areaProductId ? `Organize related workflows within ${areaProductName || "this product"}.` : "Start with the application your team builds and tests."} footer={<><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button><Button type="submit" form={uid} disabled={busy || stale}>{busy ? "Saving…" : `${product ? "Save" : "Create"} ${label}`}</Button></>}>
     <form id={uid} noValidate onSubmit={e => { e.preventDefault(); void save(); }} className="catalog-entity-fields">
       {error && <div role="alert" className="space-y-3 text-sm text-red-700"><p>{error}</p>{stale && <Button type="button" variant="secondary" disabled={busy} onClick={() => void reload()}>Refresh saved {label}</Button>}</div>}
       {latest && base && <div className="rounded-md border p-3 text-sm"><p className="font-semibold">Latest saved {label}</p><p className="break-words">{base.name}</p><p className="whitespace-pre-wrap break-words">{base.description || "No description added."}</p><p className="mt-2 text-slate-500">Your draft is preserved below. Review it before saving again.</p></div>}
       <CatalogField label={areaProductId ? "Area name" : "Product name"} htmlFor={`${uid}-name`} error={fields.name?.length ? <span id={`${uid}-name-error`}>{fields.name.join(" ")}</span> : undefined}><Input ref={nameRef} id={`${uid}-name`} required maxLength={200} value={name} aria-invalid={Boolean(fields.name?.length)} aria-describedby={fields.name?.length ? `${uid}-name-error` : undefined} onChange={e => { setName(e.target.value); setFields(f => ({ ...f, name: [] })); }} /></CatalogField>
       <CatalogField label="Description" optional htmlFor={`${uid}-description`} error={fields.description?.length ? <span id={`${uid}-description-error`}>{fields.description.join(" ")}</span> : undefined}><TextArea id={`${uid}-description`} rows={4} maxLength={4000} value={description} aria-invalid={Boolean(fields.description?.length)} aria-describedby={fields.description?.length ? `${uid}-description-error` : undefined} onChange={e => setDescription(e.target.value)} /></CatalogField>
-      <p className="catalog-form-hint">{product ? "Saved workflows and their history stay available." : areaProductId ? "This area will be created inside this product." : "You can add areas and workflows after creating this product."}</p>
+      <p className="catalog-form-hint">{product ? "Saved workflows and their history stay available." : areaProductId ? `This area will be created inside ${areaProductName || "this product"}.` : "You can add areas and workflows after creating this product."}</p>
     </form>
   </AFModal>;
 }
