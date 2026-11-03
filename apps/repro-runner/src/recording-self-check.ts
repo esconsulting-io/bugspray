@@ -124,7 +124,8 @@ test("keeps native browser zoom, synthetic actions, and real clicks synchronized
   })).toBe("per-tab");
   const restoredInput = page.getByLabel("Maximum attempts");
   const restoredCursor = page.locator("[data-bugspray-video-cursor]");
-  await restoredInput.fill("3");
+  // Filling the existing value does not produce a typing animation.
+  await restoredInput.fill("4");
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-ripple")).toBe("1");
   await expect.poll(() => restoredCursor.getAttribute("data-bugspray-video-typing")).toBe("1");
 
