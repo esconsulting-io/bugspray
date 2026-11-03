@@ -4,6 +4,7 @@ import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { initializeSuiteRegistry, createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import { registerLocalInventoryWebhook, registerInventoryReadRoute } from "./suite-inventory-routes.js";
 import { getGitHubManifestBlob, getGitHubPullRequestHead } from "./github-app.js";
+import { catalogVideoJsonParser } from "./catalog-video-body.js";
 import { AGENT_FEEDBACK_RECENT_LIMIT, MCP_ACTIVITY_RECENT_LIMIT } from "../../shared/types.js";
 import type {
   Artifact,
@@ -51,6 +52,8 @@ import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
 import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
+import { cleanupCatalogVideos } from "./catalog-videos.js";
+import { localCatalogVideoStorage } from "./catalog-video-local-storage.js";
 import { registerCatalogRoutes } from "./catalog-routes.js";
 import { runAutomaticIssueWorkflow } from "./automatic-issues.js";
 import {
@@ -1770,6 +1773,7 @@ app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
 });
 
 registerLocalInventoryWebhook(app, candidateInventoryImports, process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+app.post("/api/product-workflows/:workflowId/videos", accessControl.requireApiAccess, catalogVideoJsonParser);
 app.use(express.json({ limit: "3mb" }));
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
@@ -1929,8 +1933,13 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
 });
 app.use("/api", accessControl.requireApiAccess);
 
-registerCatalogRoutes(app, createSqliteCatalogStore(db), PUBLIC_URL);
 registerInventoryReadRoute(app, candidateInventoryImports);
+const catalogStore = createSqliteCatalogStore(db);
+const catalogStorage = localCatalogVideoStorage(DATA_DIR);
+registerCatalogRoutes(app, catalogStore, PUBLIC_URL, { videoStorage: catalogStorage, downloadKey: API_TOKEN || crypto.randomUUID() });
+const cleanCatalogVideos = () => cleanupCatalogVideos(catalogStore, catalogStorage).catch(error => console.error("Catalog upload cleanup failed", error));
+void cleanCatalogVideos();
+setInterval(() => void cleanCatalogVideos(), 5 * 60 * 1000).unref();
 registerSuiteDiscoveryRoutes(app, suiteDiscovery);
 
 app.get("/api/auth-profiles", (_req, res) => {

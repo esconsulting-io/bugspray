@@ -1,3 +1,4 @@
+import { videoFixture } from "./catalog-video-self-check.js";
 import { checkAncestorAdapter } from "./catalog-ancestor-self-check.js";
 import { checkWorkflowAdapter } from "./catalog-workflow-self-check.js";
 import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
@@ -14,19 +15,19 @@ import { registerCatalogRoutes } from "./catalog-routes.js";
 import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
-export async function withCatalogServer(check: (base: string) => Promise<void>, authenticated = false, ui = false) {
+export async function withCatalogServer(check: (base: string, directory: string) => Promise<void>, authenticated = false, ui = false) {
   const root = path.resolve(import.meta.dirname, "../../..");
   const directory = await mkdtemp(path.join(tmpdir(), "bugspray-catalog-api-"));
   const port = await availablePort();
   const base = `http://127.0.0.1:${port}`;
   const server = startTestServer(root, { PORT: String(port), HOST: "127.0.0.1", NODE_ENV: "development", QA_SUITE_API_ONLY: ui ? "0" : "1", QA_SUITE_DATA_DIR: directory, QA_SUITE_PUBLIC_URL: base, QA_SUITE_TOKEN: authenticated ? "catalog-test-bootstrap-token-32-characters" : "", BUGSPRAY_ADMIN_PASSWORD: authenticated ? "catalog-test-only-password" : "", BUGSPRAY_ENABLE_REPRO_EXECUTION: "0" });
-  try { await waitForServer(server.child, base, server.output); await check(base); }
+  try { await waitForServer(server.child, base, server.output); await check(base, directory); }
   finally { server.child.kill("SIGTERM"); await new Promise<void>(resolve => server.child.exitCode !== null ? resolve() : server.child.once("exit", () => resolve())); await rm(directory, { recursive: true, force: true }); }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const database = new DatabaseSync(":memory:");
-  database.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY)");
+  database.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY,finding_id TEXT,repro_run_id TEXT,kind TEXT,filename TEXT,mime_type TEXT,size_bytes INTEGER,storage_path TEXT,created_at TEXT)");
   initializeCatalog(database);
   const app = express();
   app.use(express.json());
@@ -37,7 +38,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       return { id: assertion, email: `${assertion}@example.com`, name: assertion, role: assertion as "read_only" | "reviewer" };
     }, authorizeIdentity: (identity, req) => tenantRoleAllowsRequest(identity.role!, req.method, new URL(req.originalUrl, "http://test").pathname) });
   app.use("/api", access.requireApiAccess);
-  registerCatalogRoutes(app, createSqliteCatalogStore(database), "https://catalog.example");
+  registerCatalogRoutes(app, createSqliteCatalogStore(database), "https://catalog.example", { downloadKey: "synthetic-api-video-signing-key", videoStorage: { column: "storage_path", async put() {}, async delete() {} } });
   const listener = app.listen(0, "127.0.0.1");
   await once(listener, "listening");
   try {
@@ -68,6 +69,22 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     assert.equal(workflowCreated.status, 201);
     const workflowId = (await workflowCreated.json() as { result: { id: string } }).result.id;
     const workflowDetail = `${url.replace(/products$/, "product-workflows")}/${workflowId}`;
+    const videoWorkflowResponse = await request("reviewer", "POST", { ...workflowInput, requestId: "video-auth-workflow", name: "Video authorization", behavior: "Watch the synthetic reference" }, workflowUrl);
+    const videoWorkflowId = (await videoWorkflowResponse.json() as { result: { id: string } }).result.id;
+    const videoRoute = `${url.replace(/products$/, "product-workflows")}/${videoWorkflowId}/videos`;
+    const videoBody = { requestId: "video-auth-attach", expectedVersion: 1, title: "Authorized clip", video: await videoFixture() };
+    assert.equal((await request("unknown", "POST", videoBody, videoRoute)).status, 401);
+    assert.equal((await request("read_only", "POST", videoBody, videoRoute)).status, 403);
+    assert.equal((await request("reviewer", "POST", videoBody, videoRoute)).status, 200);
+    const videos = await (await request("read_only", "GET", undefined, videoRoute)).json() as { items: { artifactId: string }[] };
+    assert.equal(videos.items.length, 1);
+    const downloadRoute = `${videoRoute}/${videos.items[0].artifactId}/download`;
+    assert.equal((await request("unknown", "POST", {}, downloadRoute)).status, 401);
+    const authorizedDownload = await request("read_only", "POST", {}, downloadRoute);
+    assert.equal(authorizedDownload.status, 200);
+    assert.match((await authorizedDownload.json() as { downloadUrl: string }).downloadUrl, /signature=/);
+    assert.equal((await request("read_only", "POST", {}, `${videoRoute}/wrong/download`)).status, 404);
+
     assert.equal((await request("read_only", "GET", undefined, workflowDetail)).status, 200);
     const searchUrl = `${url.replace(/products$/, "product-workflows")}?productId=${productId}&query=Open`;
     assert.equal((await request("unknown", "GET", undefined, searchUrl)).status, 401);

@@ -126,7 +126,7 @@ export async function checkAreas(store: Parameters<typeof createCatalog>[0]) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const db = new DatabaseSync(":memory:");
-  db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts (id TEXT PRIMARY KEY)");
+  db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts (id TEXT PRIMARY KEY,finding_id TEXT,repro_run_id TEXT,kind TEXT,filename TEXT,mime_type TEXT,size_bytes INTEGER,storage_path TEXT,created_at TEXT)");
   initializeCatalog(db);
   await checkProducts(createSqliteCatalogStore(db));
   await checkAreas(createSqliteCatalogStore(db));

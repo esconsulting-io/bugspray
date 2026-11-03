@@ -1,3 +1,4 @@
+import { catalogMcpCall as call } from "./catalog-mcp-call.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { archiveCatalogEntitySchema, restoreCatalogEntitySchema, createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema, updateProductWorkflowSchema, moveProductWorkflowSchema, archiveProductWorkflowSchema, restoreProductWorkflowSchema } from "../../shared/catalog.js";
@@ -63,12 +64,4 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
     description: "Read the exact workflowId/definitionId saved expectation pair. A missing or wrong-workflow reference is unavailable (404); never substitutes latest. Read current row version using get_product_workflow before editing.", inputSchema: z.object({ workflowId: productId, definitionId: productId }).strict()
   }, async ({ workflowId, definitionId }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}/definitions/${encodeURIComponent(definitionId)}`)));
 
-}
-async function call(operation: () => Promise<unknown>) {
-  try { const result = await operation() as Record<string, unknown>; return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result }; }
-  catch (error) {
-    const e = error as Error & { status?: number; code?: string; fieldErrors?: unknown; conflict?: unknown };
-    const result = { error: e.message, ...(e.status ? { status: e.status } : {}), ...(e.code ? { code: e.code } : {}), ...(e.fieldErrors ? { fieldErrors: e.fieldErrors } : {}), ...(e.conflict ? { conflict: e.conflict } : {}) };
-    return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result };
-  }
 }

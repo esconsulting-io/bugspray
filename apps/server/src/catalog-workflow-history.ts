@@ -1,3 +1,4 @@
+import { readWorkflowVideos } from "./catalog-video-read.js";
 import { admitWorkflowMutation, commitWorkflowMutation, appendWorkflowDefinition, workflowMutationAttempt, workflowMutationResult } from "./catalog-workflow-mutation.js";
 import { catalogNameKey, productListSchema, updateProductWorkflowSchema, workflowContentSchema, type WorkflowDetail, type WorkflowDefinition } from "../../shared/catalog.js";
 import { base64Url } from "../../shared/crypto.js";
@@ -16,7 +17,7 @@ export function workflowHistory(store: CatalogStore, context: CatalogContext, ge
     async getWorkflowDefinition(workflowId: string, definitionId: string) {
       const row = (await store.all(`SELECT d.*, w.version, w.product_id, (SELECT id FROM workflow_definitions WHERE workflow_id = w.id ORDER BY sequence DESC LIMIT 1) AS current_definition_id FROM workflow_definitions d JOIN product_workflows w ON w.id = d.workflow_id WHERE d.workflow_id = ? AND d.id = ?`, [workflowId, definitionId]))[0];
       if (!row) throw new CatalogError(404, "not_found", "Saved version not found in this workflow.");
-      return { ...definition(row), version: Number(row.version), currentDefinitionId: String(row.current_definition_id), url: new URL(`/products/${encodeURIComponent(String(row.product_id))}/workflows/${encodeURIComponent(workflowId)}?definitionId=${encodeURIComponent(definitionId)}`, context.baseUrl).href };
+      return { ...definition(row), videos: await readWorkflowVideos(store, workflowId, definitionId), version: Number(row.version), currentDefinitionId: String(row.current_definition_id), url: new URL(`/products/${encodeURIComponent(String(row.product_id))}/workflows/${encodeURIComponent(workflowId)}?definitionId=${encodeURIComponent(definitionId)}`, context.baseUrl).href };
     },
     async listWorkflowDefinitions(workflowId: string, raw: unknown = {}) {
       const { limit, cursor } = parseCatalog(productListSchema, raw);
@@ -25,7 +26,7 @@ export function workflowHistory(store: CatalogStore, context: CatalogContext, ge
       if (after && (!/^[1-9]\d*$/.test(after[1]) || !Number.isSafeInteger(Number(after[1])))) throw new CatalogError(400, "invalid_cursor", "Invalid saved-version page.");
       const rows = await store.all(`SELECT * FROM workflow_definitions WHERE workflow_id = ? ${after ? "AND sequence < ?" : ""} ORDER BY sequence DESC LIMIT ?`, [workflowId, ...(after ? [Number(after[1])] : []), limit + 1]);
       const page = rows.slice(0, limit), last = page.at(-1);
-      return { workflowId, version: current.version, currentDefinitionId: current.definitionId, items: page.map(definition), nextCursor: rows.length > limit && last ? base64Url(new TextEncoder().encode(JSON.stringify([scope, String(last.sequence), String(last.id)]))) : null };
+      return { workflowId, version: current.version, currentDefinitionId: current.definitionId, items: await Promise.all(page.map(async row => ({ ...definition(row), videos: await readWorkflowVideos(store, workflowId, String(row.id)) }))), nextCursor: rows.length > limit && last ? base64Url(new TextEncoder().encode(JSON.stringify([scope, String(last.sequence), String(last.id)]))) : null };
     },
     async updateWorkflow(id: string, raw: unknown) {
       if (!context.canWrite) throw new CatalogError(403, "forbidden", "Your Bugspray role cannot edit the catalog.");

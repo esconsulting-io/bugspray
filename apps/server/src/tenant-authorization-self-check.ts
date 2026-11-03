@@ -48,3 +48,6 @@ assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/future-sensitive-ope
 assert.equal(tenantRoleAllowsRequest("owner", "DELETE", "/api/members/member@example.com"), true);
 
 console.log("tenant authorization self-check passed");
+assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/product-workflows/w/videos/a/download"), true);
+assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/product-workflows/w/videos"), false);
+assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/product-workflows/w/videos"), true);

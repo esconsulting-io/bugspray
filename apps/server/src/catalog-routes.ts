@@ -1,16 +1,17 @@
+import type { CatalogVideoContext } from "./catalog-videos.js";
 import { z } from "zod";
 import type express from "express";
-import { createCatalog, CatalogError, type CatalogContext } from "./catalog.js";
+import { createCatalog, CatalogError } from "./catalog.js";
 import type { CatalogStore } from "./catalog-store.js";
 
 export function catalogErrorBody(error: CatalogError) {
   return { error: error.message, code: error.code, ...(error.fieldErrors ? { fieldErrors: error.fieldErrors } : {}), ...(error.conflict ? { conflict: error.conflict } : {}) };
 }
-export function registerCatalogRoutes(app: express.Express, store: CatalogStore, baseUrl: string) {
-  app.all(["/api/products", "/api/products/:productId", "/api/products/:productId/archive", "/api/products/:productId/restore", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/archive", "/api/product-areas/:areaId/restore", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/move", "/api/product-workflows/:workflowId/archive", "/api/product-workflows/:workflowId/restore", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
+export function registerCatalogRoutes(app: express.Express, store: CatalogStore, baseUrl: string, videoOptions: Pick<CatalogVideoContext, "videoStorage" | "downloadKey"> = {}) {
+  app.all(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/download", "/api/products", "/api/products/:productId", "/api/products/:productId/archive", "/api/products/:productId/restore", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/archive", "/api/product-areas/:areaId/restore", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/move", "/api/product-workflows/:workflowId/archive", "/api/product-workflows/:workflowId/restore", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
     const identity = res.locals.bugsprayIdentity;
     const token = res.locals.bugsprayServiceToken;
-    const context: CatalogContext = {
+    const context: CatalogVideoContext = { ...videoOptions,
       principal: identity ? `user:${identity.id}` : token ? `service:${token.id || "bootstrap"}` : res.locals.bugsprayActor === "bootstrap-service-token" ? "service:bootstrap-service-token" : "installation:local",
       canWrite: identity ? identity.role !== "read_only" : token ? Boolean(token.scopes?.includes("mcp")) : true,
       baseUrl: baseUrl || `${req.protocol}://${req.get("host")}`
@@ -18,10 +19,10 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
     const catalog = createCatalog(store, context);
     try {
       const result = await dispatchCatalog(catalog, req.method, req.path, req.query, req.body);
-      return res.status(req.method === "POST" && !/\/(move|archive|restore)$/.test(req.path) && !("replayed" in result && result.replayed) ? 201 : 200).json(result);
+      return res.status(req.method === "POST" && !req.path.includes("/videos") && !/\/(move|archive|restore)$/.test(req.path) && !("replayed" in result && result.replayed) ? 201 : 200).json(result);
     } catch (error) {
       if (error instanceof CatalogError) {
-        if (error.status === 405) res.setHeader("Allow", /\/(move|archive|restore)$/.test(req.path) || req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? (req.path.includes("/definitions") || req.path === "/api/product-workflows" ? "GET, HEAD" : "GET, HEAD, PATCH") : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
+        if (error.status === 405) res.setHeader("Allow", req.path.includes("/videos") ? (req.path.endsWith("/download") ? "POST" : "GET, HEAD, POST") : /\/(move|archive|restore)$/.test(req.path) || req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? (req.path.includes("/definitions") || req.path === "/api/product-workflows" ? "GET, HEAD" : "GET, HEAD, PATCH") : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
         return res.status(error.status).json(catalogErrorBody(error));
       }
       next(error);
@@ -29,13 +30,18 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
   });
 }
 
-export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/(?:areas|archive|restore))?)?|product-areas\/[^/]+(?:\/(?:workflows|archive|restore))?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|definitions(?:\/[^/]+)?))?)?)$/;
+export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/(?:areas|archive|restore))?)?|product-areas\/[^/]+(?:\/(?:workflows|archive|restore))?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|videos(?:\/[^/]+\/download)?|definitions(?:\/[^/]+)?))?)?)$/;
 export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>, method: string, path: string, query: unknown, body: unknown) {
   let parts: string[];
   try { parts = path.split("/").map(decodeURIComponent); }
   catch { throw new CatalogError(400, "validation", "Invalid catalog record ID."); }
   const id = parts[3];
   if (parts[2] === "product-workflows") {
+    if (parts[4] === "videos") {
+      if (parts[5]) return method === "POST" && parts[6] === "download" ? catalog.getWorkflowVideoDownload(id, parts[5], body) : unsupported();
+      if (method === "POST") return catalog.attachWorkflowVideo(id, body);
+      return ["GET", "HEAD"].includes(method) ? catalog.listWorkflowVideos(id, query) : unsupported();
+    }
     if (["move", "archive", "restore"].includes(parts[4])) {
       if (method !== "POST") return unsupported();
       return parts[4] === "move" ? catalog.moveWorkflow(id, body) : parts[4] === "archive" ? catalog.archiveWorkflow(id, body) : catalog.restoreWorkflow(id, body);

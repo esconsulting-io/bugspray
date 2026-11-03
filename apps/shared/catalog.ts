@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { catalogVideoSchema } from "./catalog-videos.js";
 
 export const catalogName = z.string().trim().min(1, "Enter a name.").max(200);
 export const catalogDescription = z.string().max(4000).nullable();
@@ -33,7 +34,7 @@ export const catalogMutationResponseSchema = z.object({ result: z.object({ id: z
 export type Product = z.infer<typeof productSchema>;
 export type ProductArea = z.infer<typeof productAreaSchema>;
 export type ProductAreaList = z.infer<typeof productAreaListResponseSchema>;
-export const workflowDefinitionSchema = z.object({ id: z.string(), workflowId: z.string(), sequence: catalogVersion, name: z.string(), behavior: z.string(), expectedResult: z.string(), prerequisites: z.string().nullable(), steps: z.array(z.string()), videos: z.array(z.never()), author: z.string(), createdAt: z.string() });
+export const workflowDefinitionSchema = z.object({ id: z.string(), workflowId: z.string(), sequence: catalogVersion, name: z.string(), behavior: z.string(), expectedResult: z.string(), prerequisites: z.string().nullable(), steps: z.array(z.string()), videos: z.array(catalogVideoSchema), author: z.string(), createdAt: z.string() });
 export const productWorkflowSchema = z.object({ ...identity, productId: z.string(), areaId: z.string(), productName: z.string(), areaName: z.string(), definitionId: z.string(), sequence: catalogVersion }).omit({ description: true });
 export const workflowDetailSchema = productWorkflowSchema.extend({ definition: workflowDefinitionSchema });
 export const workflowListResponseSchema = z.object({ items: z.array(productWorkflowSchema), nextCursor: z.string().nullable() });

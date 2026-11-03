@@ -1,4 +1,6 @@
 import { checkSearch, checkSearchAdapter, checkSearchTools } from "./catalog-search-self-check.js";
+import { r2CatalogVideoStorage } from "./catalog-video-storage.js";
+import { checkVideos } from "./catalog-video-self-check.js";
 import { checkAncestors, checkAncestorAdapter, checkAncestorTools } from "./catalog-ancestor-self-check.js";
 import { checkAncestorRaces } from "./catalog-ancestor-race-self-check.js";
 import { checkWorkflows, checkWorkflowAdapter, checkWorkflowTools } from "./catalog-workflow-self-check.js";
@@ -19,8 +21,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 const root = path.resolve(import.meta.dirname, "../../..");
 const directory = await mkdtemp(path.join(tmpdir(), "bugspray-catalog-d1-"));
 const configPath = path.join(directory, "wrangler.json");
-await writeFile(configPath, JSON.stringify({ name: "catalog-check", compatibility_date: "2026-07-13", d1_databases: [{ binding: "DB", database_name: "catalog-check", database_id: "00000000-0000-0000-0000-000000000043" }] }));
-const proxy = await getPlatformProxy<{ DB: D1Database }>({ configPath, envFiles: [], remoteBindings: false, persist: { path: path.join(directory, "state") } });
+await writeFile(configPath, JSON.stringify({ name: "catalog-check", compatibility_date: "2026-07-13", r2_buckets: [{ binding: "ARTIFACTS", bucket_name: "catalog-check" }], d1_databases: [{ binding: "DB", database_name: "catalog-check", database_id: "00000000-0000-0000-0000-000000000043" }] }));
+const proxy = await getPlatformProxy<{ DB: D1Database; ARTIFACTS: R2Bucket }>({ configPath, envFiles: [], remoteBindings: false, persist: { path: path.join(directory, "state") } });
 try {
   const db = proxy.env.DB;
   for (const file of (await readdir(path.join(root, "migrations"))).filter(f => f.endsWith(".sql")).sort()) {
@@ -40,6 +42,9 @@ try {
   await checkSearch(store);
   await checkAncestors(store);
   await checkAncestorRaces(store);
+  const videoProof = await checkVideos(store, r2CatalogVideoStorage(proxy.env));
+  const retained = await db.prepare("SELECT object_key FROM artifacts WHERE id = ?").bind(videoProof.first.artifactId).first<{ object_key: string }>();
+  assert.ok(retained && await proxy.env.ARTIFACTS.head(retained.object_key), "actual local R2 retains historical referenced video after cleanup");
   const before = await db.prepare("SELECT COUNT(*) AS n FROM products").first<{ n: number }>();
   await assert.rejects(db.batch([
     db.prepare("INSERT INTO products (id,name,name_key,version,author,created_at,updated_at) VALUES ('rollback','Rollback','rollback',1,'test','now','now')"),

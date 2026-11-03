@@ -8,7 +8,7 @@ import { CatalogButton as Button } from "./catalog-ui";
 import { Skeleton } from "./components/ui";
 import { WorkflowDefinitionView, WorkflowReferences } from "./catalog-workflow-definition";
 
-export function WorkflowHistoryView({ workflow, onEdit, actions }: { workflow: WorkflowDetail; onEdit?: () => void; actions?: ReactNode }) {
+export function WorkflowHistoryView({ workflow, onEdit, actions, onSaved }: { onSaved?: () => void; workflow: WorkflowDetail; onEdit?: () => void; actions?: ReactNode }) {
   const [params, setParams] = useSearchParams(), selectedId = params.get("definitionId");
   const [history, setHistory] = useState<WorkflowDefinitionList | null>(null), [cursor, setCursor] = useState<string | null>(null);
   const [selected, setSelected] = useState<WorkflowDefinition | null>(null), [error, setError] = useState(""), [historyError, setHistoryError] = useState("");
@@ -34,7 +34,7 @@ export function WorkflowHistoryView({ workflow, onEdit, actions }: { workflow: W
     {workflow.effectiveArchived && <p className="workflow-feedback" role="status">{workflow.ownArchivedAt ? "This workflow is archived and hidden from active browsing. Its direct link and earlier saved versions remain available." : "This workflow’s product or area is archived."}</p>}
     {workflow.archivedAncestors?.length > 0 && <p className="workflow-feedback" role="status">Hidden by archived {workflow.archivedAncestors.map(a => `${a.kind} “${a.name}”`).join(" and ")}. Restore ancestors first.</p>}
     {selectedId !== null && <div className="workflow-historical-notice"><Clock3 size={16} aria-hidden="true" /><p>You’re viewing an earlier saved version. These expectations are read-only.</p></div>}
-    <div className="workflow-grid"><div>{error ? <div role="alert" className="workflow-error"><p>{error}</p><Button variant="secondary" onClick={() => refresh(n => n + 1)}>Retry saved version</Button></div> : !displayed ? <Skeleton className="h-32 w-full" /> : <WorkflowDefinitionView workflow={workflow} definition={displayed} references={false} />}</div>
+    <div className="workflow-grid"><div>{error ? <div role="alert" className="workflow-error"><p>{error}</p><Button variant="secondary" onClick={() => refresh(n => n + 1)}>Retry saved version</Button></div> : !displayed ? <Skeleton className="h-32 w-full" /> : <WorkflowDefinitionView onSaved={onSaved} workflow={workflow} definition={displayed} references={false} />}</div>
       <aside aria-label="Saved versions"><section className="workflow-history-rail"><h2><Clock3 size={17} aria-hidden="true" />Saved versions</h2><p>Each save keeps a record of the expectations at that time.</p>
         {!history && !historyError && <Skeleton className="h-32 w-full" />}
         {visibleHistory.map(d => <button key={d.id} type="button" className="workflow-history-row" aria-label={`Saved version ${d.sequence}${d.id === workflow.definitionId ? " · Current" : ""}`} aria-current={(selectedId ?? workflow.definitionId) === d.id ? "true" : undefined} onClick={() => choose(d.id === workflow.definitionId ? null : d.id)}><span className="workflow-history-dot" /><span className="workflow-history-row-copy"><strong>Version {d.sequence}{d.id === workflow.definitionId ? " · Current" : ""}</strong><small>{date(d.createdAt)} · {d.author}</small></span><ChevronRight size={14} aria-hidden="true" /></button>)}

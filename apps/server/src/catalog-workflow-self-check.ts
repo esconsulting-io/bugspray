@@ -116,7 +116,7 @@ export async function checkWorkflows(store: CatalogStore) {
   assert.equal((await store.all("SELECT behavior FROM workflow_definitions WHERE id = ?", [d.definition.id]))[0].behavior, input.behavior);
 }
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY)"); initializeCatalog(db);
+  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY,finding_id TEXT,repro_run_id TEXT,kind TEXT,filename TEXT,mime_type TEXT,size_bytes INTEGER,storage_path TEXT,created_at TEXT)"); initializeCatalog(db);
   try { await checkWorkflows(createSqliteCatalogStore(db)); } finally { db.close(); }
   console.log("Workflow SQLite text, bounds, hierarchy guards, atomic rollback, concurrency, retries and current definitions passed");
 }

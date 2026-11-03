@@ -1,3 +1,6 @@
+import { cleanupCatalogVideos } from "../apps/server/src/catalog-videos.js";
+import { r2CatalogVideoStorage } from "../apps/server/src/catalog-video-storage.js";
+import { createD1CatalogStore } from "../apps/server/src/catalog-d1.js";
 import {
   Container,
   getContainer,
@@ -649,6 +652,8 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
       );
     }
   }
+
+  await cleanupCatalogVideos(createD1CatalogStore(requestBindings.DB), r2CatalogVideoStorage(requestBindings), timestamp);
 
   const expiredUploads = await requestBindings.DB.prepare(
     "SELECT * FROM staged_uploads WHERE expires_at <= ? ORDER BY created_at LIMIT 100"
