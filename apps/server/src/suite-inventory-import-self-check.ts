@@ -145,6 +145,23 @@ try {
   assert.equal(response.status,200);const detail=await response.json() as {inventory:{id:string};freshness:string};
   assert.equal(detail.inventory.id,(await imports.read(a,7)).inventory!.id);assert.equal(detail.freshness,"unverified");
   assert.equal((await fetch(`${hostedBase}/api/suite-inventories`,{headers:{Authorization:`Bearer ${hostedToken}`}})).status,200);
+  assert.equal((await fetch(`${hostedBase}/api/suite-discovery`)).status,401);
+  assert.equal((await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:{Authorization:`Bearer ${hostedToken}`,"Content-Type":"application/json"},body:JSON.stringify({enabled:false,expectedVersion:0})})).status,403,"service credentials cannot configure discovery");
+  const login=await fetch(`${hostedBase}/api/session`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:"synthetic-admin-password"})});
+  assert.equal(login.status,200);
+  const cookie=login.headers.get("set-cookie")!.split(";")[0];
+  const adminHeaders={Cookie:cookie,Origin:"https://synthetic.bugspray.io","Content-Type":"application/json"};
+  const discoveryRead=await fetch(`${hostedBase}/api/suite-discovery`,{headers:adminHeaders});
+  assert.equal(discoveryRead.status,200);assert.equal((await discoveryRead.json() as {canManage:boolean}).canManage,true);
+  assert.equal((await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:{...adminHeaders,Origin:"https://untrusted.synthetic"},body:JSON.stringify({enabled:false,expectedVersion:0})})).status,403,"session writes preserve same-origin protection");
+  const discoveryDisable=await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:adminHeaders,body:JSON.stringify({enabled:false,expectedVersion:0})});
+  assert.equal(discoveryDisable.status,200);
+  assert.equal((await (await fetch(`${hostedBase}/api/suite-inventories`,{headers:adminHeaders})).json() as {status:string}).status,"disabled");
+  const discoveryEnable=await fetch(`${hostedBase}/api/suite-discovery`,{method:"PATCH",headers:adminHeaders,body:JSON.stringify({enabled:true,expectedVersion:1,productId,manifestPath:".bugspray/suites.json",repositoryId:456})});
+  assert.equal(discoveryEnable.status,200);
+  assert.equal((await (await fetch(`${hostedBase}/api/suite-inventories`,{headers:adminHeaders})).json() as {status:string}).status,"enabled");
+  assert.equal(database.prepare("SELECT COUNT(*) n FROM audit_events WHERE action='UPDATE_SUITE_DISCOVERY'").get()?.n,2);
+
 }finally{await new Promise<void>((resolve,reject)=>hostedServer.close(error=>error?reject(error):resolve()));}
 
 // Local signature boundary and read routes have the same real imported data.

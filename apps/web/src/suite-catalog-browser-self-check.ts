@@ -4,7 +4,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { chromium, expect } from "@playwright/test";
 import { withCatalogServer } from "../../server/src/catalog-api-self-check.js";
-import type { CandidateInventoryView } from "../../shared/suite-inventory-import.js";
+import type { CandidateInventoryList, CandidateInventoryView } from "../../shared/suite-inventory-import.js";
 
 // UI fixtures stay inside an isolated local browser; no provider calls or test execution.
 const manifest = JSON.parse(await readFile(new URL("../../../docs/examples/suite-manifest.v1.json", import.meta.url), "utf8"));
@@ -24,13 +24,19 @@ await withCatalogServer(async base => {
         candidateCommit: "a".repeat(40), manifestPath: ".bugspray/suites.json", manifestDigest: "b".repeat(64),
         importedAt: "2026-11-03T13:18:00Z", manifest, catalogResolution: "pending_syn_1427" }
     };
+    let overview: CandidateInventoryList = {
+      status: "enabled", scope: view.scope, manifestPath: view.manifestPath,
+      candidates: ["ready", "missing", "invalid"].map((status, i) => ({ candidateCommit: String.fromCharCode(97+i).repeat(40), pullRequestNumber: 412-i, status, checkedAt: "2026-11-03T13:18:00Z" }))
+    };
+    let pendingOverview: Promise<void> | null = null;
     await page.route("**/api/products/*", route => route.fulfill({ json: { name: "Synthetic product" } }));
-    await page.route("**/api/suite-inventories**", route => failure
-      ? route.fulfill({ status: 503, json: { error: "Synthetic read failure" } })
-      : route.fulfill({ json: new URL(route.request().url()).pathname === "/api/suite-inventories" ? {
-        status: "enabled", scope: view.scope, manifestPath: view.manifestPath,
-        candidates: ["ready", "missing", "invalid"].map((status, i) => ({ candidateCommit: String.fromCharCode(97+i).repeat(40), pullRequestNumber: 412-i, status, checkedAt: "2026-11-03T13:18:00Z" }))
-      } : view }));
+    await page.route("**/api/suite-inventories**", async route => {
+      const isOverview = new URL(route.request().url()).pathname === "/api/suite-inventories";
+      if (isOverview && pendingOverview) await pendingOverview;
+      return failure
+        ? route.fulfill({ status: 503, json: { error: "Synthetic read failure" } })
+        : route.fulfill({ json: isOverview ? overview : view });
+    });
     await page.goto(`${base}/suite-inventory`);
     await expect(page.getByText("Product Synthetic product")).toBeVisible();
     for (const [selector, x, y, height] of [
@@ -81,6 +87,47 @@ await withCatalogServer(async base => {
     await page.setViewportSize({width:390,height:844}); await page.goto(`${base}/suite-inventory`);
     await expect(help).toBeVisible();
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+    // Overview states without repository scope must reserve room for the learning link too.
+    // Candidate-only notice checks above cannot detect this list-page overlap.
+    async function expectOverviewClearance() {
+      const link = await help.boundingBox();
+      const content = await page.locator(".suite-binding, .suite-notice, .suite-loading").first().boundingBox();
+      assert.ok(link && content);
+      assert.ok(content.y >= link.y + link.height + 15, "Inventory content must leave space below the learning link");
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+    }
+    for (const width of [1440,390]) {
+      await page.setViewportSize({width,height:width === 1440 ? 900 : 844});
+      for (const status of ["disabled","configuration_error","provider_unavailable"]) {
+        overview={status,candidates:[]};
+        await page.goto(`${base}/suite-inventory`);
+        await expect(page.locator(".suite-notice h2")).toBeVisible();
+        await expectOverviewClearance();
+        if (status === "disabled") {
+          await page.screenshot({path:path.join(output,`overview-disabled-${width}.png`),animations:"disabled"});
+          await help.click();
+          await expect(page.getByRole("dialog",{name:"How test suites connect"})).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(help).toBeFocused();
+        }
+      }
+      overview={status:"enabled",scope:view.scope,manifestPath:view.manifestPath,candidates:[]};
+      await page.goto(`${base}/suite-inventory`);
+      await expect(page.getByRole("heading",{name:"No candidate imports yet.",exact:true})).toBeVisible();
+      await expectOverviewClearance();
+      failure=true;
+      await page.getByRole("button",{name:"Refresh",exact:true}).click();
+      await expect(page.getByRole("alert")).toHaveText("Synthetic read failure");
+      await expectOverviewClearance();
+      failure=false;
+      let releaseOverview!: () => void;
+      pendingOverview=new Promise<void>(resolve=>{releaseOverview=resolve;});
+      await page.goto(`${base}/suite-inventory`,{waitUntil:"domcontentloaded"});
+      await expect(page.getByRole("status",{name:"Loading suite inventory"})).toBeVisible();
+      await expectOverviewClearance();
+      releaseOverview(); pendingOverview=null;
+      await expect(page.getByRole("heading",{name:"No candidate imports yet.",exact:true})).toBeVisible();
+    }
     console.log(`Suite catalog browser checks passed; screenshots: ${output}`);
   } finally { await browser.close(); }
 }, false, true);
