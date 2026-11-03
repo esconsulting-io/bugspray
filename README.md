@@ -144,6 +144,10 @@ Create authentication profiles in **Settings** with a login URL and a protected 
 
 Authentication state is sensitive and is never returned by the API, exposed through MCP, or stored as a finding artifact. Use dedicated low-privilege test accounts. Login-page findings should remain explicitly logged out.
 
+### Repository suite inventory
+
+The [suite registry foundation](docs/suite-registry.md) provides strict versioned repository manifests and candidate-commit/digest-bound import/read snapshots through `pnpm registry`. It includes SQLite and D1 storage adapters. Catalog resolution, suite presentation and derived reverse links remain pending SYN-1427; registration declares intended coverage and never implies a test ran or passed.
+
 ### Preview Origins
 
 A discovery session normally explores only the origin of its profile's verification URL. To let one explore a per-pull-request preview host instead, set **Preview origins** on the profile in Settings, then pass `applicationUrl` to `start_authenticated_discovery`. The session opens on that origin, and it replaces the profile's origin for the whole session rather than adding to it.
