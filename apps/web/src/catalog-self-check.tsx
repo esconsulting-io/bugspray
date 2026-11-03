@@ -1,3 +1,5 @@
+import { ArchiveBanner, EntityActions } from "./catalog-entity-actions.js";
+import { productSchema } from "../../shared/catalog.js";
 import { WorkflowActions } from "./catalog-workflow-actions.js";
 import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -47,3 +49,9 @@ const readerActions = renderToStaticMarkup(<WorkflowActions workflow={workflow} 
 assert.equal(readerActions, "");
 const authorActions = renderToStaticMarkup(<WorkflowActions workflow={{ ...workflow, capabilities: { ...workflow.capabilities, canMoveWorkflow: true, canArchiveWorkflow: true } }} onSaved={() => {}} />);
 assert.match(authorActions, /Workflow actions/);
+
+const archivedProduct = productSchema.parse({ id: "p", name: "Product", description: null, ownArchivedAt: "now", effectiveArchived: true, version: 2, author: "fixture", createdAt: "now", updatedAt: "now", url: "https://qa.example/products/p", capabilities: { canCreateProduct: false, canUpdateProduct: false } });
+assert.match(renderToStaticMarkup(<ArchiveBanner record={archivedProduct} />), /individually archived/);
+assert.match(renderToStaticMarkup(<ArchiveBanner record={{ ...archivedProduct, ownArchivedAt: null, archivedAncestors: [{ id: "p", kind: "product", name: "Parent" }] }} />), /Hidden by archived product/);
+assert.equal(renderToStaticMarkup(<EntityActions record={archivedProduct} onSaved={() => {}} />), "");
+assert.match(renderToStaticMarkup(<EntityActions record={{ ...archivedProduct, capabilities: { ...archivedProduct.capabilities, canRestoreProduct: true } }} onSaved={() => {}} />), /Restore product/);

@@ -22,6 +22,7 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
   function entity(row: CatalogRow): ProductWorkflow {
     return { id: String(row.id), productId: String(row.product_id), areaId: String(row.area_id),
       productName: String(row.product_name), areaName: String(row.area_name), name: String(row.name),
+      archivedAncestors: [...(row.product_archived_at !== null ? [{ id: String(row.product_id), kind: "product" as const, name: String(row.product_name) }] : []), ...(row.area_archived_at !== null ? [{ id: String(row.area_id), kind: "area" as const, name: String(row.area_name) }] : [])],
       ownArchivedAt: row.archived_at === null ? null : String(row.archived_at),
       effectiveArchived: [row.archived_at, row.area_archived_at, row.product_archived_at].some(value => value !== null),
       version: Number(row.version), definitionId: String(row.definition_id), sequence: Number(row.sequence),
@@ -45,13 +46,13 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
         videos: [], author: String(row.definition_author), createdAt: String(row.definition_created_at) } };
     },
     async listWorkflows(raw: unknown) {
-      const { productId, areaId, limit, cursor } = parseCatalog(workflowListSchema, raw);
+      const { productId, areaId, limit, cursor, includeArchived } = parseCatalog(workflowListSchema, raw);
       if (!await one("SELECT id FROM products WHERE id = ?", [productId])) throw new CatalogError(404, "not_found", "Product not found.");
       if (areaId) await parent(areaId, productId);
-      const scope = JSON.stringify(["workflows:v1", productId, areaId ?? null]);
+      const scope = JSON.stringify(["workflows:v1", productId, areaId ?? null, includeArchived === "true"]);
       const after = catalogCursor(cursor, scope);
       const rows = await store.all(`${summarySelect} ${joins} WHERE w.product_id = ? ${areaId ? "AND w.area_id = ?" : ""}
-        AND w.archived_at IS NULL AND a.archived_at IS NULL AND p.archived_at IS NULL
+        ${includeArchived === "true" ? "" : "AND w.archived_at IS NULL AND a.archived_at IS NULL AND p.archived_at IS NULL"}
         ${after ? "AND (w.name_key > ? OR (w.name_key = ? AND w.id > ?))" : ""}
         ORDER BY w.name_key, w.id LIMIT ?`, [productId, ...(areaId ? [areaId] : []), ...(after ? [after[1], after[1], after[2]] : []), limit + 1]);
       return catalogPage(rows, limit, scope, entity);

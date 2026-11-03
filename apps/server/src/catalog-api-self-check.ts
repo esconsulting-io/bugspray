@@ -1,3 +1,4 @@
+import { checkAncestorAdapter } from "./catalog-ancestor-self-check.js";
 import { checkWorkflowAdapter } from "./catalog-workflow-self-check.js";
 import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
 import assert from "node:assert/strict";
@@ -102,12 +103,25 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     assert.equal((await request("read_only", "GET", undefined, `${historyUrl}/${editId}`)).status, 200);
     assert.equal((await request("reviewer", "POST", { requestId: "auth-restore", expectedVersion: 3 }, `${workflowDetail}/restore`)).status, 200);
     assert.equal((await request("reviewer", "GET", undefined, `${workflowDetail}/move`)).headers.get("allow"), "POST");
+    for (const path of [detailUrl, `${url}/${productId}`]) for (const action of ["archive", "restore"]) {
+      const body = { requestId: `auth-ancestor-${action}`, expectedVersion: 1 };
+      assert.equal((await request("unknown", "POST", body, `${path}/${action}`)).status, 401);
+      assert.equal((await request("read_only", "POST", body, `${path}/${action}`)).status, 403);
+    }
     const areaDetail = await (await request("read_only", "GET", undefined, detailUrl)).json() as { author: string; capabilities: { canUpdateArea: boolean } };
     assert.equal(areaDetail.author, "user:reviewer"); assert.equal(areaDetail.capabilities.canUpdateArea, false);
+    assert.equal((await request("reviewer", "POST", { requestId: "auth-area-archive", expectedVersion: 1 }, `${detailUrl}/archive`)).status, 200);
+    assert.equal((await request("reviewer", "POST", { requestId: "auth-product-archive", expectedVersion: 1 }, `${url}/${productId}/archive`)).status, 200);
+    for (const path of [`${url}/${productId}`, detailUrl, workflowDetail, `${historyUrl}/${editId}`]) assert.equal((await request("read_only", "GET", undefined, path)).status, 200, "archival retains authorized direct reads");
+    const inheritedRestore = await request("reviewer", "POST", { requestId: "auth-area-parent-denied", expectedVersion: 2 }, `${detailUrl}/restore`);
+    assert.equal(inheritedRestore.status, 409); assert.equal((await inheritedRestore.json() as { code: string }).code, "parent_archived");
+    assert.equal((await request("reviewer", "POST", { requestId: "auth-product-restore", expectedVersion: 2 }, `${url}/${productId}/restore`)).status, 200);
+    assert.equal((await request("reviewer", "POST", { requestId: "auth-area-restore", expectedVersion: 2 }, `${detailUrl}/restore`)).status, 200);
 
   } finally { listener.close(); await once(listener, "close"); database.close(); }
   await withCatalogServer(async base => {
     await checkWorkflowAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
+    await checkAncestorAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
     await checkAreaAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
     const request = (method: string, body: unknown, id = "") => fetch(`${base}/api/products${id ? `/${id}` : ""}`, jsonRequest(method, body));
     assert.equal((await fetch(`${base}/api/settings`)).status, 200);

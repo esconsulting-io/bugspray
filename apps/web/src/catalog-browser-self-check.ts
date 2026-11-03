@@ -1,3 +1,4 @@
+import { checkAncestorBrowser } from "./catalog-ancestor-browser-check.js";
 import { checkLifecycleBrowser } from "./catalog-lifecycle-browser-check.js";
 import { checkHistoryBrowser } from "./catalog-history-browser-check.js";
 import { minimalWorkflow, optionalWorkflow } from "../../server/src/catalog-workflow-self-check.js";
@@ -285,6 +286,7 @@ await withCatalogServer(async base => {
     await expect(page.getByRole("button", { name: "Edit area", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New workflow", exact: true })).toHaveCount(0);
     await page.unroute("**/api/product-areas/**");
+    await checkAncestorBrowser(page, base, screenshots);
     await page.goto(`${base}/products/wrong/areas/${areaId}`);
     await expect(page.getByRole("alert")).toContainText(/not found/i);
   } finally { await browser.close(); }

@@ -7,7 +7,7 @@ export function catalogErrorBody(error: CatalogError) {
   return { error: error.message, code: error.code, ...(error.fieldErrors ? { fieldErrors: error.fieldErrors } : {}), ...(error.conflict ? { conflict: error.conflict } : {}) };
 }
 export function registerCatalogRoutes(app: express.Express, store: CatalogStore, baseUrl: string) {
-  app.all(["/api/products", "/api/products/:productId", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/move", "/api/product-workflows/:workflowId/archive", "/api/product-workflows/:workflowId/restore", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
+  app.all(["/api/products", "/api/products/:productId", "/api/products/:productId/archive", "/api/products/:productId/restore", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/archive", "/api/product-areas/:areaId/restore", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/move", "/api/product-workflows/:workflowId/archive", "/api/product-workflows/:workflowId/restore", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
     const identity = res.locals.bugsprayIdentity;
     const token = res.locals.bugsprayServiceToken;
     const context: CatalogContext = {
@@ -29,7 +29,7 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
   });
 }
 
-export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+(?:\/workflows)?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|definitions(?:\/[^/]+)?))?)?)$/;
+export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/(?:areas|archive|restore))?)?|product-areas\/[^/]+(?:\/(?:workflows|archive|restore))?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|definitions(?:\/[^/]+)?))?)?)$/;
 export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>, method: string, path: string, query: unknown, body: unknown) {
   let parts: string[];
   try { parts = path.split("/").map(decodeURIComponent); }
@@ -54,6 +54,11 @@ export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>,
   }
   if (parts[2] === "product-areas" && parts[4] === "workflows") return method === "POST" ? catalog.createWorkflow(id, body) : unsupported();
   const detail = parts[2] === "product-areas", areas = parts[4] === "areas";
+  if (["archive", "restore"].includes(parts[4])) {
+    if (method !== "POST") return unsupported();
+    return detail ? parts[4] === "archive" ? catalog.archiveArea(id, body) : catalog.restoreArea(id, body)
+      : parts[4] === "archive" ? catalog.archive(id, body) : catalog.restore(id, body);
+  }
   if (["GET", "HEAD"].includes(method)) {
     if (detail) {
       const parsed = hierarchyQuery.safeParse(query);

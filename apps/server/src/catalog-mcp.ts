@@ -1,11 +1,18 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema, updateProductWorkflowSchema, moveProductWorkflowSchema, archiveProductWorkflowSchema, restoreProductWorkflowSchema } from "../../shared/catalog.js";
+import { archiveCatalogEntitySchema, restoreCatalogEntitySchema, createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema, updateProductWorkflowSchema, moveProductWorkflowSchema, archiveProductWorkflowSchema, restoreProductWorkflowSchema } from "../../shared/catalog.js";
 
 export function registerCatalogTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
   const productId = z.string().min(1).max(200);
+  for (const entity of ["product", "product_area"] as const) for (const action of ["archive", "restore"] as const) {
+    const key = entity === "product" ? "productId" : "areaId", route = entity === "product" ? "products" : "product-areas";
+    server.registerTool(`${action}_${entity}`, {
+      description: `${action === "archive" ? "Archive only this record; descendants become effectively archived without changing their independent state. History and direct links remain available." : "Restore only this record with active ancestors. Independently archived descendants remain archived. Optional name resolves a sibling collision atomically."} Supply expectedVersion and reuse requestId for retries.`,
+      inputSchema: (action === "archive" ? archiveCatalogEntitySchema : restoreCatalogEntitySchema).extend({ [key]: productId })
+    }, async input => { const { [key]: id, ...body } = input; return call(() => api(`/${route}/${encodeURIComponent(String(id))}/${action}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })); });
+  }
   server.registerTool("list_products", {
-    description: "List active products with a bounded continuation cursor. Products describe application identity, not QA results.", inputSchema: productListSchema
+    description: "List active products with a bounded continuation cursor. Set includeArchived to true for explicit archived lookup. Products describe application identity, not QA results.", inputSchema: productListSchema
   }, async input => call(() => api(`/products?${new URLSearchParams(Object.entries(input).map(([k, v]) => [k, String(v)]))}`)));
   server.registerTool("get_product", {
     description: "Read one product by its stable ID, including its direct UI link and authoring capabilities.", inputSchema: z.object({ productId }).strict()
@@ -17,7 +24,7 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
     description: "Edit a product using its last-read expectedVersion. Reuse requestId for retries; conflicts require re-reading.", inputSchema: updateProductSchema.safeExtend({ productId })
   }, async ({ productId: id, ...input }) => call(() => api(`/products/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
   server.registerTool("list_product_areas", {
-    description: "List active areas within a product using a bounded cursor scoped to that product.", inputSchema: productListSchema.extend({ productId })
+    description: "List active areas within a product using a bounded cursor scoped to that product and filter. Set includeArchived to true for explicit archived lookup with own and inherited state.", inputSchema: productListSchema.extend({ productId })
   }, async ({ productId: id, ...input }) => call(() => api(`/products/${encodeURIComponent(id)}/areas?${new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))}`)));
   server.registerTool("get_product_area", {
     description: "Read an area by stable ID, with immutable productId and direct UI link. Optional productId checks hierarchy.", inputSchema: z.object({ areaId: productId, productId: productId.optional() }).strict()
@@ -30,7 +37,7 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
   }, async ({ areaId, ...input }) => call(() => api(`/product-areas/${encodeURIComponent(areaId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
 
   server.registerTool("list_product_workflows", {
-    description: "List current active workflow identities within a required product and optional area, using a bounded scope-bound cursor. Retrieve full expectations with get_product_workflow; no QA outcome is implied.", inputSchema: workflowListSchema
+    description: "List current active workflow identities within a required product and optional area, using a bounded scope-bound cursor. Set includeArchived to true for explicit archived lookup with ancestor context. Retrieve full expectations with get_product_workflow; no QA outcome is implied.", inputSchema: workflowListSchema
   }, async input => call(() => api(`/product-workflows?${new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))}`)));
   server.registerTool("get_product_workflow", {
     description: "Read a workflow’s full current immutable definition, parent context, stable workflow/definition IDs and direct UI link. Optional productId checks hierarchy. Steps and videos may be empty.", inputSchema: z.object({ workflowId: productId, productId: productId.optional() }).strict()

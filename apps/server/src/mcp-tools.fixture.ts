@@ -1,4 +1,6 @@
 export const expectedRemoteMcpToolNames = [
+  "archive_product",
+  "archive_product_area",
   "archive_product_workflow",
   "assign_finding",
   "create_product",
@@ -20,6 +22,8 @@ export const expectedRemoteMcpToolNames = [
   "list_workflow_definitions",
   "move_product_workflow",
   "replace_repro_script",
+  "restore_product",
+  "restore_product_area",
   "restore_product_workflow",
   "retry_repro_validation",
   "run_finding_repro",

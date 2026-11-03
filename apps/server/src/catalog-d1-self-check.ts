@@ -1,3 +1,5 @@
+import { checkAncestors, checkAncestorAdapter, checkAncestorTools } from "./catalog-ancestor-self-check.js";
+import { checkAncestorRaces } from "./catalog-ancestor-race-self-check.js";
 import { checkWorkflows, checkWorkflowAdapter, checkWorkflowTools } from "./catalog-workflow-self-check.js";
 import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
 import assert from "node:assert/strict";
@@ -34,6 +36,8 @@ try {
   await checkProducts(store);
   await checkAreas(store);
   await checkWorkflows(store);
+  await checkAncestors(store);
+  await checkAncestorRaces(store);
   const before = await db.prepare("SELECT COUNT(*) AS n FROM products").first<{ n: number }>();
   await assert.rejects(db.batch([
     db.prepare("INSERT INTO products (id,name,name_key,version,author,created_at,updated_at) VALUES ('rollback','Rollback','rollback',1,'test','now','now')"),
@@ -49,6 +53,7 @@ try {
   await assert.rejects(db.prepare("DELETE FROM products WHERE id = ?").bind(parents[0].id).run());
   const env = { DB: db, BUGSPRAY_ADMIN_PASSWORD: "catalog-d1-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", BUGSPRAY_TENANT_ID: "catalog-d1", BUGSPRAY_TENANT_NAME: "Catalog D1 check", QA_SUITE_PUBLIC_URL: "https://catalog.example", QA_SUITE_TOKEN: "catalog-fixture-token-at-least-32-characters" } as BugsprayBindings;
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
+  await checkAncestorAdapter(api);
   await checkWorkflowAdapter(api);
   const { id: areaId, parent: areaParent } = await checkAreaAdapter(api);
   const server = createBugsprayMcpServer({ apiRequest: api, authenticatedDiscovery: false, apiToken: "" });
@@ -56,6 +61,7 @@ try {
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b); await client.connect(a);
   try {
+    await checkAncestorTools(client);
     const created = await client.callTool({ name: "create_product", arguments: { requestId: "d1-mcp", name: "Hosted MCP" } });
     assert.ok(!created.isError, JSON.stringify(created));
     const id = (created.structuredContent as { result: { id: string } }).result.id;
@@ -77,6 +83,7 @@ try {
     const areaTool = await client.callTool({ name: "get_product_area", arguments: { areaId, productId: areaParent } });
     assert.equal((areaTool.structuredContent as { author: string }).author, "user:d1-reviewer");
     const reader = createWorkerMcpApiRequest(env, undefined, "read_only");
+    for (const path of [`/products/${id}`, `/product-areas/${areaId}`]) for (const action of ["archive", "restore"]) await assert.rejects(reader(`${path}/${action}`, { method: "POST", body: JSON.stringify({ requestId: "denied-ancestor", expectedVersion: 1 }) }), /role cannot perform/);
     assert.equal((await reader(`/products/${id}`) as { capabilities: { canUpdateProduct: boolean } }).capabilities.canUpdateProduct, false);
     assert.equal((await reader(`/product-areas/${areaId}`) as { capabilities: { canUpdateArea: boolean } }).capabilities.canUpdateArea, false);
     await assert.rejects(reader(`/products/${areaParent}/areas`, { method: "POST", body: JSON.stringify({ requestId: "denied-area", name: "Denied" }) }), /role cannot perform/);
