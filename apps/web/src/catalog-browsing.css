@@ -122,3 +122,10 @@
 
 .catalog-product-areas-page .catalog-page-description { margin-top:14px; }
 .catalog-product-metadata { display:flex; flex-wrap:wrap; gap:24px; padding-top:18px; color:var(--catalog-muted); font-size:13px; line-height:16px; }
+
+.catalog-products-table .catalog-row-end { width:40px; }
+.catalog-products-table .catalog-record-archived { grid-template-columns:minmax(300px,580fr) minmax(70px,130fr) minmax(80px,155fr) minmax(110px,165fr) 90px; }
+.catalog-products-table .catalog-record-archived .catalog-row-end { width:81px; }
+.catalog-workflow-table:not(.catalog-area-workflow-table) .catalog-row-end { width:60px; }
+@media(max-width:700px) { .catalog-products-table .catalog-record-archived { grid-template-columns:minmax(0,1fr) 81px; } .catalog-workflow-table:not(.catalog-area-workflow-table) .catalog-row-end { width:40px; } }
+.catalog-workflow-identity > svg { width:18px; margin-right:4px; }
