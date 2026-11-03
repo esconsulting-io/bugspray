@@ -31,6 +31,8 @@
 .catalog-navigation { display: flex; flex-direction: column; gap: 5px; }
 .catalog-root .catalog-back { display: flex; align-items: center; gap: 10px; padding: 10px 12px 22px; font-size: 13px; line-height: 16px; color: var(--catalog-muted); }
 .catalog-nav-label { padding: 0 12px 10px; text-transform: uppercase; letter-spacing: .08em; font-size: 11px; line-height: 14px; color: var(--catalog-muted); }
+.catalog-navigation > .catalog-nav-label { position: relative; height: 10px; }
+.catalog-navigation > .catalog-nav-label > span { position: absolute; top: 0; left: 12px; }
 .catalog-root .catalog-nav-item { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 7px; font-size: 14px; line-height: 18px; font-weight: 500; color: var(--catalog-secondary); }
 .catalog-nav-item svg { flex-shrink: 0; }
 .catalog-root .catalog-nav-item.is-active { background: var(--catalog-accent-soft); color: var(--catalog-accent); }
