@@ -6,7 +6,7 @@ import { filteredView, sortedExpectation } from "../../server/src/catalog-histor
 
 export async function checkHistoryBrowser(page: Page, client: Client, base: string, productId: string, areaId: string, screenshots: string) {
   // This scenario deliberately edits illustrative expectations, not real Syncly requirements.
-  const created = await client.callTool({ name: "create_product_workflow", arguments: { ...filteredView, name: "Illustrative Records filtered view", areaId, requestId: "browser-history-fixture" } });
+  const created = await client.callTool({ name: "create_product_workflow", arguments: { ...filteredView, name: "Illustrative Records filtered view", areaId, requestId: `browser-history-fixture-${areaId}` } });
   assert.ok(!created.isError, JSON.stringify(created));
   const saved = created.structuredContent as CatalogMutation, workflowId = saved.result.id;
   const url = `${base}/products/${productId}/workflows/${workflowId}`;
@@ -23,6 +23,7 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     await second.getByRole("textbox", { name: "Expected result", exact: true }).fill("My retained stale expectation");
     await page.getByRole("button", { name: "Edit workflow", exact: true }).click();
     await page.getByRole("textbox", { name: "Expected result", exact: true }).fill(sortedExpectation);
+    await page.getByRole("textbox", { name: "Step 4", exact: true }).focus();
     await page.getByRole("button", { name: "Move step 4 up", exact: true }).click();
     await page.getByRole("button", { name: "Remove step 2", exact: true }).click();
     let loseResponse = true;
@@ -33,10 +34,10 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
       if (!loseResponse) return route.continue();
       loseResponse = false; await route.fetch(); await route.fulfill({ status: 503, json: { error: "Synthetic lost edit response" } });
     });
-    await page.getByRole("button", { name: "Save workflow", exact: true }).click();
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect(page.getByRole("alert")).toContainText("Your draft is preserved");
     await expect(page.getByRole("textbox", { name: "Expected result", exact: true })).toHaveValue(sortedExpectation);
-    await page.getByRole("button", { name: "Save workflow", exact: true }).click();
+    await page.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     assert.deepEqual(requests, [requests[0], requests[0]]);
     await page.unroute(`**/api/product-workflows/${workflowId}`);
@@ -47,20 +48,21 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     assert.equal(old.expectedResult, filteredView.expectedResult); assert.equal(updated.expectedResult, sortedExpectation);
     assert.deepEqual(old.steps, filteredView.steps); assert.deepEqual(updated.steps, [filteredView.steps[0], filteredView.steps[3], filteredView.steps[2]]);
     await page.screenshot({ animations: "disabled", path: `${screenshots}/workflow-current-v2.png`, fullPage: true });
-    await page.getByLabel("Saved version", { exact: true }).selectOption(old.id);
+    await page.getByRole("button", { name: `Saved version ${old.sequence}`, exact: true }).click();
     await expect(page.getByText(filteredView.expectedResult, { exact: true })).toBeVisible();
     assert.equal(new URL(page.url()).searchParams.get("definitionId"), old.id);
     await page.reload();
     await expect(page.getByText(filteredView.expectedResult, { exact: true })).toBeVisible();
-    await expect(page.getByText("Read-only saved version. Earlier expectations stay unchanged.")).toBeVisible();
+    await expect(page.getByText("You’re viewing an earlier saved version. These expectations are read-only.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit workflow", exact: true })).toHaveCount(0);
+    await page.getByText("References", { exact: true }).click();
     await page.getByRole("button", { name: "Copy saved version link", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${url}?definitionId=${old.id}`);
     await page.screenshot({ animations: "disabled", path: `${screenshots}/workflow-historical-v1.png`, fullPage: true });
-    await second.getByRole("button", { name: "Save workflow", exact: true }).click();
+    await second.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect(second.getByRole("alert")).toContainText("This workflow changed");
     await expect(second.getByRole("textbox", { name: "Expected result", exact: true })).toHaveValue("My retained stale expectation");
-    await expect(second.getByRole("button", { name: "Save workflow", exact: true })).toBeDisabled();
+    await expect(second.getByRole("button", { name: "Save changes", exact: true })).toBeDisabled();
     await second.getByRole("button", { name: "Refresh saved workflow", exact: true }).click();
     await expect(second.getByRole("region", { name: "Current saved workflow" })).toContainText(sortedExpectation);
     await expect(second.getByRole("textbox", { name: "Expected result", exact: true })).toHaveValue("My retained stale expectation");
@@ -68,7 +70,7 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     await second.getByRole("textbox", { name: "Expected result", exact: true }).fill("Reconciled expectation after reviewing saved version 2");
     await second.getByRole("textbox", { name: "Prerequisites (optional)", exact: true }).fill("");
     for (const n of [4, 3, 2, 1]) await second.getByRole("button", { name: `Remove step ${n}`, exact: true }).click();
-    await second.getByRole("button", { name: "Save workflow", exact: true }).click();
+    await second.getByRole("button", { name: "Save changes", exact: true }).click();
     await expect(second.getByRole("dialog")).toHaveCount(0);
     await expect(second.getByText("Reconciled expectation after reviewing saved version 2", { exact: true })).toBeVisible();
     await expect(second.getByRole("heading", { name: "Ordered steps", exact: true })).toHaveCount(0);

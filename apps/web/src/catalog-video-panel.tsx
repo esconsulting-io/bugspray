@@ -5,7 +5,7 @@ import { CATALOG_VIDEO_MAX_BYTES } from "@shared/catalog-videos";
 import { AFField, AFFieldLabel } from "@useagentflow/ui/react/primitives";
 import { catalogApi } from "./catalog-api";
 import { api, errorMessage, ApiError } from "./api";
-import { Button, Card, CardContent, CardHeader, CardTitle, Input, TextArea } from "./components/ui";
+import { CatalogButton as Button, CatalogInput as Input, CatalogTextarea as TextArea } from "./catalog-ui";
 import { VideoPlayer } from "./components/video-player";
 
 export function CatalogVideoPanel({ workflow, definition, onSaved }: { workflow: WorkflowDetail; definition: WorkflowDefinition; onSaved?: () => void }) {
@@ -40,7 +40,7 @@ export function CatalogVideoPanel({ workflow, definition, onSaved }: { workflow:
       setLatest(saved); setStale(false); setError("");
     }, failure => setError(errorMessage(failure))).finally(() => setBusy(false));
   }
-  return <Card><CardHeader><CardTitle>Reference videos (optional)</CardTitle></CardHeader><CardContent className="space-y-6">
+  return <section className="workflow-videos space-y-6 mt-12 border-t border-zinc-200 pt-8"><h2>Reference videos (optional)</h2>
     <p className="text-sm text-slate-500">Walkthroughs help explain intended behavior. A workflow is complete without a video.</p>
     {!definition.videos.length && <p className="text-sm">No reference videos for this saved version.</p>}
     {definition.videos.map(video => <section key={video.artifactId} aria-label={`Reference video: ${video.title}`} className="space-y-3">
@@ -62,5 +62,5 @@ export function CatalogVideoPanel({ workflow, definition, onSaved }: { workflow:
       <AFField><AFFieldLabel htmlFor="workflow-video-context">Capture context (optional)</AFFieldLabel><TextArea id="workflow-video-context" value={captureContext} maxLength={4000} disabled={busy} onChange={e => setCaptureContext(e.target.value)} /></AFField>
       <Button type="submit" disabled={busy || stale || (latest ?? workflow).effectiveArchived || (latest?.definition.videos.length ?? definition.videos.length) >= 10}>{busy ? "Attaching…" : "Attach reference video"}</Button>
     </form>}
-  </CardContent></Card>;
+  </section>;
 }

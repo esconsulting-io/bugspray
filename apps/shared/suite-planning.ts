@@ -24,6 +24,11 @@ export const planningInputSchema = z.object({
   changes: z.array(z.object({ status: z.enum(["added", "modified", "renamed", "deleted"]), path: registryPath, oldPath: registryPath.optional() }).strict()
     .refine(v => v.status !== "renamed" || !!v.oldPath, "Renames require the former path.")).max(1000),
   acceptanceCriteria: z.array(text).max(100),
+  providerSources: z.object({
+    patches: z.array(z.object({ path: registryPath, patch: z.string().max(3500) }).strict()).max(100),
+    acceptanceSources: z.array(z.object({ source: z.string().min(1).max(300), text: z.string().min(1).max(3500) }).strict()).max(30),
+    complete: z.boolean()
+  }).strict().optional(),
   // Supplied by the trusted impact collector, never by the model. Unknowns broaden.
   uncertainties: z.array(z.enum(["shared_dependency", "hub_barrier", "unknown_impact", "missing_mapping", "missing_service", "incomplete_retrieval", "policy_change"])).max(30),
   evidence: z.array(z.object({ id: text, summary: text }).strict()).max(200).refine(v => new Set(v.map(e => e.id)).size === v.length, "Duplicate evidence IDs."),

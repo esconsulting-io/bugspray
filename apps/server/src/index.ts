@@ -1,3 +1,5 @@
+import { createSuiteDiscovery } from "./suite-discovery.js";
+import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { initializeSuiteRegistry, createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import { registerLocalInventoryWebhook, registerInventoryReadRoute } from "./suite-inventory-routes.js";
@@ -370,8 +372,13 @@ const db = new DatabaseSync(DB_PATH);
 initializeCatalog(db);
 initializeSuiteRegistry(db);
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0045_suite_inventory_imports.sql"), "utf8"));
+db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0046_suite_discovery_settings.sql"), "utf8"));
+const suiteDiscovery = createSuiteDiscovery({ store: createSqliteSuiteRegistryStore(db),
+  defaults: { workspaceId: process.env.BUGSPRAY_TENANT_ID || "local", productId: process.env.BUGSPRAY_SUITE_PRODUCT_ID, manifestPath: process.env.BUGSPRAY_SUITE_MANIFEST_PATH },
+  providerReady: async () => Boolean(GITHUB_CONFIG), webhookReady: Boolean(process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET?.trim())
+});
 const candidateInventoryImports = createCandidateInventoryImports({ store: createSqliteSuiteRegistryStore(db),
-  config: { workspaceId: process.env.BUGSPRAY_TENANT_ID || "local", productId: process.env.BUGSPRAY_SUITE_PRODUCT_ID, manifestPath: process.env.BUGSPRAY_SUITE_MANIFEST_PATH },
+  config: suiteDiscovery.configuration,
   provider: async installationId => GITHUB_CONFIG ? {
     getPullRequestHead: (repo, number) => getGitHubPullRequestHead(GITHUB_CONFIG, installationId, repo, number),
     readManifest: (repo, candidate, path) => getGitHubManifestBlob(GITHUB_CONFIG, installationId, repo, candidate, path)
@@ -1933,6 +1940,7 @@ registerCatalogRoutes(app, catalogStore, PUBLIC_URL, { videoStorage: catalogStor
 const cleanCatalogVideos = () => cleanupCatalogVideos(catalogStore, catalogStorage).catch(error => console.error("Catalog upload cleanup failed", error));
 void cleanCatalogVideos();
 setInterval(() => void cleanCatalogVideos(), 5 * 60 * 1000).unref();
+registerSuiteDiscoveryRoutes(app, suiteDiscovery);
 
 app.get("/api/auth-profiles", (_req, res) => {
   res.json({ authProfiles: listAuthProfiles() });
