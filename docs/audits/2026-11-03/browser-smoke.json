@@ -1,0 +1,50 @@
+{
+  "results": [
+    {
+      "path": "/",
+      "status": 200,
+      "title": "bugspray",
+      "headings": []
+    },
+    {
+      "path": "/settings",
+      "status": 200,
+      "title": "bugspray",
+      "headings": [
+        "Agent configuration",
+        "Integrations",
+        "Authentication profiles",
+        "Reproduction"
+      ]
+    },
+    {
+      "path": "/products",
+      "status": 200,
+      "title": "bugspray",
+      "headings": [
+        "Your products, clearly defined.",
+        "No products yet"
+      ]
+    },
+    {
+      "path": "/suite-inventory",
+      "status": 200,
+      "title": "bugspray",
+      "headings": [
+        "Test suites",
+        "Automatic discovery is disabled."
+      ]
+    },
+    {
+      "path": "/admin",
+      "status": 200,
+      "title": "bugspray",
+      "headings": []
+    }
+  ],
+  "errors": [],
+  "horizontalOverflow": {
+    "scrollWidth": 390,
+    "innerWidth": 390
+  }
+}

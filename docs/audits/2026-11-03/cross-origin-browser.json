@@ -1,0 +1,13 @@
+{
+  "test": "Cross-origin Chromium form; execution disabled",
+  "origin": "http://audit.invalid",
+  "status": 201,
+  "response": {
+    "id": "finding_40c51e0c536746c7",
+    "publicNumber": 2,
+    "status": "needs_review",
+    "reproValidationStatus": "not_required",
+    "reproRunId": null,
+    "artifactCount": 1
+  }
+}
