@@ -1,3 +1,4 @@
+import { checkWorkflows } from "./catalog-workflow-self-check.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createCatalog, CatalogError } from "./catalog.js";
@@ -128,6 +129,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   initializeCatalog(db);
   await checkProducts(createSqliteCatalogStore(db));
   await checkAreas(createSqliteCatalogStore(db));
+  await checkWorkflows(createSqliteCatalogStore(db));
   db.close();
   console.log("Catalog SQLite validation, concurrency, replay, pagination and roles passed");
 }

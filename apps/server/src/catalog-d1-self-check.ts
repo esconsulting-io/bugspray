@@ -1,3 +1,4 @@
+import { checkWorkflows, checkWorkflowAdapter, checkWorkflowTools } from "./catalog-workflow-self-check.js";
 import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
 import assert from "node:assert/strict";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,9 +23,17 @@ try {
   for (const file of (await readdir(path.join(root, "migrations"))).filter(f => f.endsWith(".sql")).sort()) {
     await db.batch(unstable_splitSqlQuery(await readFile(path.join(root, "migrations", file), "utf8")).map(sql => db.prepare(sql)));
   }
+  await db.batch([
+    db.prepare("INSERT INTO auth_profiles(id,name,login_url,verify_url,created_at,updated_at) VALUES ('wf-auth','Workflow preservation','https://example.com/login','https://example.com','now','now')"),
+    db.prepare("INSERT INTO findings(id,title,description,severity,status,repro_steps,created_at,updated_at) VALUES ('wf-finding','Existing finding','Keep unchanged',5,'open','[]','now','now')"),
+    db.prepare(`INSERT INTO surface_coverage_state(id,auth_profile_id,application_origin,route,workflow_key,workflow_label,first_seen_at,last_attempt_at,depth,outcome,finding_ids) VALUES ('wf-coverage','wf-auth','https://example.com','/account','open','Open account','now','now','verified','finding','["wf-finding"]')`)
+  ]);
+  const snapshot = async () => Promise.all(["findings", "surface_coverage_state"].map(async table => (await db.prepare(`SELECT * FROM ${table}`).all()).results));
+  const preserved = await snapshot();
   const store = createD1CatalogStore(db);
   await checkProducts(store);
   await checkAreas(store);
+  await checkWorkflows(store);
   const before = await db.prepare("SELECT COUNT(*) AS n FROM products").first<{ n: number }>();
   await assert.rejects(db.batch([
     db.prepare("INSERT INTO products (id,name,name_key,version,author,created_at,updated_at) VALUES ('rollback','Rollback','rollback',1,'test','now','now')"),
@@ -40,6 +49,7 @@ try {
   await assert.rejects(db.prepare("DELETE FROM products WHERE id = ?").bind(parents[0].id).run());
   const env = { DB: db, BUGSPRAY_ADMIN_PASSWORD: "catalog-d1-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", BUGSPRAY_TENANT_ID: "catalog-d1", BUGSPRAY_TENANT_NAME: "Catalog D1 check", QA_SUITE_PUBLIC_URL: "https://catalog.example", QA_SUITE_TOKEN: "catalog-fixture-token-at-least-32-characters" } as BugsprayBindings;
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
+  await checkWorkflowAdapter(api);
   const { id: areaId, parent: areaParent } = await checkAreaAdapter(api);
   const server = createBugsprayMcpServer({ apiRequest: api, authenticatedDiscovery: false, apiToken: "" });
   const client = new Client({ name: "catalog-d1", version: "1.0" });
@@ -54,6 +64,8 @@ try {
     const hostedArea = await client.callTool({ name: "create_product_area", arguments: areaInput });
     assert.ok(!hostedArea.isError, JSON.stringify(hostedArea));
     const hostedId = (hostedArea.structuredContent as { result: { id: string } }).result.id;
+    const workflow = await checkWorkflowTools(client, hostedId, areaParent);
+    assert.equal(workflow.author, "user:d1-reviewer");
     const replay = await client.callTool({ name: "create_product_area", arguments: areaInput });
     assert.equal((replay.structuredContent as { replayed: boolean }).replayed, true);
     const edited = await client.callTool({ name: "update_product_area", arguments: { areaId: hostedId, requestId: "hosted-area-edit", expectedVersion: 1, name: "Hosted renamed" } });
@@ -69,7 +81,10 @@ try {
     assert.equal((await reader(`/product-areas/${areaId}`) as { capabilities: { canUpdateArea: boolean } }).capabilities.canUpdateArea, false);
     await assert.rejects(reader(`/products/${areaParent}/areas`, { method: "POST", body: JSON.stringify({ requestId: "denied-area", name: "Denied" }) }), /role cannot perform/);
     await assert.rejects(reader(`/product-areas/${areaId}`, { method: "PATCH", body: JSON.stringify({ requestId: "denied-edit", expectedVersion: 2, name: "Denied" }) }), /role cannot perform/);
+    assert.equal((await reader(`/product-workflows/${workflow.id}`) as { id: string }).id, workflow.id);
+    await assert.rejects(reader(`/product-areas/${areaId}/workflows`, { method: "POST", body: JSON.stringify({ requestId: "denied-workflow", name: "Denied", behavior: "Open", expectedResult: "Visible" }) }), /role cannot perform/);
     await assert.rejects(reader("/products", { method: "POST", body: JSON.stringify({ requestId: "denied", name: "Denied" }) }), /role cannot perform/);
   } finally { await client.close(); await server.close(); }
+  assert.deepEqual(await snapshot(), preserved, "catalog mutations preserve findings and observed surface coverage");
   console.log("Actual D1 catalog concurrency, retries, zero-row guards, rollback, FKs and constraints passed");
 } finally { await proxy.dispose(); await rm(directory, { recursive: true, force: true }); }

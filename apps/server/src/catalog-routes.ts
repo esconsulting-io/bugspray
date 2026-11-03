@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { CatalogMutation, Product, ProductList } from "../../shared/catalog.js";
 import type express from "express";
 import { createCatalog, CatalogError, type CatalogContext } from "./catalog.js";
 import type { CatalogStore } from "./catalog-store.js";
@@ -8,7 +7,7 @@ export function catalogErrorBody(error: CatalogError) {
   return { error: error.message, code: error.code, ...(error.fieldErrors ? { fieldErrors: error.fieldErrors } : {}), ...(error.conflict ? { conflict: error.conflict } : {}) };
 }
 export function registerCatalogRoutes(app: express.Express, store: CatalogStore, baseUrl: string) {
-  app.all(["/api/products", "/api/products/:productId", "/api/products/:productId/areas", "/api/product-areas/:areaId"], async (req, res, next) => {
+  app.all(["/api/products", "/api/products/:productId", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId"], async (req, res, next) => {
     const identity = res.locals.bugsprayIdentity;
     const token = res.locals.bugsprayServiceToken;
     const context: CatalogContext = {
@@ -22,7 +21,7 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
       return res.status(req.method === "POST" && !("replayed" in result && result.replayed) ? 201 : 200).json(result);
     } catch (error) {
       if (error instanceof CatalogError) {
-        if (error.status === 405) res.setHeader("Allow", req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
+        if (error.status === 405) res.setHeader("Allow", req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? "GET, HEAD" : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
         return res.status(error.status).json(catalogErrorBody(error));
       }
       next(error);
@@ -30,12 +29,20 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
   });
 }
 
-export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+)$/;
-export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>, method: string, path: string, query: unknown, body: unknown): Promise<CatalogMutation | Product | ProductList> {
+export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+(?:\/workflows)?|product-workflows(?:\/[^/]+)?)$/;
+export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>, method: string, path: string, query: unknown, body: unknown) {
   let parts: string[];
   try { parts = path.split("/").map(decodeURIComponent); }
   catch { throw new CatalogError(400, "validation", "Invalid catalog record ID."); }
   const id = parts[3];
+  if (parts[2] === "product-workflows") {
+    if (!["GET", "HEAD"].includes(method)) return unsupported();
+    if (!id) return catalog.listWorkflows(query);
+    const parsed = hierarchyQuery.safeParse(query);
+    if (!parsed.success) throw new CatalogError(400, "validation", "Supply only an optional productId for workflow detail.");
+    return catalog.getWorkflow(id, parsed.data.productId);
+  }
+  if (parts[2] === "product-areas" && parts[4] === "workflows") return method === "POST" ? catalog.createWorkflow(id, body) : unsupported();
   const detail = parts[2] === "product-areas", areas = parts[4] === "areas";
   if (["GET", "HEAD"].includes(method)) {
     if (detail) {

@@ -80,6 +80,7 @@ import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form
 import { oauthReturnPath } from "./oauth-return";
 import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
 import { AdminPage } from "./admin-page";
+import { CatalogWorkflowPage } from "./catalog-workflow-page";
 import { CatalogPage } from "./catalog-page";
 import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
@@ -285,6 +286,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
           <Route path="/products" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
+          <Route path="/products/:productId/workflows/:workflowId" element={<CatalogWorkflowPage />} />
           <Route path="/products/:productId/areas/:areaId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
           <Route path="/products/:productId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
           <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />

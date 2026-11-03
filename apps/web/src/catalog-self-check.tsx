@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { createProductSchema, workflowContentSchema } from "../../shared/catalog.js";
 import { ApiError } from "./api.js";
+import { WorkflowDefinitionView } from "./catalog-workflow-page.js";
+import { workflowDetailSchema, createProductWorkflowSchema } from "../../shared/catalog.js";
 import { ProductForm, ProductsView, AreasView } from "./catalog-page.js";
 
 const empty = renderToStaticMarkup(<MemoryRouter><ProductsView data={{ items: [], nextCursor: null, capabilities: { canCreateProduct: false, canUpdateProduct: false, canCreateArea: false, canUpdateArea: false } }} /></MemoryRouter>);
@@ -25,3 +27,11 @@ const error = new ApiError("Keep this message", 409, { code: "version_conflict",
 assert.equal(error.message, "Keep this message");
 assert.equal(error.response.conflict?.currentVersion, 2);
 console.log("Catalog presentation, optional content, validation limits and typed conflicts passed");
+
+const definition = { id: "definition-stable", workflowId: "workflow-stable", sequence: 1, name: "Minimal workflow", behavior: "Open <account>\n  literally", expectedResult: "Visible", prerequisites: null, steps: [], videos: [], author: "fixture", createdAt: "2026-11-03T00:00:00Z" };
+const workflow = workflowDetailSchema.parse({ id: definition.workflowId, productId: "product", areaId: "area", productName: "Product", areaName: "Account", name: definition.name, definitionId: definition.id, sequence: 1, ownArchivedAt: null, effectiveArchived: false, version: 1, author: "fixture", createdAt: definition.createdAt, updatedAt: definition.createdAt, url: "https://qa.example/products/product/workflows/workflow-stable", capabilities: { canCreateProduct: false, canUpdateProduct: false }, definition });
+const detail = renderToStaticMarkup(<MemoryRouter><WorkflowDefinitionView workflow={workflow} /></MemoryRouter>);
+assert.match(detail, /Behavior/); assert.match(detail, /Expected result/); assert.match(detail, /definition-stable/); assert.match(detail, /No QA results/);
+assert.doesNotMatch(detail, /Ordered steps|Prerequisites|Last tested|Upload|Run test/);
+assert.equal(createProductWorkflowSchema.parse({ requestId: "save", name: "Name", behavior: "  Literal  ", expectedResult: " Visible ", steps: [" Keep "] }).steps[0], " Keep ");
+assert.equal(createProductWorkflowSchema.safeParse({ requestId: "save", name: "Name", behavior: "  ", expectedResult: "Visible" }).success, false);

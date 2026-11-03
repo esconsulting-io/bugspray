@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createProductSchema, updateProductSchema, productListSchema } from "../../shared/catalog.js";
+import { createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema } from "../../shared/catalog.js";
 
 export function registerCatalogTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
   const productId = z.string().min(1).max(200);
@@ -28,6 +28,16 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
   server.registerTool("update_product_area", {
     description: "Edit area name or description using last-read expectedVersion and a retry requestId. Product ownership cannot change.", inputSchema: updateProductSchema.safeExtend({ areaId: productId })
   }, async ({ areaId, ...input }) => call(() => api(`/product-areas/${encodeURIComponent(areaId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+
+  server.registerTool("list_product_workflows", {
+    description: "List current active workflow identities within a required product and optional area, using a bounded scope-bound cursor. Retrieve full expectations with get_product_workflow; no QA outcome is implied.", inputSchema: workflowListSchema
+  }, async input => call(() => api(`/product-workflows?${new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))}`)));
+  server.registerTool("get_product_workflow", {
+    description: "Read a workflow’s full current immutable definition, parent context, stable workflow/definition IDs and direct UI link. Optional productId checks hierarchy. Steps and videos may be empty.", inputSchema: z.object({ workflowId: productId, productId: productId.optional() }).strict()
+  }, async ({ workflowId, productId: parent }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}${parent ? `?productId=${encodeURIComponent(parent)}` : ""}`)));
+  server.registerTool("create_product_workflow", {
+    description: "Create a workflow and its first immutable definition together under an active area. Requires name, behavior and expectedResult; prerequisites and ordered steps are optional, videos are unnecessary. Names are unique within the area. Reuse requestId for retries. Does not execute tests or record QA results.", inputSchema: createProductWorkflowSchema.safeExtend({ areaId: productId })
+  }, async ({ areaId, ...input }) => call(() => api(`/product-areas/${encodeURIComponent(areaId)}/workflows`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
 
 }
 async function call(operation: () => Promise<unknown>) {

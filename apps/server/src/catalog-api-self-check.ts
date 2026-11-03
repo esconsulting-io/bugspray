@@ -1,3 +1,4 @@
+import { checkWorkflowAdapter } from "./catalog-workflow-self-check.js";
 import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -58,11 +59,25 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const areaId = (await areaResponse.json() as { result: { id: string } }).result.id;
     const detailUrl = `${url.replace(/products$/, "product-areas")}/${areaId}`;
     assert.equal((await request("read_only", "PATCH", { requestId: "denied-area-edit", expectedVersion: 1, name: "Denied" }, detailUrl)).status, 403);
+    const workflowUrl = `${detailUrl}/workflows`;
+    const workflowInput = { requestId: "allowed-workflow", name: "Read account", behavior: "Open account", expectedResult: "Account visible" };
+    assert.equal((await request("unknown", "POST", workflowInput, workflowUrl)).status, 401);
+    assert.equal((await request("read_only", "POST", workflowInput, workflowUrl)).status, 403);
+    const workflowCreated = await request("reviewer", "POST", workflowInput, workflowUrl);
+    assert.equal(workflowCreated.status, 201);
+    const workflowId = (await workflowCreated.json() as { result: { id: string } }).result.id;
+    const workflowDetail = `${url.replace(/products$/, "product-workflows")}/${workflowId}`;
+    assert.equal((await request("read_only", "GET", undefined, workflowDetail)).status, 200);
+    assert.equal((await request("unknown", "GET", undefined, workflowDetail)).status, 401);
+    assert.equal((await request("reviewer", "POST", workflowInput, workflowUrl)).status, 200);
+    assert.equal((await request("reviewer", "POST", { ...workflowInput, requestId: "duplicate-workflow" }, workflowUrl)).status, 409);
+    assert.equal((await request("reviewer", "POST", { ...workflowInput, requestId: "invalid-workflow", expectedResult: " " }, workflowUrl)).status, 400);
     const areaDetail = await (await request("read_only", "GET", undefined, detailUrl)).json() as { author: string; capabilities: { canUpdateArea: boolean } };
     assert.equal(areaDetail.author, "user:reviewer"); assert.equal(areaDetail.capabilities.canUpdateArea, false);
 
   } finally { listener.close(); await once(listener, "close"); database.close(); }
   await withCatalogServer(async base => {
+    await checkWorkflowAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
     await checkAreaAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
     const request = (method: string, body: unknown, id = "") => fetch(`${base}/api/products${id ? `/${id}` : ""}`, jsonRequest(method, body));
     assert.equal((await fetch(`${base}/api/settings`)).status, 200);
