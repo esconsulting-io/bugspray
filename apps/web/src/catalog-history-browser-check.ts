@@ -23,6 +23,7 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     await second.getByRole("textbox", { name: "Expected result", exact: true }).fill("My retained stale expectation");
     await page.getByRole("button", { name: "Edit workflow", exact: true }).click();
     await page.getByRole("textbox", { name: "Expected result", exact: true }).fill(sortedExpectation);
+    await page.getByRole("textbox", { name: "Step 4", exact: true }).focus();
     await page.getByRole("button", { name: "Move step 4 up", exact: true }).click();
     await page.getByRole("button", { name: "Remove step 2", exact: true }).click();
     let loseResponse = true;
@@ -47,13 +48,14 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     assert.equal(old.expectedResult, filteredView.expectedResult); assert.equal(updated.expectedResult, sortedExpectation);
     assert.deepEqual(old.steps, filteredView.steps); assert.deepEqual(updated.steps, [filteredView.steps[0], filteredView.steps[3], filteredView.steps[2]]);
     await page.screenshot({ animations: "disabled", path: `${screenshots}/workflow-current-v2.png`, fullPage: true });
-    await page.getByLabel("Saved version", { exact: true }).selectOption(old.id);
+    await page.getByRole("button", { name: `Saved version ${old.sequence}`, exact: true }).click();
     await expect(page.getByText(filteredView.expectedResult, { exact: true })).toBeVisible();
     assert.equal(new URL(page.url()).searchParams.get("definitionId"), old.id);
     await page.reload();
     await expect(page.getByText(filteredView.expectedResult, { exact: true })).toBeVisible();
     await expect(page.getByText("Read-only saved version. Earlier expectations stay unchanged.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit workflow", exact: true })).toHaveCount(0);
+    await page.getByText("References", { exact: true }).click();
     await page.getByRole("button", { name: "Copy saved version link", exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), `${url}?definitionId=${old.id}`);
     await page.screenshot({ animations: "disabled", path: `${screenshots}/workflow-historical-v1.png`, fullPage: true });

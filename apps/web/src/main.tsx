@@ -8,6 +8,7 @@ import "./index.css";
 import "./dropdown-scroll-affordance.css";
 import "./catalog-ui/catalog.css";
 import "./catalog-browsing.css";
+import "./catalog-workflow.css";
 
 const stopDropdownScrolling = initializeDropdownScrolling();
 import.meta.hot?.dispose(stopDropdownScrolling);
