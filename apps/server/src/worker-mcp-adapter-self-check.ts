@@ -3514,5 +3514,12 @@ assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_profile_a", false, cl
 assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_profile_b", false, claimNow), "no_capacity");
 assert.equal(await claimRunnerSlot(bindings.DB, "job_claim_noauth", false, claimNow), "claimed");
 
+const catalogReviewer = createWorkerMcpApiRequest(bindings, undefined, "reviewer", { type: "user", id: "catalog-reviewer", email: "reviewer@example.com", name: "Reviewer" });
+const catalogCreated = await catalogReviewer("/products", { method: "POST", body: JSON.stringify({ requestId: "worker-product", name: "Worker product" }) }) as { result: { id: string } };
+const catalogReadOnly = createWorkerMcpApiRequest(bindings, undefined, "read_only", { type: "user", id: "catalog-reader", email: "reader@example.com", name: "Reader" });
+assert.equal((await catalogReadOnly(`/products/${catalogCreated.result.id}`) as { author: string }).author, "user:catalog-reviewer");
+await assert.rejects(catalogReadOnly("/products", { method: "POST", body: JSON.stringify({ requestId: "worker-denied", name: "Denied" }) }), /role cannot perform/);
+await assert.rejects(catalogReadOnly(`/products/${catalogCreated.result.id}`, { method: "PATCH", body: JSON.stringify({ requestId: "worker-denied", expectedVersion: 1, name: "Denied" }) }), /role cannot perform/);
+assert.equal((await catalogReadOnly("/products") as { capabilities: { canCreateProduct: boolean } }).capabilities.canCreateProduct, false);
 database.close();
 console.log("Worker MCP adapter self-check passed");

@@ -44,6 +44,8 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
+import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
+import { registerCatalogRoutes } from "./catalog-routes.js";
 import { runAutomaticIssueWorkflow } from "./automatic-issues.js";
 import {
   prPreviewUrlTemplateSetting,
@@ -358,6 +360,7 @@ for (const dir of [DATA_DIR, TMP_DIR, FINDING_ARTIFACT_DIR, RUN_ARTIFACT_DIR, AU
 fs.chmodSync(AUTH_PROFILE_DIR, 0o700);
 
 const db = new DatabaseSync(DB_PATH);
+initializeCatalog(db);
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -1904,6 +1907,8 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
   }
 });
 app.use("/api", accessControl.requireApiAccess);
+
+registerCatalogRoutes(app, createSqliteCatalogStore(db), PUBLIC_URL);
 
 app.get("/api/auth-profiles", (_req, res) => {
   res.json({ authProfiles: listAuthProfiles() });

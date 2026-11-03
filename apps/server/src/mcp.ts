@@ -21,6 +21,7 @@ import {
 import { createMcpArtifactDownloadUrl } from "./access.js";
 import { agentFeedbackSchema } from "./validation.js";
 import { surfaceForgetSchema, surfaceReadSchema, surfaceRecordSchema, surfaceScopeSchema } from "./surface-coverage.js";
+import { registerCatalogTools } from "./catalog-mcp.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
   isRemoteBugsprayUrl,
@@ -535,6 +536,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     });
   }) as typeof server.server.setRequestHandler;
 
+  registerCatalogTools(server, api);
   server.registerTool(
     "get_reporting_guide",
     {
@@ -1582,7 +1584,8 @@ async function requestApi(
     // Preserve non-JSON error bodies for diagnosis.
   }
   if (!response.ok) {
-    throw new Error(`bugspray ${response.status}: ${typeof body === "string" ? body : JSON.stringify(body)}`);
+    throw Object.assign(new Error(`bugspray ${response.status}: ${typeof body === "string" ? body : JSON.stringify(body)}`),
+      typeof body === "object" && body ? { ...body, status: response.status } : { status: response.status });
   }
   return body;
 }

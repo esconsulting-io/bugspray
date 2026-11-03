@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { createProductSchema, workflowContentSchema } from "../../shared/catalog.js";
+import { ApiError } from "./api.js";
+import { ProductForm, ProductsView } from "./catalog-page.js";
+
+const empty = renderToStaticMarkup(<MemoryRouter><ProductsView data={{ items: [], nextCursor: null, capabilities: { canCreateProduct: false, canUpdateProduct: false } }} /></MemoryRouter>);
+assert.match(empty, /No products yet/);
+assert.doesNotMatch(empty, /Last tested|QA status/);
+const form = renderToStaticMarkup(<ProductForm onClose={() => {}} onSaved={() => {}} />);
+assert.match(form, /Description \(optional\)/);
+assert.match(form, /maxLength="200"/i);
+assert.equal(createProductSchema.safeParse({ name: " ", requestId: "test" }).success, false);
+assert.equal(workflowContentSchema.safeParse({ name: "Minimal", behavior: "Open", expectedResult: "Visible" }).success, true);
+assert.equal(workflowContentSchema.safeParse({ name: "Large", behavior: "Open", expectedResult: "Visible", steps: Array(100).fill("x".repeat(2000)) }).success, true);
+assert.equal(workflowContentSchema.safeParse({ name: "Large", behavior: "Open", expectedResult: "Visible", steps: Array(100).fill("界".repeat(2000)) }).success, false);
+const error = new ApiError("Keep this message", 409, { code: "version_conflict", conflict: { currentVersion: 2 } });
+assert.equal(error.message, "Keep this message");
+assert.equal(error.response.conflict?.currentVersion, 2);
+console.log("Catalog presentation, optional content, validation limits and typed conflicts passed");

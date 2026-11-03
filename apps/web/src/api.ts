@@ -1,3 +1,8 @@
+type ApiFailure = { error?: string; code?: string; fieldErrors?: Record<string, string[]>; conflict?: { currentVersion: number } };
+export class ApiError extends Error {
+  constructor(message: string, public status: number, public response: ApiFailure = {}) { super(message); }
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
@@ -8,13 +13,14 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     if (response.status === 401) window.dispatchEvent(new Event("bugspray:unauthorized"));
-    let message = response.statusText;
+    const text = await response.text();
+    let body: ApiFailure = {};
     try {
-      message = ((await response.json()) as { error?: string }).error || message;
+      body = JSON.parse(text);
     } catch {
-      message = await response.text();
+      body = { error: text };
     }
-    throw new Error(message);
+    throw new ApiError(body?.error || response.statusText, response.status, body || {});
   }
   return response.json() as Promise<T>;
 }
