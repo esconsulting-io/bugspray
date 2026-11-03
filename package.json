@@ -58,7 +58,7 @@
     "test:planning": "tsx apps/server/src/suite-planning-self-check.ts",
     "test:registry": "tsx apps/server/src/suite-registry-self-check.ts && tsx apps/server/src/suite-registry-cli-self-check.ts && pnpm test:registry:d1",
     "test:registry:d1": "tsx apps/server/src/suite-registry-d1-self-check.ts",
-    "test:ci-contract": "tsx apps/server/src/suite-ci-self-check.ts",
+    "test:ci-contract": "tsx apps/server/src/suite-ci-self-check.ts && tsx apps/server/src/suite-ci-delivery-self-check.ts",
     "test:discovery": "tsx apps/server/src/suite-discovery-self-check.ts"
   },
   "dependencies": {
