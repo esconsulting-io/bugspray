@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
-import { ArrowLeft, ChevronRight, PanelsTopLeft, ListChecks } from "lucide-react";
+import { ArrowLeft, ChevronRight, PanelsTopLeft } from "lucide-react";
 import { AFModal } from "@useagentflow/ui/react/primitives";
 import { Button, Input, TextArea, cn } from "../components/ui";
 
@@ -10,7 +10,7 @@ export type CatalogBreadcrumbItem = { label: ReactNode; to?: string };
 
 export function CatalogBreadcrumbs({ items, trailing }: { items: CatalogBreadcrumbItem[]; trailing?: ReactNode }) {
   const host = useContext(BreadcrumbHost);
-  const content = <div className="catalog-custom-breadcrumbs"><nav aria-label="Breadcrumb" className="catalog-breadcrumbs">{items.map((item, index) => <span className="catalog-breadcrumb-item" key={index}>{index > 0 && <ChevronRight size={12} strokeWidth={1.6} aria-hidden="true" />}{item.to ? <Link to={item.to}>{item.label}</Link> : <span aria-current={index === items.length - 1 ? "page" : undefined}>{item.label}</span>}</span>)}</nav>{trailing && <span className="catalog-topbar-trailing">{trailing}</span>}</div>;
+  const content = <div className="catalog-custom-breadcrumbs"><nav aria-label="Catalog breadcrumb" className="catalog-breadcrumbs">{items.map((item, index) => <span className="catalog-breadcrumb-item" key={index}>{index > 0 && <ChevronRight size={12} strokeWidth={1.6} aria-hidden="true" />}{item.to ? <Link to={item.to}>{item.label}</Link> : <span aria-current={index === items.length - 1 ? "page" : undefined}>{item.label}</span>}</span>)}</nav>{trailing && <span className="catalog-topbar-trailing">{trailing}</span>}</div>;
   return host ? createPortal(content, host) : null;
 }
 
@@ -26,7 +26,7 @@ export function CatalogShell({ children, user, workspaceName = "Workspace" }: { 
         <Link to="/" className="catalog-back"><ArrowLeft size={16} strokeWidth={1.6} aria-hidden="true" />Back to Bugspray</Link>
         <div className="catalog-nav-label">Catalog</div>
         <Link to="/products" className={cn("catalog-nav-item", !suites && "is-active")} aria-current={!suites ? "page" : undefined}><PanelsTopLeft size={18} strokeWidth={1.6} aria-hidden="true" /><span>Products</span></Link>
-        <Link to="/suite-inventory" className={cn("catalog-nav-item", suites && "is-active")} aria-current={suites ? "page" : undefined}><ListChecks size={18} strokeWidth={1.6} aria-hidden="true" /><span>Test suites</span></Link>
+        <Link to="/suite-inventory" className={cn("catalog-nav-item", suites && "is-active")} aria-current={suites ? "page" : undefined}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="3" /><path d="m7 10 2 2 4-4M7 17h10" /></svg><span>Test suites</span></Link>
       </nav>
       <div className="catalog-workspace"><div className="catalog-nav-label">Workspace</div><span>{workspaceName}</span></div>
       <div className="catalog-profile"><span className="catalog-avatar">{initials}</span><div><div className="catalog-profile-name">{name}</div><div className="catalog-profile-role">{user?.role === "read_only" ? "Read-only access" : user ? "Author access" : "Local access"}</div></div></div>
@@ -47,7 +47,7 @@ export function CatalogField({ label, htmlFor, optional, error, hint, children, 
 export type CatalogDialogProps = ComponentProps<typeof AFModal> & { width?: number };
 export function CatalogDialog({ className, width = 540, portalContainer, ...props }: CatalogDialogProps) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
-  return <div ref={setContainer} className="catalog-root catalog-overlay-root" style={{ "--catalog-dialog-width": `${width}px` } as CSSProperties}>{container && <AFModal {...props} portalContainer={portalContainer ?? container} className={cn("catalog-dialog", className)} />}</div>;
+  return <div ref={setContainer} className="catalog-root catalog-overlay-root" style={{ "--catalog-dialog-width": `${width}px` } as CSSProperties}><AFModal {...props} portalContainer={portalContainer ?? container ?? undefined} className={cn("catalog-dialog", className)} /></div>;
 }
 export const CatalogModal = CatalogDialog;
 export function CatalogSheet({ className, width = 624, ...props }: CatalogDialogProps) { return <CatalogDialog {...props} width={width} className={cn("catalog-sheet", className)} />; }
