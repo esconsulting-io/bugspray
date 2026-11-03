@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createCandidateInventoryImports } from "../apps/server/src/suite-inventory-import.js";
 import { createSqliteSuiteRegistryStore } from "../apps/server/src/suite-registry-sqlite.js";
 import { classifyGitHubWebhookEvent } from "../apps/server/src/github-webhook.js";
@@ -28,9 +28,5 @@ head="d".repeat(40);blob={status:"found",text:'{"schemaVersion": 1, "suites": [b
 head="e".repeat(40);unavailable=true;await seed(head,10);unavailable=false;
 head="f".repeat(40);blob={status:"found",text:JSON.stringify({...JSON.parse(manifest),suites:[]})};await seed(head,11);
 await seed("1".repeat(40),12);
-const now=new Date().toISOString();
-writeFileSync(new URL("../data/ui-preview.json",import.meta.url),JSON.stringify({"/api/settings":{},"/api/pr-runs/synthetic-inventory":{
-  id:"synthetic-inventory",repositoryId:456,repository:"example/synthetic-app",pullRequestNumber:7,pullRequestUrl:"https://github.com/example/synthetic-app/pull/7",headSha:"b".repeat(40),triggerSource:"label",triggeredBy:"synthetic-review",status:"completed",conclusion:"neutral",previewUrl:null,checkRunId:null,checkRunUrl:null,impact:null,summary:"Synthetic review fixture for inventory visibility. No tests were executed.",error:null,createdAt:now,updatedAt:now,completedAt:now,reproRunIds:[],findings:[],replays:[]
-}},null,2));
 db.close();
-console.log("Seeded real synthetic candidate inventories: populated, unchanged next commit, missing, invalid JSON, provider unavailable, empty and superseded. PR UI fixture: /pr-runs/synthetic-inventory. No real provider access or test execution.");
+console.log("Seeded real synthetic candidate inventories: populated, unchanged next commit, missing, invalid JSON, provider unavailable, empty and superseded. Review: /suite-inventory. No real provider access or test execution.");

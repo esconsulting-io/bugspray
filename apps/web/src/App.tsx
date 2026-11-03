@@ -1,4 +1,4 @@
-import { CandidateInventoryCard, SuiteInventoryPage } from "./suite-inventory";
+import { SuiteInventoryPage } from "./suite-inventory";
 import { AFTable, AFModal } from "@useagentflow/ui/react/primitives";
 import type {
   AgentFeedback,
@@ -3644,8 +3644,6 @@ function PrRunPage() {
           </div>
         </CardContent>
       </Card>
-
-      <CandidateInventoryCard candidate={prRun.headSha} pr={prRun.pullRequestNumber} repository={prRun.repository} />
 
       <Card>
         <CardHeader>
