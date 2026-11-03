@@ -15,7 +15,7 @@ const empty = renderToStaticMarkup(<MemoryRouter><ProductsView data={{ items: []
 assert.match(empty, /No products yet/);
 assert.doesNotMatch(empty, /Last tested|QA status/);
 const form = renderToStaticMarkup(<ProductForm onClose={() => {}} onSaved={() => {}} />);
-assert.match(form, /Description \(optional\)/);
+assert.match(form.replace(/<[^>]*>/g, " "), /Description\s+Optional/);
 assert.match(form, /maxLength="200"/i);
 assert.equal(createProductSchema.safeParse({ name: " ", requestId: "test" }).success, false);
 assert.equal(workflowContentSchema.safeParse({ name: "Minimal", behavior: "Open", expectedResult: "Visible" }).success, true);
@@ -25,8 +25,8 @@ const areaEmpty = renderToStaticMarkup(<MemoryRouter><AreasView data={{ items: [
 assert.match(areaEmpty, /No areas yet/);
 assert.doesNotMatch(areaEmpty, /QA status|Last tested/);
 const areaForm = renderToStaticMarkup(<ProductForm areaProductId="parent" onClose={() => {}} onSaved={() => {}} />);
-assert.match(areaForm, /Save area/);
-assert.match(areaForm, /Description \(optional\)/);
+assert.match(areaForm, /Create area/);
+assert.match(areaForm.replace(/<[^>]*>/g, " "), /Description\s+Optional/);
 const error = new ApiError("Keep this message", 409, { code: "version_conflict", conflict: { currentVersion: 2 } });
 assert.equal(error.message, "Keep this message");
 assert.equal(error.response.conflict?.currentVersion, 2);

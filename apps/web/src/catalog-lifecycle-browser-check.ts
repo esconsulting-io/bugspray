@@ -11,6 +11,7 @@ export async function checkLifecycleBrowser(page: Page, client: Client, base: st
   const w = created.result.id, copied = `${base}/products/${productId}/workflows/${w}`;
   await tool("update_product_workflow", { workflowId: w, requestId: "browser-lc-edit", expectedVersion: 1, expectedResult: "Saved filters and sort appear" });
   await page.goto(copied);
+  await page.getByText("References", { exact: true }).click();
   await page.getByRole("button", { name: "Copy workflow link", exact: true }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), copied);
   const actions = () => page.getByRole("button", { name: "Actions for Lifecycle browser workflow", exact: true });
@@ -57,6 +58,6 @@ export async function checkLifecycleBrowser(page: Page, client: Client, base: st
   await page.getByRole("button", { name: "Actions for Restored browser workflow", exact: true }).click();
   await page.getByRole("option", { name: "Archive workflow", exact: true }).click();
   await page.getByRole("button", { name: "Archive workflow", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Workflows · 2", exact: true })).toBeVisible();
-  await expect(page.getByText("2 active workflows", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Workflows", exact: true })).toBeVisible();
+  await expect(page.locator(".catalog-area-context")).toContainText("2 active workflows");
 }

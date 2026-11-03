@@ -5,6 +5,7 @@ import { jsonRequest } from "../../server/src/self-check-utils.js";
 import path from "node:path";
 
 export async function checkSearchBrowser(page: Page, base: string, screenshots: string) {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const post = async (route: string, body: unknown) => { const r = await fetch(`${base}/api${route}`, jsonRequest("POST", body)); assert.ok(r.ok, await r.clone().text()); return await r.json() as CatalogMutation; };
   const product = await post("/products", { name: "Search browser catalog", requestId: "search-browser-p" });
   const productId = product.result.id, areas: string[] = [];
@@ -13,6 +14,7 @@ export async function checkSearchBrowser(page: Page, base: string, screenshots: 
   const inactive = await post(`/product-areas/${areas[0]}/workflows`, { name: "Inactive search", behavior: "café", expectedResult: "Visible", requestId: "search-browser-inactive" });
   await post(`/product-workflows/${inactive.result.id}/archive`, { expectedVersion: 1, requestId: "search-browser-retire" });
   await page.goto(`${base}/products/${productId}`);
+  await page.getByRole("navigation", { name: "Product views" }).getByRole("button", { name: /^Workflows / }).click();
   const search = page.getByRole("region", { name: "Workflow search", exact: true });
   const input = search.getByRole("searchbox", { name: "Search workflows" });
   await input.fill("café"); await search.getByRole("button", { name: "Search", exact: true }).click();
@@ -43,16 +45,18 @@ export async function checkSearchBrowser(page: Page, base: string, screenshots: 
   await input.fill("nothing matches"); await search.getByRole("button", { name: "Search", exact: true }).click();
   await expect(search.getByText(/No matching workflows/)).toBeVisible();
   await page.screenshot({ path: path.join(screenshots, "workflow-search-no-match.png"), animations: "disabled" });
-  await search.getByRole("button", { name: "Clear filters" }).click();
+  await search.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(input).toHaveValue(""); await expect(search.getByRole("link", { name: "Search 00", exact: true })).toHaveCount(2);
   await search.getByRole("checkbox", { name: "Include archived records" }).click();
   await expect(search.getByRole("checkbox", { name: "Include archived records" })).toBeChecked();
   await expect(search.getByRole("link", { name: "Inactive search", exact: true })).toBeVisible();
+  await page.getByRole("navigation", { name: "Product views" }).getByRole("button", { name: /^Areas / }).click();
   const areasSection = page.getByRole("region", { name: "Product areas", exact: true });
   await areasSection.getByRole("button", { name: "Next page", exact: true }).click();
   await expect(areasSection.getByRole("link", { name: "Area 22", exact: true })).toBeVisible();
   assert.ok(new URL(page.url()).searchParams.has("areaCursor"));
-  await search.getByRole("button", { name: "Clear filters" }).click();
+  await page.getByRole("navigation", { name: "Product views" }).getByRole("button", { name: /^Workflows / }).click();
+  await search.getByRole("button", { name: "Clear filters", exact: true }).click();
   await expect(search.getByRole("status")).toHaveText("20 workflows on this page");
   assert.ok(!new URL(page.url()).searchParams.has("areaCursor"));
   await expect(search.getByRole("link", { name: "Inactive search", exact: true })).toHaveCount(0);
