@@ -1,3 +1,4 @@
+import { checkAncestorTools } from "./catalog-ancestor-self-check.js";
 import { checkLifecycleTools } from "./catalog-lifecycle-self-check.js";
 import { checkWorkflowTools } from "./catalog-workflow-self-check.js";
 import assert from "node:assert/strict";
@@ -14,6 +15,7 @@ await withCatalogServer(async base => {
     const [a, b] = InMemoryTransport.createLinkedPair();
     await server.connect(b); await client.connect(a);
     try {
+      await checkAncestorTools(client);
       const names = (await client.listTools()).tools.map(t => t.name);
       for (const name of ["list_products", "get_product", "create_product", "update_product", "list_product_areas", "get_product_area", "create_product_area", "update_product_area"]) assert.ok(names.includes(name));
       for (const name of ["create_product_workflow", "get_product_workflow", "list_product_workflows", "update_product_workflow", "list_workflow_definitions", "get_workflow_definition"]) assert.ok(names.includes(name));
