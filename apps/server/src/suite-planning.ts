@@ -1,0 +1,94 @@
+import { planningInputSchema, suitePlanningPolicySchema, suiteProposalSchema, suitePlanSchema, type PlanningIdentity, type SuitePlan } from "../../shared/suite-planning.js";
+import type { RegistryBinding, SuiteInventory } from "../../shared/suite-registry.js";
+import { registryDigest, SuiteRegistryError } from "./suite-registry.js";
+
+// Hash canonical JSON so object insertion order never changes a plan's identity.
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+export const planningDigest = (value: unknown) => registryDigest(canonical(value));
+export async function suitePlanningIdentity(rawInput: unknown, rawPolicy: unknown): Promise<PlanningIdentity> {
+  const input = planningInputSchema.parse(rawInput);
+  const policy = suitePlanningPolicySchema.parse(rawPolicy);
+  return { scope: input.scope, candidate: input.candidate, inventory: input.inventory, inventoryId: input.inventoryId,
+    inputDigest: await planningDigest(input), policyDigest: await planningDigest(policy) };
+}
+function freeze<T>(value: T): T {
+  if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); }
+  return value;
+}
+
+// Registry is a scope-bound trusted reader, normally createSuiteRegistry(...).read.
+// No model, source commands, locators, routes or dispatch are executed here.
+export async function planSuites(options: {
+  input: unknown; policy: unknown;
+  readInventory: (binding: RegistryBinding) => Promise<SuiteInventory>;
+  planner: { status: "available"; output: unknown } | { status: "unavailable" | "budget_exhausted" };
+}) {
+  const input = planningInputSchema.parse(options.input);
+  const policy = suitePlanningPolicySchema.parse(options.policy);
+  const identity = await suitePlanningIdentity(input, policy);
+  const blockers = ["catalog_resolution_pending_syn_1427"];
+  const gaps = ["Live catalog existence, membership, lifecycle and definition resolution are unverified."];
+  if (!input.acceptanceCriteria.length) gaps.push("missing_acceptance_source");
+  const decisions: string[] = [];
+  let inventory: SuiteInventory | undefined;
+  if (canonical(policy.scope) !== canonical(input.scope)) blockers.push("policy_scope_mismatch");
+  if (input.candidate.headCommit !== input.inventory.candidateCommit) blockers.push("stale_candidate");
+  try {
+    const snapshot = await options.readInventory(input.inventory);
+    if (snapshot.id !== input.inventoryId || canonical({ workspaceId: snapshot.workspaceId, repository: snapshot.repository, productId: snapshot.productId }) !== canonical(input.scope)
+      || canonical({ candidateCommit: snapshot.candidateCommit, manifestPath: snapshot.manifestPath, manifestDigest: snapshot.manifestDigest }) !== canonical(input.inventory)) blockers.push("stale_inventory");
+    else if (!blockers.includes("stale_candidate") && !blockers.includes("policy_scope_mismatch")) inventory = snapshot;
+  } catch (error) {
+    blockers.push(error instanceof SuiteRegistryError ? `inventory_${error.code}` : "inventory_unavailable");
+  }
+  const suites = new Map(inventory?.manifest.suites.map(s => [s.id, s]) ?? []);
+  const evidence = new Set(input.evidence.map(e => e.id));
+  const parsed = options.planner.status === "available" ? suiteProposalSchema.safeParse(options.planner.output) : null;
+  let proposal = parsed?.success ? parsed.data : undefined;
+  const plannerIssues: string[] = parsed && !parsed.success
+    ? parsed.error.issues.slice(0, 100).map(i => `${i.path.join(".") || "proposal"}: ${i.message}`.slice(0, 4000).trim()) : [];
+  if (proposal) {
+    if (canonical(proposal.identity) !== canonical(identity)) plannerIssues.push("stale_candidate_input_inventory_or_policy");
+    for (const selection of proposal.selections) if (!suites.has(selection.suiteId)) plannerIssues.push(`unknown_suite:${selection.suiteId}`);
+    for (const item of [...proposal.selections, ...proposal.advisoryScenarios]) {
+      for (const id of item.evidenceIds) if (!evidence.has(id)) plannerIssues.push(`unknown_evidence:${id}`);
+    }
+    if (plannerIssues.length) proposal = undefined;
+  }
+  const uncertainties = [...input.uncertainties];
+  // Former consumers cannot be inferred from head-only analysis in this foundation.
+  if (!input.changes.length || input.changes.some(c => c.status === "renamed" || c.status === "deleted")) uncertainties.push("unknown_impact");
+  if (!proposal) decisions.push(options.planner.status === "available" ? "invalid_planner_output" : options.planner.status);
+  uncertainties.forEach(u => decisions.push(`broaden:${u}`));
+  // Missing live catalog evidence is itself uncertainty: always broaden for this increment.
+  const fallback = true;
+  decisions.push("broaden:catalog_resolution_pending_syn_1427");
+  const selected = new Map<string, SuitePlan["selectedSuites"][number]>();
+  function select(id: string, source: SuitePlan["selectedSuites"][number]["reasons"][number]["source"], detail: string, evidenceIds: string[] = []) {
+    if (!suites.has(id)) { blockers.push(`required_suite_unavailable:${id}`); return; }
+    const entry = selected.get(id) ?? { suiteId: id, reasons: [], evidenceIds: [] };
+    entry.reasons.push({ source, detail, evidenceIds }); entry.evidenceIds = [...new Set([...entry.evidenceIds, ...evidenceIds])]; selected.set(id, entry);
+  }
+  policy.smokeSuiteIds.forEach(id => select(id, "trusted_mandatory_smoke", "Required by trusted smoke policy; planner cannot remove it."));
+  policy.dependencySuiteIds.forEach(id => select(id, "trusted_explicit_dependency", "Required by trusted explicit dependency policy; planner cannot remove it."));
+  if (fallback) policy.fallbackSuiteIds.forEach(id => select(id, "trusted_conservative_fallback", "Trusted broader validation required because catalog evidence is unresolved; see broadening decisions."));
+  proposal?.selections.forEach(s => select(s.suiteId, "planner", s.reason, s.evidenceIds));
+  if (!suites.size) blockers.push("empty_or_unavailable_inventory");
+  for (const suite of suites.values()) {
+    if (!suite.workflowIds.length) gaps.push(`missing_workflow_mapping:${suite.id}`);
+    for (const workflowId of suite.workflowIds) if (!input.exactDefinitions.some(d => d.workflowId === workflowId)) gaps.push(`missing_exact_definition:${workflowId}`);
+  }
+  const body = {
+    schemaVersion: 1 as const, identity, input, policy, plannerIssues: [...new Set(plannerIssues)].slice(0, 300), mode: "observation" as const, status: "blocked" as const,
+    selectedSuites: [...selected.values()].sort((a, b) => a.suiteId < b.suiteId ? -1 : 1),
+    observationSuiteIds: [...suites.keys()].sort(), fallback, decisions: [...new Set(decisions)], blockers: [...new Set(blockers)],
+    gaps: [...new Set([...gaps, ...(proposal?.missingCoverage ?? [])])], exactDefinitions: input.exactDefinitions,
+    advisoryScenarios: proposal?.advisoryScenarios ?? [], modelVersion: parsed?.success ? parsed.data.modelVersion : null, promptVersion: parsed?.success ? parsed.data.promptVersion : null,
+    budgets: input.budgets, canSkip: false as const, canAutoMerge: false as const, executionEvidence: "not_run" as const
+  };
+  return freeze(suitePlanSchema.parse({ ...body, id: await planningDigest(body) }));
+}
