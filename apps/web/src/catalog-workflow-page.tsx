@@ -11,7 +11,7 @@ import { ApiError, errorMessage } from "./api";
 import { createProductWorkflowSchema, type Product, type ProductArea, type WorkflowDetail } from "@shared/catalog";
 
 import { Skeleton } from "./components/ui";
-export function WorkflowForm({ area, workflow, onClose, onSaved }: { area?: ProductArea; workflow?: WorkflowDetail; onClose: () => void; onSaved?: () => void }) {
+export function WorkflowForm({ area, workflow, productName, onClose, onSaved }: { area?: ProductArea; productName?: string; workflow?: WorkflowDetail; onClose: () => void; onSaved?: () => void }) {
   const uid = useId(), navigate = useNavigate(), pending = useRef(false);
   const [draft, setDraft] = useState({ name: workflow?.definition.name ?? "", behavior: workflow?.definition.behavior ?? "", expectedResult: workflow?.definition.expectedResult ?? "", prerequisites: workflow?.definition.prerequisites ?? "" });
   const [steps, setSteps] = useState<string[]>(workflow?.definition.steps ?? []), [fields, setFields] = useState<Record<string, string[]>>({});
@@ -59,7 +59,7 @@ export function WorkflowForm({ area, workflow, onClose, onSaved }: { area?: Prod
     const optional = key === "prerequisites";
     return <AFField key={key} invalid={Boolean(fields[key]?.length)}><AFFieldLabel htmlFor={`${uid}-${key}`}>{optional ? <>Prerequisites <span className="workflow-optional">Optional</span></> : labels[key]}</AFFieldLabel>{key === "name" ? <Input id={`${uid}-${key}`} value={draft[key]} required maxLength={200} aria-invalid={Boolean(fields[key]?.length)} aria-describedby={fields[key]?.length ? `${uid}-${key}-error` : undefined} onChange={e => setDraft(d => ({ ...d, [key]: e.target.value }))} /> : <TextArea id={`${uid}-${key}`} aria-label={labels[key]} className={optional ? "workflow-prerequisite-input" : "workflow-textarea"} rows={optional ? 2 : 4} value={draft[key]} required={!optional} maxLength={optional ? 8000 : 16000} aria-invalid={Boolean(fields[key]?.length)} aria-describedby={fields[key]?.length ? `${uid}-${key}-error` : undefined} onChange={e => setDraft(d => ({ ...d, [key]: e.target.value }))} />}{fields[key]?.length ? <AFFieldError id={`${uid}-${key}-error`}>{fields[key].join(" ")}</AFFieldError> : null}</AFField>;
   }
-  return <CatalogDialog width={860} className="workflow-dialog" open onClose={() => !busy && onClose()} closeOnOverlayClick={false} title={workflow ? "Edit workflow" : "New workflow"} description={workflow ? `${workflow.productName} / ${workflow.areaName} · Changes create a new saved version` : `${area!.name} · Describe the behavior your team expects`} footer={<div className="workflow-form-footer"><p>{workflow ? "Earlier saved versions stay unchanged." : "Behavior and expected result are required."}</p><div className="workflow-form-footer-actions"><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button><Button type="submit" form={uid} aria-label="Save workflow" disabled={busy || stale}>{busy ? "Saving…" : workflow ? "Save changes" : "Create workflow"}</Button></div></div>}>
+  return <CatalogDialog width={860} className="workflow-dialog" open onClose={() => !busy && onClose()} closeOnOverlayClick={false} title={workflow ? "Edit workflow" : "New workflow"} description={workflow ? `${workflow.productName} / ${workflow.areaName} · Editing saved version ${workflow.definition.sequence}` : `${productName ? `${productName} / ` : ""}${area!.name} · Describe the behavior your team expects`} footer={<div className="workflow-form-footer"><p>{workflow ? "Earlier saved versions stay unchanged." : "Behavior and expected result are required."}</p><div className="workflow-form-footer-actions"><Button variant="secondary" disabled={busy} onClick={onClose}>Cancel</Button><Button type="submit" form={uid} disabled={busy || stale}>{busy ? "Saving…" : workflow ? "Save changes" : "Create workflow"}</Button></div></div>}>
     <form id={uid} noValidate onSubmit={e => { e.preventDefault(); void save(); }} className="workflow-form">
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {stale && <div className="space-y-2"><p>Your draft is preserved. Refresh the saved workflow to compare before saving again.</p><Button type="button" variant="secondary" disabled={busy} onClick={() => void reconcile()}>Refresh saved workflow</Button></div>}
@@ -75,7 +75,7 @@ export function AreaWorkflows({ product, area, canAuthor, onChanged }: { product
   const [creating, setCreating] = useState(false);
   return <section aria-label="Area workflows" className="workflow-area-section"><div className="workflow-area-section-heading"><h2>Workflows</h2>{canAuthor && area.capabilities.canCreateWorkflow && <Button onClick={() => setCreating(true)}><Plus size={16} />New workflow</Button>}</div>
     <WorkflowBrowser product={product} area={area} canAuthor={canAuthor} onChanged={onChanged} />
-    {creating && <WorkflowForm area={area} onClose={() => setCreating(false)} />}
+    {creating && <WorkflowForm area={area} productName={product.name} onClose={() => setCreating(false)} />}
   </section>;
 }
 
