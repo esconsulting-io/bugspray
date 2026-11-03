@@ -13,7 +13,7 @@ await withCatalogServer(async base => {
     await server.connect(b); await client.connect(a);
     try {
       const names = (await client.listTools()).tools.map(t => t.name);
-      for (const name of ["list_products", "get_product", "create_product", "update_product"]) assert.ok(names.includes(name));
+      for (const name of ["list_products", "get_product", "create_product", "update_product", "list_product_areas", "get_product_area", "create_product_area", "update_product_area"]) assert.ok(names.includes(name));
       assert.ok(!names.includes("create_product_workflow"));
       const created = await client.callTool({ name: "create_product", arguments: { requestId: `mcp-${authenticatedDiscovery}`, name: `MCP ${authenticatedDiscovery}` } });
       assert.ok(!created.isError, JSON.stringify(created));
@@ -30,6 +30,21 @@ await withCatalogServer(async base => {
       const saved = await client.callTool({ name: "update_product", arguments: { productId: id, requestId: `mcp-update-${authenticatedDiscovery}`, expectedVersion: 2, description: "Edited through MCP" } });
       assert.ok(!saved.isError, JSON.stringify(saved));
       assert.equal((await fetch(`${base}/api/products/${id}`).then(r => r.json()) as { description: string }).description, "Edited through MCP");
+
+      const areaInput = { productId: id, requestId: `mcp-area-${authenticatedDiscovery}`, name: "Area from MCP" };
+      const areaCreated = await client.callTool({ name: "create_product_area", arguments: areaInput });
+      assert.ok(!areaCreated.isError, JSON.stringify(areaCreated));
+      const areaId = (areaCreated.structuredContent as { result: { id: string } }).result.id;
+      const replay = await client.callTool({ name: "create_product_area", arguments: areaInput });
+      assert.equal((replay.structuredContent as { replayed: boolean }).replayed, true);
+      assert.equal((await fetch(`${base}/api/product-areas/${areaId}`).then(r => r.json()) as { productId: string }).productId, id);
+      const areaEdit = await client.callTool({ name: "update_product_area", arguments: { areaId, requestId: `area-edit-${authenticatedDiscovery}`, expectedVersion: 1, name: "Area renamed through MCP" } });
+      assert.ok(!areaEdit.isError, JSON.stringify(areaEdit));
+      const areaStale = await client.callTool({ name: "update_product_area", arguments: { areaId, requestId: `area-stale-${authenticatedDiscovery}`, expectedVersion: 1, name: "Stale" } });
+      assert.equal((areaStale.structuredContent as { code: string }).code, "version_conflict");
+      const wrong = await client.callTool({ name: "get_product_area", arguments: { areaId, productId: "wrong" } });
+      assert.equal(wrong.isError, true);
+      assert.equal((await client.callTool({ name: "list_product_areas", arguments: { productId: id, limit: 1 } })).isError, undefined);
       assert.equal((await client.callTool({ name: "list_products", arguments: { limit: 1 } })).isError, undefined);
     } finally { await client.close(); await server.close(); }
   }

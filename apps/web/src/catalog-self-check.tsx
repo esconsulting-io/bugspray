@@ -3,9 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { createProductSchema, workflowContentSchema } from "../../shared/catalog.js";
 import { ApiError } from "./api.js";
-import { ProductForm, ProductsView } from "./catalog-page.js";
+import { ProductForm, ProductsView, AreasView } from "./catalog-page.js";
 
-const empty = renderToStaticMarkup(<MemoryRouter><ProductsView data={{ items: [], nextCursor: null, capabilities: { canCreateProduct: false, canUpdateProduct: false } }} /></MemoryRouter>);
+const empty = renderToStaticMarkup(<MemoryRouter><ProductsView data={{ items: [], nextCursor: null, capabilities: { canCreateProduct: false, canUpdateProduct: false, canCreateArea: false, canUpdateArea: false } }} /></MemoryRouter>);
 assert.match(empty, /No products yet/);
 assert.doesNotMatch(empty, /Last tested|QA status/);
 const form = renderToStaticMarkup(<ProductForm onClose={() => {}} onSaved={() => {}} />);
@@ -15,6 +15,12 @@ assert.equal(createProductSchema.safeParse({ name: " ", requestId: "test" }).suc
 assert.equal(workflowContentSchema.safeParse({ name: "Minimal", behavior: "Open", expectedResult: "Visible" }).success, true);
 assert.equal(workflowContentSchema.safeParse({ name: "Large", behavior: "Open", expectedResult: "Visible", steps: Array(100).fill("x".repeat(2000)) }).success, true);
 assert.equal(workflowContentSchema.safeParse({ name: "Large", behavior: "Open", expectedResult: "Visible", steps: Array(100).fill("界".repeat(2000)) }).success, false);
+const areaEmpty = renderToStaticMarkup(<MemoryRouter><AreasView data={{ items: [], nextCursor: null, capabilities: { canCreateProduct: false, canUpdateProduct: false, canCreateArea: false, canUpdateArea: false } }} /></MemoryRouter>);
+assert.match(areaEmpty, /No areas yet/);
+assert.doesNotMatch(areaEmpty, /QA status|Last tested/);
+const areaForm = renderToStaticMarkup(<ProductForm areaProductId="parent" onClose={() => {}} onSaved={() => {}} />);
+assert.match(areaForm, /Save area/);
+assert.match(areaForm, /Description \(optional\)/);
 const error = new ApiError("Keep this message", 409, { code: "version_conflict", conflict: { currentVersion: 2 } });
 assert.equal(error.message, "Keep this message");
 assert.equal(error.response.conflict?.currentVersion, 2);
