@@ -32,16 +32,18 @@ export function CatalogPage({ canAuthor = true }: { canAuthor?: boolean }) {
   const navigate = useNavigate();
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setError(""); setData(null); setProduct(null); setAreas(null); setArea(null); setEditing(false); setCreatingArea(false);
+    const keepWorkflowContext = productId && product?.id === productId && (areaId ? area?.id === areaId : params.get("tab") === "workflows" || params.has("query") || params.has("areaId") || params.has("cursor"));
+    setError("");
+    if (!keepWorkflowContext) { setLoading(true); setData(null); setProduct(null); setAreas(null); setArea(null); setEditing(false); setCreatingArea(false); }
     void (productId ? Promise.all([catalogApi.get(productId, controller.signal).then(setProduct), areaId ? catalogApi.getArea(areaId, productId, controller.signal).then(setArea) : catalogApi.listAreas(productId, listCursor, controller.signal, includeArchived).then(setAreas)]) : catalogApi.list(listCursor, controller.signal, includeArchived).then(setData))
       .catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [productId, areaId, listCursor, includeArchived, revision]);
   const editable = canAuthor && (areaId ? area?.capabilities.canUpdateArea : productId ? product?.capabilities.canUpdateProduct : data?.capabilities.canCreateProduct);
-  const workflowTab = !areaId && (params.get("tab") === "workflows" || Boolean(params.get("query") || params.get("areaId") || cursor));
+  const workflowTab = !areaId && params.get("tab") !== "areas" && (params.get("tab") === "workflows" || Boolean(params.get("query") || params.get("areaId") || cursor));
   const changed = () => refresh(n => n + 1);
-  const selectTab = (tab: "areas" | "workflows") => { const next = new URLSearchParams(params); if (tab === "workflows") next.set("tab", tab); else { next.delete("tab"); next.delete("query"); next.delete("areaId"); next.delete("cursor"); } setParams(next); };
+  const selectTab = (tab: "areas" | "workflows") => { const next = new URLSearchParams(params); next.set("tab", tab); setParams(next); };
   const record = area || product;
   return <div className={`catalog-browsing ${productId ? `catalog-product-page${areaId ? " catalog-area-page" : ""}` : "catalog-products-page"}`}>
     <CatalogBreadcrumbs items={productId ? [{ label: "Products", to: "/products" }, { label: product?.name || "Product", ...(areaId ? { to: `/products/${encodeURIComponent(productId)}` } : {}) }, ...(areaId ? [{ label: area?.name || "Area" }] : [])] : [{ label: "Workspace" }, { label: "Products" }]} trailing={!productId ? "Product catalog" : undefined} />
