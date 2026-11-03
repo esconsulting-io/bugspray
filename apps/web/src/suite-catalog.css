@@ -21,18 +21,13 @@
 .suite-snapshot-columns { height:42px; font-size:12px; color:#71717a; }
 .suite-snapshot-row:not(.suite-snapshot-columns):hover,.suite-declared-row:hover { background:#fafafa; }
 .suite-footnote { margin-top:42px !important; font-size:12px; line-height:21px; color:#71717a; }
-.suite-snapshots+.suite-footnote { margin-top:48px !important; font-size:13px; line-height:23px; }
+.suite-snapshots+.suite-footnote { margin-top:53px !important; font-size:13px; line-height:23px; }
 .suite-candidate-status { display:flex; gap:12px; align-items:center; margin-top:42px; min-height:24px; }
 .suite-candidate-status>span:last-child:not(.suite-badge) { margin-left:auto; font-size:12px; line-height:16px; color:#71717a; }
 .suite-provenance { display:grid; grid-template-columns:270fr 430fr 320fr; gap:50px; padding-block:22px; border-block:1px solid #e4e4e7; margin-top:38px; min-height:90px; }
 .suite-provenance>div { min-width:0; display:flex; flex-direction:column; gap:10px; font-size:14px; line-height:18px; }
 .suite-provenance label,.suite-declaration label { color:#71717a; font-size:12px; line-height:16px; }
-.suite-provenance details { font-size:13px; line-height:16px; }
-.suite-provenance summary { cursor:pointer; }
-.suite-provenance dl { margin-top:12px; }
-.suite-provenance dt { margin-top:8px; color:#71717a; }
-.suite-provenance dd { margin:4px 0 0; }
-.suite-declared { margin-top:36px; }
+.suite-declared { margin-top:37px; }
 .suite-declared>header { display:flex; justify-content:space-between; align-items:center; gap:16px; margin-bottom:32px; }
 .suite-declared h2 { display:flex; gap:10px; align-items:center; font-size:19px; line-height:24px; }
 .suite-declared header>span { font-size:13px; line-height:16px; color:#71717a; }
@@ -96,3 +91,8 @@
 .catalog-root .suite-badge[data-tone] { border:0; background:#f4f4f5; color:#52525b; }
 .catalog-root .suite-badge-accent[data-tone] { background:#f0f3ff; color:#315beb; }
 @media(max-width:700px) { .suite-help-dialog { height:auto; } .suite-help-link { position:static; margin-top:20px; } }
+.suite-provenance-actions { display:flex; gap:12px; align-items:center; }
+.suite-copy-provenance { display:flex; align-items:center; gap:8px; padding:0; background:none; border:0; color:#000; font:400 13px/16px system-ui,sans-serif; cursor:pointer; }
+.suite-provenance-actions>div:nth-child(2) .suite-copy-provenance { color:#71717a; }
+.suite-copy-provenance:disabled { cursor:default; opacity:.5; }
+.suite-copy-feedback { display:block; font-size:12px; line-height:20px; color:#71717a; overflow-wrap:anywhere; margin-top:8px; }

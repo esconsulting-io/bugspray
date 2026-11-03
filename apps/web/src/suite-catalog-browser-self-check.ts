@@ -14,6 +14,7 @@ await withCatalogServer(async base => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {origin:base});
     let failure = false;
     let view: CandidateInventoryView = {
       status: "ready", freshness: "current", checkedAt: "2026-11-03T13:18:00Z",
@@ -34,7 +35,7 @@ await withCatalogServer(async base => {
     await expect(page.getByText("Product Synthetic product")).toBeVisible();
     for (const [selector, x, y, height] of [
       [".catalog-page-heading",272,118,78], [".suite-binding",272,248,62], [".suite-help-link",272,213,20],
-      [".suite-snapshot-columns",272,433,42], [".suite-snapshot-row:not(.suite-snapshot-columns)",272,475,78]
+      [".suite-snapshots+.suite-footnote",272,762,23], [".suite-snapshot-columns",272,433,42], [".suite-snapshot-row:not(.suite-snapshot-columns)",272,475,78]
     ] as const) {
       const bounds=await page.locator(selector).first().boundingBox(); assert.ok(bounds);
       assert.equal(bounds.x,x); assert.equal(bounds.y,y); assert.equal(bounds.height,height);
@@ -49,7 +50,13 @@ await withCatalogServer(async base => {
     assert.equal(new URL(page.url()).searchParams.get("repository"),"example/app");
     await expect(page.getByRole("button",{name:/Synthetic saved-view round trip/})).toBeVisible();
     await expect(page.getByText("Current when checked",{exact:true})).toBeVisible();
+    assert.equal((await page.locator(".suite-declared-row").first().boundingBox())?.y,483);
+    await page.mouse.move(20,400);
     await page.screenshot({path:path.join(output,"18-candidate.png"),animations:"disabled"});
+    await page.getByRole("button",{name:"Full commit",exact:true}).click();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"a".repeat(40));
+    await page.getByRole("button",{name:"SHA-256",exact:true}).click();
+    assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),"b".repeat(64));
     const suite=page.getByRole("button",{name:/Synthetic saved-view round trip/}); await suite.click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.screenshot({path:path.join(output,"19-declaration.png"),animations:"disabled"});

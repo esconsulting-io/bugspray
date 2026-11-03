@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, Clock3, ClipboardCheck } from "lucide-react";
+import { ArrowRight, Clock3, Link2 } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { CandidateInventoryList, CandidateInventoryView } from "@shared/suite-inventory-import";
 import type { RegisteredSuite } from "@shared/suite-registry";
@@ -28,6 +28,7 @@ export function InventoryNotice({ data }: { data: CandidateInventoryView }) {
   </>;
 }
 export function SnapshotList({ data, productName = "Product unavailable" }: { data: CandidateInventoryList; productName?: string }) {
+  if (!data.scope && data.status !== "enabled") return <InventoryNotice data={data}/>;
   return <><div className="suite-binding"><div><span>{data.scope?.repository}</span><span>Product <span>{productName}</span></span><code>{data.manifestPath}</code></div><Badge accent={data.status === "enabled"}>{data.status === "enabled" ? "Automatic discovery" : labels[data.status] || data.status}</Badge></div>
     <section className="suite-snapshots"><h2>Recent snapshots</h2><p>Open a candidate to inspect its suites and check whether it is still the PR head.</p>
       {data.status !== "enabled" && <InventoryNotice data={data} />}
@@ -47,11 +48,18 @@ export function SuiteDeclaration({ suite, data, pr }: { suite: RegisteredSuite; 
     <section className="suite-workflow-references"><div><h3>Workflow references</h3><Badge>{suite.workflowIds.length} declared</Badge></div><p>Catalog resolution is pending. These IDs are declarations from this candidate’s manifest.</p><ul>{suite.workflowIds.map(id => <li key={id}><code>{id}</code></li>)}</ul>{!suite.workflowIds.length && <p>None declared</p>}</section>
     <footer><p>Read-only declaration · This is not a test result.</p><ManifestLink data={data}/></footer></div>;
 }
+function CopyProvenance({ value, label }: { value?: string | null; label: string }) {
+  const [message, setMessage] = useState("");
+  return <div><button type="button" className="suite-copy-provenance" title={value || "Unavailable"} disabled={!value} onClick={async () => {
+    try { await navigator.clipboard.writeText(value!); setMessage(`${label} copied`); }
+    catch { setMessage(`Copy unavailable. ${label}: ${value}`); }
+  }}>{label}<Link2 size={14} strokeWidth={1.6}/></button>{message && <span className="suite-copy-feedback" role="status">{message}</span>}</div>;
+}
 export function CandidateDetails({ data, productName = "Product unavailable", onSelect }: { data: CandidateInventoryView; productName?: string; onSelect: (suite: RegisteredSuite) => void }) {
   const suites = data.inventory?.manifest.suites;
   return <><div className="suite-candidate-status"><Badge accent={data.status === "ready"}>{labels[data.status] || data.status}</Badge>{data.freshness && <Badge>{freshness[data.freshness] || data.freshness}</Badge>}<span>Checked <Checked value={data.checkedAt}/></span></div>
-    <div className="suite-provenance"><div><label>REPOSITORY / PRODUCT</label><span>{data.scope?.repository || "Unavailable"} / {productName}</span></div><div><label>MANIFEST AT THIS COMMIT</label><code>{data.manifestPath || "Unavailable"}</code></div><div><label>PROVENANCE</label><details><summary>Full commit · SHA-256</summary><dl><dt>Candidate</dt><dd><code>{data.candidateCommit || "Unavailable"}</code></dd><dt>SHA-256</dt><dd><code>{data.manifestDigest || "Unavailable"}</code></dd><dt>Product ID</dt><dd><code>{data.scope?.productId || "Unavailable"}</code></dd><dt>Workspace</dt><dd><code>{data.scope?.workspaceId || "Unavailable"}</code></dd></dl></details></div></div>
-    <InventoryNotice data={data}/>{suites && <section className="suite-declared"><header><h2>Declared suites <Badge>{suites.length}</Badge></h2><span>Read-only · Edit declarations in the repository</span></header>{suites.length ? suites.map(suite => <button className="suite-declared-row" key={suite.id} onClick={() => onSelect(suite)}><span><ClipboardCheck size={20}/></span><span><strong>{suite.name}</strong><small>{suite.description}</small></span><span>{suite.workflowIds.length} declared workflow reference{suite.workflowIds.length === 1 ? "" : "s"}</span><ArrowRight size={16}/></button>) : <div className="suite-notice"><div className="suite-notice-body"><h2>No suites declared</h2><p>This manifest declares no suites. An empty inventory is not evidence of adequate validation.</p></div></div>}</section>}
+    <div className="suite-provenance"><div><label>REPOSITORY / PRODUCT</label><span title={`Product ID: ${data.scope?.productId || "Unavailable"} · Workspace: ${data.scope?.workspaceId || "Unavailable"}`}>{data.scope?.repository || "Unavailable"} / {productName}<span className="sr-only"> · Product ID: {data.scope?.productId || "Unavailable"} · Workspace: {data.scope?.workspaceId || "Unavailable"}</span></span></div><div><label>MANIFEST AT THIS COMMIT</label><code>{data.manifestPath || "Unavailable"}</code></div><div><label>PROVENANCE</label><div className="suite-provenance-actions"><CopyProvenance value={data.candidateCommit} label="Full commit"/><CopyProvenance value={data.manifestDigest} label="SHA-256"/></div></div></div>
+    <InventoryNotice data={data}/>{suites && <section className="suite-declared"><header><h2>Declared suites <Badge>{suites.length}</Badge></h2><span>Read-only · Edit declarations in the repository</span></header>{suites.length ? suites.map(suite => <button className="suite-declared-row" key={suite.id} onClick={() => onSelect(suite)}><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="m7 10 2 2 4-4M7 17h10"/></svg></span><span><strong>{suite.name}</strong><small>{suite.description}</small></span><span>{suite.workflowIds.length} declared workflow reference{suite.workflowIds.length === 1 ? "" : "s"}</span><ArrowRight size={16}/></button>) : <div className="suite-notice"><div className="suite-notice-body"><h2>No suites declared</h2><p>This manifest declares no suites. An empty inventory is not evidence of adequate validation.</p></div></div>}</section>}
     <p className="suite-footnote">{data.freshness === "current" && <>Exact candidate matched the PR head when checked. Refresh to verify freshness again.<br/></>}Registration does not establish that tests ran or passed.</p></>;
 }
 export function SuiteInventoryPage() {
@@ -68,8 +76,8 @@ export function SuiteInventoryPage() {
     api<CandidateInventoryList | CandidateInventoryView>(request).then(value => { if (active) { if (exact) setData(value as CandidateInventoryView); else setList(value as CandidateInventoryList); } }).catch(reason => { if (active) setError(errorMessage(reason)); }); return () => { active = false; };
   }, [candidate, pr, repository, exact, revision]);
   const productId = (data || list)?.scope?.productId;
-  useEffect(() => { const controller = new AbortController(); setProduct(null); if (productId) catalogApi.get(productId, controller.signal).then(value => { if (!controller.signal.aborted) setProduct({id:productId,name:value.name}); }).catch(() => { /* An inaccessible product name must not obscure the candidate inventory. */ }); return () => controller.abort(); }, [productId]);
-  const productName = product && product.id === productId ? product.name : "Product unavailable";
+  useEffect(() => { const controller = new AbortController(); setProduct(null); if (productId) catalogApi.get(productId, controller.signal).then(value => { if (!controller.signal.aborted) setProduct({id:productId,name:value.name}); }).catch(() => { if (!controller.signal.aborted) setProduct({id:productId,name:"Product unavailable"}); }); return () => controller.abort(); }, [productId]);
+  const productName = product && product.id === productId ? product.name : productId ? "Loading product…" : "Product unavailable";
   return <div className="suite-catalog"><CatalogBreadcrumbs items={[{label:"Catalog",to:"/products"},{label:"Test suites",...(exact ? {to:"/suite-inventory"} : {})},...(exact ? [{label:`PR #${pr}`}] : [])]}/><CatalogPageHeading title={exact ? `PR #${pr}` : "Test suites"} description={exact ? `Suite declarations for candidate ${candidate.slice(0,12)}.` : "Named groups of automated checks, declared in your repository."} actions={<CatalogButton variant="secondary" onClick={() => setRevision(value => value + 1)}><Clock3 size={16}/>{exact ? "Refresh status" : "Refresh"}</CatalogButton>}/>
     {!exact && <button className="suite-help-link" onClick={() => setHelp(true)}>How test suites connect<ArrowRight size={13}/></button>}
     {error ? <section className="suite-notice"><div className="suite-notice-body"><h2>Inventory unavailable</h2><p role="alert">{error}</p><CatalogButton variant="secondary" onClick={() => setRevision(value => value + 1)}>Try again</CatalogButton></div></section> : data ? <CandidateDetails data={data} productName={productName} onSelect={setSelected}/> : list ? <SnapshotList data={list} productName={productName}/> : <div className="suite-loading" role="status" aria-label="Loading suite inventory"><span/><span/><span/>Loading {exact ? "exact-candidate inventory" : "candidate imports"}…</div>}
