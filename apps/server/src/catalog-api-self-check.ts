@@ -69,6 +69,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const workflowId = (await workflowCreated.json() as { result: { id: string } }).result.id;
     const workflowDetail = `${url.replace(/products$/, "product-workflows")}/${workflowId}`;
     assert.equal((await request("read_only", "GET", undefined, workflowDetail)).status, 200);
+    const searchUrl = `${url.replace(/products$/, "product-workflows")}?productId=${productId}&query=Open`;
+    assert.equal((await request("unknown", "GET", undefined, searchUrl)).status, 401);
+    const receiptsBefore = database.prepare("SELECT COUNT(*) AS n FROM catalog_mutations").get();
+    const searchResponse = await request("read_only", "GET", undefined, searchUrl);
+    assert.equal(searchResponse.status, 200);
+    const searchData = await searchResponse.json() as { items: Array<{ capabilities: { canUpdateWorkflow: boolean } }> };
+    assert.equal(searchData.items.length, 1); assert.equal(searchData.items[0].capabilities.canUpdateWorkflow, false);
+    assert.deepEqual(database.prepare("SELECT COUNT(*) AS n FROM catalog_mutations").get(), receiptsBefore);
+    for (const suffix of ["&cursor=", "&cursor=bad", "&areaId=missing", "&limit=101", `&query=${"a".repeat(121)}`]) assert.equal((await request("read_only", "GET", undefined, `${searchUrl}${suffix}`)).status, 400);
+    assert.equal((await request("read_only", "GET", undefined, searchUrl.replace(productId, "missing"))).status, 404);
+
     assert.equal((await request("unknown", "GET", undefined, workflowDetail)).status, 401);
     assert.equal((await request("reviewer", "POST", workflowInput, workflowUrl)).status, 200);
     assert.equal((await request("reviewer", "POST", { ...workflowInput, requestId: "duplicate-workflow" }, workflowUrl)).status, 409);
@@ -120,9 +131,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
   } finally { listener.close(); await once(listener, "close"); database.close(); }
   await withCatalogServer(async base => {
-    await checkWorkflowAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
-    await checkAncestorAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
-    await checkAreaAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body; });
+    await checkWorkflowAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body; });
+    await checkAncestorAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body; });
+    await checkAreaAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body; });
     const request = (method: string, body: unknown, id = "") => fetch(`${base}/api/products${id ? `/${id}` : ""}`, jsonRequest(method, body));
     assert.equal((await fetch(`${base}/api/settings`)).status, 200);
     const first = await request("POST", { requestId: "create", name: "API Product", description: "Shared with MCP" });
@@ -145,7 +156,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     assert.equal(response.status, 201, await response.text());
     await checkWorkflowAdapter(async (path, init) => {
       const response = await fetch(`${base}/api${path}`, { ...init, headers: { ...init?.headers, Authorization: "Bearer catalog-test-bootstrap-token-32-characters" } });
-      const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body;
+      const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body;
     });
 
   }, true);

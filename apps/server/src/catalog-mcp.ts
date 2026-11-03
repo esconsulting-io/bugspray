@@ -37,7 +37,7 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
   }, async ({ areaId, ...input }) => call(() => api(`/product-areas/${encodeURIComponent(areaId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
 
   server.registerTool("list_product_workflows", {
-    description: "List current active workflow identities within a required product and optional area, using a bounded scope-bound cursor. Set includeArchived to true for explicit archived lookup with ancestor context. Retrieve full expectations with get_product_workflow; no QA outcome is implied.", inputSchema: workflowListSchema
+    description: "Search current workflow names and behavior with a trimmed literal query (max 120 characters), within required productId and optional same-product areaId. Limit defaults to 20, maximum 100. Return items and nextCursor; resume with identical product/area/query/archival filters. Pages are live reads in (name_key,id) order, not a snapshot: deduplicate stable IDs if records change. Set includeArchived to true for explicit archived lookup with ancestor context. Retrieve full expectations with get_product_workflow; no QA outcome is implied.", inputSchema: workflowListSchema
   }, async input => call(() => api(`/product-workflows?${new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))}`)));
   server.registerTool("get_product_workflow", {
     description: "Read a workflow’s full current immutable definition, parent context, stable workflow/definition IDs and direct UI link. Optional productId checks hierarchy. Steps and videos may be empty.", inputSchema: z.object({ workflowId: productId, productId: productId.optional() }).strict()

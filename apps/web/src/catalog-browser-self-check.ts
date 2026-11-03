@@ -1,3 +1,4 @@
+import { checkSearchBrowser } from "./catalog-search-browser-check.js";
 import { checkAncestorBrowser } from "./catalog-ancestor-browser-check.js";
 import { checkLifecycleBrowser } from "./catalog-lifecycle-browser-check.js";
 import { checkHistoryBrowser } from "./catalog-history-browser-check.js";
@@ -287,8 +288,9 @@ await withCatalogServer(async base => {
     await expect(page.getByRole("button", { name: "New workflow", exact: true })).toHaveCount(0);
     await page.unroute("**/api/product-areas/**");
     await checkAncestorBrowser(page, base, screenshots);
+    await checkSearchBrowser(page, base, screenshots);
     await page.goto(`${base}/products/wrong/areas/${areaId}`);
     await expect(page.getByRole("alert")).toContainText(/not found/i);
   } finally { await browser.close(); }
 }, false, true);
-console.log("Catalog browser create/edit, conflict recovery, duplicate draft retention, read-only presentation, reload and narrow layout passed");
+console.log("Catalog browser authoring/history/lifecycle, search, server paging, URL reload/back/forward, no-match/error recovery, loading and narrow layout passed");

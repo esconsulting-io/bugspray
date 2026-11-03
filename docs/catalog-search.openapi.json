@@ -1,0 +1,361 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Bugspray workflow catalog search",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/product-workflows": {
+      "get": {
+        "operationId": "listProductWorkflows",
+        "summary": "Find current workflows within a product",
+        "description": "Bounded live reads in (name_key,id) order. Resume using nextCursor and identical filters. This is not a snapshot or QA coverage report; deduplicate stable IDs if records change. Summaries omit historical definitions and video bytes. Existing installation/workspace access applies.",
+        "parameters": [
+          {
+            "in": "query",
+            "required": true,
+            "name": "productId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "required": false,
+            "name": "areaId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Must belong to productId; unknown or cross-product area returns 400."
+          },
+          {
+            "in": "query",
+            "required": false,
+            "name": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "description": "Trimmed, NFKC/case/whitespace normalized literal substring of current name and behavior. No wildcard syntax."
+          },
+          {
+            "in": "query",
+            "required": false,
+            "name": "includeArchived",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "in": "query",
+            "required": false,
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "in": "query",
+            "required": false,
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16384
+            },
+            "description": "Opaque continuation bound to product, area, normalized query and archival filter. Malformed/mismatched cursors return 400."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded workflow summaries and nextCursor (null at the end of this live read)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "archivedAncestors": {
+                            "default": [],
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "product",
+                                    "area"
+                                  ]
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "kind",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "ownArchivedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "effectiveArchived": {
+                            "type": "boolean"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "author": {
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "updatedAt": {
+                            "type": "string"
+                          },
+                          "url": {
+                            "type": "string"
+                          },
+                          "capabilities": {
+                            "type": "object",
+                            "properties": {
+                              "canArchiveProduct": {
+                                "type": "boolean"
+                              },
+                              "canRestoreProduct": {
+                                "type": "boolean"
+                              },
+                              "canArchiveArea": {
+                                "type": "boolean"
+                              },
+                              "canRestoreArea": {
+                                "type": "boolean"
+                              },
+                              "canCreateProduct": {
+                                "type": "boolean"
+                              },
+                              "canUpdateProduct": {
+                                "type": "boolean"
+                              },
+                              "canCreateArea": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "canUpdateArea": {
+                                "default": false,
+                                "type": "boolean"
+                              },
+                              "canCreateWorkflow": {
+                                "type": "boolean"
+                              },
+                              "canUpdateWorkflow": {
+                                "type": "boolean"
+                              },
+                              "canMoveWorkflow": {
+                                "type": "boolean"
+                              },
+                              "canArchiveWorkflow": {
+                                "type": "boolean"
+                              },
+                              "canRestoreWorkflow": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "canCreateProduct",
+                              "canUpdateProduct",
+                              "canCreateArea",
+                              "canUpdateArea"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "productId": {
+                            "type": "string"
+                          },
+                          "areaId": {
+                            "type": "string"
+                          },
+                          "productName": {
+                            "type": "string"
+                          },
+                          "areaName": {
+                            "type": "string"
+                          },
+                          "definitionId": {
+                            "type": "string"
+                          },
+                          "sequence": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "archivedAncestors",
+                          "id",
+                          "name",
+                          "ownArchivedAt",
+                          "effectiveArchived",
+                          "version",
+                          "author",
+                          "createdAt",
+                          "updatedAt",
+                          "url",
+                          "capabilities",
+                          "productId",
+                          "areaId",
+                          "productName",
+                          "areaName",
+                          "definitionId",
+                          "sequence"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "nextCursor": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, cross-product area, or malformed/mismatched cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "code"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "code"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Insufficient access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "code"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown product",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "code"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { checkSearch, checkSearchAdapter, checkSearchTools } from "./catalog-search-self-check.js";
 import { checkAncestors, checkAncestorAdapter, checkAncestorTools } from "./catalog-ancestor-self-check.js";
 import { checkAncestorRaces } from "./catalog-ancestor-race-self-check.js";
 import { checkWorkflows, checkWorkflowAdapter, checkWorkflowTools } from "./catalog-workflow-self-check.js";
@@ -36,6 +37,7 @@ try {
   await checkProducts(store);
   await checkAreas(store);
   await checkWorkflows(store);
+  await checkSearch(store);
   await checkAncestors(store);
   await checkAncestorRaces(store);
   const before = await db.prepare("SELECT COUNT(*) AS n FROM products").first<{ n: number }>();
@@ -54,6 +56,7 @@ try {
   const env = { DB: db, BUGSPRAY_ADMIN_PASSWORD: "catalog-d1-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", BUGSPRAY_TENANT_ID: "catalog-d1", BUGSPRAY_TENANT_NAME: "Catalog D1 check", QA_SUITE_PUBLIC_URL: "https://catalog.example", QA_SUITE_TOKEN: "catalog-fixture-token-at-least-32-characters" } as BugsprayBindings;
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
   await checkAncestorAdapter(api);
+  await checkSearchAdapter(api, "d1-search");
   await checkWorkflowAdapter(api);
   const { id: areaId, parent: areaParent } = await checkAreaAdapter(api);
   const server = createBugsprayMcpServer({ apiRequest: api, authenticatedDiscovery: false, apiToken: "" });
@@ -62,6 +65,7 @@ try {
   await server.connect(b); await client.connect(a);
   try {
     await checkAncestorTools(client);
+    await checkSearchTools(client, "d1-search-tools");
     const created = await client.callTool({ name: "create_product", arguments: { requestId: "d1-mcp", name: "Hosted MCP" } });
     assert.ok(!created.isError, JSON.stringify(created));
     const id = (created.structuredContent as { result: { id: string } }).result.id;

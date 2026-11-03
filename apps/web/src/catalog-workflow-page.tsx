@@ -1,3 +1,4 @@
+import { WorkflowBrowser } from "./catalog-workflow-browser";
 import { WorkflowActions } from "./catalog-workflow-actions";
 import { WorkflowHistoryView } from "./catalog-workflow-history";
 import { useEffect, useId, useRef, useState } from "react";
@@ -5,9 +6,9 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { AFField, AFFieldError, AFFieldLabel, AFModal } from "@useagentflow/ui/react/primitives";
 import { catalogApi } from "./catalog-api";
 import { ApiError, errorMessage } from "./api";
-import { createProductWorkflowSchema, type ProductArea, type WorkflowDetail, type WorkflowList, type WorkflowDefinition } from "@shared/catalog";
+import { createProductWorkflowSchema, type Product, type ProductArea, type WorkflowDetail, type WorkflowDefinition } from "@shared/catalog";
 
-import { Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Skeleton, Table, TextArea } from "./components/ui";
+import { Button, Card, CardContent, CardHeader, CardTitle, Input, Skeleton, TextArea } from "./components/ui";
 export function WorkflowForm({ area, workflow, onClose, onSaved }: { area?: ProductArea; workflow?: WorkflowDetail; onClose: () => void; onSaved?: () => void }) {
   const uid = useId(), navigate = useNavigate(), pending = useRef(false);
   const [draft, setDraft] = useState({ name: workflow?.definition.name ?? "", behavior: workflow?.definition.behavior ?? "", expectedResult: workflow?.definition.expectedResult ?? "", prerequisites: workflow?.definition.prerequisites ?? "" });
@@ -64,19 +65,10 @@ export function WorkflowForm({ area, workflow, onClose, onSaved }: { area?: Prod
   </AFModal>;
 }
 
-export function AreaWorkflows({ area, canAuthor, onChanged }: { area: ProductArea; canAuthor: boolean; onChanged?: () => void }) {
-  const [params, setParams] = useSearchParams(), cursor = params.get("cursor"), includeArchived = params.get("includeArchived") === "true";
-  const pageParams = (cursor?: string) => ({ ...(includeArchived ? { includeArchived: "true" } : {}), ...(cursor ? { cursor } : {}) });
-  const [data, setData] = useState<WorkflowList | null>(null), [error, setError] = useState(""), [creating, setCreating] = useState(false), [revision, refresh] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController(); setData(null); setError("");
-    void catalogApi.listWorkflows(area.productId, area.id, cursor, controller.signal, includeArchived).then(setData).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
-    return () => controller.abort();
-  }, [area.id, area.productId, area.version, cursor, includeArchived, revision]);
+export function AreaWorkflows({ product, area, canAuthor, onChanged }: { product: Product; area: ProductArea; canAuthor: boolean; onChanged?: () => void }) {
+  const [creating, setCreating] = useState(false);
   return <section aria-label="Area workflows" className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Workflows · {area.workflowCount}</h2>{canAuthor && area.capabilities.canCreateWorkflow && <Button onClick={() => setCreating(true)}>New workflow</Button>}</div>
-    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeArchived} onChange={e => setParams(e.target.checked ? { includeArchived: "true" } : {})} />Include archived workflows</label>
-    {error ? <div role="alert"><p>{error}</p><Button variant="secondary" onClick={() => refresh(n => n + 1)}>Retry workflows</Button></div> : !data ? <Skeleton className="h-24 w-full" /> : !data.items.length ? <EmptyState>No workflows yet. Describe behavior and its expected result to start.</EmptyState> : <Table columns={[{ key: "workflow", label: "Workflow" }, { key: "definition", label: "Saved version" }, { key: "actions", label: "Actions" }]} rows={data.items.map(w => ({ actions: canAuthor ? <WorkflowActions workflow={w} onSaved={onChanged ?? (() => refresh(n => n + 1))} /> : null, workflow: <Link className="break-words font-semibold hover:underline" to={`/products/${encodeURIComponent(w.productId)}/workflows/${encodeURIComponent(w.id)}`}>{w.name}</Link>, definition: <span className="text-xs text-slate-500">{w.effectiveArchived ? w.ownArchivedAt ? "Individually archived · " : "Hidden by archived ancestor · " : ""}Saved version {w.sequence}<br />Updated {new Date(w.updatedAt).toLocaleDateString()}</span> }))} />}
-    <div className="flex gap-3">{cursor && <Button variant="secondary" onClick={() => setParams(pageParams())}>First page</Button>}{data?.nextCursor && <Button variant="secondary" onClick={() => setParams(pageParams(data.nextCursor!))}>Next page</Button>}</div>
+    <WorkflowBrowser product={product} area={area} canAuthor={canAuthor} onChanged={onChanged} />
     {creating && <WorkflowForm area={area} onClose={() => setCreating(false)} />}
   </section>;
 }
