@@ -96,6 +96,8 @@ There is no root project `LICENSE` or project license declaration in `package.js
 
 The complete scan returned **95 advisory entries: 2 critical, 36 high, 46 moderate, 11 low, across 22 package names**. The production-only scan returned **69 entries: 2 critical, 26 high, 33 moderate, 8 low**. These are scanner advisory counts, not 95 independently exploitable application vulnerabilities. Build tools are currently in `dependencies`, so `--prod` is not equivalent to the hosted Worker attack surface.
 
+GitHub separately reported 114 default-branch vulnerability alerts during the audit branch push (2 critical, 46 high, 53 moderate, 13 low). Its underlying alert inventory was not fetched, so the difference from pnpm's 95 entries is not reconciled here. Use both inventories during remediation; do not add the counts or treat them as confirmed exploitable defects.
+
 Relevant examples:
 
 | Installed component | Reported concern | Required action |

@@ -15,6 +15,7 @@ Audit date: November 3, 2026. Source baseline: `337bb9931f3639be407341cc1e008d2e
 | Additional strict operational-script type check | Fail, exit 2 | Two errors outside the normal build's explicit include set; below |
 | `pnpm audit --json` | Advisory findings, exit 1 | 95 entries, 2 critical / 36 high / 46 moderate / 11 low |
 | `pnpm audit --prod --json` | Advisory findings, exit 1 | 69 entries, 2 critical / 26 high / 33 moderate / 8 low |
+| GitHub push-time default-branch vulnerability summary | 114 alerts reported | 2 critical / 46 high / 53 moderate / 13 low; separate inventory, not reconciled to pnpm or inspected for reachability |
 | `pnpm exec wrangler deploy --dry-run` | Blocked by environment | Worker bundled; configured image build requires Docker, which is unavailable |
 | `pnpm exec wrangler deploy --dry-run --containers-rollout=none` | Pass | Worker-only bundle validation, **not** a container build/rollout test; no deployment made |
 | Main Docker dependency-input reproduction | Fail, exit 254 | Exact files copied before its install do not include required vendor archives |
