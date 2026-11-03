@@ -39,12 +39,29 @@ try {
   assert.equal(measured[".catalog-sidebar"].width, 224); assert.equal(measured[".catalog-topbar"].height, 72);
   assert.equal(measured[".workflow-behavior"].x, 272); assert.equal(measured[".workflow-behavior"].width, 744);
   assert.equal(measured[".workflow-history-rail"].x, 1080); assert.equal(measured[".workflow-history-rail"].width, 312);
+  // Paper source: 04 computed styles for header, reading sections and right rail.
+  for (const [selector, y] of Object.entries({ ".workflow-heading": 116, ".workflow-behavior": 292, ".workflow-expected": 420, ".workflow-prerequisites": 558, ".workflow-steps": 655, ".workflow-history-rail": 292, ".workflow-references": 704 })) assert.equal(measured[selector].y, y, selector);
   await page.screenshot({ path: `${output}/04-current.png`, animations: "disabled" });
   await page.getByRole("button", { name: "Edit workflow", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
+  const dialogMeasured = await page.getByRole("dialog").evaluate(el => Object.fromEntries(["", "input", ".workflow-textarea textarea", ".workflow-prerequisite-input textarea", ".workflow-form-step textarea", ".afui-modal__footer"].map(selector => { const r = (selector ? el.querySelector(selector)! : el).getBoundingClientRect(); return [selector || "dialog", { x: r.x, y: r.y, width: r.width, height: r.height }]; })));
+  await writeFile(`${output}/dialog-measurements.json`, JSON.stringify(dialogMeasured, null, 2));
+  assert.deepEqual(dialogMeasured.dialog, { x: 290, y: 60, width: 860, height: 780 });
+  assert.equal(dialogMeasured.input.height, 42); assert.equal(dialogMeasured[".workflow-textarea textarea"].height, 122);
+  assert.equal(dialogMeasured[".workflow-prerequisite-input textarea"].height, 64); assert.equal(dialogMeasured[".workflow-form-step textarea"].height, 38);
   await page.screenshot({ path: `${output}/09-edit.png`, animations: "disabled" });
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  const historyPath = `**/api/product-workflows/${saved.id}/definitions?*`;
+  const definitions = await fetch(`${base}/api/product-workflows/${saved.id}/definitions`).then(r => r.json()) as { items: Array<{ id: string; sequence: number }>; nextCursor: string | null };
+  await page.route(historyPath, async route => {
+    const older = new URL(route.request().url()).searchParams.get("cursor") === "visual-page-two";
+    await route.fulfill({ json: { ...definitions, items: definitions.items.filter(d => older ? d.sequence === 1 : d.sequence > 1), nextCursor: older ? null : "visual-page-two" } });
+  });
+  await page.goto(`${url}?context=review`);
+  await page.getByRole("button", { name: "Older saved versions", exact: true }).click();
   await page.getByRole("button", { name: "Saved version 1", exact: true }).click();
+  assert.equal(new URL(page.url()).searchParams.get("context"), "review");
+  await page.unroute(historyPath);
   await expect(page.getByText("Read-only saved version. Earlier expectations stay unchanged.")).toBeVisible();
   await page.screenshot({ path: `${output}/05-historical.png`, animations: "disabled" });
   await page.setViewportSize({ width: 390, height: 844 });
