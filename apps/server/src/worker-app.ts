@@ -1194,6 +1194,7 @@ function accessVerifier(env: BugsprayBindings) {
   return async (assertion: string) => resolveTenantMember(env, await verifier!(assertion));
 }
 
+/** Resolves an already-verified Access identity, enrolling new signup-domain users as reviewers. */
 export async function resolveTenantMember(env: BugsprayBindings, identity: AccessIdentity): Promise<AccessIdentity> {
   let row = await first(env.DB, "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [identity.email]);
   const bootstrapOwner = normalizeEmail(env.BUGSPRAY_BOOTSTRAP_OWNER_EMAIL);
@@ -1209,6 +1210,22 @@ export async function resolveTenantMember(env: BugsprayBindings, identity: Acces
       auditStatement(env, identity.email, "BOOTSTRAP_OWNER", "/api/members", 201)
     ]);
     row = await first(env.DB, "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [identity.email]);
+  }
+  const email = normalizeEmail(identity.email);
+  if (!row && email && readTenantDeployment(env).signupDomains.includes(email.split("@")[1])) {
+    const timestamp = nowIso();
+    const target = `/api/members/${email}`;
+    // Member deletion and its retained audit event are atomic; removal must block automatic re-enrollment.
+    await env.DB.batch([
+      statement(env.DB, `INSERT INTO tenant_memberships (email, role, created_at, updated_at)
+        SELECT ?, 'reviewer', ?, ?
+        WHERE NOT EXISTS (SELECT 1 FROM audit_events WHERE action = 'DELETE_MEMBER' AND target = ? COLLATE NOCASE)
+          AND EXISTS (SELECT 1 FROM tenant_memberships WHERE role = 'owner')
+        ON CONFLICT(email) DO NOTHING`, [email, timestamp, timestamp, target]),
+      statement(env.DB, `INSERT INTO audit_events (id, actor, action, target, status, created_at)
+        SELECT ?, ?, 'DOMAIN_SIGNUP', ?, 201, ? WHERE changes() > 0`, [makeId("audit"), email, target, timestamp])
+    ]);
+    row = await first(env.DB, "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [email]);
   }
   const role = String(row?.role || "");
   if (!isTenantRole(role)) throw new Error("The Cloudflare Access identity is not a member of this bugspray tenant.");

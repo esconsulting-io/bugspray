@@ -26,6 +26,7 @@
   },
   "humanAccess": {
     "mode": "cloudflare-access",
+    "signupDomains": ["datarobot.com"],
     "teamDomain": "https://esconsultingteam.cloudflareaccess.com",
     "audience": "2c12b61403c929d263e618f0def1b106d942bb508a9a4f709d74ca48696ea268",
     "applicationId": "f571119b-529b-41d9-8196-dc7b8a5bc3ed",

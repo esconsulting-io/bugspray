@@ -180,6 +180,10 @@ The deploy phase requires `BUGSPRAY_BACKUP_KEY` and `CLOUDFLARE_API_TOKEN`. It l
 
 After deployment, the bootstrap owner visits the tenant hostname and authenticates through Cloudflare Access. The application independently validates the Access JWT issuer, audience, signature, and lifetime, then creates the first owner only when the membership table is empty and the email exactly matches the bootstrap value.
 
+To allow first-login signup for a company, set `humanAccess.signupDomains` in that tenant's manifest to an explicit list such as `["datarobot.com"]`, and allow the same domain in its Cloudflare Access human policy. After Access verifies the email, Bugspray creates a `reviewer` membership for new users of the exact domain; subdomains and suffix lookalikes do not match. Existing memberships keep their roles. Other tenants remain invitation-only unless they opt in.
+
+Removing a member blocks automatic signup for that email, even on an allowed domain. An owner can explicitly invite the email back with `reviewer` or `read_only` access. Keep the retained `DELETE_MEMBER` audit events: signup uses those atomic removal records to prevent removed users from re-enrolling. Domain signup never grants `admin` or `owner` roles.
+
 Successful tenant HTML responses set a 180-day, HTTP-only browser hint containing only the tenant ID. The apex validates that ID against the active broker registry before redirecting. Clearing browser data, using private browsing, or switching devices removes the convenience but does not change membership; Cloudflare Access and the tenant membership table remain authoritative.
 
 The owner opens Settings to add people as `reviewer` or `read_only`. The product API rejects every attempt to create, promote, demote, or remove an `owner` or `admin`; elevated access has no self-service product path.

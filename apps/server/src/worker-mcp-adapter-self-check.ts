@@ -78,6 +78,7 @@ for (const file of (await readdir(path.join(rootDir, "migrations"))).filter((nam
 const sqliteD1 = createSqliteD1(database, { maxBindParameters: 100 });
 let assigneeLookupGate: { entered: () => void; release: Promise<void> } | null = null;
 let failNextBatch = false;
+let pendingBatch = Promise.resolve();
 const db = {
   prepare(sql: string) {
     const prepared = sqliteD1.prepare(sql);
@@ -104,7 +105,10 @@ const db = {
       failNextBatch = false;
       throw new Error("Injected finding batch failure");
     }
-    return sqliteD1.batch(statements);
+    // D1 serializes transaction batches; concurrent logins must not nest SQLite transactions.
+    const result = pendingBatch.then(() => sqliteD1.batch(statements));
+    pendingBatch = result.then(() => undefined, () => undefined);
+    return result;
   }
 };
 
@@ -182,6 +186,74 @@ assert.equal((await resolveTenantMember(bindings, {
   email: "reviewer@example.com",
   name: null
 })).role, "reviewer");
+
+// Domain signup is opt-in and creates only ordinary reviewer access.
+const signupBindings = {
+  ...bindings,
+  BUGSPRAY_HUMAN_AUTH_MODE: "cloudflare-access",
+  BUGSPRAY_ACCESS_TEAM_DOMAIN: "https://syncly.cloudflareaccess.com",
+  BUGSPRAY_ACCESS_AUD: "signup-self-check",
+  BUGSPRAY_SIGNUP_DOMAINS: '["datarobot.com"]'
+};
+const domainIdentity = { id: "access-domain-reviewer", email: "alex@datarobot.com", name: "Alex" };
+
+// Domain signup cannot occupy an empty tenant before its bootstrap owner joins.
+const unownedDatabase = new DatabaseSync(":memory:");
+unownedDatabase.exec(await readFile(path.join(rootDir, "migrations/0007_tenant_memberships.sql"), "utf8"));
+const unownedBindings = {
+  ...signupBindings,
+  DB: createSqliteD1(unownedDatabase) as unknown as D1Database,
+  BUGSPRAY_BOOTSTRAP_OWNER_EMAIL: "owner@datarobot.com"
+};
+await assert.rejects(() => resolveTenantMember(unownedBindings, domainIdentity), /not a member/);
+assert.equal((await resolveTenantMember(unownedBindings, { id: "access-bootstrap", email: "owner@datarobot.com", name: null })).role, "owner");
+assert.equal((await resolveTenantMember(unownedBindings, domainIdentity)).role, "reviewer");
+unownedDatabase.close();
+
+assert.equal((await resolveTenantMember(signupBindings, domainIdentity)).role, "reviewer");
+assert.equal(database.prepare("SELECT role FROM tenant_memberships WHERE email = ?").get(domainIdentity.email)?.role, "reviewer");
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'DOMAIN_SIGNUP' AND actor = ?").get(domainIdentity.email)?.count, 1);
+
+// Repeated and concurrent first logins neither duplicate the member nor elevate their role.
+assert.equal((await resolveTenantMember(signupBindings, domainIdentity)).role, "reviewer");
+const concurrentIdentity = { id: "access-domain-concurrent", email: "sam@datarobot.com", name: null };
+const joined = await Promise.all([
+  resolveTenantMember(signupBindings, concurrentIdentity),
+  resolveTenantMember(signupBindings, concurrentIdentity)
+]);
+assert.deepEqual(joined.map(identity => identity.role), ["reviewer", "reviewer"]);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM tenant_memberships WHERE email = ?").get(concurrentIdentity.email)?.count, 1);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'DOMAIN_SIGNUP' AND actor = ?").get(concurrentIdentity.email)?.count, 1);
+
+// Existing administrative and restricted memberships keep their authoritative roles.
+for (const role of ["admin", "read_only"] as const) {
+  const email = `${role}@datarobot.com`;
+  database.prepare("INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, ?, 'now', 'now')").run(email, role);
+  assert.equal((await resolveTenantMember(signupBindings, { id: `access-${role}`, email, name: null })).role, role);
+}
+
+// Exact-domain matching rejects other companies, suffix lookalikes, subdomains, and malformed emails.
+for (const email of ["alex@example.com", "alex@datarobot.com.example.com", "alex@team.datarobot.com", "alex@@datarobot.com"]) {
+  await assert.rejects(() => resolveTenantMember(signupBindings, { id: "access-wrong-domain", email, name: null }), /not a member/);
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM tenant_memberships WHERE email = ?").get(email)?.count, 0);
+}
+await assert.rejects(() => resolveTenantMember(bindings, { id: "access-invite-only", email: "invite@datarobot.com", name: null }), /not a member/);
+
+// A retained, atomic member-deletion event prevents automatic re-enrollment.
+database.prepare("DELETE FROM tenant_memberships WHERE email = ?").run(domainIdentity.email);
+database.prepare("INSERT INTO audit_events (id, actor, action, target, status, created_at) VALUES (?, ?, 'DELETE_MEMBER', ?, 200, 'now')")
+  .run("audit-domain-removal", "owner@example.com", `/api/members/${domainIdentity.email}`);
+await assert.rejects(() => resolveTenantMember(signupBindings, domainIdentity), /not a member/);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'DOMAIN_SIGNUP' AND actor = ?").get(domainIdentity.email)?.count, 1);
+
+// Explicit re-invitation works after removal and preserves the owner-selected role.
+database.prepare("INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, 'read_only', 'now', 'now')").run(domainIdentity.email);
+assert.equal((await resolveTenantMember(signupBindings, domainIdentity)).role, "read_only");
+
+// Membership and audit writes fail together; a failed audit must not grant access.
+failNextBatch = true;
+await assert.rejects(() => resolveTenantMember(signupBindings, { id: "access-failed-signup", email: "morgan@datarobot.com", name: null }), /Injected finding batch failure/);
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM tenant_memberships WHERE email = 'morgan@datarobot.com'").get()?.count, 0);
 const managedPlaintext = "bs_self_check_1234567890123456789012345678901234567890";
 database.prepare(
   `INSERT INTO service_tokens (id, name, token_hash, scopes, expires_at, created_by, created_at)

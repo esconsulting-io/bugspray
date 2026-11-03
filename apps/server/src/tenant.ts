@@ -6,6 +6,7 @@ export type TenantBindings = {
   BUGSPRAY_HUMAN_AUTH_MODE?: string;
   BUGSPRAY_ACCESS_TEAM_DOMAIN?: string;
   BUGSPRAY_ACCESS_AUD?: string;
+  BUGSPRAY_SIGNUP_DOMAINS?: string;
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
   QA_SUITE_PUBLIC_URL: string;
 };
@@ -16,6 +17,7 @@ export type TenantDeployment = {
   humanAuthMode: HumanAuthMode;
   accessAudience: string | null;
   accessTeamDomain: string | null;
+  signupDomains: string[];
   enforcePublicOrigin: boolean;
   publicOrigin: string;
 };
@@ -56,6 +58,25 @@ export function readTenantDeployment(env: TenantBindings): TenantDeployment {
     }
   }
 
+  let signupDomains: string[] = [];
+  if (env.BUGSPRAY_SIGNUP_DOMAINS?.trim()) {
+    const domainPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+    let configured: unknown;
+    try {
+      configured = JSON.parse(env.BUGSPRAY_SIGNUP_DOMAINS);
+    } catch {
+      throw new Error("BUGSPRAY_SIGNUP_DOMAINS must be a JSON array of email domains.");
+    }
+    if (!Array.isArray(configured) || configured.length > 20 ||
+      configured.some(domain => typeof domain !== "string" || !domainPattern.test(domain.toLowerCase()))) {
+      throw new Error("BUGSPRAY_SIGNUP_DOMAINS must contain at most 20 exact email domains.");
+    }
+    signupDomains = [...new Set((configured as string[]).map(domain => domain.toLowerCase()))];
+    if (signupDomains.length && humanAuthMode !== "cloudflare-access") {
+      throw new Error("Domain signup requires Cloudflare Access authentication.");
+    }
+  }
+
   const enforcePublicOrigin = env.BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?.trim() !== "0";
   return {
     id,
@@ -63,6 +84,7 @@ export function readTenantDeployment(env: TenantBindings): TenantDeployment {
     humanAuthMode,
     accessAudience,
     accessTeamDomain,
+    signupDomains,
     enforcePublicOrigin,
     publicOrigin
   };
