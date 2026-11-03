@@ -1,6 +1,9 @@
 import { api } from "./api";
-import type { CatalogMutation, Product, ProductList, ProductArea, ProductAreaList, WorkflowDetail, WorkflowList } from "@shared/catalog";
+import type { CatalogMutation, Product, ProductList, ProductArea, ProductAreaList, WorkflowDetail, WorkflowList, WorkflowDefinitionDetail, WorkflowDefinitionList } from "@shared/catalog";
 export const catalogApi = {
+  updateWorkflow: (id: string, body: unknown) => api<CatalogMutation>(`/api/product-workflows/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) }),
+  getDefinition: (id: string, definitionId: string, signal?: AbortSignal) => api<WorkflowDefinitionDetail>(`/api/product-workflows/${encodeURIComponent(id)}/definitions/${encodeURIComponent(definitionId)}`, { signal }),
+  listDefinitions: (id: string, cursor: string | null, signal?: AbortSignal) => api<WorkflowDefinitionList>(`/api/product-workflows/${encodeURIComponent(id)}/definitions?${new URLSearchParams({ limit: "20", ...(cursor ? { cursor } : {}) })}`, { signal }),
   createWorkflow: (areaId: string, body: unknown) => api<CatalogMutation>(`/api/product-areas/${encodeURIComponent(areaId)}/workflows`, { method: "POST", body: JSON.stringify(body) }),
   getWorkflow: (id: string, productId: string, signal?: AbortSignal) => api<WorkflowDetail>(`/api/product-workflows/${encodeURIComponent(id)}?productId=${encodeURIComponent(productId)}`, { signal }),
   listWorkflows: (productId: string, areaId: string, cursor: string | null, signal?: AbortSignal) => api<WorkflowList>(`/api/product-workflows?${new URLSearchParams({ productId, areaId, ...(cursor ? { cursor } : {}) })}`, { signal }),

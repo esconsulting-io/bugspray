@@ -15,7 +15,7 @@ await withCatalogServer(async base => {
     try {
       const names = (await client.listTools()).tools.map(t => t.name);
       for (const name of ["list_products", "get_product", "create_product", "update_product", "list_product_areas", "get_product_area", "create_product_area", "update_product_area"]) assert.ok(names.includes(name));
-      for (const name of ["create_product_workflow", "get_product_workflow", "list_product_workflows"]) assert.ok(names.includes(name));
+      for (const name of ["create_product_workflow", "get_product_workflow", "list_product_workflows", "update_product_workflow", "list_workflow_definitions", "get_workflow_definition"]) assert.ok(names.includes(name));
       const created = await client.callTool({ name: "create_product", arguments: { requestId: `mcp-${authenticatedDiscovery}`, name: `MCP ${authenticatedDiscovery}` } });
       assert.ok(!created.isError, JSON.stringify(created));
       const id = (created.structuredContent as { result: { id: string } }).result.id;

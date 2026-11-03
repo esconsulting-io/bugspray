@@ -11,8 +11,9 @@ export const productListSchema = z.object({ limit: z.coerce.number().int().min(1
 export const workflowContentSchema = z.object({ name: catalogName, behavior: z.string().min(1).max(16000).refine(value => value.trim().length > 0, "Enter behavior."), expectedResult: z.string().min(1).max(16000).refine(value => value.trim().length > 0, "Enter an expected result."), prerequisites: z.string().max(8000).nullable().optional(), steps: z.array(z.string().min(1).max(2000).refine(value => value.trim().length > 0, "Enter step text.")).max(100).default([]) }).strict()
   .refine(value => new TextEncoder().encode(JSON.stringify({ name: value.name, behavior: value.behavior, expectedResult: value.expectedResult, prerequisites: value.prerequisites ?? null, steps: value.steps })).byteLength <= 256 * 1024, "Workflow content exceeds 256 KiB.");
 export const createProductWorkflowSchema = workflowContentSchema.safeExtend({ requestId: catalogRequestId });
+export const updateProductWorkflowSchema = z.object({ requestId: catalogRequestId, expectedVersion: catalogVersion, name: catalogName.optional(), behavior: workflowContentSchema.shape.behavior.optional(), expectedResult: workflowContentSchema.shape.expectedResult.optional(), prerequisites: workflowContentSchema.shape.prerequisites, steps: workflowContentSchema.shape.steps.removeDefault().optional() }).strict();
 export const workflowListSchema = productListSchema.extend({ productId: z.string().min(1), areaId: z.string().min(1).optional() });
-export const catalogCapabilitiesSchema = z.object({ canCreateProduct: z.boolean(), canUpdateProduct: z.boolean(), canCreateArea: z.boolean().default(false), canUpdateArea: z.boolean().default(false), canCreateWorkflow: z.boolean().optional() });
+export const catalogCapabilitiesSchema = z.object({ canCreateProduct: z.boolean(), canUpdateProduct: z.boolean(), canCreateArea: z.boolean().default(false), canUpdateArea: z.boolean().default(false), canCreateWorkflow: z.boolean().optional(), canUpdateWorkflow: z.boolean().optional() });
 const identity = { id: z.string(), name: z.string(), description: z.string().nullable(), ownArchivedAt: z.string().nullable(), effectiveArchived: z.boolean(), version: catalogVersion, author: z.string(), createdAt: z.string(), updatedAt: z.string(), url: z.string(), capabilities: catalogCapabilitiesSchema };
 export const productSchema = z.object({ ...identity, areaCount: z.number().int().nonnegative().default(0), workflowCount: z.number().int().nonnegative().default(0) });
 export const productAreaSchema = productSchema.extend({ productId: z.string() });
@@ -35,3 +36,10 @@ export type WorkflowDefinition = z.infer<typeof workflowDefinitionSchema>;
 export type CatalogMutation = z.infer<typeof catalogMutationResponseSchema>;
 export type ProductList = z.infer<typeof productListResponseSchema>;
 export function catalogNameKey(name: string) { return name.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase(); }
+
+export const workflowDefinitionListSchema = z.object({ workflowId: z.string(), version: catalogVersion, currentDefinitionId: z.string(), items: z.array(workflowDefinitionSchema), nextCursor: z.string().nullable() });
+export type WorkflowDefinitionList = z.infer<typeof workflowDefinitionListSchema>;
+
+export const workflowDefinitionDetailSchema = workflowDefinitionSchema.extend({ version: catalogVersion, currentDefinitionId: z.string(), url: z.string() });
+
+export type WorkflowDefinitionDetail = z.infer<typeof workflowDefinitionDetailSchema>;
