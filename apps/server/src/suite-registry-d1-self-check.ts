@@ -20,7 +20,7 @@ try {
     await proxy.env.DB.batch(unstable_splitSqlQuery(migration).map(s => proxy.env.DB.prepare(s)));
   }
   await proxy.env.DB.exec("CREATE TABLE settings (id INTEGER PRIMARY KEY, github_installation_id INTEGER, github_repository_id INTEGER, github_repository TEXT); INSERT INTO settings (id) VALUES (1)");
-  await proxy.env.DB.exec("CREATE TABLE artifacts (id TEXT PRIMARY KEY)");
+  await proxy.env.DB.exec("CREATE TABLE artifacts (id TEXT PRIMARY KEY,filename TEXT,mime_type TEXT,size_bytes INTEGER)");
   await checkAutomaticInventoryStore(createD1SuiteRegistryStore(proxy.env.DB));
   await checkSuiteDiscoveryStore(createD1SuiteRegistryStore(proxy.env.DB));
   console.log("Suite registry actual local D1: same validation, scope, freshness, concurrency and immutability contract passed");

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { currentWorkflowBatchSchema, exactDefinitionBatchSchema, type CurrentWorkflowBatch, type ExactDefinitionBatch } from "../../shared/catalog-retrieval.js";
+import { readWorkflowVideos } from "./catalog-video-read.js";
 import { workflowLifecycle } from "./catalog-workflow-lifecycle.js";
 import { workflowHistory } from "./catalog-workflow-history.js";
 import { catalogNameKey, createProductWorkflowSchema, workflowListSchema, type ProductWorkflow, type WorkflowDetail } from "../../shared/catalog.js";
@@ -45,7 +46,7 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
       return { ...entity(row), definition: { id: String(row.definition_id), workflowId: id, sequence: Number(row.sequence),
         name: String(row.definition_name), behavior: String(row.behavior), expectedResult: String(row.expected_result),
         prerequisites: row.prerequisites === null ? null : String(row.prerequisites), steps: JSON.parse(String(row.steps_json)),
-        videos: [], author: String(row.definition_author), createdAt: String(row.definition_created_at) } };
+        videos: await readWorkflowVideos(store, id, String(row.definition_id)), author: String(row.definition_author), createdAt: String(row.definition_created_at) } };
     },
     async listWorkflows(raw: unknown) {
       const { productId, areaId, limit, cursor, includeArchived, query } = parseCatalog(workflowListSchema, raw);

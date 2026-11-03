@@ -142,7 +142,7 @@ export async function checkLifecycleTools(client: import("@modelcontextprotocol/
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY)"); initializeCatalog(db);
+  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys = ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY,finding_id TEXT,repro_run_id TEXT,kind TEXT,filename TEXT,mime_type TEXT,size_bytes INTEGER,storage_path TEXT,created_at TEXT)"); initializeCatalog(db);
   try { await checkLifecycle(createSqliteCatalogStore(db)); } finally { db.close(); }
   console.log("Workflow lifecycle SQLite identity, admission, receipts, rollback, contention and history checks passed");
 }

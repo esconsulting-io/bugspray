@@ -16,7 +16,8 @@ export async function authenticateManagedServiceToken(
   if (!row || row.revoked_at || (row.expires_at && String(row.expires_at) <= new Date().toISOString())) return null;
   const scopes = parseScopes(row.scopes);
   const catalogReadViaMcp = requiredScope === "read" && /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+(?:\/workflows)?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|definitions(?:\/[^/]+)?))?)?)$/.test(pathname) && scopes.includes("mcp");
-  if (!scopes.includes(requiredScope) && !catalogReadViaMcp) return null;
+  const videoReadViaMcp = requiredScope === "read" && /^\/api\/product-workflows\/[^/]+\/videos(?:\/[^/]+\/download)?$/.test(pathname) && scopes.includes("mcp");
+  if (!scopes.includes(requiredScope) && !catalogReadViaMcp && !videoReadViaMcp) return null;
   const now = new Date();
   const lastUsed = row.last_used_at ? Date.parse(String(row.last_used_at)) : 0;
   if (!Number.isFinite(lastUsed) || now.getTime() - lastUsed > 60 * 60 * 1000) {
@@ -27,6 +28,10 @@ export async function authenticateManagedServiceToken(
 
 export function requiredServiceTokenScope(method: string, pathname: string): ServiceTokenScope | null {
   if (isCatalogBatchRead(method, pathname)) return "read";
+  if (/^\/api\/product-workflows\/[^/]+\/videos(?:\/[^/]+\/download)?$/.test(pathname)) {
+    if (["GET", "HEAD"].includes(method) || (method === "POST" && pathname.endsWith("/download"))) return "read";
+    return method === "POST" && pathname.endsWith("/videos") ? "mcp" : null;
+  }
   if (/^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+(?:\/workflows)?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|definitions(?:\/[^/]+)?))?)?)$/.test(pathname)) {
     if (["GET", "HEAD"].includes(method)) return "read";
     if ((method === "POST" && (/^\/api\/product-workflows\/[^/]+\/(?:move|archive|restore)$/.test(pathname) || pathname === "/api/products" || /^\/api\/product-areas\/[^/]+\/workflows$/.test(pathname) || /^\/api\/products\/[^/]+\/areas$/.test(pathname))) || (method === "PATCH" && /^\/api\/(?:products|product-areas|product-workflows)\/[^/]+$/.test(pathname))) return "mcp";

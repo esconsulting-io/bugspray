@@ -42,7 +42,7 @@ These are live reads, not a transactionally frozen catalog snapshot. The current
 
 Disabled or mismatched configuration returns `unavailable`. No matches returns an explicit empty list. Archived products retain historical declarations. Each manifest is validated and its digest checked through the registry read contract. Links are read-only and candidate-bound; they do not assert current PR freshness, test execution or compatibility with the displayed definition. The Suites page independently shows freshness as current, superseded or unverified. No editable suite mappings, catalog suite columns, command execution or results tables are added.
 
-Rename, same-product move, behavioral edits, archive and restore retain workflow identity and declarations. Replacement workflows receive new IDs and inherit no suite links: repositories must explicitly update manifests. Reference-video replacement belongs to SYN-1328/SYN-1329/SYN-1330 and must preserve this same identity/history contract; it is not implemented or verified by this change.
+Rename, same-product move, behavioral edits, archive and restore retain workflow identity and declarations. Replacement workflows receive new IDs and inherit no suite links: repositories must explicitly update manifests. After integrating reference videos, exact batch reads preserve each saved definition’s attachment set, including an earlier empty set and a one-clip set after a later clip is appended. SQLite/D1, HTTP/MCP and browser checks cover these historical associations. The landed API appends videos and has no replacement operation; reference-video replacement acceptance remains unverified. Keep SYN-1427/SYN-1429 open for that gap.
 
 ## Verification and preview
 

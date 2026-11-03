@@ -1,3 +1,4 @@
+import { CatalogVideoPanel } from "./catalog-video-panel";
 import { useState } from "react";
 import { ChevronRight, Link as LinkIcon } from "lucide-react";
 import type { WorkflowDetail, WorkflowDefinition } from "@shared/catalog";
@@ -33,13 +34,14 @@ export function WorkflowReferences({ workflow, definition }: { workflow: Workflo
   </div>;
 }
 
-export function WorkflowDefinitionView({ workflow, definition: selected, references = true }: { workflow: WorkflowDetail; definition?: WorkflowDefinition; references?: boolean }) {
+export function WorkflowDefinitionView({ workflow, definition: selected, references = true, onSaved }: { onSaved?: () => void; workflow: WorkflowDetail; definition?: WorkflowDefinition; references?: boolean }) {
   const d = selected ?? workflow.definition;
   return <div className="workflow-definition">
     <section className="workflow-behavior"><h2>Behavior</h2><p>{d.behavior}</p></section>
     <section className="workflow-expected"><h2>Expected result</h2><p>{d.expectedResult}</p></section>
     {d.prerequisites !== null && <section className="workflow-prerequisites"><h2>Prerequisites</h2><p>{d.prerequisites}</p></section>}
     {d.steps.length > 0 && <section className="workflow-steps"><div className="workflow-steps-label"><h2 aria-label="Ordered steps">Steps</h2><span>{d.steps.length} {d.steps.length === 1 ? "step" : "steps"}</span></div><ol>{d.steps.map((step, i) => <li key={i}><span aria-hidden="true" data-step={i + 1} /><p>{step}</p></li>)}</ol></section>}
+    <CatalogVideoPanel workflow={workflow} definition={d} onSaved={onSaved} />
     {references && <WorkflowReferences workflow={workflow} definition={d} />}
   </div>;
 }

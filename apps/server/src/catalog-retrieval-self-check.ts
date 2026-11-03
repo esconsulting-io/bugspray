@@ -1,3 +1,4 @@
+import { videoFixture } from "./catalog-video-self-check.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { createCatalog } from "./catalog.js";
@@ -62,8 +63,15 @@ export async function checkRetrievalTools(client: Client) {
   const w = await call("create_product_workflow", { requestId: "batch-tool-w", areaId: a.result.id, name: "Batch workflow", behavior: "Before", expectedResult: "Before" });
   const args = { productId: p.result.id, workflowIds: [w.result.id, "invalid", crypto.randomUUID()] };
   assert.deepEqual((await call("resolve_current_workflows", args)).items.map((i: any) => i.status), ["resolved", "invalid", "unavailable"]);
-  await call("update_product_workflow", { workflowId: w.result.id, requestId: "batch-tool-edit", expectedVersion: 1, expectedResult: "After" });
-  await call("archive_product_workflow", { workflowId: w.result.id, requestId: "batch-tool-archive", expectedVersion: 2 });
+  const attached = await call("attach_workflow_video", { workflowId: w.result.id, requestId: "batch-tool-video", expectedVersion: 1, title: "Earlier clip", video: await videoFixture() });
+  const edited = await call("update_product_workflow", { workflowId: w.result.id, requestId: "batch-tool-edit", expectedVersion: 2, expectedResult: "After" });
+  await call("attach_workflow_video", { workflowId: w.result.id, requestId: "batch-tool-later-video", expectedVersion: 3, title: "Later clip", video: await videoFixture("webm") });
+  await call("archive_product_workflow", { workflowId: w.result.id, requestId: "batch-tool-archive", expectedVersion: 4 });
+  const versions = await call("resolve_workflow_definitions", { productId: p.result.id, references: [w.result.definitionId, attached.result.definitionId, edited.result.definitionId].map(definitionId => ({ workflowId: w.result.id, definitionId })) });
+  assert.deepEqual(versions.items.map((item: any) => item.status), ["archived", "archived", "archived"]);
+  assert.deepEqual(versions.items.map((item: any) => item.definition.videos.length), [0, 1, 1]);
+  assert.deepEqual(versions.items[1].definition.videos, versions.items[2].definition.videos);
+  assert.equal((await call("get_product_workflow", { workflowId: w.result.id })).definition.videos.length, 2);
   const exact = await call("resolve_workflow_definitions", { productId: p.result.id, references: [{ workflowId: w.result.id, definitionId: w.result.definitionId }] });
   assert.equal(exact.items[0].status, "archived"); assert.equal(exact.items[0].definition.expectedResult, "Before");
   assert.equal((await client.callTool({ name: "resolve_current_workflows", arguments: { ...args, workflowIds: Array(51).fill(w.result.id) } })).isError, true);
@@ -72,7 +80,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (const path of ["/api/product-workflows/resolve-current", "/api/product-workflows/resolve-definitions"]) {
     assert.equal(tenantRoleAllowsRequest("read_only", "POST", path), true); assert.equal(requiredServiceTokenScope("POST", path), "read");
   }
-  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys=ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY)"); initializeCatalog(db);
+  const db = new DatabaseSync(":memory:"); db.exec("PRAGMA foreign_keys=ON; CREATE TABLE artifacts(id TEXT PRIMARY KEY,filename TEXT,mime_type TEXT,size_bytes INTEGER)"); initializeCatalog(db);
   try { await checkRetrieval(createSqliteCatalogStore(db)); } finally { db.close(); }
   console.log("Bounded catalog batch retrieval, product isolation, exact history and lifecycle passed");
 }

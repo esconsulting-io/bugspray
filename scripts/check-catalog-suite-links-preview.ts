@@ -42,6 +42,23 @@ try {
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), page.url());
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Workflow narrow layout");
   await page.screenshot({ path: "/tmp/syn-1427-browser/workflow-history-narrow.png", fullPage: true, animations: "disabled" });
+  if (fixture.videoDefinitionId) {
+    await expect(page.locator("video")).toHaveCount(0);
+    await page.goto(`${base}/products/${fixture.productId}/workflows/${fixture.workflowId}?definitionId=${fixture.videoDefinitionId}`);
+    await expect(page.getByRole("region", { name: "Reference video: Earlier synthetic reference", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Reference video: Later synthetic reference", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Registered suite declarations" })).toBeVisible();
+    await expect(page.locator("video")).toHaveCount(1);
+    await expect.poll(() => page.locator("video").evaluate(v => Number.isFinite((v as HTMLVideoElement).duration) && (v as HTMLVideoElement).duration > 0)).toBe(true);
+    await page.locator("[data-video-player]").focus(); await page.keyboard.press("k");
+    await expect.poll(() => page.locator("video").evaluate(v => (v as HTMLVideoElement).currentTime)).toBeGreaterThan(0.1);
+    await page.keyboard.press("k");
+    await page.screenshot({ path: "/tmp/syn-1427-browser/exact-earlier-video.png", fullPage: true, animations: "disabled" });
+    await page.goto(`${base}/products/${fixture.productId}/workflows/${fixture.workflowId}`);
+    await expect(page.getByRole("region", { name: /Reference video:/ })).toHaveCount(2);
+    await expect(page.getByRole("heading", { name: "Registered suite declarations" })).toBeVisible();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "Current workflow videos and suite links narrow layout");
+  }
   await page.route("**/api/product-workflows/resolve-current", route => route.fulfill({ status: 503, json: { error: "Synthetic catalog outage" } }));
   await page.goto(suites);
   await page.getByRole("button", { name: /Synthetic navigation/ }).click();
@@ -50,5 +67,5 @@ try {
   await page.getByRole("button", { name: "Refresh workflow references" }).click();
   await expect(page.getByText("Archived / inactive", { exact: false })).toBeVisible();
   assert.deepEqual(errors, []);
-  console.log("Anonymous API/page, actual imported suite resolution, reverse links, archived/missing/outage recovery, copy IDs/revision links and narrow layout passed");
+  console.log("Anonymous API/page, actual imported suite resolution, reverse links, archived/missing/outage recovery, copy IDs/revision links, optional exact historical videos and narrow layout passed");
 } finally { await browser.close(); }

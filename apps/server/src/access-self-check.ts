@@ -1,3 +1,4 @@
+import { videoFixture } from "./catalog-video-self-check.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import express from "express";
@@ -128,6 +129,22 @@ try {
     headers: { Authorization: `Bearer ${apiToken}` },
     body: seededForm
   }, 201);
+  const catalogHeaders = { "Content-Type": "application/json", Authorization: `Bearer ${apiToken}` };
+  const catalogPost = <T>(route: string, body: unknown, status = 201) => responseJson<T>(`${baseUrl}/api${route}`, { method: "POST", headers: catalogHeaders, body: JSON.stringify(body) }, status);
+  const product = await catalogPost<{ result: { id: string } }>("/products", { requestId: "access-video-p", name: "Video access fixture" });
+  const area = await catalogPost<{ result: { id: string } }>(`/products/${product.result.id}/areas`, { requestId: "access-video-a", name: "References" });
+  const workflow = await catalogPost<{ result: { id: string } }>(`/product-areas/${area.result.id}/workflows`, { requestId: "access-video-w", name: "Synthetic access video", behavior: "Open", expectedResult: "Visible" });
+  const videoRoute = `/product-workflows/${workflow.result.id}/videos`;
+  await catalogPost(videoRoute, { requestId: "access-video-attach", expectedVersion: 1, title: "Synthetic access reference", video: await videoFixture() }, 200);
+  const videos = await responseJson<{ items: { artifactId: string; url: string }[] }>(`${baseUrl}/api${videoRoute}`, { headers: catalogHeaders });
+  await responseJson(`${baseUrl}${videos.items[0].url}`, undefined, 401);
+  const videoDownload = await catalogPost<{ downloadUrl: string }>(`${videoRoute}/${videos.items[0].artifactId}/download`, {}, 200);
+  const signedVideo = new URL(videoDownload.downloadUrl);
+  const localSignedVideo = `${baseUrl}${signedVideo.pathname}${signedVideo.search}`;
+  assert.equal((await fetch(localSignedVideo)).status, 200);
+  assert.equal((await fetch(localSignedVideo, { method: "HEAD", headers: { Range: "bytes=0-15" } })).status, 206);
+  signedVideo.searchParams.set("signature", "invalid");
+  assert.equal((await fetch(`${baseUrl}${signedVideo.pathname}${signedVideo.search}`)).status, 401);
   const accessDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   const memberTimestamp = new Date().toISOString();
   accessDb.prepare(

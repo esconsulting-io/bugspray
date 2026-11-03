@@ -1,3 +1,4 @@
+import { VideoPlayer } from "./components/video-player.js";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -209,3 +210,8 @@ assert.equal(activeReproScript({
   artifacts: [candidateScript, originalScript]
 } as unknown as FindingDetail)?.id, originalScript.id);
 console.log("evidence self-check passed");
+
+const referencePlayer = renderToStaticMarkup(createElement(VideoPlayer, { artifact: { id: "reference", url: "/api/artifacts/reference" } }));
+assert.match(referencePlayer, /aria-label="Video progress"/);
+assert.match(referencePlayer, /aria-label="Playback speed slider"/);
+assert.doesNotMatch(referencePlayer, /data-repro-step-marker|Jump to repro step|Enter theater mode/);

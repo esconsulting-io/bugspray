@@ -65,6 +65,12 @@ for (const path of ["/api/suite-inventories", `/api/suite-inventories/${"a".repe
   assert.equal(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "GET", path), null);
 }
 
+for (const [method, route, scope] of [["GET", "/api/product-workflows/w/videos", "read"], ["POST", "/api/product-workflows/w/videos/a/download", "read"], ["POST", "/api/product-workflows/w/videos", "mcp"]]) {
+  assert.equal(requiredServiceTokenScope(method, route), scope);
+  assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, method, route));
+  assert.equal(Boolean(await authenticateManagedServiceToken(tenantA, tenantAToken, method, route)), scope === "read");
+  assert.equal(await authenticateManagedServiceToken(submitOnly, tenantAToken, method, route), null);
+}
 console.log("service token isolation self-check passed");
 
 function bindingsWithToken(tenantId: string, tokenHash: string, scopes = ["read"]) {
