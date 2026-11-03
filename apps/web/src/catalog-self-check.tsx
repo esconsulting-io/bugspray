@@ -1,3 +1,4 @@
+import { WorkflowResults } from "./catalog-workflow-browser.js";
 import { ArchiveBanner, EntityActions } from "./catalog-entity-actions.js";
 import { productSchema } from "../../shared/catalog.js";
 import { WorkflowActions } from "./catalog-workflow-actions.js";
@@ -55,3 +56,9 @@ assert.match(renderToStaticMarkup(<ArchiveBanner record={archivedProduct} />), /
 assert.match(renderToStaticMarkup(<ArchiveBanner record={{ ...archivedProduct, ownArchivedAt: null, archivedAncestors: [{ id: "p", kind: "product", name: "Parent" }] }} />), /Hidden by archived product/);
 assert.equal(renderToStaticMarkup(<EntityActions record={archivedProduct} onSaved={() => {}} />), "");
 assert.match(renderToStaticMarkup(<EntityActions record={{ ...archivedProduct, capabilities: { ...archivedProduct.capabilities, canRestoreProduct: true } }} onSaved={() => {}} />), /Restore product/);
+
+const noMatches = renderToStaticMarkup(<MemoryRouter><WorkflowResults data={{ items: [], nextCursor: null }} filtered canAuthor={false} onChanged={() => {}} /></MemoryRouter>);
+assert.match(noMatches, /No matching workflows/);
+const noActive = renderToStaticMarkup(<MemoryRouter><WorkflowResults data={{ items: [], nextCursor: null }} filtered={false} canAuthor={false} onChanged={() => {}} /></MemoryRouter>);
+assert.match(noActive, /No active workflows/);
+assert.match(noActive, /Include archived/);

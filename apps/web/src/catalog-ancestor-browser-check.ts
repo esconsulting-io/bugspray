@@ -35,7 +35,7 @@ export async function checkAncestorBrowser(page: Page, base: string, screenshots
     await expect(page.getByRole("link", { name: entity === "area" ? "Review section" : "Lifecycle review", exact: true })).toHaveCount(0);
     await page.getByRole("checkbox", { name: "Include archived records", exact: true }).click();
     await expect(page.getByRole("checkbox", { name: "Include archived records", exact: true })).toBeChecked();
-    await page.getByRole("link", { name: entity === "area" ? "Review section" : "Lifecycle review", exact: true }).click();
+    await (entity === "area" ? page.getByRole("region", { name: "Product areas", exact: true }) : page).getByRole("link", { name: entity === "area" ? "Review section" : "Lifecycle review", exact: true }).click();
     // Create a controlled sibling collision, then retain the user's entered name.
     if (entity === "area") await post(`/products/${p}/areas`, { requestId: "browser-an-area-collision", name: "Restore draft" });
     else await post("/products", { requestId: "browser-an-product-collision", name: "Restore draft" });

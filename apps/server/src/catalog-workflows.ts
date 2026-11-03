@@ -46,15 +46,20 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
         videos: [], author: String(row.definition_author), createdAt: String(row.definition_created_at) } };
     },
     async listWorkflows(raw: unknown) {
-      const { productId, areaId, limit, cursor, includeArchived } = parseCatalog(workflowListSchema, raw);
+      const { productId, areaId, limit, cursor, includeArchived, query } = parseCatalog(workflowListSchema, raw);
       if (!await one("SELECT id FROM products WHERE id = ?", [productId])) throw new CatalogError(404, "not_found", "Product not found.");
-      if (areaId) await parent(areaId, productId);
-      const scope = JSON.stringify(["workflows:v1", productId, areaId ?? null, includeArchived === "true"]);
+      if (areaId) {
+        const area = await one("SELECT product_id FROM product_areas WHERE id = ?", [areaId]);
+        if (!area || area.product_id !== productId) throw new CatalogError(400, "invalid_area", "Choose an area in this product.");
+      }
+      const search = query ? catalogNameKey(query) : "";
+      const scope = JSON.stringify(["workflows:v2", productId, areaId ?? null, includeArchived, search]);
       const after = catalogCursor(cursor, scope);
       const rows = await store.all(`${summarySelect} ${joins} WHERE w.product_id = ? ${areaId ? "AND w.area_id = ?" : ""}
-        ${includeArchived === "true" ? "" : "AND w.archived_at IS NULL AND a.archived_at IS NULL AND p.archived_at IS NULL"}
+        ${includeArchived ? "" : "AND w.archived_at IS NULL AND a.archived_at IS NULL AND p.archived_at IS NULL"}
+        ${search ? "AND instr(d.search_text, ?) > 0" : ""}
         ${after ? "AND (w.name_key > ? OR (w.name_key = ? AND w.id > ?))" : ""}
-        ORDER BY w.name_key, w.id LIMIT ?`, [productId, ...(areaId ? [areaId] : []), ...(after ? [after[1], after[1], after[2]] : []), limit + 1]);
+        ORDER BY w.name_key, w.id LIMIT ?`, [productId, ...(areaId ? [areaId] : []), ...(search ? [search] : []), ...(after ? [after[1], after[1], after[2]] : []), limit + 1]);
       return catalogPage(rows, limit, scope, entity);
     },
     async createWorkflow(areaId: string, raw: unknown) {

@@ -1,3 +1,4 @@
+import { checkSearch } from "./catalog-search-self-check.js";
 import { checkWorkflows } from "./catalog-workflow-self-check.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -130,6 +131,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   await checkProducts(createSqliteCatalogStore(db));
   await checkAreas(createSqliteCatalogStore(db));
   await checkWorkflows(createSqliteCatalogStore(db));
+  await checkSearch(createSqliteCatalogStore(db));
   db.close();
   console.log("Catalog SQLite validation, concurrency, replay, pagination and roles passed");
 }

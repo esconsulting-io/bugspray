@@ -12,7 +12,15 @@ export const workflowContentSchema = z.object({ name: catalogName, behavior: z.s
   .refine(value => new TextEncoder().encode(JSON.stringify({ name: value.name, behavior: value.behavior, expectedResult: value.expectedResult, prerequisites: value.prerequisites ?? null, steps: value.steps })).byteLength <= 256 * 1024, "Workflow content exceeds 256 KiB.");
 export const createProductWorkflowSchema = workflowContentSchema.safeExtend({ requestId: catalogRequestId });
 export const updateProductWorkflowSchema = z.object({ requestId: catalogRequestId, expectedVersion: catalogVersion, name: catalogName.optional(), behavior: workflowContentSchema.shape.behavior.optional(), expectedResult: workflowContentSchema.shape.expectedResult.optional(), prerequisites: workflowContentSchema.shape.prerequisites, steps: workflowContentSchema.shape.steps.removeDefault().optional() }).strict();
-export const workflowListSchema = productListSchema.extend({ productId: z.string().min(1), areaId: z.string().min(1).optional() });
+export const workflowListSchema = productListSchema.extend({
+  productId: z.string().min(1),
+  areaId: z.string().min(1).optional(),
+  query: z.string().trim().max(120).optional(),
+  includeArchived: z.union([z.boolean(), z.enum(["true", "false"])]).transform(value => value === true || value === "true").default(false),
+  // HTTP supplies strings; MCP may supply native numbers. Reject coercible non-numbers.
+  limit: z.union([z.number(), z.string().regex(/^\d+$/).transform(Number)]).pipe(z.number().int().min(1).max(100)).default(20),
+  cursor: z.string().min(1).max(16384).regex(/^[A-Za-z0-9_-]+$/).optional()
+});
 export const catalogCapabilitiesSchema = z.object({ canArchiveProduct: z.boolean().optional(), canRestoreProduct: z.boolean().optional(), canArchiveArea: z.boolean().optional(), canRestoreArea: z.boolean().optional(), canCreateProduct: z.boolean(), canUpdateProduct: z.boolean(), canCreateArea: z.boolean().default(false), canUpdateArea: z.boolean().default(false), canCreateWorkflow: z.boolean().optional(), canUpdateWorkflow: z.boolean().optional(), canMoveWorkflow: z.boolean().optional(), canArchiveWorkflow: z.boolean().optional(), canRestoreWorkflow: z.boolean().optional() });
 const identity = { archivedAncestors: z.array(z.object({ id: z.string(), kind: z.enum(["product", "area"]), name: z.string() })).default([]), id: z.string(), name: z.string(), description: z.string().nullable(), ownArchivedAt: z.string().nullable(), effectiveArchived: z.boolean(), version: catalogVersion, author: z.string(), createdAt: z.string(), updatedAt: z.string(), url: z.string(), capabilities: catalogCapabilitiesSchema };
 export const productSchema = z.object({ ...identity, areaCount: z.number().int().nonnegative().default(0), workflowCount: z.number().int().nonnegative().default(0) });

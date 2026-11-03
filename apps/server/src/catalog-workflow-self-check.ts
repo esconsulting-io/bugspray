@@ -1,3 +1,4 @@
+import { checkSearchAdapter } from "./catalog-search-self-check.js";
 import { checkLifecycle, checkLifecycleAdapter, checkLifecycleTools } from "./catalog-lifecycle-self-check.js";
 import { checkHistory, checkHistoryAdapter, checkHistoryTools } from "./catalog-history-self-check.js";
 import assert from "node:assert/strict";
@@ -10,6 +11,7 @@ import type { CatalogMutation, WorkflowDetail, WorkflowList } from "../../shared
 export const minimalWorkflow = { name: "Open account", behavior: "  Open account\n literally <text>  ", expectedResult: "Account is visible\n  with settings " };
 export const optionalWorkflow = { name: "Save profile", behavior: "Save profile changes", expectedResult: "Changes persist", prerequisites: "  Signed in\nProfile exists  ", steps: ["  Open profile  ", "Enter literal <value>\nthen save", "Reload"] };
 export async function checkWorkflowAdapter(api: (path: string, init?: RequestInit) => Promise<unknown>) {
+  await checkSearchAdapter(api);
   const save = (path: string, body: unknown) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) as Promise<CatalogMutation>;
   const p = (await save("/products", { requestId: "workflow-adapter-product", name: "Workflow adapter product" })).result.id;
   const a = (await save(`/products/${p}/areas`, { requestId: "workflow-adapter-area", name: "Account" })).result.id;
