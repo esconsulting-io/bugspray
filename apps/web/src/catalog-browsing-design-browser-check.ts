@@ -31,6 +31,7 @@ try {
   await expect(page.getByRole("heading", { name: `Catalog review ${suffix}`, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Edit product", exact: true }).click();
   const draft = page.getByRole("textbox", { name: "Product name", exact: true });
+  await expect(draft).toBeFocused();
   await draft.fill(`Preserved draft ${suffix}`);
   await mutate(`/products/${product}`, { name: `Concurrent edit ${suffix}`, expectedVersion: 1 }, "PATCH");
   await page.getByRole("button", { name: "Save product", exact: true }).click();
@@ -45,7 +46,7 @@ try {
   const region = page.getByRole("region", { name: "Workflow search", exact: true });
   await region.getByRole("searchbox", { name: "Search workflows" }).fill("50%_O'Brien");
   await region.getByRole("button", { name: "Search", exact: true }).click();
-  await expect(region.getByRole("status")).toHaveText("1 workflows on this page");
+  await expect(region.getByRole("status")).toHaveText("1 workflow on this page");
   await page.reload();
   await expect(region.getByRole("searchbox")).toHaveValue("50%_O'Brien");
   const queryUrl = new URL(page.url()); queryUrl.searchParams.delete("tab");
