@@ -83,6 +83,7 @@ import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
 import { AdminPage } from "./admin-page";
 import { CatalogWorkflowPage } from "./catalog-workflow-page";
 import { CatalogPage } from "./catalog-page";
+import { CatalogShell } from "./catalog-ui";
 import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
@@ -255,6 +256,19 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
     onSignOut?.();
   }
 
+  if (pathname === "/products" || pathname.startsWith("/products/") || pathname === "/suite-inventory") {
+    return <CatalogShell user={session.user}>
+      <RouteScrollManager />
+      <Routes>
+        <Route path="/products" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
+        <Route path="/products/:productId/workflows/:workflowId" element={<CatalogWorkflowPage />} />
+        <Route path="/products/:productId/areas/:areaId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
+        <Route path="/products/:productId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
+        <Route path="/suite-inventory" element={<SuiteInventoryPage />} />
+      </Routes>
+    </CatalogShell>;
+  }
+
   return (
     <div className="min-h-screen">
       <RouteScrollManager />
@@ -286,12 +300,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
-          <Route path="/products" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
-          <Route path="/products/:productId/workflows/:workflowId" element={<CatalogWorkflowPage />} />
-          <Route path="/products/:productId/areas/:areaId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
-          <Route path="/products/:productId" element={<CatalogPage canAuthor={session.user?.role !== "read_only"} />} />
           <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
-          <Route path="/suite-inventory" element={<SuiteInventoryPage />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/oauth/consent" element={<OAuthConsentPage />} />
@@ -436,8 +445,7 @@ export function AppNavigation({ showAdmin = false }: { showAdmin?: boolean }) {
 
   return (
     <nav aria-label="Application navigation" className="flex items-center gap-1">
-      <Link aria-current={pathname === "/suite-inventory" ? "page" : undefined} className="inline-flex h-9 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-950" to="/suite-inventory">Suites</Link>
-      <Link aria-current={pathname === "/products" || pathname.startsWith("/products/") ? "page" : undefined} className="inline-flex h-9 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-950" to="/products">Products</Link>
+      <Link aria-current={pathname === "/products" || pathname.startsWith("/products/") || pathname === "/suite-inventory" ? "page" : undefined} className="inline-flex h-9 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-950" to="/products">Catalog</Link>
       {showAdmin && (
         <Link
           aria-current={adminActive ? "page" : undefined}
