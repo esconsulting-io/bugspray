@@ -1,3 +1,4 @@
+import { checkRetrieval, checkRetrievalAdapter, checkRetrievalTools } from "./catalog-retrieval-self-check.js";
 import { checkSearch, checkSearchAdapter, checkSearchTools } from "./catalog-search-self-check.js";
 import { checkAncestors, checkAncestorAdapter, checkAncestorTools } from "./catalog-ancestor-self-check.js";
 import { checkAncestorRaces } from "./catalog-ancestor-race-self-check.js";
@@ -38,6 +39,7 @@ try {
   await checkAreas(store);
   await checkWorkflows(store);
   await checkSearch(store);
+  await checkRetrieval(store);
   await checkAncestors(store);
   await checkAncestorRaces(store);
   const before = await db.prepare("SELECT COUNT(*) AS n FROM products").first<{ n: number }>();
@@ -57,6 +59,7 @@ try {
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
   await checkAncestorAdapter(api);
   await checkSearchAdapter(api, "d1-search");
+  await checkRetrievalAdapter(api, "d1-batch");
   await checkWorkflowAdapter(api);
   const { id: areaId, parent: areaParent } = await checkAreaAdapter(api);
   const server = createBugsprayMcpServer({ apiRequest: api, authenticatedDiscovery: false, apiToken: "" });
@@ -65,6 +68,7 @@ try {
   await server.connect(b); await client.connect(a);
   try {
     await checkAncestorTools(client);
+    await checkRetrievalTools(client);
     await checkSearchTools(client, "d1-search-tools");
     const created = await client.callTool({ name: "create_product", arguments: { requestId: "d1-mcp", name: "Hosted MCP" } });
     assert.ok(!created.isError, JSON.stringify(created));
@@ -87,6 +91,9 @@ try {
     const areaTool = await client.callTool({ name: "get_product_area", arguments: { areaId, productId: areaParent } });
     assert.equal((areaTool.structuredContent as { author: string }).author, "user:d1-reviewer");
     const reader = createWorkerMcpApiRequest(env, undefined, "read_only");
+    for (const [route, body] of [["resolve-current", { productId: workflow.productId, workflowIds: [workflow.id] }], ["resolve-definitions", { productId: workflow.productId, references: [{ workflowId: workflow.id, definitionId: workflow.definitionId }] }]] as const) {
+      assert.ok(await reader(`/product-workflows/${route}`, { method: "POST", body: JSON.stringify(body) }));
+    }
     for (const path of [`/products/${id}`, `/product-areas/${areaId}`]) for (const action of ["archive", "restore"]) await assert.rejects(reader(`${path}/${action}`, { method: "POST", body: JSON.stringify({ requestId: "denied-ancestor", expectedVersion: 1 }) }), /role cannot perform/);
     assert.equal((await reader(`/products/${id}`) as { capabilities: { canUpdateProduct: boolean } }).capabilities.canUpdateProduct, false);
     assert.equal((await reader(`/product-areas/${areaId}`) as { capabilities: { canUpdateArea: boolean } }).capabilities.canUpdateArea, false);

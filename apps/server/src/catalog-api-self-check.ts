@@ -1,3 +1,4 @@
+import { checkRetrievalAdapter } from "./catalog-retrieval-self-check.js";
 import { checkAncestorAdapter } from "./catalog-ancestor-self-check.js";
 import { checkWorkflowAdapter } from "./catalog-workflow-self-check.js";
 import { checkAreaAdapter } from "./catalog-area-contract-self-check.js";
@@ -67,6 +68,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const workflowCreated = await request("reviewer", "POST", workflowInput, workflowUrl);
     assert.equal(workflowCreated.status, 201);
     const workflowId = (await workflowCreated.json() as { result: { id: string } }).result.id;
+    for (const route of ["resolve-current", "resolve-definitions"]) {
+      const body = route === "resolve-current" ? { productId, workflowIds: [workflowId] } : { productId, references: [{ workflowId, definitionId: crypto.randomUUID() }] };
+      const target = `${url.replace(/products$/, "product-workflows")}/${route}`;
+      assert.equal((await request("unknown", "POST", body, target)).status, 401);
+      assert.equal((await request("read_only", "POST", body, target)).status, 200);
+      assert.equal((await request("read_only", "GET", undefined, target)).status, 405);
+    }
     const workflowDetail = `${url.replace(/products$/, "product-workflows")}/${workflowId}`;
     assert.equal((await request("read_only", "GET", undefined, workflowDetail)).status, 200);
     const searchUrl = `${url.replace(/products$/, "product-workflows")}?productId=${productId}&query=Open`;
@@ -131,6 +139,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
   } finally { listener.close(); await once(listener, "close"); database.close(); }
   await withCatalogServer(async base => {
+    await checkRetrievalAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body; });
     await checkWorkflowAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body; });
     await checkAncestorAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body; });
     await checkAreaAdapter(async (path, init) => { const response = await fetch(`${base}/api${path}`, init); const body = await response.json(); if (!response.ok) throw Object.assign(new Error(JSON.stringify(body)), { status: response.status }); return body; });

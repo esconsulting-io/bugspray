@@ -1,3 +1,4 @@
+import { checkRetrievalTools } from "./catalog-retrieval-self-check.js";
 import { checkSearchTools } from "./catalog-search-self-check.js";
 import { checkAncestorTools } from "./catalog-ancestor-self-check.js";
 import { checkLifecycleTools } from "./catalog-lifecycle-self-check.js";
@@ -66,6 +67,7 @@ await withCatalogServer(async base => {
     const productId = (product.structuredContent as { result: { id: string } }).result.id;
     const area = await client.callTool({ name: "create_product_area", arguments: { productId, requestId: "auth-lc-area", name: "Source" } });
     assert.ok(!area.isError, JSON.stringify(area));
+    await checkRetrievalTools(client);
     await checkLifecycleTools(client, productId, (area.structuredContent as { result: { id: string } }).result.id);
   } finally { await client.close(); await server.close(); }
 }, true);

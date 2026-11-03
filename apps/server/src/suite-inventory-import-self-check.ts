@@ -145,6 +145,12 @@ try {
   assert.equal(response.status,200);const detail=await response.json() as {inventory:{id:string};freshness:string};
   assert.equal(detail.inventory.id,(await imports.read(a,7)).inventory!.id);assert.equal(detail.freshness,"unverified");
   assert.equal((await fetch(`${hostedBase}/api/suite-inventories`,{headers:{Authorization:`Bearer ${hostedToken}`}})).status,200);
+  const reverse = `${hostedBase}/api/suite-inventories/workflow-links?productId=${productId}&workflowId=22222222-2222-4222-8222-222222222222`;
+  assert.equal((await fetch(reverse)).status,401);
+  const links = await fetch(reverse,{headers:{Authorization:`Bearer ${hostedToken}`}});
+  assert.equal(links.status,200);assert.deepEqual(await links.json(),{status:"available",items:[],nextCursor:null});
+  assert.equal((await fetch(`${reverse}&extra=bad`,{headers:{Authorization:`Bearer ${hostedToken}`}})).status,400);
+
 }finally{await new Promise<void>((resolve,reject)=>hostedServer.close(error=>error?reject(error):resolve()));}
 
 // Local signature boundary and read routes have the same real imported data.

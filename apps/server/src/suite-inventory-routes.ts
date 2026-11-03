@@ -11,6 +11,13 @@ export function registerInventoryReadRoute(app: express.Express, imports: Import
     res.setHeader("Cache-Control", "no-store");
     res.json(await imports.list());
   });
+  app.get("/api/suite-inventories/workflow-links", async (req, res, next) => {
+    try { res.setHeader("Cache-Control", "no-store"); res.json(await imports.workflowLinks(req.query)); }
+    catch (error) {
+      if (error instanceof z.ZodError) return res.status(400).json({ error: "Supply productId, workflowId and an optional continuation cursor." });
+      next(error);
+    }
+  });
   app.get("/api/suite-inventories/:candidate", async (req, res, next) => {
     try { res.setHeader("Cache-Control", "no-store"); res.json(await imports.read(String(req.params.candidate), req.query.pr, req.query.repository)); }
     catch (error) {

@@ -1,3 +1,4 @@
+import { isCatalogBatchRead } from "../../shared/catalog-retrieval.js";
 import type { ServiceTokenScope } from "../../shared/types.js";
 import { first, hashToken, run, type BugsprayBindings } from "./cloudflare-storage.js";
 
@@ -25,6 +26,7 @@ export async function authenticateManagedServiceToken(
 }
 
 export function requiredServiceTokenScope(method: string, pathname: string): ServiceTokenScope | null {
+  if (isCatalogBatchRead(method, pathname)) return "read";
   if (/^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+(?:\/workflows)?|product-workflows(?:\/[^/]+(?:\/(?:move|archive|restore|definitions(?:\/[^/]+)?))?)?)$/.test(pathname)) {
     if (["GET", "HEAD"].includes(method)) return "read";
     if ((method === "POST" && (/^\/api\/product-workflows\/[^/]+\/(?:move|archive|restore)$/.test(pathname) || pathname === "/api/products" || /^\/api\/product-areas\/[^/]+\/workflows$/.test(pathname) || /^\/api\/products\/[^/]+\/areas$/.test(pathname))) || (method === "PATCH" && /^\/api\/(?:products|product-areas|product-workflows)\/[^/]+$/.test(pathname))) return "mcp";

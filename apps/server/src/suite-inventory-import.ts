@@ -1,3 +1,4 @@
+import type { WorkflowSuiteLinks } from "../../shared/workflow-suite-links.js";
 import type { CandidateInventoryView, CandidateInventoryList } from "../../shared/suite-inventory-import.js";
 import { z } from "zod";
 import { registryBindingSchema, registryPath, registryRepository, registryScopeSchema, type SuiteInventory } from "../../shared/suite-registry.js";
@@ -20,14 +21,14 @@ const automaticActions = new Set(["opened", "reopened", "synchronize", "ready_fo
 
 export function createCandidateInventoryImports(context: InventoryImportContext) {
   const { store, config } = context;
-  async function target() {
+  async function target(requireActive = true) {
     if (!config.productId && !config.manifestPath) return null;
     const settings = (await store.all("SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1", []))[0] || {};
     const connection = githubRepositoryTarget(settings);
     if (!connection) throw new Error("Select a connected GitHub repository before enabling automatic suite inventory.");
     const scope = registryScopeSchema.parse({ workspaceId: config.workspaceId, repository: connection.repository.fullName, productId: config.productId });
     const path = registryPath.parse(config.manifestPath || ".bugspray/suites.json");
-    const product = (await store.all("SELECT id FROM products WHERE id = ? AND archived_at IS NULL", [scope.productId]))[0];
+    const product = (await store.all(`SELECT id FROM products WHERE id = ? ${requireActive ? "AND archived_at IS NULL" : ""}`, [scope.productId]))[0];
     if (!product) throw new Error("Configured suite inventory product is missing or archived.");
     return { ...connection, scope, path };
   }
@@ -41,6 +42,29 @@ export function createCandidateInventoryImports(context: InventoryImportContext)
     catch (error) { console.warn("Candidate inventory head verification failed", error instanceof Error ? error.message : String(error)); return "unverified"; }
   }
   return {
+    async workflowLinks(raw: unknown): Promise<WorkflowSuiteLinks> {
+      const input = z.object({ productId: z.uuid().transform(v => v.toLowerCase()), workflowId: z.uuid().transform(v => v.toLowerCase()), cursor: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().parse(raw);
+      let selected;
+      try { selected = await target(false); } catch (error) { console.warn("Suite reverse-link configuration unavailable", error instanceof Error ? error.message : String(error)); return { status: "unavailable", items: [], nextCursor: null }; }
+      if (!selected || selected.scope.productId !== input.productId) return { status: "unavailable", items: [], nextCursor: null };
+      const { scope } = selected;
+      // No catalog-owned mappings: derive matches from bounded, scoped immutable imports.
+      const rows = await store.all(`SELECT s.*, i.id AS import_id, i.pull_request_number FROM suite_inventory_snapshots s
+        JOIN suite_inventory_imports i ON i.inventory_id=s.id AND i.workspace_id=s.workspace_id AND i.repository=s.repository AND i.product_id=s.product_id
+        WHERE s.workspace_id=? AND s.repository=? AND s.product_id=? AND s.manifest_path=?
+        AND EXISTS (SELECT 1 FROM product_workflows WHERE id=? AND product_id=?)
+        AND EXISTS (SELECT 1 FROM json_each(s.manifest_text, '$.suites') suite, json_each(suite.value, '$.workflowIds') ref WHERE ref.value=?)
+        ${input.cursor ? "AND i.id > ?" : ""} ORDER BY i.id LIMIT 6`, [scope.workspaceId, scope.repository, scope.productId, selected.path, input.workflowId, scope.productId, input.workflowId, ...(input.cursor ? [input.cursor] : [])]);
+      const items: WorkflowSuiteLinks["items"] = [];
+      for (const row of rows.slice(0, 5)) {
+        const inventory = await createSuiteRegistry(store, { scope, canImport: false }).read({ candidateCommit: row.candidate_commit, manifestPath: row.manifest_path, manifestDigest: row.manifest_digest });
+        const pr = Number(row.pull_request_number);
+        items.push({ inventoryId: inventory.id, repository: scope.repository, candidateCommit: inventory.candidateCommit, manifestPath: inventory.manifestPath, manifestDigest: inventory.manifestDigest, importedAt: inventory.importedAt, pullRequestNumber: pr,
+          suites: inventory.manifest.suites.filter(s => s.workflowIds.includes(input.workflowId)).map(({ id, name }) => ({ id, name })),
+          url: `/suite-inventory?${new URLSearchParams({ candidate: inventory.candidateCommit, pr: String(pr), repository: scope.repository })}` });
+      }
+      return { status: "available", items, nextCursor: rows.length > 5 ? String(rows[4].import_id) : null };
+    },
     async list(): Promise<CandidateInventoryList> {
       const selected = await configuredTarget();
       if (!selected) return { status: "disabled", candidates: [] };

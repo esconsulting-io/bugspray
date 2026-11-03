@@ -1,3 +1,4 @@
+import { isCatalogBatchRead } from "../../shared/catalog-retrieval.js";
 import type { TenantRole } from "../../shared/types.js";
 
 const rank: Record<TenantRole, number> = {
@@ -14,6 +15,7 @@ export function tenantRoleAllowsRequest(role: TenantRole, method: string, pathna
 
 function requiredRole(method: string, pathname: string): TenantRole {
   const routePath = pathname.toLowerCase().replace(/\/+$/, "") || "/";
+  if (isCatalogBatchRead(method, routePath)) return "read_only";
   if (routePath === "/api/admin/metrics") return "admin";
   if (
     ((routePath === "/api/members" || routePath.startsWith("/api/members/")) && !["GET", "HEAD"].includes(method)) ||

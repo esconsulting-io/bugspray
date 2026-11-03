@@ -38,7 +38,7 @@ export function createSuiteRegistry(store: SuiteRegistryStore, context: { scope:
     if (await registryDigest(text) !== binding.manifestDigest) throw new SuiteRegistryError("corrupt_inventory", "Stored manifest digest does not match its binding.");
     const manifest = parseSuiteManifest(text);
     checkScope(manifest);
-    return { ...scope, ...binding, id, importedAt: String(row.imported_at), manifest, catalogResolution: "pending_syn_1427" };
+    return { ...scope, ...binding, id, importedAt: String(row.imported_at), manifest, catalogResolution: "not_requested" };
   }
   return {
     async importManifest(rawBinding: unknown, text: string) {
