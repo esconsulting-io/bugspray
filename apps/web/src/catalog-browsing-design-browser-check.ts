@@ -69,7 +69,26 @@ try {
   await page.getByRole("option", { name: "Move workflow", exact: true }).click();
   await page.getByRole("button", { name: "Destination area", exact: true }).click();
   await page.getByRole("option", { name: "Journeys", exact: true }).click();
+  await expect(page.getByText("Current location", { exact: true })).toBeVisible();
+  const moveRequests: string[] = [];
+  await page.route(`**/api/product-workflows/${workflow}/move`, async route => {
+    moveRequests.push(route.request().postDataJSON().requestId);
+    if (moveRequests.length === 1) await route.fulfill({ status: 503, json: { error: "Synthetic local move interruption" } });
+    else await route.continue();
+  });
   await page.getByRole("button", { name: "Move workflow", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Synthetic local move interruption");
+  await expect(page.getByRole("button", { name: "Destination area", exact: true })).toContainText("Journeys");
+  assert.ok((await page.getByRole("dialog").boundingBox())!.height > 425, "Long names and feedback grow naturally beyond the short reference.");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: "Move workflow", exact: true })).toBeVisible();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await shot("move-error-narrow");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "Move workflow", exact: true }).click();
+  assert.equal(moveRequests.length, 2);
+  assert.equal(moveRequests[0], moveRequests[1], "Retry preserves the move request nonce and selected destination.");
+  await page.unroute(`**/api/product-workflows/${workflow}/move`);
   await expect(row.getByRole("link", { name: "Journeys", exact: true })).toBeVisible();
   await expect(row.getByRole("link", { name: "Literal 50%_O'Brien", exact: true })).toHaveAttribute("href", url!);
   assert.equal((await fetch(`${base}/api/product-workflows/${workflow}?productId=${product}`).then(r => r.json()) as {areaId: string}).areaId, b);
