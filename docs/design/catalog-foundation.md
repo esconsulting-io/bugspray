@@ -23,8 +23,8 @@ Page owners supply heading spacing, fixed table lanes, dialog width/height overr
 
 Reference map: Products01, areas02, workflows03, reader/history04–05, dialogs06–09, states10, shared entry11, search12, move13, lifecycle14–16, suites17–20, videos21–22, links23, edge register24. Suite learning25 is maintained by the design/suite owners.
 
-The original Products sidebar label is absolutely positioned, producing a14px navigation offset relative to expanded screen12's normal-flow label. The initial foundation uses screen12's resolved layout; integration must assess this source inconsistency explicitly.
+The design coordinator normalized all19 sidebar label slots across both pages. Fresh JSX confirms a10px label slot with absolutely positioned14px line-height text. Canonical navigation is Products y156 and Test suites y201, both40px high; no route-specific offsets.
 
-Foundation verification: 1440×900 sidebar x0/w224/h900, topbar x224/w1216/h72; normal-flow nav x16/y170/w191/h40. Sheet x816/y0/w624/h900. Dialog controls have a single border with input42px and textarea108px. Native AF field wrappers are reset without changing legacy fields. One modal exists after portal initialization; forward/reverse Tab cycles remain trapped. At390px dialog width342px with24px viewport gutters.
+Foundation verification: 1440×900 sidebar x0/w224/h900, topbar x224/w1216/h72; canonical nav x16/y156/w191/h40. Sheet x816/y0/w624/h900. Dialog controls have a single border with input42px and textarea108px. Native AF field wrappers are reset without changing legacy fields. One modal exists after portal initialization; forward/reverse Tab cycles remain trapped. At390px dialog width342px with24px viewport gutters.
 
 All previews use synthetic local fixtures. Foundation alone retains existing page bodies; cross-screen parity is assessed by integration after feature owners' commits.
