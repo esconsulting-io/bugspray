@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { exampleScope, exampleText } from "./suite-registry-self-check.js";
+import { registryDigest } from "./suite-registry.js";
+
+const dir = mkdtempSync(path.join(tmpdir(), "suite-registry-cli-"));
+try {
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "--quiet"); git("config", "user.email", "synthetic@example.com"); git("config", "user.name", "Synthetic check");
+  git("remote", "add", "origin", "https://github.com/example/synthetic-app.git");
+  mkdirSync(path.join(dir, ".bugspray"));
+  const file = path.join(dir, ".bugspray/suites.json");
+  writeFileSync(file, exampleText); git("add", ".bugspray/suites.json"); git("commit", "--quiet", "-m", "Synthetic manifest");
+  const sha = git("rev-parse", "HEAD"), digest = await registryDigest(exampleText);
+  writeFileSync(file, "uncommitted invalid file must be ignored");
+  const db = path.join(dir, "registry.sqlite");
+  const args = ["--db", db, "--workspace", exampleScope.workspaceId, "--repository", exampleScope.repository, "--product", exampleScope.productId, "--candidate", sha, "--manifest", ".bugspray/suites.json"];
+  const cli = (operation: string, extra: string[]) => execFileSync(process.execPath, ["--import", "tsx", "scripts/suite-registry.ts", operation, ...args, ...extra], { cwd: path.resolve(import.meta.dirname, "../../.."), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const imported = JSON.parse(cli("import", ["--checkout", dir]));
+  assert.equal(imported.manifestDigest, digest); assert.equal(imported.candidateCommit, sha);
+  assert.equal(imported.manifest.suites.length, 2);
+  assert.deepEqual(JSON.parse(cli("read", ["--digest", digest])), imported);
+  assert.equal(JSON.parse(cli("read", ["--digest", digest, "--suite", "navigation"])).suites[0].id, "navigation");
+  const originalDb = readFileSync(db);
+  assert.throws(() => cli("read", ["--digest", "0".repeat(64)]), /No inventory/);
+  assert.throws(() => cli("read", ["--digest", digest, "--suite", "invented"]), /Unknown suite/);
+  assert.deepEqual(readFileSync(db), originalDb, "reads cannot write the registry");
+  assert.throws(() => cli("import", ["--checkout", dir, "--digest", "0".repeat(64)]), /differs from --digest/);
+  git("remote", "set-url", "origin", "git@github.com:other/repository.git");
+  assert.throws(() => cli("import", ["--checkout", dir]), /origin must match/);
+  git("remote", "set-url", "origin", "git@github.com:example/synthetic-app.git");
+  writeFileSync(file, exampleText.replace("Synthetic navigation", "Renamed synthetic navigation"));
+  git("add", ".bugspray/suites.json"); git("commit", "--quiet", "-m", "Change synthetic manifest");
+  const nextSha = git("rev-parse", "HEAD");
+  const nextArgs = [...args]; nextArgs[nextArgs.indexOf("--candidate") + 1] = nextSha;
+  const next = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "scripts/suite-registry.ts", "import", ...nextArgs, "--checkout", dir], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  assert.notEqual(next.id, imported.id); assert.notEqual(next.manifestDigest, digest);
+  assert.deepEqual(JSON.parse(cli("read", ["--digest", digest])), imported);
+  console.log("Suite registry CLI: exact committed blob, dirty checkout isolation, origin boundaries and immutable reads passed");
+} finally { rmSync(dir, { recursive: true, force: true }); }

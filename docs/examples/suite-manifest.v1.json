@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "repository": "example/synthetic-app",
+  "productId": "11111111-1111-4111-8111-111111111111",
+  "suites": [
+    {
+      "id": "saved-view-roundtrip",
+      "name": "Synthetic saved-view round trip",
+      "description": "Illustrates intended save/reload coverage only; this example registers no real automation.",
+      "workflowIds": ["22222222-2222-4222-8222-222222222222"],
+      "runner": { "provider": "github-actions", "workflow": ".github/workflows/e2e.yml", "job": "browser", "suite": "saved-view-roundtrip" },
+      "fixtures": [{ "id": "saved-views", "version": "v1", "description": "Disposable synthetic workspace with one editable saved view." }],
+      "environment": [{ "service": "web", "revision": "candidate", "description": "Verified candidate frontend." }, { "service": "api", "revision": "compatible-baseline", "description": "Record compatible API revision separately when executing." }]
+    },
+    {
+      "id": "navigation",
+      "name": "Synthetic navigation",
+      "description": "Second example suite; shares a workflow declaration to illustrate many-to-many intent, not a coverage claim.",
+      "workflowIds": ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"],
+      "runner": { "provider": "github-actions", "workflow": ".github/workflows/e2e.yml", "job": "browser", "suite": "navigation" },
+      "fixtures": [],
+      "environment": [{ "service": "web", "revision": "candidate", "description": "Verified candidate frontend." }]
+    }
+  ]
+}
