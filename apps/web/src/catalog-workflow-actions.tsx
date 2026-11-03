@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AFConfirmDialog, AFDropdown, AFField, AFFieldError, AFFieldLabel, AFModal } from "@useagentflow/ui/react/primitives";
+import { AFDropdown, AFField, AFFieldError, AFFieldLabel } from "@useagentflow/ui/react/primitives";
 import type { ProductArea, ProductWorkflow } from "@shared/catalog";
 import { catalogApi } from "./catalog-api";
 import { ApiError, errorMessage } from "./api";
-import { Button, Input, MenuSelect } from "./components/ui";
+import { MenuSelect } from "./components/ui";
+import { CatalogButton as Button, CatalogInput as Input, CatalogDialog as AFModal } from "./catalog-ui";
+import { MoreHorizontal } from "lucide-react";
 
 type Action = "move" | "archive" | "restore";
 export function WorkflowActions({ workflow, onSaved }: { workflow: ProductWorkflow; onSaved: () => void }) {
@@ -59,8 +61,8 @@ export function WorkflowActions({ workflow, onSaved }: { workflow: ProductWorkfl
   }
   const feedback = <>{error && <p role="alert" className="text-sm text-red-700">{error}</p>}{stale && <div className="space-y-2"><p>Your input is preserved. Refresh the saved workflow before trying again.</p><Button variant="secondary" disabled={busy} onClick={() => void reconcile()}>Refresh saved workflow</Button></div>}</>;
   return <>
-    <AFDropdown aria-label={`Actions for ${workflow.name}`} triggerLabel="Workflow actions" value="" options={options} onValueChange={open} />
-    <AFConfirmDialog open={action === "archive"} title="Archive workflow?" confirmLabel="Archive workflow" pendingLabel="Archiving…" onCancel={() => !busy && setAction(null)} onConfirm={save} description={<div className="space-y-3"><p>Archive “{workflow.name}” in {workflow.areaName}? It will be hidden from active browsing. Its direct link and earlier saved versions remain available. You can restore it when its product and area are active and its name is free.</p>{feedback}</div>} />
+    <AFDropdown className="catalog-action-menu" showTriggerChevron={false} aria-label={`Actions for ${workflow.name}`} triggerLabel={<><MoreHorizontal size={18} aria-hidden="true" /><span className="sr-only">Workflow actions</span></>} value="" options={options} onValueChange={open} />
+    {action === "archive" && <AFModal open title="Archive workflow?" closeOnOverlayClick={false} onClose={() => !busy && setAction(null)} footer={<><Button variant="secondary" disabled={busy} onClick={() => setAction(null)}>Cancel</Button><Button disabled={busy || stale} onClick={() => void save()}>{busy ? "Archiving…" : "Archive workflow"}</Button></>}><div className="catalog-lifecycle-copy"><p>Archive “{workflow.name}” in {workflow.areaName}? It will be hidden from active browsing. Its direct link and earlier saved versions remain available.</p><p>You can restore it when its product and area are active and its name is free.</p>{feedback}</div></AFModal>}
     {action && action !== "archive" && <AFModal open title={action === "move" ? "Move workflow" : "Restore workflow"} description={action === "move" ? `Move “${workflow.name}” from ${workflow.areaName} to an active area in ${workflow.productName}. Its workflow ID and direct link stay the same.` : "Restore this workflow to active browsing. Choose a replacement name if another active workflow uses its name."} closeOnOverlayClick={false} onClose={() => !busy && setAction(null)} footer={<><Button variant="secondary" disabled={busy} onClick={() => setAction(null)}>Cancel</Button><Button disabled={busy || stale || (action === "move" && (loading || !areas.some(a => a.id === areaId)))} onClick={() => void save()}>{busy ? "Saving…" : action === "move" ? "Move workflow" : "Restore workflow"}</Button></>}>
       <div className="space-y-4">{feedback}{action === "move" ? <AFField><AFFieldLabel htmlFor={`${uid}-area`}>Destination area</AFFieldLabel><MenuSelect id={`${uid}-area`} aria-label="Destination area" disabled={busy || loading} value={areaId} options={areas.map(a => ({ value: a.id, label: a.name }))} onValueChange={setAreaId} /><p className="text-sm text-slate-500">{loading ? "Loading active areas…" : `Destination: ${workflow.productName} / ${areas.find(a => a.id === areaId)?.name ?? "Choose an active area"}`}</p></AFField> : <AFField invalid={Boolean(nameError)}><AFFieldLabel htmlFor={`${uid}-name`}>Restore name</AFFieldLabel><Input id={`${uid}-name`} value={name} maxLength={200} aria-invalid={Boolean(nameError)} aria-describedby={nameError ? `${uid}-name-error` : undefined} onChange={e => setName(e.target.value)} />{nameError && <AFFieldError id={`${uid}-name-error`}>{nameError}</AFFieldError>}</AFField>}<p className="text-sm text-slate-500">Workflows are editable and can be reorganized. Earlier saved versions remain unchanged.</p></div>
     </AFModal>}

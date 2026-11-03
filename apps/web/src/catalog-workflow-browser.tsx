@@ -3,17 +3,21 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { Product, ProductArea, ProductAreaList, WorkflowList } from "@shared/catalog";
 import { catalogApi } from "./catalog-api";
 import { errorMessage } from "./api";
-import { Button, EmptyState, Input, MenuSelect, Skeleton, Table } from "./components/ui";
+import { MenuSelect } from "./components/ui";
+import { CatalogButton as Button, CatalogInput as Input, CatalogEmptyState as EmptyState, CatalogLoadingState, CatalogTable, CatalogRow } from "./catalog-ui";
+import { Workflow, Search } from "lucide-react";
 import { WorkflowActions } from "./catalog-workflow-actions";
 
 export function WorkflowResults({ data, filtered, canAuthor, onChanged, includeArchived = false }: { data: WorkflowList; filtered: boolean; canAuthor: boolean; includeArchived?: boolean; onChanged: () => void }) {
-  if (!data.items.length) return <EmptyState>{filtered ? "No matching workflows. Clear the search or change the area and archived filters." : includeArchived ? "No workflows yet. Describe behavior and its expected result to start." : "No active workflows. Include archived workflows to find inactive records, or describe behavior and its expected result to start."}</EmptyState>;
-  return <Table columns={[{ key: "workflow", label: "Workflow" }, { key: "context", label: "Location" }, { key: "definition", label: "Saved version" }, { key: "actions", label: "Actions" }]} rows={data.items.map(w => ({
-    workflow: <Link className="break-words font-semibold hover:underline" to={`/products/${encodeURIComponent(w.productId)}/workflows/${encodeURIComponent(w.id)}`}>{w.name}</Link>,
-    context: <span className="text-sm"><Link className="hover:underline" to={`/products/${encodeURIComponent(w.productId)}`}>{w.productName}</Link> / <Link className="hover:underline" to={`/products/${encodeURIComponent(w.productId)}/areas/${encodeURIComponent(w.areaId)}`}>{w.areaName}</Link></span>,
-    definition: <span className="text-xs text-slate-500">{w.effectiveArchived ? w.ownArchivedAt ? "Individually archived · " : "Hidden by archived ancestor · " : ""}Saved version {w.sequence}<br />Updated {new Date(w.updatedAt).toLocaleDateString()}</span>,
-    actions: canAuthor ? <WorkflowActions workflow={w} onSaved={onChanged} /> : null
-  }))} />;
+  return <CatalogTable className="catalog-workflow-table" columns={["minmax(260px, 530fr)", "minmax(160px, 250fr)", "minmax(180px, 275fr)", 65]}>
+    <CatalogRow header height={42}><span>Workflow</span><span>Location</span><span>Saved version</span><span>Actions</span></CatalogRow>
+    {!data.items.length ? <EmptyState title={filtered ? "No matching workflows" : includeArchived ? "No workflows yet" : "No active workflows"} description={filtered ? "Try different words, change the area, or include archived records." : "Include archived workflows to find inactive records, or describe behavior and its expected result to start."} /> : data.items.map(w => <CatalogRow key={w.id} height={82} className={w.effectiveArchived ? "catalog-record-archived" : ""}>
+      <div className="catalog-workflow-identity"><Workflow size={18} aria-hidden="true" /><Link to={`/products/${encodeURIComponent(w.productId)}/workflows/${encodeURIComponent(w.id)}`}>{w.name}</Link></div>
+      <span className="catalog-workflow-location"><Link to={`/products/${encodeURIComponent(w.productId)}`}>{w.productName}</Link> / <Link to={`/products/${encodeURIComponent(w.productId)}/areas/${encodeURIComponent(w.areaId)}`}>{w.areaName}</Link></span>
+      <div className="catalog-workflow-version"><span>Version {w.sequence}</span><span>Updated {new Date(w.updatedAt).toLocaleDateString("en-US", {month: "short", day: "numeric", year: "numeric"})}</span>{w.effectiveArchived && <span>{w.ownArchivedAt ? "Individually archived" : "Hidden by archived ancestor"}</span>}</div>
+      <div className="catalog-row-end">{canAuthor && <WorkflowActions workflow={w} onSaved={onChanged} />}</div>
+    </CatalogRow>)}
+  </CatalogTable>;
 }
 
 export function WorkflowBrowser({ product, area, canAuthor, onChanged }: { product: Product; area?: ProductArea; canAuthor: boolean; onChanged?: () => void }) {
@@ -44,18 +48,17 @@ export function WorkflowBrowser({ product, area, canAuthor, onChanged }: { produ
   }, [product.id, area, areaId, revision]);
   const changed = () => { refresh(n => n + 1); onChanged?.(); };
   const filtered = Boolean(query || (!area && areaId) || cursor || (!includeArchived && (area?.workflowCount ?? product.workflowCount) === 0 && (area?.effectiveArchived ?? product.effectiveArchived)));
-  return <section aria-label="Workflow search" className="space-y-4">
-    {!area && <h2 className="text-lg font-semibold">Workflows · {product.workflowCount} active</h2>}
-    <form className="flex flex-wrap items-end gap-3" onSubmit={e => { e.preventDefault(); update({ query: draft.trim() || null }); }}>
-      <div className="min-w-0 flex-1"><label className="mb-2 block text-sm font-semibold" htmlFor={uid}>Search workflows</label><Input id={uid} type="search" maxLength={120} value={draft} placeholder="Name or behavior" onChange={e => setDraft(e.target.value)} /></div><Button type="submit">Search</Button>
-      {(query || draft || (!area && areaId) || includeArchived || cursor) && <Button type="button" variant="secondary" onClick={() => { setDraft(""); update({ query: null, areaId: null, includeArchived: null }); }}>Clear filters</Button>}
+  const clear = () => { setDraft(""); update({ query: null, areaId: null, includeArchived: null }); };
+  return <section aria-label="Workflow search" className={`catalog-workflow-browser ${area ? "catalog-workflow-browser-area" : ""}`}>
+    <form className="catalog-workflow-toolbar" onSubmit={e => { e.preventDefault(); update({ query: draft.trim() || null }); }}>
+      <div className="catalog-search-input"><label className="sr-only" htmlFor={uid}>Search workflows</label><Input id={uid} type="search" maxLength={120} value={draft} placeholder="Search workflows" onChange={e => setDraft(e.target.value)} /></div><Button type="submit" variant="secondary">Search</Button>
+      {!area && <><MenuSelect aria-label="Filter by area" value={areaId} disabled={!areas} options={[{ value: "", label: "All areas" }, ...(selectedArea && !areas?.items.some(a => a.id === selectedArea.id) ? [{ value: selectedArea.id, label: selectedArea.name }] : []), ...(areas?.items.map(a => ({ value: a.id, label: `${a.name}${a.effectiveArchived ? " (inactive)" : ""}` })) ?? [])]} onValueChange={value => update({ areaId: value || null })} />{areaCursor && <Button variant="ghost" onClick={() => setAreaCursor(null)}>First area choices</Button>}{areas?.nextCursor && <Button variant="ghost" onClick={() => setAreaCursor(areas.nextCursor)}>More area choices</Button>}</>}
+      <label className="catalog-archive-filter"><input type="checkbox" checked={includeArchived} onChange={e => update({ includeArchived: e.target.checked ? "true" : null, areaCursor: null })} />{area ? "Include archived workflows" : "Include archived records"}</label>
+      {(query || draft || (!area && areaId) || includeArchived || cursor) && <Button type="button" className="catalog-clear-filters" variant="ghost" onClick={clear}>Clear filters</Button>}
     </form>
-    <div className="flex flex-wrap items-center gap-3">
-      {!area && <><MenuSelect aria-label="Filter by area" value={areaId} disabled={!areas} options={[{ value: "", label: "All areas" }, ...(selectedArea && !areas?.items.some(a => a.id === selectedArea.id) ? [{ value: selectedArea.id, label: selectedArea.name }] : []), ...(areas?.items.map(a => ({ value: a.id, label: `${a.name}${a.effectiveArchived ? " (inactive)" : ""}` })) ?? [])]} onValueChange={value => update({ areaId: value || null })} />{areaCursor && <Button variant="ghost" onClick={() => setAreaCursor(null)}>First area choices</Button>}{areas?.nextCursor && <Button variant="ghost" onClick={() => setAreaCursor(areas.nextCursor)}>More area choices</Button>}{areaError && <span role="alert">{areaError}<Button variant="ghost" onClick={() => refresh(n => n + 1)}>Retry area choices</Button></span>}</>}
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeArchived} onChange={e => update({ includeArchived: e.target.checked ? "true" : null, areaCursor: null })} />{area ? "Include archived workflows" : "Include archived records"}</label>
-    </div>
-    <p className="text-xs text-slate-500">Search current names and behavior using literal text. Pages are live reads; records may move between pages as the catalog changes. This is a catalog inventory, not a QA result.</p>
-    {error ? <div className="space-y-3"><p role="alert">{error}</p><Button variant="secondary" onClick={() => refresh(n => n + 1)}>Retry workflows</Button><Button variant="ghost" onClick={() => { setDraft(""); update({ query: null, areaId: null, includeArchived: null }); }}>Reset workflow search</Button></div> : !data ? <div role="status" aria-label="Loading workflows"><Skeleton className="h-24 w-full" /></div> : <><p role="status" className="text-sm text-slate-500">{data.items.length} workflows on this page</p><WorkflowResults data={data} filtered={filtered} includeArchived={includeArchived} canAuthor={canAuthor} onChanged={changed} />{!data.items.length && filtered && <Button variant="secondary" onClick={() => { setDraft(""); update({ query: null, areaId: null, includeArchived: null }); }}>Reset workflow search</Button>}</>}
-    <nav aria-label="Workflow pagination" className="flex gap-3">{cursor && <Button variant="secondary" onClick={() => update({})}>First workflow page</Button>}{data?.nextCursor && <Button variant="secondary" onClick={() => { const next = new URLSearchParams(params); next.set("cursor", data.nextCursor!); setParams(next); }}>Next workflow page</Button>}</nav>
+    {areaError && <div role="alert">{areaError}<Button variant="ghost" onClick={() => refresh(n => n + 1)}>Retry area choices</Button></div>}
+    <div className="catalog-search-scope"><p>Searching current names and behavior in {product.name}{area || selectedArea ? ` / ${(area || selectedArea)!.name}` : ""}</p>{data && <p role="status">{data.items.length} workflows on this page</p>}</div>
+    {error ? <div className="catalog-request-error"><p role="alert">{error}</p><Button variant="secondary" onClick={() => refresh(n => n + 1)}>Retry workflows</Button><Button variant="ghost" onClick={clear}>Reset workflow search</Button></div> : !data ? <CatalogLoadingState label="Loading workflows" /> : <><WorkflowResults data={data} filtered={filtered} includeArchived={includeArchived} canAuthor={canAuthor} onChanged={changed} />{!data.items.length && filtered && <div className="catalog-empty-actions"><Button variant="secondary" aria-label="Reset workflow search" onClick={clear}>Clear filters</Button>{!includeArchived && <Button variant="secondary" onClick={() => update({ includeArchived: "true" })}>Include archived</Button>}</div>}</>}
+    <nav aria-label="Workflow pagination" className="catalog-pagination"><span>{filtered ? "Clear filters to browse all workflows in this product." : ""}</span><div>{cursor && <Button variant="secondary" onClick={() => update({})}>First workflow page</Button>}{data?.nextCursor && <Button variant="secondary" onClick={() => { const next = new URLSearchParams(params); next.set("cursor", data.nextCursor!); setParams(next); }}>Next workflow page</Button>}</div></nav>
   </section>;
 }
