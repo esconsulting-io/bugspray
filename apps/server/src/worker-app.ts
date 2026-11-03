@@ -1,3 +1,5 @@
+import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
+import { workerCandidateInventoryImports } from "./suite-inventory-provider.js";
 import {
   AGENT_FEEDBACK_RECENT_LIMIT,
   isTenantRole,
@@ -3237,6 +3239,7 @@ function registerApplicationRoutes(
  * own preview URL, than take the one the gate derives; nothing in the gate depends on it.
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
+  registerInventoryReadRoute(app, workerCandidateInventoryImports(env));
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
     const detail = await getPrRunDetail(env, routeParam(req.params.id));
     if (!detail) return res.status(404).json({ error: "PR gate run not found." });

@@ -30,6 +30,8 @@ export type BugsprayBindings = {
   BUGSPRAY_TENANT_NAME: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
+  BUGSPRAY_SUITE_PRODUCT_ID?: string;
+  BUGSPRAY_SUITE_MANIFEST_PATH?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_SLUG?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;

@@ -50,6 +50,14 @@ assert.equal(
   "token-tenant-b"
 );
 
+for (const path of ["/api/suite-inventories", `/api/suite-inventories/${"a".repeat(40)}`]) {
+  assert.equal(requiredServiceTokenScope("GET", path), "read");
+  assert.equal(requiredServiceTokenScope("POST", path), null);
+  assert.ok(await authenticateManagedServiceToken(tenantA, tenantAToken, "GET", path));
+  assert.equal(await authenticateManagedServiceToken(tenantB, tenantAToken, "GET", path), null);
+  assert.equal(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "GET", path), null);
+}
+
 console.log("service token isolation self-check passed");
 
 function bindingsWithToken(tenantId: string, tokenHash: string, scopes = ["read"]) {

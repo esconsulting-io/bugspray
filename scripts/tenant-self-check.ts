@@ -82,6 +82,7 @@ try {
   const manifest = {
     id: externalId,
     name: "Tenant CLI self-check",
+    suiteInventory: { productId: "11111111-1111-4111-8111-111111111111", manifestPath: ".bugspray/suites.json" },
     accountId: "db61949d6479ca4de95394f23ef6fd09",
     publicUrl: "https://tenant-cli-self-check.bugspray.io",
     workerName: "bugspray-tenant-cli-self-check",
@@ -122,6 +123,8 @@ try {
   });
   assert.equal(rendered.status, 0, rendered.stderr);
   const external = JSON.parse(readFileSync(externalConfig, "utf8")) as Record<string, unknown>;
+  assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_SUITE_PRODUCT_ID, manifest.suiteInventory.productId);
+  assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_SUITE_MANIFEST_PATH, manifest.suiteInventory.manifestPath);
   assert.deepEqual(external.services, [{ binding: "INTEGRATION_BROKER", service: "bugspray-integrations" }]);
   assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_HUMAN_AUTH_MODE, "cloudflare-access");
   assert.equal((external.vars as Record<string, unknown>).BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS, undefined);

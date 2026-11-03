@@ -1,3 +1,4 @@
+import { registryPath } from "../apps/shared/suite-registry.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -50,6 +51,7 @@ const manifestSchema = z.object({
     passwordAuth: z.boolean()
   }).strict(),
   acceptLegacyRunnerCallbacks: z.boolean().default(false),
+  suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json") }).strict().optional(),
   integrationBroker: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("direct") }).strict(),
     z.object({
@@ -498,6 +500,7 @@ function renderConfig(manifest: TenantManifest) {
       BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
       BUGSPRAY_HUMAN_AUTH_MODE: manifest.humanAccess.mode,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
+      ...(manifest.suiteInventory ? { BUGSPRAY_SUITE_PRODUCT_ID: manifest.suiteInventory.productId, BUGSPRAY_SUITE_MANIFEST_PATH: manifest.suiteInventory.manifestPath } : {}),
       ...(manifest.acceptLegacyRunnerCallbacks ? { BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1" } : {}),
       BUGSPRAY_TENANT_ID: manifest.id,
       BUGSPRAY_TENANT_NAME: manifest.name,

@@ -1,3 +1,4 @@
+import { workerCandidateInventoryImports } from "./suite-inventory-provider.js";
 import type {
   PrRun,
   PrRunFindingLink,
@@ -118,6 +119,9 @@ export async function receiveGitHubWebhook(
   cancelReplays?: PrGateReplayCanceller
 ): Promise<GitHubWebhookResult> {
   const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
+  const ignore = (reason: string | null, inventory?: unknown) => logWebhookAttempt(env, attempt, {
+    status: 202, outcome: "ignored", body: { ignored: reason, ...(inventory === undefined ? {} : { inventory }) }, reason
+  });
   const webhookSecret = readGitHubWebhookSecret(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
   if (!webhookSecret) {
     return logWebhookAttempt(env, attempt, {
@@ -157,6 +161,26 @@ export async function receiveGitHubWebhook(
       error: "The delivery had no X-GitHub-Delivery header."
     });
   }
+
+  let event: GitHubWebhookEvent | null;
+  try {
+    event = classifyGitHubWebhookEvent(request.event, parseGitHubWebhookPayload(request.body));
+  } catch (error) {
+    return rejectWebhookPayload(env, attempt, error);
+  }
+  if (!event) {
+    const reason = `${request.event || "(missing event)"} is not a pull request gate event.`;
+    return ignore(reason);
+  }
+
+  // Inventory discovery is independent of gate execution and delivery dedupe: retries can
+  // recover a provider outage without opening another check run or exploration.
+  let inventory: unknown;
+  try { inventory = await workerCandidateInventoryImports(env).onEvent(event, request.event); }
+  catch (error) {
+    console.error("Candidate inventory import failed", error);
+    inventory = { status: "import_error", reason: "Inventory persistence failed; retry the delivery." };
+  }
   // A signed delivery stays valid forever, so anyone holding a captured one could replay it after
   // its run finished and open a fresh run and check run on the same commit indefinitely.
   const alreadyProcessed = await first<{ id: string; pr_run_id: string | null }>(
@@ -175,46 +199,24 @@ export async function receiveGitHubWebhook(
       outcome: "ignored",
       body: {
         ignored: `Delivery ${attempt.deliveryId} was already processed.`,
-        prRunId: alreadyProcessed.pr_run_id
+        prRunId: alreadyProcessed.pr_run_id,
+        inventory
       }
     };
-  }
-
-  let event: GitHubWebhookEvent | null;
-  try {
-    event = classifyGitHubWebhookEvent(request.event, parseGitHubWebhookPayload(request.body));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return logWebhookAttempt(env, attempt, {
-      status: error instanceof HttpError ? error.status : 400,
-      outcome: "invalid",
-      body: { error: message, ...(error instanceof HttpError && error.details ? { details: error.details } : {}) },
-      error: message,
-      details: error instanceof HttpError ? error.details : undefined
-    });
-  }
-  if (!event) {
-    const reason = `${request.event || "(missing event)"} is not a pull request gate event.`;
-    return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
   }
 
   attempt.classified = event;
   const connection = await readPrGateConnection(env);
   if (!connection) {
     const reason = "No GitHub repository is connected to bugspray.";
-    return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
+    return ignore(reason, inventory);
   }
   if (!matchesConnection(connection, event)) {
     const reason = `${event.repository} is not the repository connected to bugspray.`;
-    return logWebhookAttempt(env, attempt, { status: 202, outcome: "ignored", body: { ignored: reason }, reason });
+    return ignore(reason);
   }
   if (event.trigger === "ignored") {
-    return logWebhookAttempt(env, attempt, {
-      status: 202,
-      outcome: "ignored",
-      body: { ignored: event.reason },
-      reason: event.reason
-    });
+    return ignore(event.reason, inventory);
   }
 
   try {
@@ -262,6 +264,15 @@ export async function receiveGitHubWebhook(
       error: message
     });
   }
+}
+
+function rejectWebhookPayload(env: BugsprayBindings, attempt: WebhookAttempt, error: unknown) {
+  const detail = error instanceof HttpError ? error.details : undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  return logWebhookAttempt(env, attempt, {
+    outcome: "invalid", status: error instanceof HttpError ? error.status : 400,
+    error: message, details: detail, body: { error: message, ...(detail ? { details: detail } : {}) }
+  });
 }
 
 async function triggerPrGateRun(
