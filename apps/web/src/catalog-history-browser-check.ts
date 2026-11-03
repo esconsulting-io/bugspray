@@ -53,7 +53,7 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     assert.equal(new URL(page.url()).searchParams.get("definitionId"), old.id);
     await page.reload();
     await expect(page.getByText(filteredView.expectedResult, { exact: true })).toBeVisible();
-    await expect(page.getByText("Read-only saved version. Earlier expectations stay unchanged.")).toBeVisible();
+    await expect(page.getByText("You’re viewing an earlier saved version. These expectations are read-only.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit workflow", exact: true })).toHaveCount(0);
     await page.getByText("References", { exact: true }).click();
     await page.getByRole("button", { name: "Copy saved version link", exact: true }).click();

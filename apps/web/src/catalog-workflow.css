@@ -49,7 +49,7 @@
 .workflow-reference-content code, .workflow-reference-content a { overflow-wrap: anywhere; }
 .workflow-reference-content a { text-decoration: underline; }
 .workflow-copy-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.workflow-historical-notice { display: flex; align-items: center; gap: 10px; min-height: 44px; border: 1px solid #dce2fc; border-radius: 7px; background: #f4f6ff; color: #315beb; padding: 10px 14px; font-size: 13px; line-height: 20px; margin-top: 34px; }
+.workflow-historical-notice { display: flex; align-items: center; gap: 10px; min-height: 44px; border: 1px solid #dce2fc; border-radius: 7px; background: #f4f6ff; color: #315beb; padding: 10px 14px; font-size: 13px; line-height: 16px; margin-top: 34px; }
 .workflow-historical-notice + .workflow-grid { margin-top: 36px; }
 .workflow-feedback { margin-top: 20px; font-size: 14px; line-height: 22px; }
 .workflow-error { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; font-size: 14px; line-height: 22px; }
@@ -98,3 +98,8 @@
 
 .workflow-form-step > .catalog-textarea { flex: 1; min-width: 0; }
 .workflow-dialog .afui-modal__description { margin: 0; }
+
+.workflow-area-section-actions { display: flex; align-items: center; gap: 8px; }
+.workflow-area-section { margin-top: 44px; }
+
+.workflow-eyebrow svg, .workflow-history-rail h2 svg, .workflow-historical-notice svg { stroke-width: 1.6; flex-shrink: 0; }
