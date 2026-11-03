@@ -95,6 +95,12 @@ export async function checkSuiteCiDelivery(store: SuiteRegistryStore) {
   assert.equal((await service.report(7)).attempts.find(a => a.request.requestId === request.requestId)?.status, "invalidated");
   await fresh(); await send(); resultJson = JSON.stringify({ ...result(), outcomes: [{ ...result().outcomes[0], status: "failed" }] }); await service.collect(request.requestId);
   assert.equal((await service.report(7)).attempts.find(a => a.request.requestId === request.requestId)?.status, "failed");
+  await fresh(); await send();
+  const blockedResult = result(); blockedResult.outcomes[0].status = "blocked";
+  resultJson = JSON.stringify(blockedResult); await service.collect(request.requestId);
+  const mixed = (await service.report(7)).attempts.find(a => a.request.requestId === request.requestId)!;
+  assert.equal(mixed.status, "blocked"); assert.ok(mixed.suites.some(s => s.status === "blocked"));
+  assert.ok(mixed.suites.some(s => s.status === "passed"), "one blocked suite does not invalidate other correctly bound executions");
   await fresh(); await send(); resultJson = JSON.stringify(result());
   const changeDuringCollection = reads + 2;
   onRead = () => { if (reads === changeDuringCollection) active = { status: "available", current: { ...current(), requestId: "f".repeat(64) } }; };

@@ -150,8 +150,9 @@ export function createSuiteCiDelivery(context: {
         const check = latest.status === "available" ? await checkSuiteCiRequest(request, latest.current) : latest;
         const blockers = [...new Set([...JSON.parse(String(stored.blockers_json)), ...(check.status === "current" ? await readiness(request).catch(() => ["ci_readiness_unavailable"]) : [])])] as string[];
         const status = check.status !== "current" ? check.status : blockers.length ? (receipt ? "invalidated" : "blocked") : receipt?.status ?? "not_run";
+        const usable = ["passed", "failed", "partial"].includes(status) || (status === "blocked" && receipt?.reason === null);
         const suites = request.suiteIds.map(suiteId => ({ suiteId,
-          status: ["passed", "failed", "partial"].includes(status) ? receipt?.suites.find(s => s.suiteId === suiteId)?.reportedStatus ?? "not_run" : status
+          status: usable ? receipt?.suites.find(s => s.suiteId === suiteId)?.reportedStatus ?? "not_run" : status
         }));
         attempts.push({ request, suites, deliveryStatus: String(stored.delivery_status), status, receipt, blockers: check.status === "blocked" ? check.blockers : blockers,
           evidenceDigest: stored.receipt_digest ?? null });
