@@ -24,7 +24,7 @@ export function CatalogShell({ children, user, workspaceName = "Workspace" }: { 
       <Link to="/products" className="catalog-brand"><span className="catalog-brand-mark"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 8h8v8a4 4 0 0 1-8 0V8ZM9 4l3 4 3-4M4 10h4m8 0h4M3 16h5m8 0h5M12 8v12" /></svg></span><span>bugspray</span></Link>
       <nav className="catalog-navigation" aria-label="Catalog navigation">
         <Link to="/" className="catalog-back"><ArrowLeft size={16} strokeWidth={1.6} aria-hidden="true" />Back to Bugspray</Link>
-        <div className="catalog-nav-label">Catalog</div>
+        <div className="catalog-nav-label"><span>Catalog</span></div>
         <Link to="/products" className={cn("catalog-nav-item", !suites && "is-active")} aria-current={!suites ? "page" : undefined}><PanelsTopLeft size={18} strokeWidth={1.6} aria-hidden="true" /><span>Products</span></Link>
         <Link to="/suite-inventory" className={cn("catalog-nav-item", suites && "is-active")} aria-current={suites ? "page" : undefined}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="3" /><path d="m7 10 2 2 4-4M7 17h10" /></svg><span>Test suites</span></Link>
       </nav>
