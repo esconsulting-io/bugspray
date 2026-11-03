@@ -6,6 +6,7 @@ import { initializeDropdownScrolling } from "./dropdown-scroll-affordance";
 import "@useagentflow/ui/styles.css";
 import "./index.css";
 import "./dropdown-scroll-affordance.css";
+import "./catalog-ui/catalog.css";
 
 const stopDropdownScrolling = initializeDropdownScrolling();
 import.meta.hot?.dispose(stopDropdownScrolling);
