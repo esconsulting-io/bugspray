@@ -7,7 +7,7 @@ export function catalogErrorBody(error: CatalogError) {
   return { error: error.message, code: error.code, ...(error.fieldErrors ? { fieldErrors: error.fieldErrors } : {}), ...(error.conflict ? { conflict: error.conflict } : {}) };
 }
 export function registerCatalogRoutes(app: express.Express, store: CatalogStore, baseUrl: string) {
-  app.all(["/api/products", "/api/products/:productId", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId"], async (req, res, next) => {
+  app.all(["/api/products", "/api/products/:productId", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
     const identity = res.locals.bugsprayIdentity;
     const token = res.locals.bugsprayServiceToken;
     const context: CatalogContext = {
@@ -21,7 +21,7 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
       return res.status(req.method === "POST" && !("replayed" in result && result.replayed) ? 201 : 200).json(result);
     } catch (error) {
       if (error instanceof CatalogError) {
-        if (error.status === 405) res.setHeader("Allow", req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? "GET, HEAD" : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
+        if (error.status === 405) res.setHeader("Allow", req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? (req.path.includes("/definitions") || req.path === "/api/product-workflows" ? "GET, HEAD" : "GET, HEAD, PATCH") : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
         return res.status(error.status).json(catalogErrorBody(error));
       }
       next(error);
@@ -29,14 +29,20 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
   });
 }
 
-export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+(?:\/workflows)?|product-workflows(?:\/[^/]+)?)$/;
+export const catalogRoutePattern = /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+(?:\/workflows)?|product-workflows(?:\/[^/]+(?:\/definitions(?:\/[^/]+)?)?)?)$/;
 export async function dispatchCatalog(catalog: ReturnType<typeof createCatalog>, method: string, path: string, query: unknown, body: unknown) {
   let parts: string[];
   try { parts = path.split("/").map(decodeURIComponent); }
   catch { throw new CatalogError(400, "validation", "Invalid catalog record ID."); }
   const id = parts[3];
   if (parts[2] === "product-workflows") {
+    if (method === "PATCH" && id && !parts[4]) return catalog.updateWorkflow(id, body);
     if (!["GET", "HEAD"].includes(method)) return unsupported();
+    if (parts[4] === "definitions") {
+      if (!parts[5]) return catalog.listWorkflowDefinitions(id, query);
+      if (Object.keys(query as object).length) throw new CatalogError(400, "validation", "Saved-version lookup accepts no query fields.");
+      return catalog.getWorkflowDefinition(id, parts[5]);
+    }
     if (!id) return catalog.listWorkflows(query);
     const parsed = hierarchyQuery.safeParse(query);
     if (!parsed.success) throw new CatalogError(400, "validation", "Supply only an optional productId for workflow detail.");

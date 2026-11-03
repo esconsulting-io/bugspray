@@ -82,6 +82,8 @@ try {
     await assert.rejects(reader(`/products/${areaParent}/areas`, { method: "POST", body: JSON.stringify({ requestId: "denied-area", name: "Denied" }) }), /role cannot perform/);
     await assert.rejects(reader(`/product-areas/${areaId}`, { method: "PATCH", body: JSON.stringify({ requestId: "denied-edit", expectedVersion: 2, name: "Denied" }) }), /role cannot perform/);
     assert.equal((await reader(`/product-workflows/${workflow.id}`) as { id: string }).id, workflow.id);
+    assert.equal((await reader(`/product-workflows/${workflow.id}/definitions/${workflow.definitionId}`) as { id: string }).id, workflow.definitionId);
+    await assert.rejects(reader(`/product-workflows/${workflow.id}`, { method: "PATCH", body: JSON.stringify({ requestId: "denied-workflow-edit", expectedVersion: 2, expectedResult: "Denied" }) }), /role cannot perform/);
     await assert.rejects(reader(`/product-areas/${areaId}/workflows`, { method: "POST", body: JSON.stringify({ requestId: "denied-workflow", name: "Denied", behavior: "Open", expectedResult: "Visible" }) }), /role cannot perform/);
     await assert.rejects(reader("/products", { method: "POST", body: JSON.stringify({ requestId: "denied", name: "Denied" }) }), /role cannot perform/);
   } finally { await client.close(); await server.close(); }

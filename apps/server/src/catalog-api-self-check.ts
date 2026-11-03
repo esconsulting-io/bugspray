@@ -72,6 +72,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     assert.equal((await request("reviewer", "POST", workflowInput, workflowUrl)).status, 200);
     assert.equal((await request("reviewer", "POST", { ...workflowInput, requestId: "duplicate-workflow" }, workflowUrl)).status, 409);
     assert.equal((await request("reviewer", "POST", { ...workflowInput, requestId: "invalid-workflow", expectedResult: " " }, workflowUrl)).status, 400);
+    const edit = { requestId: "auth-workflow-edit", expectedVersion: 1, expectedResult: "New authorized expectation" };
+    assert.equal((await request("unknown", "PATCH", edit, workflowDetail)).status, 401);
+    assert.equal((await request("read_only", "PATCH", edit, workflowDetail)).status, 403);
+    const savedEdit = await request("reviewer", "PATCH", edit, workflowDetail);
+    assert.equal(savedEdit.status, 200);
+    const editId = (await savedEdit.json() as { result: { definitionId: string } }).result.definitionId;
+    const historyUrl = `${workflowDetail}/definitions`;
+    assert.equal((await request("unknown", "GET", undefined, historyUrl)).status, 401);
+    assert.equal((await request("read_only", "GET", undefined, historyUrl)).status, 200);
+    assert.equal((await request("unknown", "GET", undefined, `${historyUrl}/${editId}`)).status, 401);
+    assert.equal((await request("read_only", "GET", undefined, `${historyUrl}/${editId}`)).status, 200);
+    assert.equal((await request("read_only", "PATCH", edit, workflowDetail)).status, 403, "replays require current authorization");
+    assert.equal((await request("reviewer", "DELETE", undefined, `${historyUrl}/${editId}`)).status, 403);
+    assert.equal((await request("reviewer", "PATCH", { ...edit, requestId: "auth-stale" }, workflowDetail)).status, 409);
     const areaDetail = await (await request("read_only", "GET", undefined, detailUrl)).json() as { author: string; capabilities: { canUpdateArea: boolean } };
     assert.equal(areaDetail.author, "user:reviewer"); assert.equal(areaDetail.capabilities.canUpdateArea, false);
 
@@ -99,6 +113,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     assert.equal((await fetch(`${base}/api/products`)).status, 401);
     const response = await fetch(`${base}/api/products`, { ...jsonRequest("POST", { requestId: "auth", name: "Bootstrap product" }), headers: { "Content-Type": "application/json", Authorization: "Bearer catalog-test-bootstrap-token-32-characters" } });
     assert.equal(response.status, 201, await response.text());
+    await checkWorkflowAdapter(async (path, init) => {
+      const response = await fetch(`${base}/api${path}`, { ...init, headers: { ...init?.headers, Authorization: "Bearer catalog-test-bootstrap-token-32-characters" } });
+      const body = await response.json(); if (!response.ok) throw new Error(JSON.stringify(body)); return body;
+    });
+
   }, true);
   console.log("Catalog HTTP persistence, validation, status codes, auth and existing findings passed");
 }

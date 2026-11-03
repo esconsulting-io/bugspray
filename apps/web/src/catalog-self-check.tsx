@@ -35,3 +35,9 @@ assert.match(detail, /Behavior/); assert.match(detail, /Expected result/); asser
 assert.doesNotMatch(detail, /Ordered steps|Prerequisites|Last tested|Upload|Run test/);
 assert.equal(createProductWorkflowSchema.parse({ requestId: "save", name: "Name", behavior: "  Literal  ", expectedResult: " Visible ", steps: [" Keep "] }).steps[0], " Keep ");
 assert.equal(createProductWorkflowSchema.safeParse({ requestId: "save", name: "Name", behavior: "  ", expectedResult: "Visible" }).success, false);
+
+const historical = renderToStaticMarkup(<MemoryRouter><WorkflowDefinitionView workflow={{ ...workflow, definitionId: "newer", sequence: 2, version: 8 }} definition={definition} /></MemoryRouter>);
+assert.match(historical, /Saved version 1/);
+assert.match(historical, /definitionId=definition-stable/);
+assert.match(historical, /Copy saved version link/);
+assert.doesNotMatch(historical, /Saved version 2/);

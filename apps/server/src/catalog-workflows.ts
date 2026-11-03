@@ -1,3 +1,4 @@
+import { workflowHistory } from "./catalog-workflow-history.js";
 import { catalogNameKey, createProductWorkflowSchema, workflowListSchema, type ProductWorkflow, type WorkflowDetail } from "../../shared/catalog.js";
 import { catalogCursor, catalogPage } from "./catalog-pagination.js";
 import { CatalogError, catalogReceipt, catalogWriteError, parseCatalog, type CatalogContext } from "./catalog-common.js";
@@ -25,7 +26,7 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
       version: Number(row.version), definitionId: String(row.definition_id), sequence: Number(row.sequence),
       author: String(row.author), createdAt: String(row.created_at), updatedAt: String(row.updated_at),
       url: url(String(row.product_id), String(row.id)),
-      capabilities: { canCreateProduct: context.canWrite, canUpdateProduct: false, canCreateArea: false, canUpdateArea: false, canCreateWorkflow: false } };
+      capabilities: { canCreateProduct: context.canWrite, canUpdateProduct: false, canCreateArea: false, canUpdateArea: false, canCreateWorkflow: false, canUpdateWorkflow: context.canWrite && [row.archived_at, row.area_archived_at, row.product_archived_at].every(value => value === null) } };
   }
   async function parent(areaId: string, productId?: string) {
     const row = await one(`SELECT a.product_id, a.archived_at, p.archived_at AS product_archived_at
@@ -33,7 +34,7 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
     if (!row || (productId !== undefined && row.product_id !== productId)) throw new CatalogError(404, "not_found", "Area not found in this product.");
     return row;
   }
-  return {
+  const workflows = {
     async getWorkflow(id: string, productId?: string): Promise<WorkflowDetail> {
       const row = await one(`${detailSelect} WHERE w.id = ? ${productId !== undefined ? "AND w.product_id = ?" : ""}`, [id, ...(productId !== undefined ? [productId] : [])]);
       if (!row) throw new CatalogError(404, "not_found", "Workflow not found in this product.");
@@ -92,4 +93,5 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
       throw new CatalogError(409, "parent_archived", "The workflow’s area or product is archived.");
     }
   };
+  return { ...workflows, ...workflowHistory(store, context, workflows.getWorkflow) };
 }

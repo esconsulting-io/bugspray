@@ -1,6 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema } from "../../shared/catalog.js";
+import { createProductSchema, updateProductSchema, productListSchema, createProductWorkflowSchema, workflowListSchema, updateProductWorkflowSchema } from "../../shared/catalog.js";
 
 export function registerCatalogTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
   const productId = z.string().min(1).max(200);
@@ -38,6 +38,16 @@ export function registerCatalogTools(server: McpServer, api: (path: string, init
   server.registerTool("create_product_workflow", {
     description: "Create a workflow and its first immutable definition together under an active area. Requires name, behavior and expectedResult; prerequisites and ordered steps are optional, videos are unnecessary. Names are unique within the area. Reuse requestId for retries. Does not execute tests or record QA results.", inputSchema: createProductWorkflowSchema.safeExtend({ areaId: productId })
   }, async ({ areaId, ...input }) => call(() => api(`/product-areas/${encodeURIComponent(areaId)}/workflows`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+
+  server.registerTool("update_product_workflow", {
+    description: "Save workflow expectation edits using last-read expectedVersion (row version) and requestId for retries. Real changes append an immutable saved definition; identical content retains identifiers. Clear prerequisites with null and steps with []. Stale drafts must be reconciled before a new save.", inputSchema: updateProductWorkflowSchema.extend({ workflowId: productId })
+  }, async ({ workflowId, ...input }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) })));
+  server.registerTool("list_workflow_definitions", {
+    description: "Read a bounded page of immutable saved versions, newest first. Cursor belongs to this workflow. Sequence orders saved versions; it is distinct from the workflow edit-lock version.", inputSchema: productListSchema.extend({ workflowId: productId })
+  }, async ({ workflowId, ...input }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}/definitions?${new URLSearchParams(Object.entries(input).map(([k,v]) => [k,String(v)]))}`)));
+  server.registerTool("get_workflow_definition", {
+    description: "Read the exact workflowId/definitionId saved expectation pair. A missing or wrong-workflow reference is unavailable (404); never substitutes latest. Read current row version using get_product_workflow before editing.", inputSchema: z.object({ workflowId: productId, definitionId: productId }).strict()
+  }, async ({ workflowId, definitionId }) => call(() => api(`/product-workflows/${encodeURIComponent(workflowId)}/definitions/${encodeURIComponent(definitionId)}`)));
 
 }
 async function call(operation: () => Promise<unknown>) {

@@ -1,3 +1,4 @@
+import { checkHistoryBrowser } from "./catalog-history-browser-check.js";
 import { minimalWorkflow, optionalWorkflow } from "../../server/src/catalog-workflow-self-check.js";
 import type { WorkflowDetail, CatalogMutation } from "../../shared/catalog.js";
 import { createBugsprayMcpServer } from "../../server/src/mcp.js";
@@ -18,7 +19,8 @@ await mkdir(screenshots, { recursive: true });
 await withCatalogServer(async base => {
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
     await page.goto(`${base}/products`);
     await expect(page.getByText(/No products yet/)).toBeVisible();
     await page.screenshot({ animations: "disabled", path: path.join(screenshots, "products-empty.png") });
@@ -201,7 +203,7 @@ await withCatalogServer(async base => {
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), workflowUrl);
     await expect(page.getByText(minimalWorkflow.behavior, { exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Ordered steps", exact: true })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /upload|run test|edit workflow/i })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /upload|run test/i })).toHaveCount(0);
     await page.screenshot({ animations: "disabled", path: path.join(screenshots, "workflow-minimal-narrow.png") });
     const mcpServer = createBugsprayMcpServer({ apiBaseUrl: base, apiToken: "", authenticatedDiscovery: false });
     const mcpClient = new Client({ name: "catalog-browser-reader", version: "1.0" });
@@ -250,6 +252,7 @@ await withCatalogServer(async base => {
       await page.getByRole("button", { name: "Save workflow", exact: true }).click();
       await expect(page.getByRole("heading", { name: "UI optional steps", exact: true })).toBeVisible();
       assert.deepEqual(await page.locator("ol li").allTextContents(), ["Second", "First"]);
+      await checkHistoryBrowser(page, mcpClient, base, id, areaId, screenshots);
       await page.goto(`${base}/products/wrong/workflows/${workflowId}`);
       await expect(page.getByRole("alert")).toContainText(/not found/i);
       await page.goto(areaUrl);
