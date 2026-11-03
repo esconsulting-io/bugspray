@@ -1,3 +1,4 @@
+import { planningCatalogSchema, type PlanningCatalog } from "../../shared/suite-planning-catalog.js";
 import { planningInputSchema, suitePlanningPolicySchema, suiteProposalSchema, suitePlanSchema, type PlanningIdentity, type SuitePlan } from "../../shared/suite-planning.js";
 import type { RegistryBinding, SuiteInventory } from "../../shared/suite-registry.js";
 import { registryDigest, SuiteRegistryError } from "./suite-registry.js";
@@ -25,13 +26,15 @@ function freeze<T>(value: T): T {
 export async function planSuites(options: {
   input: unknown; policy: unknown;
   readInventory: (binding: RegistryBinding) => Promise<SuiteInventory>;
+  readCatalog?: (inventory: SuiteInventory) => Promise<PlanningCatalog>;
   planner: { status: "available"; output: unknown } | { status: "unavailable" | "budget_exhausted"; modelVersion?: string; promptVersion?: string; reason?: "stale_candidate_input_inventory_or_policy" | "current_identity_unavailable" | "sampling_host_unavailable" | "model_input_unavailable_or_stale" | "request_budget_exhausted" | "response_budget_exhausted" | "model_timeout" | "model_incomplete_response" | "model_or_input_failure" };
 }) {
   const input = planningInputSchema.parse(options.input);
   const policy = suitePlanningPolicySchema.parse(options.policy);
   const identity = await suitePlanningIdentity(input, policy);
-  const blockers = ["catalog_resolution_pending_syn_1427"];
-  const gaps = ["Live catalog existence, membership, lifecycle and definition resolution are unverified."];
+  const blockers: string[] = ["observation_execution_not_authorized"];
+  const gaps: string[] = [];
+  gaps.push(...(input.providerSources?.gaps ?? []));
   if (!input.acceptanceCriteria.length) gaps.push("missing_acceptance_source");
   const decisions: string[] = [];
   let inventory: SuiteInventory | undefined;
@@ -44,6 +47,32 @@ export async function planSuites(options: {
     else if (!blockers.includes("stale_candidate") && !blockers.includes("policy_scope_mismatch")) inventory = snapshot;
   } catch (error) {
     blockers.push(error instanceof SuiteRegistryError ? `inventory_${error.code}` : "inventory_unavailable");
+  }
+  let catalog: PlanningCatalog | undefined;
+  if (inventory && options.readCatalog) {
+    try {
+      const snapshot = planningCatalogSchema.parse(await options.readCatalog(inventory));
+      if (canonical(snapshot.scope) !== canonical(input.scope)) blockers.push("catalog_scope_mismatch");
+      else if (!input.catalog || canonical(snapshot) !== canonical(input.catalog)) blockers.push("stale_catalog_snapshot");
+      else catalog = snapshot;
+    } catch { blockers.push("catalog_unavailable"); }
+  }
+  if (!catalog) {
+    blockers.push(options.readCatalog ? "catalog_unavailable" : "catalog_resolution_pending_syn_1427");
+    gaps.push("Live catalog existence, membership, lifecycle and definition resolution are unverified.");
+  } else {
+    if (catalog.status !== "available") blockers.push(`catalog_${catalog.status}`);
+    if (catalog.omittedWorkflowCount) gaps.push(`catalog_references_not_retrieved:${catalog.omittedWorkflowCount}`);
+    for (const item of catalog.items) {
+      if (item.status !== "resolved" || !item.definition) {
+        blockers.push(`catalog_reference_${item.status === "resolved" ? "unavailable" : item.status}`);
+        gaps.push(`catalog_${item.status}:${item.workflowId}:${item.definitionId ?? "unknown"}`);
+      }
+    }
+    const expected = inventory!.manifest.suites.flatMap(s => s.workflowIds);
+    if (expected.some(id => !catalog.items.some(i => i.workflowId === id))) blockers.push("catalog_reference_unavailable");
+    const exact = catalog.items.filter(i => i.definition).map(i => ({ workflowId: i.workflowId, definitionId: i.definitionId! }));
+    if (canonical(exact) !== canonical(input.exactDefinitions)) blockers.push("stale_catalog_snapshot");
   }
   const suites = new Map(inventory?.manifest.suites.map(s => [s.id, s]) ?? []);
   const evidence = new Set(input.evidence.map(e => e.id));
@@ -59,14 +88,22 @@ export async function planSuites(options: {
     }
     if (plannerIssues.length) proposal = undefined;
   }
+  if (!proposal) {
+    blockers.push(options.planner.status === "available" ? "invalid_planner_output" : `planner_${options.planner.status}`);
+    if (options.planner.status !== "available" && options.planner.reason) blockers.push(options.planner.reason);
+  }
   const uncertainties = [...input.uncertainties];
+  if ([...suites.values()].some(s => !s.workflowIds.length)) uncertainties.push("missing_mapping");
+  if (!input.acceptanceCriteria.length) uncertainties.push("incomplete_retrieval");
   // Former consumers cannot be inferred from head-only analysis in this foundation.
   if (!input.changes.length || input.changes.some(c => c.status === "renamed" || c.status === "deleted")) uncertainties.push("unknown_impact");
   if (!proposal) decisions.push(options.planner.status === "available" ? "invalid_planner_output" : options.planner.status);
   uncertainties.forEach(u => decisions.push(`broaden:${u}`));
-  // Missing live catalog evidence is itself uncertainty: always broaden for this increment.
-  const fallback = true;
-  decisions.push("broaden:catalog_resolution_pending_syn_1427");
+  const fallback = !proposal || uncertainties.length > 0 || !catalog || blockers.some(b => b !== "observation_execution_not_authorized");
+  if (!catalog) decisions.push("broaden:catalog_unavailable");
+  if (blockers.some(b => b.startsWith("catalog_"))) decisions.push("broaden:catalog_gaps");
+  // A plan proposes observation only; CI coordination owns any later execution authorization.
+  decisions.push("observation_only_no_dispatch_authorization");
   const selected = new Map<string, SuitePlan["selectedSuites"][number]>();
   function select(id: string, source: SuitePlan["selectedSuites"][number]["reasons"][number]["source"], detail: string, evidenceIds: string[] = []) {
     if (!suites.has(id)) { blockers.push(`required_suite_unavailable:${id}`); return; }
@@ -75,7 +112,7 @@ export async function planSuites(options: {
   }
   policy.smokeSuiteIds.forEach(id => select(id, "trusted_mandatory_smoke", "Required by trusted smoke policy; planner cannot remove it."));
   policy.dependencySuiteIds.forEach(id => select(id, "trusted_explicit_dependency", "Required by trusted explicit dependency policy; planner cannot remove it."));
-  if (fallback) policy.fallbackSuiteIds.forEach(id => select(id, "trusted_conservative_fallback", "Trusted broader validation required because catalog evidence is unresolved; see broadening decisions."));
+  if (fallback) policy.fallbackSuiteIds.forEach(id => select(id, "trusted_conservative_fallback", "Trusted broader validation required; see recorded uncertainty and broadening decisions."));
   proposal?.selections.forEach(s => select(s.suiteId, "planner", s.reason, s.evidenceIds));
   if (!suites.size) blockers.push("empty_or_unavailable_inventory");
   for (const suite of suites.values()) {
@@ -86,7 +123,7 @@ export async function planSuites(options: {
     schemaVersion: 1 as const, identity, input, policy, plannerIssues: [...new Set(plannerIssues)].slice(0, 300), mode: "observation" as const, status: "blocked" as const,
     selectedSuites: [...selected.values()].sort((a, b) => a.suiteId < b.suiteId ? -1 : 1),
     observationSuiteIds: [...suites.keys()].sort(), fallback, decisions: [...new Set(decisions)], blockers: [...new Set(blockers)],
-    gaps: [...new Set([...gaps, ...(proposal?.missingCoverage ?? [])])], exactDefinitions: input.exactDefinitions,
+    gaps: [...new Set([...gaps, ...(proposal?.missingCoverage ?? [])])], exactDefinitions: catalog ? catalog.items.filter(i => i.definition).map(i => ({ workflowId: i.workflowId, definitionId: i.definitionId! })) : input.exactDefinitions,
     advisoryScenarios: proposal?.advisoryScenarios ?? [], modelVersion: parsed?.success ? parsed.data.modelVersion : options.planner.status !== "available" ? options.planner.modelVersion ?? null : null,
     promptVersion: parsed?.success ? parsed.data.promptVersion : options.planner.status !== "available" ? options.planner.promptVersion ?? null : null,
     budgets: input.budgets, canSkip: false as const, canAutoMerge: false as const, executionEvidence: "not_run" as const

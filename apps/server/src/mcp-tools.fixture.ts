@@ -25,6 +25,7 @@ export const expectedRemoteMcpToolNames = [
   "list_workflow_definitions",
   "list_workflow_videos",
   "move_product_workflow",
+  "plan_pr_suites",
   "replace_repro_script",
   "replace_workflow_video",
   "resolve_current_workflows",

@@ -31,6 +31,7 @@ export type BugsprayBindings = {
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   BUGSPRAY_SUITE_PRODUCT_ID?: string;
+  BUGSPRAY_SUITE_PLANNING_POLICY?: string;
   BUGSPRAY_SUITE_MANIFEST_PATH?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_SLUG?: string;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { planningCatalogSchema } from "./suite-planning-catalog.js";
 import { registryBindingSchema, registryPath, registryScopeSchema } from "./suite-registry.js";
 
 const text = z.string().trim().min(1).max(4000);
@@ -24,9 +25,11 @@ export const planningInputSchema = z.object({
   changes: z.array(z.object({ status: z.enum(["added", "modified", "renamed", "deleted"]), path: registryPath, oldPath: registryPath.optional() }).strict()
     .refine(v => v.status !== "renamed" || !!v.oldPath, "Renames require the former path.")).max(1000),
   acceptanceCriteria: z.array(text).max(100),
+  catalog: planningCatalogSchema.optional(),
   providerSources: z.object({
     patches: z.array(z.object({ path: registryPath, patch: z.string().max(3500) }).strict()).max(100),
     acceptanceSources: z.array(z.object({ source: z.string().min(1).max(300), text: z.string().min(1).max(3500) }).strict()).max(30),
+    sourceDigest: digest.optional(), gaps: z.array(z.string().min(1).max(400)).max(200).optional(),
     complete: z.boolean()
   }).strict().optional(),
   // Supplied by the trusted impact collector, never by the model. Unknowns broaden.

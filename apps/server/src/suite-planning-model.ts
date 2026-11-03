@@ -1,9 +1,10 @@
+import { suiteEvidenceSchema } from "../../shared/suite-planning-evidence.js";
 import { z } from "zod";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { planningIdentitySchema, planningInputSchema, suitePlanningPolicySchema, suiteProposalSchema, type PlanningIdentity, type SuitePlanningInput } from "../../shared/suite-planning.js";
 import { planSuites, planningDigest, suitePlanningIdentity } from "./suite-planning.js";
 
-export const SUITE_PROMPT_VERSION = "registered-suites-v1";
+export const SUITE_PROMPT_VERSION = "registered-suites-v2";
 export const MODEL_LIMITS = { requestBytes: 64 * 1024, responseBytes: 16 * 1024, timeoutMs: 15_000, outputTokens: 2048 } as const;
 class SamplingFailure extends Error {
   constructor(public code: "model_timeout" | "response_budget_exhausted" | "model_incomplete_response") { super(code); }
@@ -34,17 +35,17 @@ export async function planSuitesWithModel(options: Omit<Parameters<typeof planSu
   try {
     // Reuse the rules as the authorization/staleness preflight before disclosing any summaries.
     const preflight = await planSuites({ ...options, input, policy, planner });
-    if (preflight.blockers.some(b => b !== "catalog_resolution_pending_syn_1427")) {
+    if (preflight.blockers.some(b => !["observation_execution_not_authorized", "planner_unavailable", "catalog_resolution_pending_syn_1427", "catalog_unavailable", "catalog_budget_exhausted", "catalog_reference_unavailable", "catalog_reference_archived", "catalog_reference_budget_exhausted"].includes(b))) {
       diagnostics.push("model_input_unavailable_or_stale");
     } else if (await planningDigest(planningIdentitySchema.parse(await options.readCurrentIdentity())) !== await planningDigest(identity)) {
       diagnostics.push("stale_candidate_input_inventory_or_policy");
     } else if (!options.sampler) diagnostics.push("sampling_host_unavailable");
     else {
       const inventory = await options.readInventory(input.inventory);
-      // Exact expectations are intentionally unavailable until the real shared catalog reader lands.
+      // Exact saved expectations come only from the trusted, verified catalog snapshot.
       // Never send runner locators, fixture credentials or the whole manifest to the model.
       const summaries = inventory.manifest.suites.map(({ id, name, description, workflowIds }) => ({ id, name, description, workflowIds }));
-      const payload = JSON.stringify({ identity, input, trustedPolicy: policy, suites: summaries, catalog: { status: "unavailable", reason: "pending_syn_1427" } });
+      const payload = JSON.stringify({ identity, input: { ...input, catalog: undefined }, trustedPolicy: policy, suites: summaries, catalog: options.readCatalog ? input.catalog : { status: "unavailable", reason: "catalog_reader_unconfigured" } });
       const requestBytes = encoder.encode(instruction).length + encoder.encode(payload).length;
       // UTF-8 bytes are conservatively charged as input token units. No truncation or retries.
       const maxTokens = Math.min(MODEL_LIMITS.outputTokens, input.budgets.planningTokens - requestBytes);
@@ -86,15 +87,9 @@ export async function planSuitesWithModel(options: Omit<Parameters<typeof planSu
     planner = { status: diagnostics.includes("response_budget_exhausted") ? "budget_exhausted" : planner.status,
       reason: diagnostics[0], modelVersion: attemptedModelVersion, promptVersion: SUITE_PROMPT_VERSION };
   }
-  const plan = await planSuites({ input, policy, readInventory: options.readInventory, planner });
+  const plan = await planSuites({ input, policy, readInventory: options.readInventory, readCatalog: options.readCatalog, planner });
   return { plan, diagnostics, promptVersion: SUITE_PROMPT_VERSION };
 }
-
-const sourceSchema = z.object({
-  candidate: planningInputSchema.shape.candidate,
-  changes: planningInputSchema.shape.changes,
-  ...planningInputSchema.shape.providerSources.unwrap().shape
-}).strict();
 
 // Trusted provider/impact adapters only, never request-body values. The provider must bound
 // upstream reads as well; this collector refuses oversized decoded input without truncation.
@@ -102,7 +97,7 @@ export function collectSuitePlanningInput(raw: {
   input: SuitePlanningInput; source: unknown;
 }): SuitePlanningInput {
   const input = planningInputSchema.parse(raw.input);
-  const source = sourceSchema.parse(raw.source);
+  const source = suiteEvidenceSchema.parse(raw.source);
   if (source.candidate.baseCommit !== input.candidate.baseCommit || source.candidate.headCommit !== input.candidate.headCommit) throw new Error("stale_provider_candidate");
   if (encoder.encode(JSON.stringify(source)).length > MODEL_LIMITS.requestBytes) throw new Error("source_budget_exhausted");
   const paths = new Set(source.changes.map(c => c.path));
@@ -114,7 +109,7 @@ export function collectSuitePlanningInput(raw: {
   if (!source.complete) uncertainties.add("incomplete_retrieval");
   if (policyChanged) uncertainties.add("policy_change");
   return planningInputSchema.parse({ ...input, changes: source.changes,
-    providerSources: { patches: source.patches, acceptanceSources: source.acceptanceSources, complete: source.complete },
+    providerSources: { patches: source.patches, acceptanceSources: source.acceptanceSources, sourceDigest: source.sourceDigest, gaps: source.gaps, complete: source.complete },
     acceptanceCriteria: source.acceptanceSources.map(s => s.text), uncertainties: [...uncertainties],
     evidence: [...input.evidence, ...source.patches.map((p, i) => ({ id: `provider-diff-${i}`, summary: `${p.path}\n${p.patch}` })),
       ...source.acceptanceSources.map((s, i) => ({ id: `acceptance-source-${i}`, summary: `${s.source}\n${s.text}` }))] });

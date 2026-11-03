@@ -1,5 +1,8 @@
 import { checkVideoHistoryAdapter, checkVideoHistoryTools } from "./catalog-video-history-adapter-self-check.js";
 import { checkVideoHistory } from "./catalog-video-history-self-check.js";
+import { once } from "node:events";
+import { checkPlanningCoordinator } from "./suite-planning-coordinator-contract.js";
+import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { checkRetrieval, checkRetrievalAdapter, checkRetrievalTools } from "./catalog-retrieval-self-check.js";
 import { checkSearch, checkSearchAdapter, checkSearchTools } from "./catalog-search-self-check.js";
 import { r2CatalogVideoStorage } from "./catalog-video-storage.js";
@@ -15,7 +18,7 @@ import path from "node:path";
 import { getPlatformProxy, unstable_splitSqlQuery } from "wrangler";
 import { createD1CatalogStore } from "./catalog-d1.js";
 import { checkProducts, checkAreas } from "./catalog-self-check.js";
-import { createWorkerMcpApiRequest } from "./worker-app.js";
+import { createWorkerMcpApiRequest, createWorkerApp } from "./worker-app.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -44,6 +47,7 @@ try {
   await checkWorkflows(store);
   await checkSearch(store);
   await checkRetrieval(store);
+  const planningFixture = await checkPlanningCoordinator(createD1SuiteRegistryStore(db), store);
   await checkAncestors(store);
   await checkAncestorRaces(store);
   const videoProof = await checkVideos(store, r2CatalogVideoStorage(proxy.env));
@@ -69,6 +73,21 @@ try {
   await assert.rejects(db.prepare("INSERT INTO product_workflows (id,product_id,area_id,name,name_key,version,author,created_at,updated_at) VALUES ('cross-product',?,'area','Bad','bad',1,'test','now','now')").bind(parents[1].id).run());
   await assert.rejects(db.prepare("DELETE FROM products WHERE id = ?").bind(parents[0].id).run());
   const env = { DB: db, ARTIFACTS: proxy.env.ARTIFACTS, BUGSPRAY_ADMIN_PASSWORD: "catalog-d1-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", BUGSPRAY_TENANT_ID: "catalog-d1", BUGSPRAY_TENANT_NAME: "Catalog D1 check", QA_SUITE_PUBLIC_URL: "https://catalog.example", QA_SUITE_TOKEN: "catalog-fixture-token-at-least-32-characters" } as BugsprayBindings;
+  const planningEnv = { ...env, BUGSPRAY_TENANT_ID: planningFixture.scope.workspaceId, BUGSPRAY_SUITE_PRODUCT_ID: planningFixture.scope.productId,
+    BUGSPRAY_SUITE_PLANNING_POLICY: undefined as string | undefined };
+  const planningPath = `/suite-planning/${planningFixture.request.candidate}?pr=${planningFixture.request.pr}&repository=${planningFixture.request.repository}`;
+  const planningApi = createWorkerMcpApiRequest(planningEnv, undefined, "read_only");
+  assert.deepEqual(await planningApi(planningPath), { status: "blocked", blockers: ["trusted_planning_policy_unconfigured"], plan: null });
+  planningEnv.BUGSPRAY_SUITE_PLANNING_POLICY = JSON.stringify(planningFixture.policy);
+  assert.deepEqual(await planningApi(planningPath), { status: "blocked", blockers: ["github_evidence_provider_unconfigured"], plan: null });
+  const planningHttp = createWorkerApp(planningEnv, async () => {}).listen(0, "127.0.0.1"); await once(planningHttp, "listening");
+  const planningAddress = planningHttp.address(); assert.ok(planningAddress && typeof planningAddress !== "string");
+  try {
+    const url = `http://127.0.0.1:${planningAddress.port}/api${planningPath}`;
+    assert.equal((await fetch(url)).status, 401);
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${planningEnv.QA_SUITE_TOKEN}` } });
+    assert.equal(response.status, 200); assert.equal((await response.json() as {status:string}).status, "blocked");
+  } finally { await new Promise<void>(resolve => planningHttp.close(() => resolve())); }
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
   await checkAncestorAdapter(api);
   await checkSearchAdapter(api, "d1-search");

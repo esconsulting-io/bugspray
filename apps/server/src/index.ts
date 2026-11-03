@@ -1,4 +1,8 @@
 import { initializeSuiteCiDelivery } from "./suite-ci-delivery-sqlite.js";
+import { createCatalog } from "./catalog.js";
+import { registerSuitePlanningRoute } from "./suite-planning-routes.js";
+import { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js";
+import { directSuiteEvidenceProvider } from "./suite-planning-provider.js";
 import { createSuiteDiscovery } from "./suite-discovery.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
@@ -1936,6 +1940,12 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
 app.use("/api", accessControl.requireApiAccess);
 
 registerInventoryReadRoute(app, candidateInventoryImports);
+registerSuitePlanningRoute(app, createSuitePlanningCoordinator({
+  store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports,
+  catalog: createCatalog(createSqliteCatalogStore(db), { principal: "suite-planner", canWrite: false, baseUrl: PUBLIC_URL || `http://127.0.0.1:${PORT}` }),
+  readPolicy: () => process.env.BUGSPRAY_SUITE_PLANNING_POLICY,
+  provider: async installationId => GITHUB_CONFIG ? directSuiteEvidenceProvider(GITHUB_CONFIG, installationId) : null
+}));
 const catalogStore = createSqliteCatalogStore(db);
 const catalogStorage = localCatalogVideoStorage(DATA_DIR);
 registerCatalogRoutes(app, catalogStore, PUBLIC_URL, { videoStorage: catalogStorage, downloadKey: API_TOKEN || crypto.randomUUID() });

@@ -195,6 +195,13 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
       head: { sha: "b".repeat(40) }
     });
   }
+  if (url.pathname === "/repos/acme/widgets/pulls/79" && method === "GET") return Response.json({
+    state: "open", title: "Synthetic planner PR", body: "Preserve saved views",
+    base: { sha: "c".repeat(40), repo: { id: 456, full_name: "acme/widgets" } }, head: { sha: "a".repeat(40) }
+  });
+  if (url.pathname === "/repos/acme/widgets/pulls/79/files" && method === "GET") return Response.json([
+    { filename: "src/new.ts", previous_filename: "src/old.ts", status: "renamed", patch: "@@ -1 +1 @@\n-old\n+new", additions: 1, deletions: 1 }
+  ]);
   // Pull request 77 changes two files and fits on one page. Pull request 78 never runs out of
   // pages, which is how a diff larger than GitHub will list looks from here.
   if (url.pathname === "/repos/acme/widgets/pulls/77/files" && method === "GET") {
@@ -576,6 +583,11 @@ try {
   assert.deepEqual(importedManifest.body, { status: "found", text: "{}" });
   assert.equal((await gate("/internal/github/repository/manifest", { ...target, candidate: "main", path: "suites.json" })).status, 400);
 
+  const plannerEvidence = await gate("/internal/github/pull-request/suite-evidence", { ...target, pullRequestNumber: 79, candidate: headSha });
+  assert.equal(plannerEvidence.status, 200);
+  assert.deepEqual(plannerEvidence.body.candidate, { baseCommit: "c".repeat(40), headCommit: headSha });
+  assert.equal((plannerEvidence.body.changes as { oldPath: string }[])[0].oldPath, "src/old.ts");
+  assert.equal((await gate("/internal/github/pull-request/suite-evidence", { ...target, pullRequestNumber: 79, candidate: "main" })).status, 400);
   // Another tenant cannot borrow this installation, whichever gate endpoint it asks through.
   for (const pathname of [
     "/internal/github/check-runs/find",
@@ -586,6 +598,7 @@ try {
     "/internal/github/comments/update",
     "/internal/github/issues/update",
     "/internal/github/pull-request/head",
+    "/internal/github/pull-request/suite-evidence",
     "/internal/github/pull-request/files",
     "/internal/github/repository/tarball",
     "/internal/github/repository/manifest"

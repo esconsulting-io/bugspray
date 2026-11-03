@@ -1,6 +1,7 @@
+import { registerSuitePlanningRoute, planningRouteInput } from "./suite-planning-routes.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
-import { workerCandidateInventoryImports, workerSuiteDiscovery } from "./suite-inventory-provider.js";
+import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
 import { catalogVideoJsonParser } from "./catalog-video-body.js";
 import {
   AGENT_FEEDBACK_RECENT_LIMIT,
@@ -2212,6 +2213,9 @@ export function createWorkerMcpApiRequest(
       throw new HttpError(403, `The ${actorRole} bugspray role cannot perform ${method} ${url.pathname}.`);
     }
 
+    const planningMatch = url.pathname.match(/^\/api\/suite-planning\/([^/]+)$/);
+    if (method === "GET" && planningMatch) return workerSuitePlanningCoordinator(env).prepare(
+      planningRouteInput(decodeRouteSegment(planningMatch[1]), Object.fromEntries(url.searchParams)));
     if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
     if (catalogRoutePattern.test(url.pathname)) {
       if (method === "POST" && url.pathname.endsWith("/videos") && typeof init?.body === "string" && Buffer.byteLength(init.body, "utf8") > 40 * 1024 * 1024) throw new HttpError(413, "The video request must be at most 40 MiB.");
@@ -3246,6 +3250,7 @@ function registerApplicationRoutes(
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   registerInventoryReadRoute(app, workerCandidateInventoryImports(env));
+  registerSuitePlanningRoute(app, workerSuitePlanningCoordinator(env));
   registerSuiteDiscoveryRoutes(app, workerSuiteDiscovery(env), res => writeAuditEvent(env, responseActor(res), "UPDATE_SUITE_DISCOVERY", "/api/suite-discovery", 200));
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
     const detail = await getPrRunDetail(env, routeParam(req.params.id));

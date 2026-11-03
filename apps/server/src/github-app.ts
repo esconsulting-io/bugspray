@@ -1,3 +1,5 @@
+import { suiteEvidenceSchema, type SuiteEvidence } from "../../shared/suite-planning-evidence.js";
+import { registryDigest } from "./suite-registry.js";
 import { REGISTRY_MAX_BYTES, registryBindingSchema, registryPath } from "../../shared/suite-registry.js";
 import type {
   FindingStatus,
@@ -347,6 +349,11 @@ export async function getGitHubPullRequestStatus(
   throw new GitHubApiError("GitHub did not return the expected pull request status.");
 }
 
+function pullRequestReadToken(config: GitHubAppConfig, installationId: number, repositoryId: number, pullRequestNumber: number) {
+  if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) throw new GitHubApiError("The pull request number is invalid.");
+  return createInstallationToken(config, installationId, { repositoryId, permissions: { pull_requests: "read" } });
+}
+
 /**
  * Reads the head commit of a pull request. Comment triggers carry no commit SHA, so the gate
  * resolves the head it is about to check rather than guessing from the comment payload. The token
@@ -359,13 +366,7 @@ export async function getGitHubPullRequestHead(
   repository: GitHubRepositoryRef,
   pullRequestNumber: number
 ) {
-  if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
-    throw new GitHubApiError("The pull request number is invalid.");
-  }
-  const token = await createInstallationToken(config, installationId, {
-    repositoryId: repository.id,
-    permissions: { pull_requests: "read" }
-  });
+  const token = await pullRequestReadToken(config, installationId, repository.id, pullRequestNumber);
   const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}`, {
     headers: { Authorization: `Bearer ${token}` }
   });
@@ -391,13 +392,7 @@ export async function listGitHubPullRequestFiles(
   repository: GitHubRepositoryRef,
   pullRequestNumber: number
 ): Promise<{ files: string[]; truncated: boolean }> {
-  if (!Number.isSafeInteger(pullRequestNumber) || pullRequestNumber < 1) {
-    throw new GitHubApiError("The pull request number is invalid.");
-  }
-  const token = await createInstallationToken(config, installationId, {
-    repositoryId: repository.id,
-    permissions: { pull_requests: "read" }
-  });
+  const token = await pullRequestReadToken(config, installationId, repository.id, pullRequestNumber);
   const files: string[] = [];
   let page = 1;
   while (page <= PULL_REQUEST_FILE_PAGE_LIMIT) {
@@ -415,6 +410,62 @@ export async function listGitHubPullRequestFiles(
     page += 1;
   }
   return { files, truncated: true };
+}
+
+/** Bounded planner-only evidence. Does not change authoritative route-impact collection. */
+export async function getGitHubSuiteEvidence(config: GitHubAppConfig, installationId: number,
+  repository: GitHubRepositoryRef, pullRequestNumber: number, candidate: string): Promise<SuiteEvidence> {
+  registryBindingSchema.shape.candidateCommit.parse(candidate);
+  const token = await pullRequestReadToken(config, installationId, repository.id, pullRequestNumber);
+  const signal = AbortSignal.timeout(15_000);
+  const base = `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}`;
+  const read = async (path: string) => JSON.parse(await boundedGitHubText(await githubFetch(config, path,
+    { headers: { Authorization: `Bearer ${token}` }, signal }), 256 * 1024));
+  const metadata = async () => {
+    const raw = await read(base) as { base?: { sha?: string; repo?: { id?: number; full_name?: string } }; head?: { sha?: string }; title?: string; body?: string | null; state?: string };
+    const baseCommit = registryBindingSchema.shape.candidateCommit.parse(raw.base?.sha);
+    if (raw.head?.sha !== candidate || raw.state !== "open") throw new Error("stale_or_closed_candidate");
+    if (raw.base?.repo?.id !== repository.id || raw.base.repo.full_name?.toLowerCase() !== repository.fullName.toLowerCase()) throw new Error("repository_scope_mismatch");
+    if (typeof raw.title !== "string" || (raw.body != null && typeof raw.body !== "string")) throw new Error("invalid_acceptance_source");
+    return { candidate: { baseCommit, headCommit: candidate }, title: raw.title, body: raw.body ?? "" };
+  };
+  const before = await metadata();
+  const result: SuiteEvidence = { candidate: before.candidate, changes: [], patches: [], acceptanceSources: [], gaps: [], complete: true };
+  const rawPages: unknown[] = [];
+  for (let page = 1; page <= 4; page++) {
+    const rows = await read(`${base}/files?per_page=25&page=${page}`) as { filename?: string; previous_filename?: string; status?: string; patch?: string; additions?: number; deletions?: number }[];
+    if (!Array.isArray(rows) || rows.length > 25) throw new Error("invalid_file_page");
+    rawPages.push(rows);
+    for (const row of rows) {
+      const status = row.status === "removed" ? "deleted" : row.status === "copied" ? "added" : row.status;
+      if (!["added", "modified", "renamed", "deleted"].includes(status ?? "")) throw new Error("unknown_file_status");
+      result.changes.push({ status: status as SuiteEvidence["changes"][number]["status"], path: row.filename!, ...(status === "renamed" ? { oldPath: row.previous_filename } : {}) });
+      if (typeof row.patch === "string" && row.patch.length <= 3500) {
+        result.patches.push({ path: row.filename!, patch: row.patch });
+        const lines = row.patch.split("\n");
+        if (lines.filter(line => line.startsWith("+") && !line.startsWith("+++" )).length !== row.additions ||
+          lines.filter(line => line.startsWith("-") && !line.startsWith("---")).length !== row.deletions) {
+          result.complete = false; result.gaps!.push(`patch_completeness_unverified:${row.filename}`.slice(0, 400));
+        }
+      }
+      else { result.complete = false; result.gaps!.push(`patch_unavailable_or_oversized:${row.filename}`.slice(0, 400)); }
+    }
+    if (rows.length < 25) break;
+    if (page === 4) { result.complete = false; result.gaps!.push("changed_file_budget_exhausted"); }
+  }
+  const after = await metadata();
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("candidate_or_acceptance_changed_during_collection");
+  for (const [name, text] of [["title", before.title], ["body", before.body]]) {
+    if (!text.trim()) continue;
+    if (text.length <= 3500) result.acceptanceSources.push({ source: `github:${repository.fullName}:pr:${pullRequestNumber}:${name}`, text });
+    else { result.complete = false; result.gaps!.push(`acceptance_${name}_budget_exhausted`); }
+  }
+  result.sourceDigest = await registryDigest(JSON.stringify({ metadata: before, pages: rawPages }));
+  // Preserve statuses/paths; discard oversized aggregate text explicitly, never silently shorten it.
+  if (new TextEncoder().encode(JSON.stringify(result)).length > 60 * 1024) {
+    result.patches = []; result.complete = false; result.gaps!.push("aggregate_patch_budget_exhausted");
+  }
+  return suiteEvidenceSchema.parse(result);
 }
 
 export type GitHubManifestBlob = { status: "found"; text: string } | { status: "missing" | "invalid"; reason: string };
