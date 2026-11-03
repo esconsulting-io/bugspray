@@ -1,0 +1,54 @@
+{
+  "id": "lumon",
+  "name": "Lumon",
+  "accountId": "db61949d6479ca4de95394f23ef6fd09",
+  "publicUrl": "https://lumon.bugspray.io",
+  "workerName": "bugspray-lumon",
+  "databaseName": "bugspray-lumon",
+  "databaseId": "cb9bd7bd-ccb2-4053-aedc-2ec661f3b91d",
+  "artifactsBucket": "bugspray-lumon-artifacts",
+  "reproQueue": "bugspray-lumon-repro",
+  "deploymentTier": "production",
+  "resourceClaims": {
+    "artifactsBucket": true,
+    "reproQueue": true
+  },
+  "migrationExceptions": {
+    "directIntegrations": false,
+    "passwordAuth": false
+  },
+  "acceptLegacyRunnerCallbacks": false,
+  "integrationBroker": {
+    "mode": "broker",
+    "serviceName": "bugspray-integrations",
+    "publicUrl": "https://integrations.bugspray.io",
+    "publicJwk": "{\"kty\":\"EC\",\"x\":\"wc6rGqB3p8ksyChceAMY8ITOwjd3OyF5NKWhvit41Bs\",\"y\":\"gbcvMd0lD2GSWfxWjCBHqzyecwHG2GmU1GdTTjnYNWw\",\"crv\":\"P-256\",\"alg\":\"ES256\",\"use\":\"sig\"}"
+  },
+  "humanAccess": {
+    "mode": "cloudflare-access",
+    "teamDomain": "https://esconsultingteam.cloudflareaccess.com",
+    "audience": "ddc8d97614c105d2903a01af05b4113fd9ac170e419af212da9a42a42aa4c266",
+    "applicationId": "5ef368a8-391e-4c20-b00a-ed50e5afe9c5",
+    "humanPolicyId": "60d1714d-c2b9-4d19-bb6a-20d92b97d381",
+    "serviceTokenId": "adfbd806-fc4f-41c0-9161-2ea5759b4922",
+    "servicePolicyId": "aac29425-e256-46b2-a213-2b9a91b1899f",
+    "mcpPublicAccess": {
+      "metadata": {
+        "applicationId": "51b8f43a-4a9d-4b79-9533-2b080ea1b4f7",
+        "policyId": "638b72f2-fdff-4730-8869-01aab0aa8e38"
+      },
+      "registration": {
+        "applicationId": "8817fcb2-9f86-42e7-8279-6b01a57c603f",
+        "policyId": "79851732-b69c-4a22-815d-b69b40e66dca"
+      },
+      "token": {
+        "applicationId": "350a0339-9286-4433-af14-36d803d83436",
+        "policyId": "f231b21b-7a0e-4b87-a4b1-45183e8364d7"
+      },
+      "transport": {
+        "applicationId": "f9b7b3a0-6013-4153-bad9-8c4ab4d6312f",
+        "policyId": "e25a86a1-451e-4b63-9b69-25d7af290793"
+      }
+    }
+  }
+}
