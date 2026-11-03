@@ -1,7 +1,7 @@
 import { catalogMcpCall as call } from "./catalog-mcp-call.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { attachWorkflowVideoSchema, workflowVideoQuerySchema, CATALOG_VIDEO_MAX_BYTES } from "../../shared/catalog-videos.js";
+import { attachWorkflowVideoSchema, updateWorkflowVideoSchema, detachWorkflowVideoSchema, workflowVideoQuerySchema, CATALOG_VIDEO_MAX_BYTES } from "../../shared/catalog-videos.js";
 import { open } from "node:fs/promises";
 import path from "node:path";
 export function registerCatalogVideoTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>, localFiles: boolean) {
@@ -36,6 +36,18 @@ export function registerCatalogVideoTools(server: McpServer, api: (path: string,
     }
     return api(base(workflowId), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...metadata, video: payload }) });
   }));
+  server.registerTool("update_workflow_video", {
+    description: "Edit a current reference-video title, note or illustratedDefinitionId within the same workflow. Appends a saved definition; earlier metadata and bytes remain unchanged. Supply expectedVersion and retry requestId.",
+    inputSchema: updateWorkflowVideoSchema.safeExtend({ workflowId: id, artifactId: id })
+  }, async ({ workflowId, artifactId, ...body }) => call(() => api(`${base(workflowId)}/${encodeURIComponent(artifactId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })));
+  server.registerTool("detach_workflow_video", {
+    description: "Detach one current reference-video association in a new saved definition. Retains all earlier metadata, links and media bytes. Requires expectedVersion and retry requestId; does not delete media or edit QA evidence.",
+    inputSchema: detachWorkflowVideoSchema.extend({ workflowId: id, artifactId: id })
+  }, async ({ workflowId, artifactId, ...body }) => call(() => api(`${base(workflowId)}/${encodeURIComponent(artifactId)}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })));
+  server.registerTool("replace_workflow_video", {
+    description: "Replace exactly one current reference video with bounded inline MP4/WebM (raw <=25 MiB, JSON <=40 MiB) in a new saved definition. Earlier associations/bytes remain available. Requires expectedVersion and retry requestId. No staged-transfer endpoint is assumed.",
+    inputSchema: attachWorkflowVideoSchema.extend({ workflowId: id, artifactId: id })
+  }, async ({ workflowId, artifactId, ...body }) => call(() => api(`${base(workflowId)}/${encodeURIComponent(artifactId)}/replace`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })));
   const listingInput = workflowVideoQuerySchema.extend({ workflowId: id });
   const downloadInput = listingInput.extend({ artifactId: id });
   const listVideos = async ({ workflowId, definitionId }: z.infer<typeof listingInput>) => call(() => api(`${base(workflowId)}${definitionId ? `?definitionId=${encodeURIComponent(definitionId)}` : ""}`));

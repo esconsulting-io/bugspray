@@ -1,3 +1,4 @@
+import { isCatalogVideoMutation } from "../../shared/catalog-videos.js";
 import { isCatalogBatchRead } from "../../shared/catalog-retrieval.js";
 import type { ServiceTokenScope } from "../../shared/types.js";
 import { first, hashToken, run, type BugsprayBindings } from "./cloudflare-storage.js";
@@ -27,6 +28,7 @@ export async function authenticateManagedServiceToken(
 }
 
 export function requiredServiceTokenScope(method: string, pathname: string): ServiceTokenScope | null {
+  if (isCatalogVideoMutation(method, pathname)) return "mcp";
   if (isCatalogBatchRead(method, pathname)) return "read";
   if (/^\/api\/product-workflows\/[^/]+\/videos(?:\/[^/]+\/download)?$/.test(pathname)) {
     if (["GET", "HEAD"].includes(method) || (method === "POST" && pathname.endsWith("/download"))) return "read";

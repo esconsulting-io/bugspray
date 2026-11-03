@@ -1,3 +1,5 @@
+import { checkVideoHistoryAdapter, checkVideoHistoryTools } from "./catalog-video-history-adapter-self-check.js";
+import { checkVideoHistory } from "./catalog-video-history-self-check.js";
 import { checkRetrieval, checkRetrievalAdapter, checkRetrievalTools } from "./catalog-retrieval-self-check.js";
 import { checkSearch, checkSearchAdapter, checkSearchTools } from "./catalog-search-self-check.js";
 import { r2CatalogVideoStorage } from "./catalog-video-storage.js";
@@ -47,6 +49,12 @@ try {
   const videoProof = await checkVideos(store, r2CatalogVideoStorage(proxy.env));
   const retained = await db.prepare("SELECT object_key FROM artifacts WHERE id = ?").bind(videoProof.first.artifactId).first<{ object_key: string }>();
   assert.ok(retained && await proxy.env.ARTIFACTS.head(retained.object_key), "actual local R2 retains historical referenced video after cleanup");
+  const historyProof = await checkVideoHistory(store, r2CatalogVideoStorage(proxy.env));
+  for (const [artifactId, format] of [[historyProof.first, "mp4"], [historyProof.second, "webm"]]) {
+    const row = await db.prepare("SELECT object_key FROM artifacts WHERE id=?").bind(artifactId).first<{ object_key: string }>();
+    assert.ok(row); const object = await proxy.env.ARTIFACTS.get(row.object_key); assert.ok(object);
+    assert.deepEqual(Buffer.from(await object.arrayBuffer()), await readFile(new URL(`./fixtures/catalog-videos/reference.${format}`, import.meta.url)), "historical replaced/detached bytes remain exact in actual local R2");
+  }
   const before = await db.prepare("SELECT COUNT(*) AS n FROM products").first<{ n: number }>();
   await assert.rejects(db.batch([
     db.prepare("INSERT INTO products (id,name,name_key,version,author,created_at,updated_at) VALUES ('rollback','Rollback','rollback',1,'test','now','now')"),
@@ -66,6 +74,7 @@ try {
   await checkSearchAdapter(api, "d1-search");
   await checkRetrievalAdapter(api, "d1-batch");
   await checkWorkflowAdapter(api);
+  const historyAdapter = await checkVideoHistoryAdapter(api, "vh-d1");
   const { id: areaId, parent: areaParent } = await checkAreaAdapter(api);
   const server = createBugsprayMcpServer({ apiRequest: api, authenticatedDiscovery: false, apiToken: "" });
   const client = new Client({ name: "catalog-d1", version: "1.0" });
@@ -74,6 +83,7 @@ try {
   try {
     await checkAncestorTools(client);
     await checkRetrievalTools(client);
+    await checkVideoHistoryTools(client);
     await checkSearchTools(client, "d1-search-tools");
     const created = await client.callTool({ name: "create_product", arguments: { requestId: "d1-mcp", name: "Hosted MCP" } });
     assert.ok(!created.isError, JSON.stringify(created));
@@ -96,6 +106,9 @@ try {
     const areaTool = await client.callTool({ name: "get_product_area", arguments: { areaId, productId: areaParent } });
     assert.equal((areaTool.structuredContent as { author: string }).author, "user:d1-reviewer");
     const reader = createWorkerMcpApiRequest(env, undefined, "read_only");
+    for (const [method, suffix] of [["PATCH", ""], ["DELETE", ""], ["POST", "/replace"]]) {
+      await assert.rejects(reader(`/product-workflows/${historyAdapter.workflowId}/videos/${historyAdapter.artifact}${suffix}`, { method, body: JSON.stringify({ requestId: "readonly-video-change", expectedVersion: 5 }) }), /role cannot perform/);
+    }
     for (const [route, body] of [["resolve-current", { productId: workflow.productId, workflowIds: [workflow.id] }], ["resolve-definitions", { productId: workflow.productId, references: [{ workflowId: workflow.id, definitionId: workflow.definitionId }] }]] as const) {
       assert.ok(await reader(`/product-workflows/${route}`, { method: "POST", body: JSON.stringify(body) }));
     }

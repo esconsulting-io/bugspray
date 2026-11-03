@@ -1,8 +1,9 @@
+import { catalogVideoEdits, catalogVideoReplay, activeVideoWorkflow, videoSnapshotAttempt } from "./catalog-video-edits.js";
 import { Buffer } from "node:buffer";
 import { attachWorkflowVideoSchema, CATALOG_VIDEO_MAX_BYTES, CATALOG_VIDEO_MAX_ATTACHMENTS, workflowVideoQuerySchema } from "../../shared/catalog-videos.js";
 import { CatalogError, catalogReceipt, parseCatalog, type CatalogContext } from "./catalog-common.js";
 import type { CatalogStore } from "./catalog-store.js";
-import { admitWorkflowMutation, appendWorkflowDefinition, commitWorkflowMutation, workflowMutationAttempt, workflowMutationResult } from "./catalog-workflow-mutation.js";
+import { admitWorkflowMutation, appendWorkflowDefinition, commitWorkflowMutation, workflowMutationResult } from "./catalog-workflow-mutation.js";
 import { workflowCatalog } from "./catalog-workflows.js";
 import { readWorkflowVideos } from "./catalog-video-read.js";
 import { createMcpArtifactDownloadUrl } from "./access.js";
@@ -57,6 +58,7 @@ export function catalogVideos(store: CatalogStore, context: CatalogVideoContext,
     return { items: await readWorkflowVideos(store, workflowId, query.definitionId ?? current.definitionId), limits: { maxBytes: CATALOG_VIDEO_MAX_BYTES, maxAttachments: CATALOG_VIDEO_MAX_ATTACHMENTS, formats: ["video/mp4", "video/webm"], transport: "inline" } };
   }
   return {
+    ...catalogVideoEdits(store, context, workflows),
     listWorkflowVideos,
     async getWorkflowVideoDownload(workflowId: string, artifactId: string, raw: unknown = {}) {
       const { items } = await listWorkflowVideos(workflowId, raw);
@@ -64,14 +66,18 @@ export function catalogVideos(store: CatalogStore, context: CatalogVideoContext,
       if (!context.downloadKey) throw new CatalogError(503, "download_unavailable", "Video download signing is unavailable.");
       return createMcpArtifactDownloadUrl(context.baseUrl, artifactId, context.downloadKey);
     },
-    async attachWorkflowVideo(workflowId: string, raw: unknown) {
+    attachWorkflowVideo: (workflowId: string, raw: unknown) => attach(workflowId, raw),
+    replaceWorkflowVideo: (workflowId: string, artifactId: string, raw: unknown) => attach(workflowId, raw, artifactId)
+  };
+  async function attach(workflowId: string, raw: unknown, replaceArtifactId?: string) {
       if (!context.canWrite) throw new CatalogError(403, "forbidden", "Your Bugspray role cannot attach reference videos.");
       const input = parseCatalog(attachWorkflowVideoSchema, raw), bytes = decodeCatalogVideo(input.video);
       const { video } = input, contentHash = await digest(bytes);
-      const hash = await jsonHash({ operation: "attach_workflow_video", workflowId, requestId: input.requestId, expectedVersion: input.expectedVersion, title: input.title, note: input.note ?? null, illustratedDefinitionId: input.illustratedDefinitionId ?? null, capturedAt: input.capturedAt ?? null, captureContext: input.captureContext ?? null, video: { filename: video.filename, mimeType: video.mimeType, digest: contentHash } });
-      const receipt = await catalogReceipt(store, context.principal, input.requestId, hash);
-      if (receipt) return workflowMutationResult(store, context, receipt, true);
+      const hash = await jsonHash({ operation: replaceArtifactId ? "replace_workflow_video" : "attach_workflow_video", ...(replaceArtifactId ? { replaceArtifactId } : {}), workflowId, requestId: input.requestId, expectedVersion: input.expectedVersion, title: input.title, note: input.note ?? null, illustratedDefinitionId: input.illustratedDefinitionId ?? null, capturedAt: input.capturedAt ?? null, captureContext: input.captureContext ?? null, video: { filename: video.filename, mimeType: video.mimeType, digest: contentHash } });
+      const replay = await catalogVideoReplay(store, context, input.requestId, hash);
+      if (replay) return replay;
       const current = await workflows.getWorkflow(workflowId);
+      if (replaceArtifactId && current.version === input.expectedVersion && !current.definition.videos.some(v => v.artifactId === replaceArtifactId)) throw new CatalogError(404, "not_found", "Video not found in the current workflow saved version.");
       if (input.illustratedDefinitionId) await workflows.getWorkflowDefinition(workflowId, input.illustratedDefinitionId);
       if (!context.videoStorage) throw new CatalogError(503, "storage_unavailable", "Reference-video storage is unavailable.");
       // A deterministic staging identity lets uncertain retries reuse the same completed bytes.
@@ -91,39 +97,51 @@ export function catalogVideos(store: CatalogStore, context: CatalogVideoContext,
         await context.videoStorage.put(key, bytes, video.mimeType);
         await store.batch([{ sql: "UPDATE catalog_video_uploads SET state = 'completed', updated_at = ? WHERE id = ? AND workflow_id = ? AND owner_principal = ? AND state = 'pending' AND expires_at > ?", values: [new Date().toISOString(), uploadId, workflowId, context.principal, new Date().toISOString()] }]);
       }
-      return consumeCatalogVideo(store, context, workflowId, uploadId, input, hash, current);
-    }
-  };
+      return consumeCatalogVideo(store, context, workflowId, uploadId, input, hash, current, replaceArtifactId);
+  }
 }
 
-// Admission rechecks every relationship and upload state inside the same batch as consumption.
+// Completed-upload seam: callers provide validated metadata and trusted workflow context.
+// The optional replacement target swaps only that current association. Admission rechecks
+// every relationship and upload state inside the same batch as consumption.
 export async function consumeCatalogVideo(store: CatalogStore, context: CatalogVideoContext, workflowId: string, uploadId: string,
-  input: Omit<ReturnType<typeof attachWorkflowVideoSchema.parse>, "video">, hash: string, current: Awaited<ReturnType<ReturnType<typeof workflowCatalog>["getWorkflow"]>>) {
+  input: Omit<ReturnType<typeof attachWorkflowVideoSchema.parse>, "video">, hash: string, current: Awaited<ReturnType<ReturnType<typeof workflowCatalog>["getWorkflow"]>>, replaceArtifactId?: string) {
   if (!context.canWrite) throw new CatalogError(403, "forbidden", "Your Bugspray role cannot attach reference videos.");
-  const definitionId = crypto.randomUUID(), artifactId = crypto.randomUUID(), version = input.expectedVersion + 1;
-  const attempt = workflowMutationAttempt(context, input.requestId), { admitted, admission, now, nonce } = attempt;
-  const commands = [admitWorkflowMutation(context, input.requestId, "attach_workflow_video", hash, { id: workflowId, version, definitionId }, attempt,
-    `SELECT 1 FROM product_workflows w JOIN product_areas a ON a.id = w.area_id JOIN products p ON p.id = w.product_id
+  const replay = await catalogVideoReplay(store, context, input.requestId, hash);
+  if (replay) return replay;
+  if (!context.videoStorage) throw new CatalogError(503, "storage_unavailable", "Reference-video storage is unavailable.");
+  const artifactId = crypto.randomUUID();
+  const { definitionId, version, attempt } = videoSnapshotAttempt(context, input.requestId, input.expectedVersion);
+  const { admitted, admission, now, nonce } = attempt;
+  const operation = replaceArtifactId ? "replace_workflow_video" : "attach_workflow_video";
+  const replaced = current.definition.videos.find(v => v.artifactId === replaceArtifactId);
+  const positions = await store.all("SELECT artifact_id,display_order FROM workflow_definition_videos WHERE definition_id = ?", [current.definitionId]);
+  const order = replaceArtifactId ? Number(positions.find(r => r.artifact_id === replaceArtifactId)?.display_order ?? -1) : Math.max(-1, ...positions.map(r => Number(r.display_order))) + 1;
+  const commands = [admitWorkflowMutation(context, input.requestId, operation, hash, { id: workflowId, version, definitionId }, attempt,
+    `${activeVideoWorkflow}
       JOIN catalog_video_uploads u ON u.workflow_id = w.id
       WHERE w.id = ? AND w.version = ? AND w.archived_at IS NULL AND a.archived_at IS NULL AND p.archived_at IS NULL
       AND u.id = ? AND u.owner_principal = ? AND u.state = 'completed' AND u.expires_at > ?
       AND u.expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')
-      AND (SELECT COUNT(*) FROM workflow_definition_videos WHERE definition_id = ?) < ?
+      AND ((? IS NULL AND (SELECT COUNT(*) FROM workflow_definition_videos WHERE definition_id = ?) < ?)
+        OR (? IS NOT NULL AND EXISTS (SELECT 1 FROM workflow_definition_videos WHERE definition_id=? AND artifact_id=?)))
       AND (? IS NULL OR EXISTS (SELECT 1 FROM workflow_definitions WHERE id = ? AND workflow_id = w.id))`,
-    [workflowId, input.expectedVersion, uploadId, context.principal, now, current.definitionId, CATALOG_VIDEO_MAX_ATTACHMENTS, input.illustratedDefinitionId ?? null, input.illustratedDefinitionId ?? null]),
+    [workflowId, input.expectedVersion, uploadId, context.principal, now, replaceArtifactId ?? null, current.definitionId, CATALOG_VIDEO_MAX_ATTACHMENTS, replaceArtifactId ?? null, current.definitionId, replaceArtifactId ?? null, input.illustratedDefinitionId ?? null, input.illustratedDefinitionId ?? null]),
     { sql: `UPDATE product_workflows SET version = version + 1, updated_at = ? WHERE id = ? AND ${admitted}`, values: [now, workflowId, ...admission] },
     ...appendWorkflowDefinition(workflowId, definitionId, current.definition, current.definition, context.principal, attempt),
+    ...(replaceArtifactId ? [{ sql: `DELETE FROM workflow_definition_videos WHERE definition_id=? AND artifact_id=? AND ${admitted}`, values: [definitionId, replaceArtifactId, ...admission] }] : []),
     { sql: `INSERT INTO artifacts(id,finding_id,repro_run_id,kind,filename,mime_type,size_bytes,${context.videoStorage!.column},created_at)
         SELECT ?,NULL,NULL,'video',filename,mime_type,size_bytes,storage_key,? FROM catalog_video_uploads WHERE id = ? AND ${admitted}`, values: [artifactId, now, uploadId, ...admission] },
     { sql: `INSERT INTO workflow_definition_videos(definition_id,artifact_id,illustrated_definition_id,title,note,captured_at,capture_context,author,created_at,display_order)
-        SELECT ?,?,?,?,?,?,?,u.owner_principal,u.updated_at,? FROM catalog_video_uploads u WHERE u.id = ? AND ${admitted}`, values: [definitionId, artifactId, input.illustratedDefinitionId ?? definitionId, input.title, input.note ?? null, input.capturedAt ?? null, input.captureContext ?? null, current.definition.videos.length, uploadId, ...admission] },
+        SELECT ?,?,?,?,?,?,?,u.owner_principal,u.updated_at,? FROM catalog_video_uploads u WHERE u.id = ? AND ${admitted}`, values: [definitionId, artifactId, input.illustratedDefinitionId ?? definitionId, input.title, input.note ?? null, input.capturedAt ?? null, input.captureContext ?? null, order, uploadId, ...admission] },
     { sql: `UPDATE catalog_video_uploads SET state = 'consumed', updated_at = ? WHERE id = ? AND ${admitted}`, values: [now, uploadId, ...admission] }];
   const applied = await commitWorkflowMutation(store, context, commands, input.requestId, hash, nonce);
   if (applied) return applied;
   const latest = await workflowCatalog(store, context).getWorkflow(workflowId);
   if (latest.version !== input.expectedVersion) throw new CatalogError(409, "version_conflict", "This workflow changed. Saved text and staged video are preserved; refresh before attaching again.", undefined, { currentVersion: latest.version });
   if (latest.effectiveArchived) throw new CatalogError(409, "parent_archived", "This workflow or an ancestor is archived.");
-  if (latest.definition.videos.length >= CATALOG_VIDEO_MAX_ATTACHMENTS) throw new CatalogError(409, "attachment_limit", "A saved version may have at most 10 reference videos.");
+  if (replaceArtifactId && !replaced) throw new CatalogError(404, "not_found", "Video not found in the current workflow saved version.");
+  if (!replaceArtifactId && latest.definition.videos.length >= CATALOG_VIDEO_MAX_ATTACHMENTS) throw new CatalogError(409, "attachment_limit", "A saved version may have at most 10 reference videos.");
   throw new CatalogError(409, "upload_unavailable", "The owned completed upload is unavailable or expired.");
 }
 
