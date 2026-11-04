@@ -1,3 +1,4 @@
+import { mockReadOnlyCatalogResponse } from "./catalog-browser-fixtures.js";
 import assert from "node:assert/strict";
 import { chromium, expect, type Page } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
@@ -66,10 +67,10 @@ await withCatalogServer(async (base, directory) => {
     await expect(page.getByText("Read", { exact: true })).toBeVisible();
     await page.screenshot({ path: path.join(screenshots, "historical-video.png"), animations: "disabled" });
     await page.goto(`${base}/products/${seeded.productId}/workflows/${seeded.workflowId}`);
-    await page.route("**/api/product-workflows/*", async route => { const response = await route.fetch(); const body = await response.json(); if (body.capabilities) body.capabilities.canUpdateWorkflow = false; await route.fulfill({ response, json: body }); });
+    await mockReadOnlyCatalogResponse(page, `${base}/api/product-workflows/${seeded.workflowId}?productId=${seeded.productId}`);
     await page.reload(); await expect(page.getByRole("heading", { name: "Video API workflow", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Attach reference video", exact: true })).toHaveCount(0);
-    await page.unroute("**/api/product-workflows/*");
+    await page.unrouteAll({ behavior: "wait" });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: path.join(screenshots, "workflow-video-narrow.png"), animations: "disabled" });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
