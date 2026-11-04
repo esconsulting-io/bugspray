@@ -1770,9 +1770,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.ok(completedFix.artifacts?.some((artifact) => artifact.kind === "repro_step_timing"));
   assert.deepEqual(completedFix.reproStepTimings?.map(({ index }) => index), [1, 2]);
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
-  assert.equal(linearRequests.filter(({ body }) =>
-    String(body.query).includes("BugsprayUpdateIssueStatus")
-  ).at(-1)?.body.variables?.input?.stateId, "state-completed");
+  await waitForLinearStatus("state-completed");
   await json(`${baseUrl}/api/findings/${created.id}`, jsonRequest("PATCH", { status: findingBeforeFix.status }));
 
   const reproducedReplacement = await json<{
@@ -1992,9 +1990,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "video"), false);
   assert.equal(repeatedPasses[2].artifacts?.some((artifact) => artifact.kind === "screenshot"), false);
   assert.equal((await json<{ status: string }>(`${baseUrl}/api/findings/${created.id}`)).status, "fixed");
-  assert.equal(linearRequests.filter(({ body }) =>
-    String(body.query).includes("BugsprayUpdateIssueStatus")
-  ).at(-1)?.body.variables?.input?.stateId, "state-completed");
+  await waitForLinearStatus("state-completed");
 
   const videoForm = new FormData();
   videoForm.append("metadata", JSON.stringify({
@@ -2256,6 +2252,18 @@ test("replacement validation", async ({ page }, testInfo) => {
   });
 });
 `;
+}
+
+// Repro completion queues provider synchronization; the provider callback follows it.
+async function waitForLinearStatus(expected: string) {
+  const latest = () => linearRequests.filter(({ body }) =>
+    String(body.query).includes("BugsprayUpdateIssueStatus")
+  ).at(-1)?.body.variables?.input?.stateId;
+  const deadline = Date.now() + 5_000;
+  while (latest() !== expected && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(latest(), expected, "Queued Linear status synchronization must complete");
 }
 
 async function waitForReplacement(
