@@ -1,4 +1,6 @@
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
+import { directRecordsActions } from "./records-github-actions.js";
+import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
 import { initializeSuitePlans } from "./suite-plan-sqlite.js";
 import { createSuitePlanRuntime, suitePlanReportSource } from "./suite-plan-runtime.js";
@@ -1964,7 +1966,9 @@ const suitePlanningCoordinator = createSuitePlanningCoordinator({
 });
 registerSuitePlanningRoute(app, suitePlanningCoordinator);
 const suitePlanRuntime = createSuitePlanRuntime({ store: createSqliteSuiteRegistryStore(db), configuration: suiteDiscovery.configuration, coordinator: suitePlanningCoordinator,
-  inventoryProvider: suiteInventoryProvider
+  inventoryProvider: suiteInventoryProvider,
+  ci: async (scope, connection) => GITHUB_CONFIG && connection.repository.id === 341532874 && connection.repository.fullName.toLowerCase() === "synclyus/snc-spa"
+    ? createRecordsPilotAdapters({ scope, actions: directRecordsActions(GITHUB_CONFIG, connection.installationId, connection.repository) }) : undefined
 });
 registerSuitePlanRoutes(app, suitePlanRuntime);
 registerPrSuiteReportRoute(app, { store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports, source: suitePlanReportSource(suitePlanRuntime) });

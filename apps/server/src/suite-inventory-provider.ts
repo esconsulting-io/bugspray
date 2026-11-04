@@ -1,5 +1,6 @@
 import { createSuitePlanRuntime } from "./suite-plan-runtime.js";
 import type { SuitePlanCiAdapters } from "./suite-plan-bridge.js";
+import { workerRecordsPilotAdapters } from "./records-pilot-provider.js";
 import { createCatalog } from "./catalog.js";
 import { createD1CatalogStore } from "./catalog-d1.js";
 import { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js";
@@ -51,5 +52,6 @@ export function workerSuitePlanningCoordinator(env: BugsprayBindings) {
 
 export function workerSuitePlanRuntime(env: BugsprayBindings, ci?: SuitePlanCiAdapters) {
   return createSuitePlanRuntime({ store: createD1SuiteRegistryStore(env.DB), configuration: workerSuiteDiscovery(env).configuration,
-    coordinator: workerSuitePlanningCoordinator(env), inventoryProvider: installationId => readInventoryProvider(env, installationId), ci });
+    coordinator: workerSuitePlanningCoordinator(env), inventoryProvider: installationId => readInventoryProvider(env, installationId),
+    ci: ci ?? ((scope, connection) => workerRecordsPilotAdapters(env, scope, connection)) });
 }

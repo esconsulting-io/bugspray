@@ -2,7 +2,7 @@ import { registryScopeSchema } from "../../shared/suite-registry.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import type { InventoryImportConfig, InventoryProvider } from "./suite-inventory-import.js";
 import type { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js";
-import { githubRepositoryTarget } from "./github-app.js";
+import { githubRepositoryTarget, type GitHubRepositoryRef } from "./github-app.js";
 import { createSuiteRegistry } from "./suite-registry.js";
 import { createSuitePlanBridge, type SuitePlanCiAdapters } from "./suite-plan-bridge.js";
 
@@ -12,7 +12,7 @@ export function createSuitePlanRuntime(context: {
   store: SuiteRegistryStore; configuration(): Promise<InventoryImportConfig>;
   coordinator: ReturnType<typeof createSuitePlanningCoordinator>;
   inventoryProvider(installationId: number): Promise<InventoryProvider | null>;
-  ci?: SuitePlanCiAdapters;
+  ci?: SuitePlanCiAdapters | ((scope: import("../../shared/suite-registry.js").RegistryScope, connection: {installationId: number; repository: GitHubRepositoryRef}) => Promise<SuitePlanCiAdapters | undefined>);
 }) {
   return async () => {
     const unavailable = (reason: string) => ({ status: "unavailable" as const, blockers: [reason], plan: null });
@@ -26,9 +26,12 @@ export function createSuitePlanRuntime(context: {
     if (!parsedScope.success) return unavailable("suite_discovery_configuration_invalid");
     const scope = parsedScope.data;
     if (!(await context.store.all("SELECT id FROM products WHERE id=?", [scope.productId]))[0]) return unavailable("product_unavailable");
+    let ci: SuitePlanCiAdapters | undefined;
+    try { ci = typeof context.ci === "function" ? await context.ci(scope, connection) : context.ci; }
+    catch { console.warn("Suite CI provider configuration unavailable"); }
     const registry = createSuiteRegistry(context.store, { scope, canImport: false });
     return { status: "available" as const, scope, bridge: createSuitePlanBridge({ scope, store: context.store,
-      prepare: request => context.coordinator.prepare(request), readInventory: registry.read, ci: context.ci,
+      prepare: request => context.coordinator.prepare(request), readInventory: registry.read, ci,
       readHead: async pr => {
         try { const provider = await context.inventoryProvider(connection.installationId); return provider ? (await provider.getPullRequestHead(connection.repository, pr)).headSha : null; }
         catch { return null; }

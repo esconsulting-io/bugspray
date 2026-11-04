@@ -2,6 +2,7 @@ import { reportCommandFailure } from "./command-line.js";
 import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchema } from "./tenant-policy.js";
 import { tenantManifestPath } from "./operations-paths.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
+import { suitePlanningPolicySchema } from "../apps/shared/suite-planning.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -56,7 +57,7 @@ const manifestSchema = z.object({
     passwordAuth: z.boolean()
   }).strict(),
   acceptLegacyRunnerCallbacks: z.boolean().default(false),
-  suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json") }).strict().optional(),
+  suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional() }).strict().optional(),
   integrationBroker: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("direct") }).strict(),
     z.object({
@@ -515,6 +516,7 @@ function renderConfig(manifest: TenantManifest) {
       BUGSPRAY_HUMAN_AUTH_MODE: manifest.humanAccess.mode,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
       ...(manifest.suiteInventory ? { BUGSPRAY_SUITE_PRODUCT_ID: manifest.suiteInventory.productId, BUGSPRAY_SUITE_MANIFEST_PATH: manifest.suiteInventory.manifestPath } : {}),
+      ...(manifest.suiteInventory?.planningPolicy ? { BUGSPRAY_SUITE_PLANNING_POLICY: JSON.stringify(manifest.suiteInventory.planningPolicy) } : {}),
       ...(manifest.acceptLegacyRunnerCallbacks ? { BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1" } : {}),
       BUGSPRAY_TENANT_ID: manifest.id,
       BUGSPRAY_TENANT_NAME: manifest.name,
@@ -554,6 +556,10 @@ function parseManifest(value: unknown, deployable: boolean) {
   const parsed = manifestSchema.safeParse(value);
   if (!parsed.success) {
     throw new Error(parsed.error.issues.map((issue) => `${issue.path.join(".") || "manifest"}: ${issue.message}`).join("\n"));
+  }
+  const planning = parsed.data.suiteInventory?.planningPolicy;
+  if (planning && (planning.scope.workspaceId !== parsed.data.id || planning.scope.productId !== parsed.data.suiteInventory!.productId || Buffer.byteLength(JSON.stringify(planning)) > 16 * 1024)) {
+    throw new Error("Planning policy must match this tenant/product and fit the 16 KiB planning-policy budget.");
   }
   if (deployable && !parsed.data.databaseId) throw new Error(`Provision ${parsed.data.id} before deploying it.`);
   if (deployable && (!parsed.data.resourceClaims.artifactsBucket || !parsed.data.resourceClaims.reproQueue)) {

@@ -1,4 +1,6 @@
 import { registryBindingSchema } from "../apps/shared/suite-registry.js";
+import { directRecordsActions, recordsActionsOperationSchema } from "../apps/server/src/records-github-actions.js";
+import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-adapter.js";
 import { jwtVerify, SignJWT } from "jose";
 import type { FindingStatus, GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
 import {
@@ -117,6 +119,25 @@ export default {
           const result = await getGitHubManifestBlob(githubConfig(env), installationId, repository,
             requiredCommitSha(body.candidate, "candidate"), typeof body.path === "string" ? body.path : "");
           await auditBestEffort(env, tenant.id, "READ_GITHUB_MANIFEST", `${repository.fullName}@${body.candidate}`, 200);
+          return json(result);
+        }
+        if (url.pathname === "/internal/github/records-actions") {
+          if (tenant.id !== "syncly") throw badRequest("Records pilot is not enabled for this tenant.");
+          const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+          const repository = githubRepositoryRef(body);
+          const operation = recordsActionsOperationSchema.parse(body.operation);
+          const actions = directRecordsActions(githubConfig(env), installationId, repository);
+          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15000)]);
+          let result: unknown;
+          if (operation.kind === "dispatch") {
+            // A tenant cannot turn this service binding into an arbitrary Actions dispatcher.
+            // Independently read the human approval again through GitHub, never body authority.
+            const adapters = createRecordsPilotAdapters({ scope: operation.request.identity.scope, actions });
+            if (!adapters) throw badRequest("Records scope is not approved.");
+            await adapters.transport.dispatch(operation.request, signal);
+            result = { accepted: true };
+          } else result = await actions(operation, signal);
+          await auditBestEffort(env, tenant.id, operation.kind === "dispatch" ? "DISPATCH_RECORDS_CI" : "READ_RECORDS_CI", repository.fullName, 200);
           return json(result);
         }
         if (url.pathname === "/internal/github/pull-request/suite-evidence") {

@@ -59,7 +59,7 @@
     "test:registry": "tsx apps/server/src/suite-registry-self-check.ts && tsx apps/server/src/suite-registry-cli-self-check.ts && pnpm test:registry:d1",
     "test:registry:d1": "tsx apps/server/src/suite-registry-d1-self-check.ts",
     "test:pr-report": "tsx apps/server/src/pr-suite-report-self-check.ts && tsx apps/web/src/pr-suite-report-self-check.tsx && tsx apps/web/src/pr-suite-report-browser-self-check.ts",
-    "test:ci-contract": "tsx apps/server/src/suite-ci-self-check.ts && tsx apps/server/src/suite-ci-delivery-self-check.ts && tsx apps/server/src/suite-plan-bridge-self-check.ts",
+    "test:ci-contract": "tsx apps/server/src/suite-ci-self-check.ts && tsx apps/server/src/suite-ci-delivery-self-check.ts && tsx apps/server/src/suite-plan-bridge-self-check.ts && tsx apps/server/src/records-pilot-self-check.ts && tsx apps/server/src/records-github-actions-self-check.ts",
     "test:discovery": "tsx apps/server/src/suite-discovery-self-check.ts",
     "operations:export": "tsx scripts/operations-export.ts",
     "cloudflare:build-upload": "tsx scripts/cloudflare-build.ts"

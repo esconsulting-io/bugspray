@@ -16,7 +16,7 @@ import { HttpError } from "./validation.js";
 export type SuitePlanCiAdapters = {
   // Trusted provider/operator records; never model, candidate manifest or API body authority.
   readApproval(pr: number, signal: AbortSignal): Promise<unknown | null>;
-  readPolicy(signal: AbortSignal): Promise<unknown>;
+  readPolicy(signal: AbortSignal, pr: number): Promise<unknown>;
   attest(request: SuiteCiRequest, signal: AbortSignal): Promise<unknown>;
   transport: SuiteCiTransport;
 };
@@ -65,7 +65,7 @@ export function createSuitePlanBridge(context: {
     if (freshness.status !== "current") return freshness;
     const planBlockers = plan.blockers.filter(b => !allowedFallbackBlockers.has(b));
     if (planBlockers.length) return blocked(planBlockers);
-    const rawPolicy = await bounded(signal => context.ci!.readPolicy(signal));
+    const rawPolicy = await bounded(signal => context.ci!.readPolicy(signal, pr));
     if (new TextEncoder().encode(JSON.stringify(rawPolicy)).length > 64 * 1024) return blocked("ci_policy_budget_exhausted");
     const policy = suiteCiDeliveryPolicySchema.parse(rawPolicy);
     if (await planningDigest(policy) !== approval.policyDigest) return blocked("ci_execution_policy_changed");
@@ -85,7 +85,7 @@ export function createSuitePlanBridge(context: {
     return createSuiteCiDelivery({ scope, store: context.store, readCurrent: async pr => {
       const value = await active(pr);
       return value.status === "available" ? { status: "available", current: value.current } : value;
-    }, readInventory: context.readInventory, readPolicy: context.ci.readPolicy, attest: context.ci.attest, transport: context.ci.transport, now });
+    }, readInventory: context.readInventory, readPolicy: (signal, request) => context.ci!.readPolicy(signal, request.pullRequestNumber), attest: context.ci.attest, transport: context.ci.transport, now });
   }
   return {
     plans,

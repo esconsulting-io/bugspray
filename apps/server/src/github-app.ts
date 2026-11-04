@@ -1,3 +1,4 @@
+import { boundedBytes } from "./github-actions-artifact.js";
 import { suiteEvidenceSchema, type SuiteEvidence } from "../../shared/suite-planning-evidence.js";
 import { registryDigest } from "./suite-registry.js";
 import { REGISTRY_MAX_BYTES, registryBindingSchema, registryPath } from "../../shared/suite-registry.js";
@@ -510,22 +511,7 @@ export async function getGitHubManifestBlob(config: GitHubAppConfig, installatio
 class GitHubTextEncodingError extends Error {}
 
 async function boundedGitHubText(response: Response, limit: number) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new GitHubApiError("GitHub returned no body.");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      size += chunk.value.byteLength;
-      if (size > limit) throw new RangeError("GitHub response exceeds the read limit.");
-      chunks.push(chunk.value);
-    }
-  } finally { await reader.cancel(); }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  const bytes = await boundedBytes(response, limit);
   // Preserve BOM bytes in the digest/text; JSON parsing rejects a BOM rather than losing bytes.
   try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { throw new GitHubTextEncodingError("GitHub text is not valid UTF-8."); }
@@ -823,7 +809,7 @@ function asCheckRun(body: unknown): GitHubCheckRun {
  * that call needs, so the check run path never carries issue write access and the issue path
  * never carries check write access.
  */
-async function createInstallationToken(
+export async function createInstallationToken(
   config: GitHubAppConfig,
   installationId: number,
   scope?: { repositoryId: number; permissions: Record<string, "read" | "write"> }

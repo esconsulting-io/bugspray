@@ -22,7 +22,7 @@ export function createSuiteCiDelivery(context: {
   scope: unknown; store: SuiteRegistryStore;
   readCurrent(pr: number, signal: AbortSignal): Promise<SuiteCiActive>;
   readInventory(binding: RegistryBinding): Promise<SuiteInventory>;
-  readPolicy(signal: AbortSignal): Promise<unknown>;
+  readPolicy(signal: AbortSignal, request: SuiteCiRequest): Promise<unknown>;
   attest(request: SuiteCiRequest, signal: AbortSignal): Promise<unknown>;
   transport: SuiteCiTransport; now?: () => number;
 }) {
@@ -54,7 +54,7 @@ export function createSuiteCiDelivery(context: {
   async function readiness(request: SuiteCiRequest) {
     const [inventory, policy, attestation] = await Promise.all([
       bounded(() => context.readInventory(registryBindingSchema.parse(request.identity.inventory))),
-      bounded(signal => context.readPolicy(signal)), bounded(signal => context.attest(request, signal))
+      bounded(signal => context.readPolicy(signal, request)), bounded(signal => context.attest(request, signal))
     ]);
     return suiteCiReadiness(request, inventory, policy, attestation, now());
   }
