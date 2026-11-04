@@ -83,6 +83,18 @@ After approval, `pnpm release:tenants -- <tenant-id>` plans an ordinary release;
 
 Configuration rendering does not establish resource ownership, live Access enforcement, current policy, migration completion, or launch eligibility. `tenant:check` and release planning also invoke build/Wrangler dry-run and may require Docker or authenticated provider reads; they are not substitutes for canary execution.
 
+### Workers Builds candidate uploads
+
+A hosted build cannot read an operator's private workstation directory. For a non-production **Version command**, configure `BUGSPRAY_BUILD_TENANT_MANIFEST` in Workers Builds' build-only variables/secrets with the approved tenant manifest JSON from the private store, then use:
+
+```sh
+pnpm cloudflare:build-upload -- <tenant-id> <worker-name>
+```
+
+Store only resource claims and public metadata in that manifest, never data keys, provider credentials or private signing keys. The helper checks the explicit tenant and Worker identities, creates a permission-restricted temporary operations directory, renders through the normal tenant schema, and invokes `wrangler versions upload`. It removes the temporary manifest on success or failure and keeps the raw JSON out of child-process environments. Runtime secrets continue to be managed separately.
+
+This command uploads a candidate version; it does not promote traffic, run migrations, change Access policy or update Container images. Keep production promotion on the reviewed release path with its backup, canary and migration-policy checks. During a transition, older branches without this helper still need their existing version-upload command until they adopt private build configuration.
+
 Before a release:
 
 1. Review the exact commit, private manifest, account/resource identities, release policy and compatibility exceptions. Check release eligibility before building or contacting providers.
