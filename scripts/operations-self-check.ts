@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { exportJWK, generateKeyPair } from "jose";
@@ -17,7 +17,31 @@ const run = (file: string, args: string[] = []) => spawnSync(process.execPath, [
 });
 try {
   delete process.env.BUGSPRAY_OPERATIONS_DIR;
-  assert.equal(operationsRoot(), repositoryRoot);
+  assert.throws(operationsRoot, /BUGSPRAY_OPERATIONS_DIR is required/);
+  assert.throws(() => tenantManifestPath(id), /BUGSPRAY_OPERATIONS_DIR is required/);
+  assert.throws(brokerManifestPath, /BUGSPRAY_OPERATIONS_DIR is required/);
+  assert.throws(brokerPrivateKeyPath, /BUGSPRAY_OPERATIONS_DIR is required/);
+  const blockedCreate = run("tenant", ["create", "unset-store-test", "Unset test", "tenant.example.invalid", "11111111111111111111111111111111"]);
+  assert.notEqual(blockedCreate.status, 0);
+  assert.match(blockedCreate.stderr, /BUGSPRAY_OPERATIONS_DIR is required/);
+  assert.equal(existsSync(path.join(repositoryRoot, "tenants", "unset-store-test.json")), false);
+  // Run the legacy transition command in a synthetic checkout, never against customer fixtures.
+  const legacyRoot = path.join(temporary, "legacy-checkout");
+  for (const directory of ["scripts", "tenants", "broker"]) mkdirSync(path.join(legacyRoot, directory), { recursive: true });
+  writeFileSync(path.join(legacyRoot, "package.json"), '{"type":"module"}');
+  for (const script of ["operations-export.ts", "operations-paths.ts"]) {
+    copyFileSync(path.join(repositoryRoot, "scripts", script), path.join(legacyRoot, "scripts", script));
+  }
+  writeFileSync(path.join(legacyRoot, "tenants", "legacy-test.json"), '{"id":"legacy-test"}');
+  writeFileSync(path.join(legacyRoot, "broker", "manifest.json"), '{"workerName":"synthetic-legacy-broker"}');
+  writeFileSync(path.join(legacyRoot, "wrangler.jsonc"), '{"name":"synthetic-legacy-worker"}');
+  const legacyDestination = path.join(temporary, "legacy-export");
+  const legacyExport = spawnSync(process.execPath, ["--import", "tsx", path.join(legacyRoot, "scripts", "operations-export.ts"), legacyDestination], {
+    cwd: repositoryRoot, encoding: "utf8", env: process.env
+  });
+  assert.equal(legacyExport.status, 0, legacyExport.stderr);
+  assert.equal(readFileSync(path.join(legacyDestination, "tenants", "legacy-test.json"), "utf8"), '{"id":"legacy-test"}');
+  assert.equal(readFileSync(path.join(legacyRoot, "tenants", "legacy-test.json"), "utf8"), '{"id":"legacy-test"}');
   process.env.BUGSPRAY_OPERATIONS_DIR = "";
   assert.throws(operationsRoot, /absolute directory/);
   process.env.BUGSPRAY_OPERATIONS_DIR = "relative";

@@ -3,10 +3,12 @@ import path from "node:path";
 
 export const repositoryRoot = path.resolve(import.meta.dirname, "..");
 
-// An explicitly selected private store never falls back to tracked operator metadata.
+// Operational readers and writers always require an explicitly selected private store.
 export function operationsRoot() {
   const configured = process.env.BUGSPRAY_OPERATIONS_DIR;
-  if (configured === undefined) return repositoryRoot;
+  if (configured === undefined) {
+    throw new Error("BUGSPRAY_OPERATIONS_DIR is required for tenant and broker operations. Set it to an absolute private directory outside the repository; initialize it from examples/operations/broker/manifest.example.json or use operations:export to preserve legacy tracked metadata first.");
+  }
   if (!configured.trim() || !path.isAbsolute(configured)) {
     throw new Error("BUGSPRAY_OPERATIONS_DIR must be an absolute directory outside the repository.");
   }
@@ -28,7 +30,5 @@ export function brokerManifestPath() {
 }
 
 export function brokerPrivateKeyPath() {
-  return process.env.BUGSPRAY_OPERATIONS_DIR === undefined
-    ? path.join(repositoryRoot, ".wrangler", "broker-signing-private.jwk")
-    : path.join(operationsRoot(), "broker", "signing-private.jwk");
+  return path.join(operationsRoot(), "broker", "signing-private.jwk");
 }

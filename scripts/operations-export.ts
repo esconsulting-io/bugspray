@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { brokerManifestPath, brokerPrivateKeyPath, operationsRoot, repositoryRoot } from "./operations-paths.js";
+import { brokerPrivateKeyPath, operationsRoot, repositoryRoot } from "./operations-paths.js";
 
 export function exportOperations(destination: string) {
   if (!path.isAbsolute(destination)) throw new Error("Export destination must be an absolute path outside the repository.");
@@ -14,13 +14,16 @@ export function exportOperations(destination: string) {
     throw new Error("Export destination must be outside the repository.");
   }
   if (existsSync(output)) throw new Error("Export destination already exists; refusing to overwrite recovery metadata.");
-  const source = operationsRoot();
+  // Only this copy-only transition command may read legacy tracked metadata.
+  const legacy = process.env.BUGSPRAY_OPERATIONS_DIR === undefined;
+  const source = legacy ? repositoryRoot : operationsRoot();
   const files = readdirSync(path.join(source, "tenants")).filter((file) => file.endsWith(".json"))
     .map((file) => ({ source: path.join(source, "tenants", file), target: `tenants/${file}` }));
-  files.push({ source: brokerManifestPath(), target: "broker/manifest.json" });
+  files.push({ source: path.join(source, "broker", "manifest.json"), target: "broker/manifest.json" });
   files.push({ source: path.join(repositoryRoot, "wrangler.jsonc"), target: "source/wrangler.jsonc" });
-  const signingKeyPresent = existsSync(brokerPrivateKeyPath());
-  if (signingKeyPresent) files.push({ source: brokerPrivateKeyPath(), target: "broker/signing-private.jwk" });
+  const signingKey = legacy ? path.join(repositoryRoot, ".wrangler", "broker-signing-private.jwk") : brokerPrivateKeyPath();
+  const signingKeyPresent = existsSync(signingKey);
+  if (signingKeyPresent) files.push({ source: signingKey, target: "broker/signing-private.jwk" });
   mkdirSync(output, { mode: 0o700 });
   const hashes: Record<string, string> = {};
   for (const file of files) {

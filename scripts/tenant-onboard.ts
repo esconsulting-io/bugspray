@@ -26,7 +26,6 @@ import {
 import { cleanSensitiveEnvironment as cleanOnboardingEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
-const brokerManifestFile = brokerManifestPath();
 const workerSecretNames = [
   "BUGSPRAY_DATA_KEY",
   "QA_SUITE_TOKEN",
@@ -193,6 +192,7 @@ async function main() {
     return;
   }
 
+  const brokerManifestFile = brokerManifestPath();
   const apiToken = requiredEnvironment("CLOUDFLARE_API_TOKEN");
   const secretBundleFile = tenantSecretBundleFile(args.id);
   let secretBundle = readTenantSecretBundle(secretBundleFile, args.id, args.ownerEmail);
