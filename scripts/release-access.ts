@@ -55,7 +55,8 @@ export async function releaseVerificationEnvironment(id: string, makeApi: (accou
     }
     const environment = accessVerificationEnvironment(id, ci.serviceTokenId);
     const token = await accessApi.getServiceToken(ci.serviceTokenId);
-    if (!token || token.name !== `Bugspray ${id} CI verification` || token.clientId !== environment.CF_ACCESS_CLIENT_ID || token.enabled === false || !token.expiresAt || Date.parse(token.expiresAt) <= Date.now()) {
+    const expiresAt = token?.expiresAt ? Date.parse(token.expiresAt) : NaN;
+    if (!token || token.name !== `Bugspray ${id} CI verification` || token.clientId !== environment.CF_ACCESS_CLIENT_ID || token.enabled === false || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
       throw new Error(`CI Access credential is mismatched, disabled or expired for ${id}.`);
     }
     // A dedicated CI identity is checked, never refreshed or rotated here.

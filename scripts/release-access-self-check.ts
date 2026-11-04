@@ -54,6 +54,8 @@ try {
   token.enabled = true;
   token.expiresAt = "2000-01-01T00:00:00Z";
   await assert.rejects(releaseVerificationEnvironment(id, makeApi), /expired/);
+  token.expiresAt = "not-a-date";
+  await assert.rejects(releaseVerificationEnvironment(id, makeApi), /expired/);
   token.expiresAt = "2999-01-01T00:00:00Z";
   applications["human-app"].domain = "another.example.invalid";
   await assert.rejects(releaseVerificationEnvironment(id, makeApi), /application does not match/);
