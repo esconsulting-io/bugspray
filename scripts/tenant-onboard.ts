@@ -539,7 +539,7 @@ function createTenantSecretBundle(args: PrepareArgs, serviceToken: ServiceTokenC
   });
 }
 
-function saveAccess(id: string, teamDomain: string, audience: string, resources: AccessResources) {
+function saveAccess(id: string, teamDomain: string, audience: string, resources: TenantAccessResources) {
   run("pnpm", [
     "tenant:access",
     "--",
