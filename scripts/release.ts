@@ -1,4 +1,4 @@
-import { assertTenantReleaseEligible } from "./tenant-policy.js";
+import { assertTenantReleaseEligible, runTenantReleaseMutations } from "./tenant-policy.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -78,10 +78,12 @@ try {
       assertReleaseEligibility(tenant.id, migrationOnly);
       activeTenant = tenant;
       console.log(`Backing up and deploying ${tenant.id}; a failure stops the remaining batch.`);
-      run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "backup", tenant.id, backupDir!], ["BUGSPRAY_BACKUP_KEY"]);
       const config = configs.get(tenant.id)!;
-      run("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "DB", "--remote", "--config", config]);
-      run("pnpm", ["exec", "wrangler", "deploy", "--config", config]);
+      runTenantReleaseMutations(() => assertReleaseEligibility(tenant.id, migrationOnly), {
+        backup: () => run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "backup", tenant.id, backupDir!], ["BUGSPRAY_BACKUP_KEY"]),
+        migrate: () => run("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "DB", "--remote", "--config", config]),
+        deploy: () => run("pnpm", ["exec", "wrangler", "deploy", "--config", config])
+      });
       run(
         "pnpm",
         ["exec", "tsx", "scripts/tenant.ts", "verify", tenant.id],

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { assertTenantReleaseEligible, releasePolicySchema } from "./tenant-policy.js";
+import { assertTenantReleaseEligible, releasePolicySchema, runTenantReleaseMutations } from "./tenant-policy.js";
 
 const now = new Date("2026-11-04T12:00:00Z");
 const clean = {
@@ -67,4 +67,25 @@ assert.match(canary.stderr, /held/);
 const batch = spawnSync("pnpm", ["exec", "tsx", "scripts/release.ts", "syncly", "datarobot", "--migration-only"], { encoding: "utf8" });
 assert.notEqual(batch.status, 0);
 assert.match(batch.stderr, /exactly one/);
+// Simulate real command durations without changing the host clock or invoking remote tools.
+for (const expiresDuring of ["backup", "migrate", "none"] as const) {
+  const calls: string[] = [];
+  let currentTime = now;
+  const candidate = { ...migrating, migrationReviews: { legacyRunnerCallbacks: review } };
+  const step = (name: string) => () => {
+    calls.push(name);
+    if (name === expiresDuring) currentTime = new Date(review.expiresAt);
+  };
+  const execute = () => runTenantReleaseMutations(
+    () => assertTenantReleaseEligible(candidate, true, currentTime),
+    { backup: step("backup"), migrate: step("migrate"), deploy: step("deploy") }
+  );
+  if (expiresDuring === "none") {
+    assert.doesNotThrow(execute);
+    assert.deepEqual(calls, ["backup", "migrate", "deploy"]);
+  } else {
+    assert.throws(execute, /current and expire/);
+    assert.deepEqual(calls, expiresDuring === "backup" ? ["backup"] : ["backup", "migrate"]);
+  }
+}
 console.log("tenant migration release policy self-check passed");

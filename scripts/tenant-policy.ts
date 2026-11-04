@@ -63,3 +63,14 @@ export function assertTenantReleaseEligible(value: unknown, migrationOnly = fals
   }
   return manifest;
 }
+
+// Each remote mutation needs a current decision; backup can outlast an exception window.
+export function runTenantReleaseMutations(
+  checkEligibility: () => void,
+  steps: { backup: () => void; migrate: () => void; deploy: () => void }
+) {
+  for (const step of [steps.backup, steps.migrate, steps.deploy]) {
+    checkEligibility();
+    step();
+  }
+}
