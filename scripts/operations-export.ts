@@ -18,7 +18,7 @@ export function exportOperations(destination: string) {
   const files = readdirSync(path.join(source, "tenants")).filter((file) => file.endsWith(".json"))
     .map((file) => ({ source: path.join(source, "tenants", file), target: `tenants/${file}` }));
   files.push({ source: brokerManifestPath(), target: "broker/manifest.json" });
-  files.push({ source: path.join(repositoryRoot, "wrangler.jsonc"), target: "legacy/wrangler.jsonc" });
+  files.push({ source: path.join(repositoryRoot, "wrangler.jsonc"), target: "source/wrangler.jsonc" });
   const signingKeyPresent = existsSync(brokerPrivateKeyPath());
   if (signingKeyPresent) files.push({ source: brokerPrivateKeyPath(), target: "broker/signing-private.jwk" });
   mkdirSync(output, { mode: 0o700 });
@@ -36,6 +36,7 @@ export function exportOperations(destination: string) {
     version: 1,
     createdAt: new Date().toISOString(),
     hashes,
+    sourceConfig: "source/wrangler.jsonc is a snapshot of the current source config at export time, not a preserved pre-transition customer config.",
     brokerSigningKeyCopied: signingKeyPresent,
     recoveryRequirements: [
       "Back up this directory to managed private storage and verify recovery before removing tracked manifests.",

@@ -107,7 +107,10 @@ try {
   assert.equal(rootConfig.vars.BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS, undefined);
   assert.equal(rootConfig.vars.QA_SUITE_PUBLIC_URL, "http://localhost:8787");
   const scripts = JSON.parse(readFileSync(path.join(repositoryRoot, "package.json"), "utf8")).scripts;
-  assert.equal(scripts["cloudflare:migrate"], "tsx scripts/tenant.ts migrate");
+  assert.equal(scripts["cloudflare:migrate"], "tsx scripts/cloudflare-migrate.ts");
+  const migrationShortcut = run("cloudflare-migrate", [id]);
+  assert.notEqual(migrationShortcut.status, 0);
+  assert.match(migrationShortcut.stderr, /reviewed release path/);
   assert.match(scripts["cloudflare:migrate:local"], /DB --local --config wrangler.jsonc$/);
   assert.notEqual(run("tenant", ["migrate"]).status, 0);
   for (const args of [[], ["--config", "wrangler.jsonc"], ["--config=wrangler.jsonc"], ["-c", "wrangler.jsonc"]]) {
