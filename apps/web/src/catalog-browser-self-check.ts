@@ -1,3 +1,4 @@
+import { mockReadOnlyCatalogResponse } from "./catalog-browser-fixtures.js";
 import { checkSearchBrowser } from "./catalog-search-browser-check.js";
 import { checkAncestorBrowser } from "./catalog-ancestor-browser-check.js";
 import { checkLifecycleBrowser } from "./catalog-lifecycle-browser-check.js";
@@ -81,17 +82,12 @@ await withCatalogServer(async base => {
     await page.unroute("**/api/products");
     await page.getByRole("link", { name: "Products", exact: true }).first().click();
     // Capability rendering is a presentation seam; real role enforcement is checked by server tests.
-    await page.route("**/api/products*", async route => {
-      const response = await route.fetch();
-      const data = await response.json();
-      data.capabilities = { canCreateProduct: false, canUpdateProduct: false };
-      await route.fulfill({ response, json: data });
-    });
+    await mockReadOnlyCatalogResponse(page, `${base}/api/products`);
     await page.reload();
     await expect(page.getByText(/Your current access does not allow editing/)).toBeVisible();
     await expect(page.getByRole("button", { name: "New product", exact: true })).toHaveCount(0);
     await page.screenshot({ animations: "disabled", path: path.join(screenshots, "products-read-only.png") });
-    await page.unroute("**/api/products*");
+    await page.unrouteAll({ behavior: "wait" });
     await page.setViewportSize({ width: 390, height: 844 });
     await page.reload();
     await expect(page.getByRole("link", { name: "My preserved draft", exact: true })).toBeVisible();
@@ -280,15 +276,12 @@ await withCatalogServer(async base => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ animations: "disabled", path: path.join(screenshots, "area-detail-narrow.png") });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-    await page.route("**/api/product-areas/**", async route => {
-      const response = await route.fetch(); const data = await response.json(); data.capabilities.canUpdateArea = false; data.capabilities.canCreateWorkflow = false;
-      await route.fulfill({ response, json: data });
-    });
+    await mockReadOnlyCatalogResponse(page, `${base}/api/product-areas/${areaId}?productId=${id}`);
     await page.reload();
     await expect(page.getByRole("heading", { name: "Area renamed via MCP", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit area", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "New workflow", exact: true })).toHaveCount(0);
-    await page.unroute("**/api/product-areas/**");
+    await page.unrouteAll({ behavior: "wait" });
     await checkAncestorBrowser(page, base, screenshots);
     await checkSearchBrowser(page, base, screenshots);
     await page.goto(`${base}/products/wrong/areas/${areaId}`);

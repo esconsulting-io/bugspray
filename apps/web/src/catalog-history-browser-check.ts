@@ -1,3 +1,4 @@
+import { mockReadOnlyCatalogResponse } from "./catalog-browser-fixtures.js";
 import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -82,14 +83,11 @@ export async function checkHistoryBrowser(page: Page, client: Client, base: stri
     await expect(page.getByText("Reconciled expectation after reviewing saved version 2", { exact: true })).toHaveCount(0);
     await page.goto(`${base}/products/${productId}/workflows/missing?definitionId=${old.id}`);
     await expect(page.getByRole("alert")).toContainText(/not found/i);
-    await page.route(`**/api/product-workflows/${workflowId}?*`, async route => {
-      const response = await route.fetch(); const data = await response.json(); data.capabilities.canUpdateWorkflow = false; data.capabilities.canMoveWorkflow = false; data.capabilities.canArchiveWorkflow = false; data.capabilities.canRestoreWorkflow = false;
-      await route.fulfill({ response, json: data });
-    });
+    await mockReadOnlyCatalogResponse(page, `${base}/api/product-workflows/${workflowId}?productId=${productId}`);
     await page.goto(url);
     await expect(page.getByRole("heading", { name: "Illustrative Records filtered view", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit workflow", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Actions for Illustrative Records filtered view", exact: true })).toHaveCount(0);
-    await page.unroute(`**/api/product-workflows/${workflowId}?*`);
+    await page.unrouteAll({ behavior: "wait" });
   } finally { await second.close(); }
 }
