@@ -61,6 +61,7 @@ import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAccessControl } from "./access.js";
+import { createLocalBoundary, requiresRemoteAuthentication } from "./local-boundary.js";
 import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
 import { cleanupCatalogVideos } from "./catalog-videos.js";
 import { localCatalogVideoStorage } from "./catalog-video-local-storage.js";
@@ -175,8 +176,8 @@ const HOST = process.env.HOST || (IS_PRODUCTION ? "0.0.0.0" : "127.0.0.1");
 const PUBLIC_URL = parsePublicUrl(process.env.QA_SUITE_PUBLIC_URL);
 const ADMIN_PASSWORD = process.env.BUGSPRAY_ADMIN_PASSWORD || "";
 const API_TOKEN = process.env.QA_SUITE_TOKEN || "";
-const ACCESS_CONTROL_ENABLED = IS_PRODUCTION || Boolean(ADMIN_PASSWORD);
-const REPRO_EXECUTION_AVAILABLE = envFlag("BUGSPRAY_ENABLE_REPRO_EXECUTION", !IS_PRODUCTION);
+const ACCESS_CONTROL_ENABLED = IS_PRODUCTION || Boolean(ADMIN_PASSWORD) || requiresRemoteAuthentication(HOST, PUBLIC_URL);
+const REPRO_EXECUTION_AVAILABLE = envFlag("BUGSPRAY_ENABLE_REPRO_EXECUTION", false);
 const LOCAL_AUTH_BROWSER_AVAILABLE = envFlag("BUGSPRAY_ENABLE_LOCAL_AUTH_BROWSER", !IS_PRODUCTION);
 const HOSTED_MCP_SETUP_AVAILABLE = envFlag("BUGSPRAY_ENABLE_HOSTED_MCP_SETUP", false) && !IS_PRODUCTION;
 const FORCE_NATIVE_REPRO_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
@@ -1739,6 +1740,11 @@ const accessControl = createAccessControl({
   publicOrigin: PUBLIC_URL,
   secureCookie: IS_PRODUCTION
 });
+
+app.use(createLocalBoundary({
+  host: HOST, port: PORT, publicOrigin: PUBLIC_URL,
+  hasServiceCredential: accessControl.hasServiceCredential
+}));
 
 app.post("/api/suite-plans", accessControl.requireApiAccess, suitePlanJsonParser);
 

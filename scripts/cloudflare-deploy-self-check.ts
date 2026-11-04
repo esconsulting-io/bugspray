@@ -27,7 +27,7 @@ assert.equal(classifyRolloutStatus("reverted"), "failure");
 assert.throws(() => classifyRolloutStatus("unknown"), /unknown container rollout status/);
 assert.deepEqual(deployArguments(["--", "--config", "tenant.json"]), ["--config", "tenant.json"]);
 assert.equal(wranglerConfigPath(["--config", "tenant.json"]), path.resolve("tenant.json"));
-assert.match(wranglerConfigPath([]), /wrangler\.jsonc$/);
+assert.throws(() => wranglerConfigPath([]), /explicit --config/);
 assert.throws(() => wranglerConfigPath(["--config"]), /requires a Wrangler config path/);
 
 const originalFetch = globalThis.fetch;

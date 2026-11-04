@@ -1,8 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { runCommandLine } from "./command-line.js";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 
 const root = path.resolve(import.meta.dirname, "..");
 const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
@@ -16,7 +15,6 @@ type WranglerConfig = {
   containers: Array<{ class_name: string; name?: string }>;
 };
 
-type ContainerApplication = { id: string; name: string };
 type ContainerRollout = {
   id: string;
   status: string;
@@ -42,43 +40,21 @@ export function deployArguments(values: string[]) {
 
 export function wranglerConfigPath(args: string[]) {
   const configFlag = args.indexOf("--config");
-  if (configFlag < 0) return path.join(root, "wrangler.jsonc");
+  if (configFlag < 0) throw new Error("Select an explicit --config path; root wrangler.jsonc is a local template.");
   const configPath = args[configFlag + 1];
   if (!configPath || configPath.startsWith("-")) throw new Error("--config requires a Wrangler config path.");
   return path.resolve(root, configPath);
 }
 
+// Keep production releases on the same backup, canary, checkout and verification path.
 async function main() {
   const args = deployArguments(process.argv.slice(2));
-  const config = JSON.parse(readFileSync(wranglerConfigPath(args), "utf8")) as WranglerConfig;
-  const token = process.env.CLOUDFLARE_API_TOKEN?.trim() || process.env.CF_API_TOKEN?.trim();
-  if (!token) throw new Error("CLOUDFLARE_API_TOKEN is required to verify the Container rollout.");
-
-  const applicationName = containerApplicationName(config);
-  const before = await latestRollout(config.account_id, applicationName, token);
-  run("pnpm", ["exec", "wrangler", "deploy", ...args]);
-  const after = await latestRollout(config.account_id, applicationName, token);
-  if (!after || after.rollout.id === before?.rollout.id) {
-    console.log("No Container rollout was created; deployment is complete.");
-    return;
+  if (!args.length || args.some((arg) => /^(--config|-c|--env|-e)(=|$)/.test(arg))) {
+    throw new Error("Select tenant IDs: pnpm cloudflare:deploy -- <tenant-id> --backup-dir /private/backups --canary <canary-id>. Raw config deployment is unsupported; use release:tenants for the reviewed release path.");
   }
-
-  console.log(`Waiting for Container rollout ${after.rollout.id} to complete.`);
-  await waitForRollout(config.account_id, after.application.id, after.rollout.id, token);
-}
-
-async function latestRollout(accountId: string, applicationName: string, token: string) {
-  const applications = await cloudflare<ContainerApplication[]>(
-    `${CLOUDFLARE_API_BASE}/accounts/${accountId}/containers/applications?name=${encodeURIComponent(applicationName)}`,
-    token
-  );
-  const application = applications.find((candidate) => candidate.name === applicationName);
-  if (!application) return null;
-  const rollouts = await cloudflare<ContainerRollout[]>(
-    `${CLOUDFLARE_API_BASE}/accounts/${accountId}/containers/applications/${application.id}/rollouts`,
-    token
-  );
-  return rollouts[0] ? { application, rollout: rollouts[0] } : null;
+  execFileSync("pnpm", ["exec", "tsx", "scripts/release.ts", ...args, "--deploy"], {
+    cwd: root, env: process.env, stdio: "inherit"
+  });
 }
 
 export async function waitForRollout(accountId: string, applicationId: string, rolloutId: string, token: string) {
@@ -130,15 +106,4 @@ export async function cloudflare<T>(url: string, token: string, retryDelayMs = P
   }
 }
 
-function run(command: string, args: string[]) {
-  const result = spawnSync(command, args, { cwd: root, env: process.env, stdio: "inherit" });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}.`);
-}
-
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  await main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
-}
+await runCommandLine(import.meta.url, main);

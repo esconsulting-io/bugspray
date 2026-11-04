@@ -1,3 +1,4 @@
+import { mockReadOnlyCatalogResponse } from "./catalog-browser-fixtures.js";
 import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import type { CatalogMutation, WorkflowDetail } from "../../shared/catalog.js";
@@ -64,9 +65,9 @@ export async function checkAncestorBrowser(page: Page, base: string, screenshots
     assert.ok(retired.ownArchivedAt); assert.equal(retired.version, 2);
   }
   // Presentation seam complements actual role enforcement in API/D1 checks.
-  await page.route("**/api/products/**", async route => { const response = await route.fetch(), data = await response.json(); if (data.capabilities) for (const key of Object.keys(data.capabilities)) data.capabilities[key] = false; await route.fulfill({ response, json: data }); });
+  await mockReadOnlyCatalogResponse(page, `${base}/api/products/${p}`);
   await page.goto(productUrl);
   await expect(page.getByRole("heading", { name: "Lifecycle review restored", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /Archive product|Restore product|Edit product|New area/ })).toHaveCount(0);
-  await page.unroute("**/api/products/**");
+  await page.unrouteAll({ behavior: "wait" });
 }

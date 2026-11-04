@@ -1,9 +1,10 @@
+import { runCommandLine } from "./command-line.js";
+import { brokerManifestPath, tenantManifestPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   CloudflareAccessApi,
@@ -25,7 +26,6 @@ import {
 import { cleanSensitiveEnvironment as cleanOnboardingEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
-const brokerManifestFile = path.join(root, "broker", "manifest.json");
 const workerSecretNames = [
   "BUGSPRAY_DATA_KEY",
   "QA_SUITE_TOKEN",
@@ -192,6 +192,7 @@ async function main() {
     return;
   }
 
+  const brokerManifestFile = brokerManifestPath();
   const apiToken = requiredEnvironment("CLOUDFLARE_API_TOKEN");
   const secretBundleFile = tenantSecretBundleFile(args.id);
   let secretBundle = readTenantSecretBundle(secretBundleFile, args.id, args.ownerEmail);
@@ -206,7 +207,7 @@ async function main() {
 
   run("pnpm", ["tenant:create", "--", args.id, args.name, args.hostname, broker.accountId, args.tier]);
 
-  const manifestFile = path.join(root, "tenants", `${args.id}.json`);
+  const manifestFile = tenantManifestPath(args.id);
   let manifest = readTenantManifest(manifestFile);
   const accessApi = new CloudflareAccessApi(broker.accountId, apiToken);
   const teamDomain = normalizeTeamDomain(await accessApi.organizationAuthDomain());
@@ -362,12 +363,12 @@ async function main() {
 
   console.log(`Tenant ${args.id} is provisioned, migrated, configured, and ready for manifest review.`);
   console.log(`The recovery bundle is stored at ${secretBundleFile}; its values were not printed.`);
-  console.log(`After merging tenants/${args.id}.json, resume from clean main with:`);
+  console.log(`After reviewing ${tenantManifestPath(args.id)}, resume from clean main with:`);
   console.log(nextDeployCommand(args.id, manifest.deploymentTier));
 }
 
 async function deployTenant(args: DeployArgs) {
-  const manifest = readTenantManifest(path.join(root, "tenants", `${args.id}.json`));
+  const manifest = readTenantManifest(tenantManifestPath(args.id));
   const allowedSecrets = ["BUGSPRAY_BACKUP_KEY"];
   if (manifest.deploymentTier === "production") {
     if (!args.canaryId) throw new Error("Production tenant deployment requires --canary.");
@@ -388,7 +389,7 @@ async function deployTenant(args: DeployArgs) {
 }
 
 async function confirmCanary(canaryId: string) {
-  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${canaryId}.json`), "utf8")) as {
+  const manifest = JSON.parse(readFileSync(tenantManifestPath(canaryId), "utf8")) as {
     publicUrl?: unknown;
   };
   console.log(`Canary ${canaryId} is deployed at ${String(manifest.publicUrl || "its configured URL")}.`);
@@ -538,7 +539,7 @@ function createTenantSecretBundle(args: PrepareArgs, serviceToken: ServiceTokenC
   });
 }
 
-function saveAccess(id: string, teamDomain: string, audience: string, resources: AccessResources) {
+function saveAccess(id: string, teamDomain: string, audience: string, resources: TenantAccessResources) {
   run("pnpm", [
     "tenant:access",
     "--",
@@ -682,9 +683,4 @@ function prepareUsage() {
     "[--allow-email <email>] [--allow-domain <domain>].";
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  await main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
-}
+await runCommandLine(import.meta.url, main);

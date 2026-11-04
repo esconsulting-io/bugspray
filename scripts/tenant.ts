@@ -1,3 +1,6 @@
+import { reportCommandFailure } from "./command-line.js";
+import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchema } from "./tenant-policy.js";
+import { tenantManifestPath } from "./operations-paths.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -46,6 +49,8 @@ const manifestSchema = z.object({
     artifactsBucket: z.boolean(),
     reproQueue: z.boolean()
   }).strict(),
+  releasePolicy: releasePolicySchema.optional(),
+  migrationReviews: migrationReviewsSchema.optional(),
   migrationExceptions: z.object({
     directIntegrations: z.boolean(),
     passwordAuth: z.boolean()
@@ -71,6 +76,7 @@ const manifestSchema = z.object({
       humanPolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
       serviceTokenId: z.string().regex(cloudflareResourceIdPattern).optional(),
       servicePolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
+      releaseVerification: z.object({ serviceTokenId: z.string().regex(cloudflareResourceIdPattern), servicePolicyId: z.string().regex(cloudflareResourceIdPattern) }).strict().optional(),
       mcpPublicAccess: mcpPublicAccessSchema.optional()
     }).strict()
   ])
@@ -109,6 +115,12 @@ try {
         requiredArg(args, 1, "broker manifest")
       );
       break;
+    case "release-check": {
+      const manifest = readManifest(requiredArg(args, 0, "tenant id"), true);
+      assertTenantReleaseEligible(manifest, args.includes("--migration-only"));
+      console.log(`${manifest.id} passed ${args.includes("--migration-only") ? "migration" : "ordinary"} release policy checks; live acceptance is separate.`);
+      break;
+    }
     case "config":
       console.log(renderConfig(readManifest(requiredArg(args, 0, "tenant id"), true)));
       break;
@@ -141,12 +153,12 @@ try {
       process.exitCode = 1;
   }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  reportCommandFailure(error);
 }
 
 function usage() {
   console.error(`Usage:
+  pnpm exec tsx scripts/tenant.ts release-check <id> [--migration-only]
   pnpm tenant:create -- <id> <name> <hostname> <cloudflare-account-id> [canary|production]
   pnpm tenant:provision -- <id>
   pnpm tenant:access -- <id> <https://team.cloudflareaccess.com> <audience> [application-id] [human-policy-id] [service-token-id] [service-policy-id]
@@ -200,7 +212,7 @@ function createTenant(values: string[]) {
       integrationBroker: {
         mode: "broker",
         serviceName: "bugspray-integrations",
-        publicUrl: "https://integrations.bugspray.io",
+        publicUrl: "https://integrations.example.invalid",
         publicJwk: ""
       },
       humanAccess: { mode: "cloudflare-access", teamDomain: "", audience: "" }
@@ -359,6 +371,8 @@ async function verifyTenant(id: string) {
   }
   const response = await fetch(`${manifest.publicUrl}/api/health`, {
     headers: accessClientId ? {
+      "User-Agent": "Bugspray-CI/1.0",
+      "Accept": "application/json",
       "CF-Access-Client-Id": accessClientId,
       "CF-Access-Client-Secret": accessClientSecret
     } : undefined,
@@ -591,7 +605,7 @@ function brokerReady(manifest: TenantManifest) {
 
 function manifestPath(id: string) {
   if (!slugPattern.test(id)) throw new Error("Tenant id must be a lowercase slug between 3 and 40 characters.");
-  return path.join(rootDir, "tenants", `${id}.json`);
+  return tenantManifestPath(id);
 }
 
 function generatedConfigPath(id: string) {

@@ -1,0 +1,11 @@
+{
+  "accountId": "replace-me",
+  "workerName": "bugspray-integrations",
+  "publicUrl": "https://integrations.example.invalid",
+  "mcpPublicUrl": "https://mcp.example.invalid",
+  "portalPublicUrl": "https://portal.example.invalid",
+  "databaseName": "bugspray-integrations",
+  "databaseId": null,
+  "publicJwk": "",
+  "accessServiceTokenId": null
+}

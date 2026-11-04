@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { chromium,expect } from "@playwright/test";
+import { chromium,expect as baseExpect } from "@playwright/test";
+// Multipart uploads include hashing and several 20 MiB requests on shared CI runners.
+const expect=baseExpect.configure({timeout:30_000});
 import { writeFile,mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -76,7 +78,11 @@ await withCatalogServer(async(base,directory)=>{
   const replayed=await(await fetch(`${base}/api/product-workflows/${workflow.workflowId}`)).json() as WorkflowDetail;
   assert.equal(replayed.version,committed.version);assert.equal(replayed.definition.videos.length,3);assert.equal(firstPartRequests,3);
   await page.screenshot({path:path.join(screenshots,"transfer-completed.png"),animations:"disabled"});
-  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+  await page.setViewportSize({width:390,height:844});
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth ? null : {
+    viewport:window.innerWidth,width:document.documentElement.scrollWidth,
+    overflowing:Array.from(document.querySelectorAll("body *")).filter(e=>e.getBoundingClientRect().right>window.innerWidth).map(e=>({tag:e.tagName,class:e.className,width:e.getBoundingClientRect().width})).slice(-12),
+  })).toBeNull();
   await page.screenshot({path:path.join(screenshots,"transfer-narrow.png"),animations:"disabled"});
  }finally{await browser.close();}
 },false,true);
