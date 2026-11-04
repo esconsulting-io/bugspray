@@ -50,7 +50,9 @@ await withCatalogServer(async base => {
     const help=page.getByRole("button",{name:"How test suites connect"}); await help.click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.screenshot({ path:path.join(output,"25-help.png"),animations:"disabled" });
-    assert.deepEqual(await page.getByRole("dialog").boundingBox(),{x:380,y:106,width:680,height:688});
+    // Classic Linux scrollbars reserve a gutter; macOS overlay scrollbars do not.
+    const layoutWidth=await page.evaluate(()=>document.documentElement.clientWidth);
+    assert.deepEqual(await page.getByRole("dialog").boundingBox(),{x:(layoutWidth-680)/2,y:106,width:680,height:688});
     await page.keyboard.press("Escape"); await expect(page.getByRole("dialog")).toHaveCount(0); await expect(help).toBeFocused();
     await page.getByRole("link",{name:/PR #412/}).click();
     assert.equal(new URL(page.url()).searchParams.get("repository"),"example/app");
@@ -66,7 +68,7 @@ await withCatalogServer(async base => {
     const suite=page.getByRole("button",{name:/Synthetic saved-view round trip/}); await suite.click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.screenshot({path:path.join(output,"19-declaration.png"),animations:"disabled"});
-    assert.deepEqual(await page.getByRole("dialog").boundingBox(),{x:816,y:0,width:624,height:900});
+    assert.deepEqual(await page.getByRole("dialog").boundingBox(),{x:layoutWidth-624,y:0,width:624,height:900});
     await expect(page.getByRole("link",{name:"View manifest at this commit"})).toHaveAttribute("href",`https://github.com/example/app/blob/${"a".repeat(40)}/.bugspray/suites.json`);
     await expect(page.getByRole("dialog").locator("input,form,select")).toHaveCount(0);
     await page.keyboard.press("Escape"); await expect(suite).toBeFocused();
