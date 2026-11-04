@@ -51,7 +51,9 @@ await withCatalogServer(async base => {
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.screenshot({ path:path.join(output,"25-help.png"),animations:"disabled" });
     // Classic Linux scrollbars reserve a gutter; macOS overlay scrollbars do not.
-    const layoutWidth=await page.evaluate(()=>document.documentElement.clientWidth);
+    const overlay=await page.locator(".afui-modal-host").boundingBox(); assert.ok(overlay);
+    assert.equal(overlay.x,0); assert.equal(overlay.y,0); assert.equal(overlay.height,900);
+    const layoutWidth=overlay.width;
     assert.deepEqual(await page.getByRole("dialog").boundingBox(),{x:(layoutWidth-680)/2,y:106,width:680,height:688});
     await page.keyboard.press("Escape"); await expect(page.getByRole("dialog")).toHaveCount(0); await expect(help).toBeFocused();
     await page.getByRole("link",{name:/PR #412/}).click();
