@@ -34,35 +34,63 @@ export const tenantSecretBundleSchema = z.object({
 export type TenantSecretBundle = z.infer<typeof tenantSecretBundleSchema>;
 
 export function tenantSecretBundleFile(id: string) {
+  return privateStoreFile(id, "BUGSPRAY_TENANT_SECRETS_DIR", true);
+}
+
+export const accessVerificationBundleSchema = z.object({
+  version: z.literal(1),
+  tenantId: z.string().regex(slugPattern),
+  accessServiceTokenId: z.string().min(1),
+  clientId: z.string().min(1),
+  clientSecret: z.string().min(1)
+}).strict();
+
+function privateStoreFile(id: string, variable: string, create: boolean) {
   if (!slugPattern.test(id)) throw new Error("Tenant id must be a lowercase slug between 3 and 40 characters.");
-  const configured = process.env.BUGSPRAY_TENANT_SECRETS_DIR?.trim();
-  if (!configured) throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be configured for tenant operations.");
-  if (!path.isAbsolute(configured)) throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be an absolute path.");
-  mkdirSync(configured, { recursive: true, mode: 0o700 });
+  const configured = process.env[variable]?.trim();
+  if (!configured) throw new Error(`${variable} must be configured for tenant operations.`);
+  if (!path.isAbsolute(configured)) throw new Error(`${variable} must be an absolute path.`);
+  if (create) mkdirSync(configured, { recursive: true, mode: 0o700 });
   const directory = realpathSync(configured);
-  const relativeToRepository = path.relative(root, directory);
-  if (!relativeToRepository.startsWith("..") && !path.isAbsolute(relativeToRepository)) {
-    throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be outside the repository.");
+  const relative = path.relative(root, directory);
+  if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+    throw new Error(`${variable} must be outside the repository.`);
   }
   const stats = lstatSync(directory);
   if (!stats.isDirectory() || (stats.mode & 0o077) !== 0) {
-    throw new Error("BUGSPRAY_TENANT_SECRETS_DIR must be a directory accessible only to its owner (mode 0700).");
+    throw new Error(`${variable} must be a directory accessible only to its owner (mode 0700).`);
   }
   return path.join(directory, `${id}.json`);
 }
 
-export function readTenantSecretBundle(file: string, id: string, ownerEmail?: string) {
-  if (!existsSync(file)) return null;
+function assertPrivateRegularFile(file: string) {
   const stats = lstatSync(file);
   if (!stats.isFile() || (stats.mode & 0o077) !== 0) {
     throw new Error(`${file} must be a regular file accessible only to its owner (mode 0600).`);
   }
-  let value: unknown;
+}
+
+function readPrivateJson(file: string): unknown {
+  assertPrivateRegularFile(file);
   try {
-    value = JSON.parse(readFileSync(file, "utf8"));
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
     throw new Error(`${file} must contain valid JSON.`);
   }
+}
+
+export function readAccessVerificationBundle(file: string, id: string, serviceTokenId?: string) {
+  const parsed = accessVerificationBundleSchema.safeParse(readPrivateJson(file));
+  if (!parsed.success) throw new Error("Invalid tenant Access verification bundle.");
+  if (parsed.data.tenantId !== id || (serviceTokenId && parsed.data.accessServiceTokenId !== serviceTokenId)) {
+    throw new Error("Access verification bundle does not match the selected tenant and service token.");
+  }
+  return parsed.data;
+}
+
+export function readTenantSecretBundle(file: string, id: string, ownerEmail?: string) {
+  if (!existsSync(file)) return null;
+  const value = readPrivateJson(file);
   const parsed = tenantSecretBundleSchema.safeParse(value);
   if (!parsed.success) {
     throw new Error(`Invalid tenant recovery bundle: ${parsed.error.issues.map((issue) => issue.path.join(".")).join(", ")}.`);
@@ -76,6 +104,11 @@ export function readTenantSecretBundle(file: string, id: string, ownerEmail?: st
 
 export function accessVerificationEnvironment(id: string, serviceTokenId?: string) {
   if (serviceTokenId) {
+    if (process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR !== undefined) {
+      const file = privateStoreFile(id, "BUGSPRAY_ACCESS_VERIFICATION_DIR", false);
+      const bundle = readAccessVerificationBundle(file, id, serviceTokenId);
+      return { CF_ACCESS_CLIENT_ID: bundle.clientId, CF_ACCESS_CLIENT_SECRET: bundle.clientSecret };
+    }
     const file = tenantSecretBundleFile(id);
     const bundle = readTenantSecretBundle(file, id);
     if (!bundle) throw new Error(`Tenant recovery bundle ${file} is missing; restore it before releasing ${id}.`);
@@ -100,10 +133,7 @@ export function writeTenantSecretBundle(file: string, bundle: TenantSecretBundle
     chmodSync(file, 0o600);
     return;
   }
-  const stats = lstatSync(file);
-  if (!stats.isFile() || (stats.mode & 0o077) !== 0) {
-    throw new Error(`${file} must be a regular file accessible only to its owner (mode 0600).`);
-  }
+  assertPrivateRegularFile(file);
   const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     writeFileSync(temporary, contents, { flag: "wx", mode: 0o600 });
