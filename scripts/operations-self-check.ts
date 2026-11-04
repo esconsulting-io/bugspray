@@ -34,6 +34,56 @@ try {
   assert.equal(tenantManifestPath(id), path.join(source, "tenants", `${id}.json`));
   assert.throws(() => tenantManifestPath("../escape"), /slug/);
   assert.equal(brokerPrivateKeyPath(), path.join(source, "broker", "signing-private.jwk"));
+  // A new private operator store starts from a generic, deliberately unconfigured template.
+  const brokerTemplate = JSON.parse(readFileSync(path.join(repositoryRoot, "examples", "operations", "broker", "manifest.example.json"), "utf8"));
+  assert.equal(brokerTemplate.accountId, "replace-me");
+  for (const key of ["publicUrl", "mcpPublicUrl", "portalPublicUrl"]) {
+    assert.ok(new URL(brokerTemplate[key]).hostname.endsWith(".example.invalid"));
+  }
+  assert.equal(brokerTemplate.databaseId, null);
+  assert.equal(brokerTemplate.accessServiceTokenId, null);
+  assert.equal(brokerTemplate.publicJwk, "");
+  writeFileSync(brokerManifestPath(), JSON.stringify(brokerTemplate), { mode: 0o600 });
+  assert.notEqual(run("broker", ["keygen"]).status, 0, "Unreplaced account placeholder must fail validation");
+  assert.throws(() => readFileSync(brokerPrivateKeyPath()), /ENOENT/);
+  brokerTemplate.accountId = "11111111111111111111111111111111";
+  writeFileSync(brokerManifestPath(), JSON.stringify(brokerTemplate));
+  const keygen = run("broker", ["keygen"]);
+  assert.equal(keygen.status, 0, keygen.stderr);
+  const privateKeyBytes = readFileSync(brokerPrivateKeyPath());
+  const privateKey = JSON.parse(privateKeyBytes.toString());
+  const keyedBroker = JSON.parse(readFileSync(brokerManifestPath(), "utf8"));
+  const keyedPublic = JSON.parse(keyedBroker.publicJwk);
+  assert.equal(keyedPublic.d, undefined);
+  assert.equal(keyedPublic.x, privateKey.x);
+  assert.equal(keyedPublic.y, privateKey.y);
+  assert.equal(statSync(brokerPrivateKeyPath()).mode & 0o777, 0o600);
+  assert.equal(keyedBroker.databaseId, null, "Local keygen must not provision a database");
+  assert.equal(keyedBroker.accessServiceTokenId, null);
+  const repeatKeygen = run("broker", ["keygen"]);
+  assert.notEqual(repeatKeygen.status, 0);
+  assert.match(repeatKeygen.stderr, /Refusing to overwrite/);
+  assert.ok(privateKeyBytes.equals(readFileSync(brokerPrivateKeyPath())));
+  assert.notEqual(run("broker", ["config"]).status, 0, "Unprovisioned template must not render deployable config");
+
+  // Stop before all Wrangler operations while inspecting createTenant's initial manifest.
+  const stubBin = path.join(temporary, "bin");
+  mkdirSync(stubBin);
+  writeFileSync(path.join(stubBin, "pnpm"), "#!/bin/sh\nexit 91\n", { mode: 0o700 });
+  const createdId = "unconfigured-test";
+  const created = spawnSync(process.execPath, ["--import", "tsx", "scripts/tenant.ts", "create", createdId,
+    "Unconfigured test", "tenant.example.invalid", brokerTemplate.accountId, "canary"], {
+    cwd: repositoryRoot, encoding: "utf8", env: { ...process.env, PATH: `${stubBin}${path.delimiter}${process.env.PATH || ""}` }
+  });
+  assert.notEqual(created.status, 0);
+  assert.match(created.stderr, /exit code 91/);
+  const createdManifest = JSON.parse(readFileSync(tenantManifestPath(createdId), "utf8"));
+  assert.equal(createdManifest.integrationBroker.publicUrl, "https://integrations.example.invalid");
+  assert.equal(createdManifest.integrationBroker.publicJwk, "");
+  assert.equal(createdManifest.integrationBroker.mode, "broker");
+  assert.equal(createdManifest.humanAccess.mode, "cloudflare-access");
+  assert.equal(createdManifest.databaseId, null);
+  assert.notEqual(run("tenant", ["config", createdId]).status, 0);
   const { publicKey } = await generateKeyPair("ES256", { extractable: true });
   const publicJwk = JSON.stringify(await exportJWK(publicKey));
   const manifest = {
@@ -84,7 +134,6 @@ try {
   const missing = run("tenant", ["config", "syncly"]);
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /ENOENT/);
-  writeFileSync(brokerPrivateKeyPath(), "synthetic signing-key preservation fixture\n", { mode: 0o600 });
   const destination = path.join(temporary, "exported");
   assert.equal(exportOperations(destination), destination);
   assert.equal(statSync(destination).mode & 0o777, 0o700);
@@ -132,4 +181,5 @@ try {
   else process.env.BUGSPRAY_OPERATIONS_DIR = priorDirectory;
   rmSync(temporary, { recursive: true, force: true });
   rmSync(generated, { force: true });
+  rmSync(path.join(repositoryRoot, ".wrangler", "tenants", "unconfigured-test.bootstrap.json"), { force: true });
 }

@@ -211,7 +211,7 @@ function createTenant(values: string[]) {
       integrationBroker: {
         mode: "broker",
         serviceName: "bugspray-integrations",
-        publicUrl: "https://integrations.bugspray.io",
+        publicUrl: "https://integrations.example.invalid",
         publicJwk: ""
       },
       humanAccess: { mode: "cloudflare-access", teamDomain: "", audience: "" }
