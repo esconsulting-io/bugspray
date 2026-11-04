@@ -76,6 +76,7 @@ const manifestSchema = z.object({
       humanPolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
       serviceTokenId: z.string().regex(cloudflareResourceIdPattern).optional(),
       servicePolicyId: z.string().regex(cloudflareResourceIdPattern).optional(),
+      releaseVerification: z.object({ serviceTokenId: z.string().regex(cloudflareResourceIdPattern), servicePolicyId: z.string().regex(cloudflareResourceIdPattern) }).strict().optional(),
       mcpPublicAccess: mcpPublicAccessSchema.optional()
     }).strict()
   ])
@@ -370,6 +371,8 @@ async function verifyTenant(id: string) {
   }
   const response = await fetch(`${manifest.publicUrl}/api/health`, {
     headers: accessClientId ? {
+      "User-Agent": "Bugspray-CI/1.0",
+      "Accept": "application/json",
       "CF-Access-Client-Id": accessClientId,
       "CF-Access-Client-Secret": accessClientSecret
     } : undefined,

@@ -4,12 +4,7 @@ import { tenantManifestPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import {
-  CloudflareAccessApi,
-  verifyMcpPublicAccessClaims,
-  type McpPublicAccessClaims
-} from "./cloudflare-access.js";
-import { accessVerificationEnvironment } from "./tenant-secret-store.js";
+import { releaseVerificationEnvironment } from "./release-access.js";
 import { cleanSensitiveEnvironment as cleanReleaseEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -65,7 +60,7 @@ try {
     if (canaryId) assertReleaseEligibility(canaryId);
     const verificationEnvironments = new Map<string, Record<string, string>>();
     for (const id of [...(canaryId ? [canaryId] : []), ...tenantIds]) {
-      verificationEnvironments.set(id, await verificationEnvironment(id));
+      verificationEnvironments.set(id, await releaseVerificationEnvironment(id));
     }
     if (canaryId) {
       console.log(`Verifying previously observed canary ${canaryId} at ${releaseSha}.`);
@@ -172,49 +167,6 @@ function tenantTier(id: string) {
     throw new Error(`${id} has no valid deploymentTier.`);
   }
   return manifest.deploymentTier;
-}
-
-async function verificationEnvironment(id: string) {
-  const manifest = JSON.parse(readFileSync(tenantManifestPath(id), "utf8")) as {
-    accountId?: unknown;
-    publicUrl?: unknown;
-    humanAccess?: {
-      mode?: unknown;
-      applicationId?: unknown;
-      humanPolicyId?: unknown;
-      serviceTokenId?: unknown;
-      servicePolicyId?: unknown;
-      mcpPublicAccess?: McpPublicAccessClaims;
-    };
-  };
-  if (manifest.humanAccess?.mode !== "cloudflare-access") return {};
-  const managed = [
-    manifest.humanAccess.applicationId,
-    manifest.humanAccess.humanPolicyId,
-    manifest.humanAccess.serviceTokenId,
-    manifest.humanAccess.servicePolicyId
-  ].some((value) => typeof value === "string" && value);
-  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
-  if (!apiToken || typeof manifest.accountId !== "string" || typeof manifest.publicUrl !== "string") {
-    throw new Error(`CLOUDFLARE_API_TOKEN, tenant account id, and public URL are required to verify Access for ${id}.`);
-  }
-  const accessApi = new CloudflareAccessApi(manifest.accountId, apiToken);
-  await verifyMcpPublicAccessClaims(
-    accessApi,
-    id,
-    new URL(manifest.publicUrl).hostname,
-    manifest.humanAccess.mcpPublicAccess
-  );
-  if (!managed) return accessVerificationEnvironment(id);
-  if (typeof manifest.humanAccess.serviceTokenId !== "string" || !manifest.humanAccess.serviceTokenId) {
-    throw new Error(`Managed Cloudflare Access metadata is incomplete for ${id}.`);
-  }
-  const environment = accessVerificationEnvironment(id, manifest.humanAccess.serviceTokenId);
-  const refreshed = await accessApi.refreshServiceToken(manifest.humanAccess.serviceTokenId);
-  if (refreshed.id !== manifest.humanAccess.serviceTokenId || refreshed.name !== `Bugspray ${id} runner`) {
-    throw new Error(`Cloudflare refreshed an unexpected Access service token for ${id}.`);
-  }
-  return environment;
 }
 
 function runCapture(command: string, args: string[]) {

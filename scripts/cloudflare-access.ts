@@ -93,6 +93,8 @@ export type AccessIdentityProvider = {
 };
 
 export type ServiceToken = {
+  clientId?: string;
+  enabled?: boolean;
   id: string;
   name: string;
   expiresAt?: string;
@@ -319,6 +321,8 @@ function parseServiceToken(value: unknown): ServiceToken {
     throw new Error("Cloudflare returned an invalid Access service token expiration.");
   }
   return {
+    ...(typeof token.client_id === "string" ? { clientId: token.client_id } : {}),
+    ...(typeof token.enabled === "boolean" ? { enabled: token.enabled } : {}),
     id: requiredString(token, "id", "Access service token id"),
     name: requiredString(token, "name", "Access service token name"),
     ...(expiresAt ? { expiresAt } : {})
