@@ -34,6 +34,8 @@ The root `wrangler.jsonc` is a generic local template with local bindings, no cu
 
 Each tenant needs a distinct Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, credentials and Access application. The broker runs separately with its own D1, signing key and provider-app credentials. Tenant Workers use a same-account service binding to that broker. See the [architecture](tenant-isolation-plan.md) and [observability runbook](observability.md).
 
+For Syncly-operated installations, the team-owned configuration belongs in the private [Syncly infrastructure repository](https://github.com/SynclyUS/infrastructure/tree/dev/bugspray). Clone it separately and set `BUGSPRAY_OPERATIONS_DIR` to that checkout's `bugspray/` directory. Configuration changes are reviewed there; its Bugspray workflow selects the application version and calls this repository's existing release tools. Ordinary application contributors do not need infrastructure access. Credentials and recovery bundles remain in managed secret storage, outside both Git repositories. See that private repository's operating guide for initial environment setup and the Cloudflare Builds transition.
+
 The distributable source tree does not include actual tenant/broker deployment manifests. Keep resource claims in an operator-controlled directory outside the repository. Existing deployments must select their preserved private store explicitly; new deployments start from generic templates. Select the store on every operator invocation:
 
 ```sh
@@ -85,7 +87,7 @@ Configuration rendering does not establish resource ownership, live Access enfor
 
 ### Workers Builds candidate uploads
 
-A hosted build cannot read an operator's private workstation directory. For a non-production **Version command**, configure `BUGSPRAY_BUILD_TENANT_MANIFEST` in Workers Builds' build-only variables/secrets with the approved tenant manifest JSON from the private store, then use:
+The reviewed infrastructure checkout is the source of tenant configuration. A hosted application build cannot read an operator's private workstation directory. A dashboard manifest value is only a transitional snapshot; reconcile it with the reviewed infrastructure revision and retire it after private CI takes over. Do not use the legacy dashboard production command for promotion; complete the infrastructure workflow cutover before merging changes that trigger it. For a non-production **Version command**, configure `BUGSPRAY_BUILD_TENANT_MANIFEST` in Workers Builds' build-only variables/secrets with the approved tenant manifest JSON from the private store, then use:
 
 ```sh
 pnpm cloudflare:build-upload -- <tenant-id> <worker-name>
