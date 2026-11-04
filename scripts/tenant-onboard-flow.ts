@@ -57,7 +57,7 @@ export function onboardTenant({ root, argv }: { root: string; argv: string[] }) 
     throw new Error("Use a credential-free Git origin URL; keep GitHub credentials in the Git credential helper.");
   }
   const repository = z.object({ nameWithOwner: z.string(), url: z.url(), viewerPermission: z.string(), isPrivate: z.boolean() }).parse(
-    JSON.parse(run("gh", ["repo", "view", "--json", "nameWithOwner,url,viewerPermission,isPrivate"], infrastructure, true))
+    JSON.parse(run("gh", ["repo", "view", origin, "--json", "nameWithOwner,url,viewerPermission,isPrivate"], infrastructure, true))
   );
   if (!repository.isPrivate || !["ADMIN", "MAINTAIN", "WRITE"].includes(repository.viewerPermission)) {
     throw new Error("A private infrastructure repository with GitHub write access is required for tenant configuration.");
@@ -106,6 +106,9 @@ export function onboardTenant({ root, argv }: { root: string; argv: string[] }) 
       realpathSync(git(infrastructure, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) ||
     git(operations, ["branch", "--show-current"]) !== branch) {
     throw new Error(`The onboarding worktree is not owned by this operation: ${operations}`);
+  }
+  if (git(operations, ["remote", "get-url", "--push", "--all", "origin"]) !== origin) {
+    throw new Error("The infrastructure push destination must match its validated private origin.");
   }
   const assertOperationsClean = () => {
     const changed = git(operations, ["status", "--porcelain", "--untracked-files=all"]).split("\n").filter(Boolean);

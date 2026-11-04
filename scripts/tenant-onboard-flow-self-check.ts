@@ -68,6 +68,7 @@ if (path.basename(process.argv[1]) === 'pnpm') {
   process.exit(state.failValidation ? 7 : 0);
 } else if (args[0] === 'repo') {
   assert.equal(process.cwd(), path.join(base, 'infrastructure checkout'));
+  assert.equal(args[2], path.join(base, 'infrastructure checkout.git'));
   console.log(JSON.stringify({nameWithOwner:'example/infrastructure',url:'https://github.com/example/infrastructure',viewerPermission:'WRITE',isPrivate:state.isPrivate}));
 } else {
   assert.deepEqual(args.slice(args.indexOf('--repo'),args.indexOf('--repo')+2), ['--repo','example/infrastructure']);
@@ -230,6 +231,15 @@ await test("public configuration repositories are rejected before provisioning",
     update({ isPrivate: false });
     assert.throws(run, /private infrastructure repository/);
     assert.equal(state().provisions, 0);
+  });
+});
+
+await test("a separate push destination is rejected before provisioning or publishing private metadata", () => {
+  fixture(({ infrastructure, root, state, run }) => {
+    execFileSync("git", ["-C", infrastructure, "config", "remote.origin.pushurl", `${root}.git`]);
+    assert.throws(run, /push destination must match/);
+    assert.equal(state().provisions, 0);
+    assert.equal(state().prs, 0);
   });
 });
 
