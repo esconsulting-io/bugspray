@@ -47,6 +47,9 @@
 .catalog-topbar { height: 72px; padding: 0 48px; border-bottom: 1px solid var(--catalog-border); display: flex; align-items: center; font-size: 13px; line-height: 16px; }
 .catalog-default-breadcrumbs, .catalog-breadcrumbs, .catalog-breadcrumb-item { display: flex; align-items: center; gap: 12px; }
 .catalog-default-breadcrumbs, .catalog-breadcrumbs { color: var(--catalog-muted); }
+.catalog-breadcrumbs, .catalog-breadcrumb-item { min-width: 0; }
+.catalog-breadcrumb-item > svg { flex-shrink: 0; }
+.catalog-breadcrumb-item > a, .catalog-breadcrumb-item > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .catalog-default-breadcrumbs > :last-child, .catalog-breadcrumb-item:last-child > :last-child { color: var(--catalog-text); }
 .catalog-custom-breadcrumbs { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 20px; }
 .catalog-topbar:has(.catalog-custom-breadcrumbs) > .catalog-default-breadcrumbs { display: none; }
