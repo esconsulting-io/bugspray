@@ -1,4 +1,5 @@
 import { assertTenantReleaseEligible, runTenantReleaseMutations } from "./tenant-policy.js";
+import { tenantManifestPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -158,13 +159,13 @@ function git(args: string[]) {
 
 function assertReleaseEligibility(id: string, migration = false) {
   tenantTier(id);
-  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8"));
+  const manifest = JSON.parse(readFileSync(tenantManifestPath(id), "utf8"));
   assertTenantReleaseEligible(manifest, migration);
 }
 
 function tenantTier(id: string) {
   if (!/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/.test(id)) throw new Error(`Invalid tenant id: ${id}`);
-  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
+  const manifest = JSON.parse(readFileSync(tenantManifestPath(id), "utf8")) as {
     deploymentTier?: unknown;
   };
   if (manifest.deploymentTier !== "canary" && manifest.deploymentTier !== "production") {
@@ -174,7 +175,7 @@ function tenantTier(id: string) {
 }
 
 async function verificationEnvironment(id: string) {
-  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
+  const manifest = JSON.parse(readFileSync(tenantManifestPath(id), "utf8")) as {
     accountId?: unknown;
     publicUrl?: unknown;
     humanAccess?: {

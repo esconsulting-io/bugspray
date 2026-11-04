@@ -1,4 +1,5 @@
 import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchema } from "./tenant-policy.js";
+import { tenantManifestPath } from "./operations-paths.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -601,7 +602,7 @@ function brokerReady(manifest: TenantManifest) {
 
 function manifestPath(id: string) {
   if (!slugPattern.test(id)) throw new Error("Tenant id must be a lowercase slug between 3 and 40 characters.");
-  return path.join(rootDir, "tenants", `${id}.json`);
+  return tenantManifestPath(id);
 }
 
 function generatedConfigPath(id: string) {

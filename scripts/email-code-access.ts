@@ -1,3 +1,4 @@
+import { brokerManifestPath } from "./operations-paths.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,8 +22,7 @@ export async function configureEmailCodeAccess(api: EmailCodeAccessApi) {
 }
 
 async function main() {
-  const root = path.resolve(import.meta.dirname, "..");
-  const manifest = JSON.parse(readFileSync(path.join(root, "broker", "manifest.json"), "utf8")) as { accountId?: unknown };
+  const manifest = JSON.parse(readFileSync(brokerManifestPath(), "utf8")) as { accountId?: unknown };
   if (typeof manifest.accountId !== "string" || !/^[a-f0-9]{32}$/.test(manifest.accountId)) {
     throw new Error("broker/manifest.json has no valid Cloudflare account id.");
   }

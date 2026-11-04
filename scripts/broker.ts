@@ -1,3 +1,4 @@
+import { brokerManifestPath, tenantManifestPath, brokerPrivateKeyPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -8,9 +9,9 @@ import { encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
 import { cleanSensitiveEnvironment as cleanBrokerEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
-const manifestFile = path.join(root, "broker", "manifest.json");
+const manifestFile = brokerManifestPath();
 const generatedConfig = path.join(root, ".wrangler", "broker.json");
-const privateKeyFile = path.join(root, ".wrangler", "broker-signing-private.jwk");
+const privateKeyFile = brokerPrivateKeyPath();
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const manifestSchema = z.object({
   accountId: z.string().regex(/^[a-f0-9]{32}$/),
@@ -161,7 +162,7 @@ function configureAccessServiceToken(id: string) {
 
 function registerTenant(id: string) {
   if (!/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/.test(id)) throw new Error("Tenant id must be a lowercase slug.");
-  const tenantManifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8")) as {
+  const tenantManifest = JSON.parse(readFileSync(tenantManifestPath(id), "utf8")) as {
     id?: unknown;
     publicUrl?: unknown;
   };
