@@ -61,6 +61,25 @@ try {
   await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
 }
 
+// Default HTTP loopback ports normalize without broadening an explicitly
+// configured HTTPS public origin that happens to use port 80.
+const authorityApp = express();
+authorityApp.use(createLocalBoundary({ host: "127.0.0.1", port: 80, publicOrigin: "https://review.example:80", hasServiceCredential: async () => false }));
+authorityApp.get("/", (_req, res) => res.sendStatus(204));
+const authorityListener = authorityApp.listen(0, "127.0.0.1");
+await once(authorityListener, "listening");
+const authorityAddress = authorityListener.address();
+assert(authorityAddress && typeof authorityAddress === "object");
+try {
+  const target = `http://127.0.0.1:${authorityAddress.port}/`;
+  assert.equal(await rawStatus(target, { Host: "localhost" }), 204);
+  assert.equal(await rawStatus(target, { Host: "localhost:80" }), 204);
+  assert.equal(await rawStatus(target, { Host: "review.example:80" }), 204);
+  assert.equal(await rawStatus(target, { Host: "review.example" }), 403);
+} finally {
+  await new Promise<void>((resolve, reject) => authorityListener.close((error) => error ? reject(error) : resolve()));
+}
+
 // Exercise the real password-free development adapter and an actual Chromium
 // multipart navigation, including a harmless .ts attachment. Nothing executes.
 const root = path.resolve(import.meta.dirname, "../../..");

@@ -21,7 +21,9 @@ export function createLocalBoundary(options: {
     authorities.add(new URL(`http://${host}:${options.port}`).host);
   }
   if (options.publicOrigin) authorities.add(new URL(options.publicOrigin).host);
-  for (const authority of authorities) authorities.add(new URL(`http://${authority}`).host);
+  if (options.port === 80) {
+    for (const host of ["localhost", "127.0.0.1", "[::1]"]) authorities.add(host);
+  }
 
   return async (req: express.Request, res: express.Response, next: express.NextFunction) => {
     // Read the actual Host, never the untrusted X-Forwarded-Host header.
