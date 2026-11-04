@@ -313,6 +313,7 @@ cp "$source" "$target"
 seedLegacyDatabase(path.join(dataDir, "qa.sqlite"));
 
 const serverEnvironment = {
+  BUGSPRAY_ENABLE_REPRO_EXECUTION: "1",
   BUGSPRAY_ADMIN_PASSWORD: "",
   BUGSPRAY_ENABLE_HOSTED_MCP_SETUP: "1",
   HOST: "127.0.0.1",
