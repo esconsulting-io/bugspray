@@ -1,3 +1,4 @@
+import { reportCommandFailure } from "./command-line.js";
 import { assertTenantReleaseEligible, runTenantReleaseMutations } from "./tenant-policy.js";
 import { tenantManifestPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
@@ -106,8 +107,7 @@ try {
   if (activeTenant) activeTenant.status = "failed";
   record.completedAt = new Date().toISOString();
   writeRecord();
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  reportCommandFailure(error);
 }
 
 function validateArguments() {

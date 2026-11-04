@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { deployArguments, wranglerConfigPath } from "./cloudflare-deploy.js";
+import { reportCommandFailure } from "./command-line.js";
 
 const root = path.resolve(import.meta.dirname, "..");
 try {
@@ -15,6 +16,5 @@ try {
     if (result.status !== 0) throw new Error(`Cloudflare check failed with exit code ${result.status}.`);
   }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  reportCommandFailure(error);
 }

@@ -1,3 +1,4 @@
+import { reportCommandFailure } from "./command-line.js";
 import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchema } from "./tenant-policy.js";
 import { tenantManifestPath } from "./operations-paths.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
@@ -151,8 +152,7 @@ try {
       process.exitCode = 1;
   }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  reportCommandFailure(error);
 }
 
 function usage() {

@@ -1,3 +1,4 @@
+import { reportCommandFailure } from "./command-line.js";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -59,7 +60,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     if (args.length !== 1) throw new Error("Usage: pnpm operations:export -- /absolute/private/new-directory");
     console.log(`Verified copy saved at ${exportOperations(args[0])}. Read export-receipt.json and verify a managed backup before removing any source files.`);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
+    reportCommandFailure(error);
   }
 }

@@ -29,7 +29,7 @@ try {
   const legacyRoot = path.join(temporary, "legacy-checkout");
   for (const directory of ["scripts", "tenants", "broker"]) mkdirSync(path.join(legacyRoot, directory), { recursive: true });
   writeFileSync(path.join(legacyRoot, "package.json"), '{"type":"module"}');
-  for (const script of ["operations-export.ts", "operations-paths.ts"]) {
+  for (const script of ["operations-export.ts", "operations-paths.ts", "command-line.ts"]) {
     copyFileSync(path.join(repositoryRoot, "scripts", script), path.join(legacyRoot, "scripts", script));
   }
   writeFileSync(path.join(legacyRoot, "tenants", "legacy-test.json"), '{"id":"legacy-test"}');

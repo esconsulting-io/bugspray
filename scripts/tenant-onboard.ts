@@ -1,10 +1,10 @@
+import { runCommandLine } from "./command-line.js";
 import { brokerManifestPath, tenantManifestPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   CloudflareAccessApi,
@@ -683,9 +683,4 @@ function prepareUsage() {
     "[--allow-email <email>] [--allow-domain <domain>].";
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  await main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
-}
+await runCommandLine(import.meta.url, main);

@@ -1,7 +1,6 @@
+import { runCommandLine } from "./command-line.js";
 import { brokerManifestPath } from "./operations-paths.js";
 import { readFileSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { CloudflareAccessApi } from "./cloudflare-access.js";
 
 type EmailCodeAccessApi = Pick<
@@ -41,9 +40,4 @@ function requiredEnvironment(name: string) {
   return value;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  await main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
-}
+await runCommandLine(import.meta.url, main);

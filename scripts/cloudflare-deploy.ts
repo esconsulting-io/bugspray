@@ -1,7 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { runCommandLine } from "./command-line.js";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 
 const root = path.resolve(import.meta.dirname, "..");
 const CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4";
@@ -52,7 +52,9 @@ async function main() {
   if (!args.length || args.some((arg) => /^(--config|-c|--env|-e)(=|$)/.test(arg))) {
     throw new Error("Select tenant IDs: pnpm cloudflare:deploy -- <tenant-id> --backup-dir /private/backups --canary <canary-id>. Raw config deployment is unsupported; use release:tenants for the reviewed release path.");
   }
-  run("pnpm", ["exec", "tsx", "scripts/release.ts", ...args, "--deploy"]);
+  execFileSync("pnpm", ["exec", "tsx", "scripts/release.ts", ...args, "--deploy"], {
+    cwd: root, env: process.env, stdio: "inherit"
+  });
 }
 
 export async function waitForRollout(accountId: string, applicationId: string, rolloutId: string, token: string) {
@@ -104,15 +106,4 @@ export async function cloudflare<T>(url: string, token: string, retryDelayMs = P
   }
 }
 
-function run(command: string, args: string[]) {
-  const result = spawnSync(command, args, { cwd: root, env: process.env, stdio: "inherit" });
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}.`);
-}
-
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  await main().catch((error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  });
-}
+await runCommandLine(import.meta.url, main);

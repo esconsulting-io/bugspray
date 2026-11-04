@@ -1,4 +1,5 @@
 import { brokerManifestPath, tenantManifestPath, brokerPrivateKeyPath } from "./operations-paths.js";
+import { reportCommandFailure } from "./command-line.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -85,8 +86,7 @@ try {
       throw new Error("Use broker:keygen, broker:provision, broker:config, broker:secrets, broker:access, broker:migrate, broker:check, broker:backup, broker:deploy, broker:register-tenant, broker:suspend-tenant, or broker:resume-tenant.");
   }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+  reportCommandFailure(error);
 }
 
 async function keygen() {
