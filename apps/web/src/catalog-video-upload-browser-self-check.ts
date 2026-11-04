@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { chromium,expect } from "@playwright/test";
+import { chromium,expect as baseExpect } from "@playwright/test";
+// Multipart uploads include hashing and several 20 MiB requests on shared CI runners.
+const expect=baseExpect.configure({timeout:30_000});
 import { writeFile,mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
