@@ -1,3 +1,4 @@
+import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchema } from "./tenant-policy.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -46,6 +47,8 @@ const manifestSchema = z.object({
     artifactsBucket: z.boolean(),
     reproQueue: z.boolean()
   }).strict(),
+  releasePolicy: releasePolicySchema.optional(),
+  migrationReviews: migrationReviewsSchema.optional(),
   migrationExceptions: z.object({
     directIntegrations: z.boolean(),
     passwordAuth: z.boolean()
@@ -109,6 +112,12 @@ try {
         requiredArg(args, 1, "broker manifest")
       );
       break;
+    case "release-check": {
+      const manifest = readManifest(requiredArg(args, 0, "tenant id"), true);
+      assertTenantReleaseEligible(manifest, args.includes("--migration-only"));
+      console.log(`${manifest.id} passed ${args.includes("--migration-only") ? "migration" : "ordinary"} release policy checks; live acceptance is separate.`);
+      break;
+    }
     case "config":
       console.log(renderConfig(readManifest(requiredArg(args, 0, "tenant id"), true)));
       break;
@@ -147,6 +156,7 @@ try {
 
 function usage() {
   console.error(`Usage:
+  pnpm exec tsx scripts/tenant.ts release-check <id> [--migration-only]
   pnpm tenant:create -- <id> <name> <hostname> <cloudflare-account-id> [canary|production]
   pnpm tenant:provision -- <id>
   pnpm tenant:access -- <id> <https://team.cloudflareaccess.com> <audience> [application-id] [human-policy-id] [service-token-id] [service-policy-id]

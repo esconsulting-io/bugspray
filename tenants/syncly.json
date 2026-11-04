@@ -46,5 +46,11 @@
         "policyId": "fd89eddf-295a-4d01-b990-65273969a38b"
       }
     }
+  },
+  "releasePolicy": {
+    "status": "migration-only",
+    "owner": "tenant operator",
+    "reason": "Legacy runner callbacks remain enabled; deployed token and job drain evidence is unavailable.",
+    "exitCriteria": "Verify deployed callback configuration and drain all legacy tokens, queued and active jobs through the maximum token/job window; disable compatibility, verify callbacks and remove stale exception flags before declaring ready."
   }
 }

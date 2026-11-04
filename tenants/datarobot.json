@@ -50,5 +50,11 @@
         "policyId": "c6754c1f-2480-48e3-87a6-b496cdcc0be8"
       }
     }
+  },
+  "releasePolicy": {
+    "status": "held",
+    "owner": "tenant operator",
+    "reason": "Access metadata restored in #403; live policy cutover and mailbox verification remain unverified.",
+    "exitCriteria": "Verify the declared-account Access policy, per-person email-code login and tenant membership, MCP and runner access before declaring ready."
   }
 }

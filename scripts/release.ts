@@ -1,3 +1,4 @@
+import { assertTenantReleaseEligible } from "./tenant-policy.js";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -13,6 +14,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const processArgs = process.argv.slice(2);
 const rawArgs = processArgs[0] === "--" ? processArgs.slice(1) : processArgs;
 const deploy = rawArgs.includes("--deploy");
+const migrationOnly = rawArgs.includes("--migration-only");
 const backupFlag = rawArgs.indexOf("--backup-dir");
 const backupDir = backupFlag >= 0 ? rawArgs[backupFlag + 1] : undefined;
 const canaryFlag = rawArgs.indexOf("--canary");
@@ -26,7 +28,7 @@ if (canaryFlag >= 0) {
   consumed.add(canaryFlag);
   consumed.add(canaryFlag + 1);
 }
-const tenantIds = rawArgs.filter((arg, index) => arg !== "--deploy" && !consumed.has(index));
+const tenantIds = rawArgs.filter((arg, index) => arg !== "--deploy" && arg !== "--migration-only" && !consumed.has(index));
 const releaseSha = git(["rev-parse", "HEAD"]);
 let activeTenant: { id: string; status: string } | null = null;
 const record = {
@@ -34,6 +36,7 @@ const record = {
   completedAt: null as string | null,
   latestMigration: readdirSync(path.join(root, "migrations")).filter((name) => name.endsWith(".sql")).sort().at(-1) || null,
   mode: deploy ? "deploy" : "plan",
+  migrationOnly,
   startedAt: new Date().toISOString(),
   verifiedCanary: canaryId || null,
   tenants: [] as Array<{ id: string; status: string }>
@@ -55,6 +58,9 @@ try {
   }
 
   if (deploy) {
+    // Re-check deadlines after build/dry-run before any remote operation.
+    for (const id of tenantIds) assertReleaseEligibility(id, migrationOnly);
+    if (canaryId) assertReleaseEligibility(canaryId);
     const verificationEnvironments = new Map<string, Record<string, string>>();
     for (const id of [...(canaryId ? [canaryId] : []), ...tenantIds]) {
       verificationEnvironments.set(id, await verificationEnvironment(id));
@@ -69,6 +75,7 @@ try {
       );
     }
     for (const tenant of record.tenants) {
+      assertReleaseEligibility(tenant.id, migrationOnly);
       activeTenant = tenant;
       console.log(`Backing up and deploying ${tenant.id}; a failure stops the remaining batch.`);
       run("pnpm", ["exec", "tsx", "scripts/tenant.ts", "backup", tenant.id, backupDir!], ["BUGSPRAY_BACKUP_KEY"]);
@@ -105,13 +112,20 @@ function validateArguments() {
     throw new Error("--backup-dir requires a directory outside the repository.");
   }
   if (canaryFlag >= 0 && (!canaryId || canaryId.startsWith("--"))) throw new Error("--canary requires a tenant id.");
-  const knownFlags = new Set(["--deploy", "--backup-dir", "--canary"]);
+  const knownFlags = new Set(["--deploy", "--migration-only", "--backup-dir", "--canary"]);
   const unknown = rawArgs.find((arg) => arg.startsWith("--") && !knownFlags.has(arg));
   if (unknown) throw new Error(`Unknown release option: ${unknown}`);
   if (!tenantIds.length) throw new Error("List one or more tenant ids to check or deploy.");
   if (tenantIds.length > 10) throw new Error("A release batch may contain at most 10 tenants.");
   if (new Set(tenantIds).size !== tenantIds.length) throw new Error("A tenant may appear only once in a release batch.");
   if (deploy && !backupDir) throw new Error("Production releases require --backup-dir and BUGSPRAY_BACKUP_KEY.");
+  if (migrationOnly && tenantIds.length !== 1) throw new Error("Migration releases must contain exactly one tenant.");
+  for (const id of tenantIds) {
+    assertReleaseEligibility(id, migrationOnly);
+  }
+  if (canaryId) {
+    assertReleaseEligibility(canaryId);
+  }
   const productionTenants = tenantIds.filter((id) => tenantTier(id) === "production");
   if (deploy && productionTenants.length) {
     if (!canaryId) throw new Error("Production tenant releases require --canary with a previously deployed and observed canary.");
@@ -138,6 +152,12 @@ function writeRecord() {
 
 function git(args: string[]) {
   return runCapture("git", args);
+}
+
+function assertReleaseEligibility(id: string, migration = false) {
+  tenantTier(id);
+  const manifest = JSON.parse(readFileSync(path.join(root, "tenants", `${id}.json`), "utf8"));
+  assertTenantReleaseEligible(manifest, migration);
 }
 
 function tenantTier(id: string) {
