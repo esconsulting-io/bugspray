@@ -1,3 +1,5 @@
+import { createSuitePlanRuntime } from "./suite-plan-runtime.js";
+import type { SuitePlanCiAdapters } from "./suite-plan-bridge.js";
 import { createCatalog } from "./catalog.js";
 import { createD1CatalogStore } from "./catalog-d1.js";
 import { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js";
@@ -45,4 +47,9 @@ export function workerSuitePlanningCoordinator(env: BugsprayBindings) {
   return createSuitePlanningCoordinator({ store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env),
     catalog: createCatalog(createD1CatalogStore(env.DB), { principal: "suite-planner", canWrite: false, baseUrl: env.QA_SUITE_PUBLIC_URL }),
     readPolicy: () => env.BUGSPRAY_SUITE_PLANNING_POLICY, provider: installationId => readSuiteEvidenceProvider(env, installationId) });
+}
+
+export function workerSuitePlanRuntime(env: BugsprayBindings, ci?: SuitePlanCiAdapters) {
+  return createSuitePlanRuntime({ store: createD1SuiteRegistryStore(env.DB), configuration: workerSuiteDiscovery(env).configuration,
+    coordinator: workerSuitePlanningCoordinator(env), inventoryProvider: installationId => readInventoryProvider(env, installationId), ci });
 }

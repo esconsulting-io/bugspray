@@ -17,14 +17,14 @@ import type { SuiteEvidence } from "../../shared/suite-planning-evidence.js";
 import { preparedPlanningSchema } from "../../shared/suite-planning-coordinator.js";
 import { suitePlanSchema } from "../../shared/suite-planning.js";
 
-export async function seedPlanningContract(store: SuiteRegistryStore, catalogStore: CatalogStore) {
-  const catalog = createCatalog(catalogStore, { principal: "synthetic-planner", canWrite: true, baseUrl: "https://catalog.example" });
-  const product = (await catalog.create({ requestId: "planner-product", name: "Synthetic planner" })).result;
-  const area = (await catalog.createArea(product.id, { requestId: "planner-area", name: "Synthetic area" })).result;
-  const workflow = (await catalog.createWorkflow(area.id, { requestId: "planner-workflow", name: "Synthetic save", behavior: "Save a view", expectedResult: "Reload preserves it" })).result;
+export async function seedPlanningContract(store: SuiteRegistryStore, catalogStore: CatalogStore, prefix = "planner") {
+  const catalog = createCatalog(catalogStore, { principal: `synthetic-${prefix}`, canWrite: true, baseUrl: "https://catalog.example" });
+  const product = (await catalog.create({ requestId: `${prefix}-product`, name: `Synthetic ${prefix}` })).result;
+  const area = (await catalog.createArea(product.id, { requestId: `${prefix}-area`, name: "Synthetic area" })).result;
+  const workflow = (await catalog.createWorkflow(area.id, { requestId: `${prefix}-workflow`, name: "Synthetic save", behavior: "Save a view", expectedResult: "Reload preserves it" })).result;
   const repository = "example/synthetic-app", candidate = "a".repeat(40), pr = 17;
   await store.batch([{ sql: "UPDATE settings SET github_installation_id=123,github_repository_id=456,github_repository=? WHERE id=1", values: [repository] }]);
-  const scope = { workspaceId: "synthetic-planner", repository, productId: product.id };
+  const scope = { workspaceId: `synthetic-${prefix}`, repository, productId: product.id };
   const manifest = { schemaVersion: 1, repository, productId: product.id, suites: ["smoke", "unchanged-save"].map(id => ({
     id, name: `Synthetic ${id}`, description: "Illustrative registered declaration; no real automation", workflowIds: [workflow.id],
     runner: { provider: "github-actions", workflow: ".github/workflows/synthetic.yml", job: "synthetic", suite: id }, fixtures: [], environment: []

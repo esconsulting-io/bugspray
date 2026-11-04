@@ -22,6 +22,7 @@ export const suiteCiEnvironmentSchema = z.object({
 export const suiteCiRequestSchema = z.object({
   schemaVersion: z.literal(1), requestId: digest, planId: digest, identity: planningIdentitySchema,
   pullRequestNumber: z.number().int().min(1).max(2147483647),
+  deliveryPolicyDigest: digest.optional(),
   trustedAdapterRevision: revision, attempt: z.number().int().min(1).max(3),
   mode: z.literal("observation"), suiteIds: suiteIdsSchema,
   selectedSuiteIds: suiteIdsSchema, environment: suiteCiEnvironmentSchema,

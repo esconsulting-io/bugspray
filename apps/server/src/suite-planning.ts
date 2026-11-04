@@ -1,3 +1,4 @@
+import type { PlannerOutcome } from "../../shared/suite-plan-bridge.js";
 import { planningCatalogSchema, type PlanningCatalog } from "../../shared/suite-planning-catalog.js";
 import { planningInputSchema, suitePlanningPolicySchema, suiteProposalSchema, suitePlanSchema, type PlanningIdentity, type SuitePlan } from "../../shared/suite-planning.js";
 import type { RegistryBinding, SuiteInventory } from "../../shared/suite-registry.js";
@@ -6,7 +7,7 @@ import { registryDigest, SuiteRegistryError } from "./suite-registry.js";
 // Hash canonical JSON so object insertion order never changes a plan's identity.
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object") return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
+  if (value !== null && typeof value === "object") return `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`;
   return JSON.stringify(value);
 }
 export const planningDigest = (value: unknown) => registryDigest(canonical(value));
@@ -16,8 +17,8 @@ export async function suitePlanningIdentity(rawInput: unknown, rawPolicy: unknow
   return { scope: input.scope, candidate: input.candidate, inventory: input.inventory, inventoryId: input.inventoryId,
     inputDigest: await planningDigest(input), policyDigest: await planningDigest(policy) };
 }
-function freeze<T>(value: T): T {
-  if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); }
+export function freezePlanningSnapshot<T>(value: T): T {
+  if (value && typeof value === "object") { Object.values(value).forEach(freezePlanningSnapshot); Object.freeze(value); }
   return value;
 }
 
@@ -27,7 +28,7 @@ export async function planSuites(options: {
   input: unknown; policy: unknown;
   readInventory: (binding: RegistryBinding) => Promise<SuiteInventory>;
   readCatalog?: (inventory: SuiteInventory) => Promise<PlanningCatalog>;
-  planner: { status: "available"; output: unknown } | { status: "unavailable" | "budget_exhausted"; modelVersion?: string; promptVersion?: string; reason?: "stale_candidate_input_inventory_or_policy" | "current_identity_unavailable" | "sampling_host_unavailable" | "model_input_unavailable_or_stale" | "request_budget_exhausted" | "response_budget_exhausted" | "model_timeout" | "model_incomplete_response" | "model_or_input_failure" };
+  planner: PlannerOutcome;
 }) {
   const input = planningInputSchema.parse(options.input);
   const policy = suitePlanningPolicySchema.parse(options.policy);
@@ -128,5 +129,5 @@ export async function planSuites(options: {
     promptVersion: parsed?.success ? parsed.data.promptVersion : options.planner.status !== "available" ? options.planner.promptVersion ?? null : null,
     budgets: input.budgets, canSkip: false as const, canAutoMerge: false as const, executionEvidence: "not_run" as const
   };
-  return freeze(suitePlanSchema.parse({ ...body, id: await planningDigest(body) }));
+  return freezePlanningSnapshot(suitePlanSchema.parse({ ...body, id: await planningDigest(body) }));
 }

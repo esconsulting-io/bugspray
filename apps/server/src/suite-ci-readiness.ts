@@ -1,3 +1,4 @@
+import { planningDigest } from "./suite-planning.js";
 import type { SuiteInventory } from "../../shared/suite-registry.js";
 import type { SuiteCiRequest } from "../../shared/suite-ci.js";
 import { suiteCiAttestationSchema, suiteCiDeliveryPolicySchema } from "../../shared/suite-ci-delivery.js";
@@ -7,6 +8,7 @@ export async function suiteCiReadiness(request: SuiteCiRequest, inventory: Suite
   const policy = suiteCiDeliveryPolicySchema.parse(rawPolicy);
   const attestation = suiteCiAttestationSchema.parse(rawAttestation);
   const blockers: string[] = [];
+  if (request.deliveryPolicyDigest && request.deliveryPolicyDigest !== await planningDigest(policy)) blockers.push("ci_delivery_policy_changed");
   const same = async (a: unknown, b: unknown) => await suiteCiValueDigest(a) === await suiteCiValueDigest(b);
   if (!policy.pilotVerified) blockers.push("real_pilot_unverified");
   if (policy.fullBaselineStatus !== "verified") blockers.push(`full_baseline_${policy.fullBaselineStatus}`);

@@ -28,6 +28,8 @@ export async function authenticateManagedServiceToken(
 }
 
 export function requiredServiceTokenScope(method: string, pathname: string): ServiceTokenScope | null {
+  if (/^\/api\/suite-plans(?:\/[a-f0-9]{64}(?:\/current)?)?$/.test(pathname) && ["GET", "HEAD"].includes(method)) return "read";
+  if (method === "POST" && pathname === "/api/suite-plans") return "mcp";
   if (isCatalogVideoMutation(method, pathname)) return "mcp";
   if (/^\/api\/product-workflows\/[^/]+\/video-uploads(?:\/[^/]+(?:\/(?:complete|parts\/[^/]+))?)?$/.test(pathname)) return ["GET","HEAD","POST","PUT"].includes(method) ? "mcp" : null;
   if (isCatalogBatchRead(method, pathname)) return "read";

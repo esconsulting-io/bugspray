@@ -258,6 +258,7 @@ function serviceTokenRoute(req: express.Request) {
   if ((["GET", "HEAD"].includes(req.method) && /^\/api\/(?:products(?:\/[^/]+(?:\/areas)?)?|product-areas\/[^/]+|product-workflows(?:\/[^/]+(?:\/definitions(?:\/[^/]+)?)?)?)$/.test(pathname)) ||
     (req.method === "POST" && (/^\/api\/(?:products|product-areas|product-workflows)\/[^/]+\/(?:move|archive|restore)$/.test(pathname) || pathname === "/api/products" || /^\/api\/product-areas\/[^/]+\/workflows$/.test(pathname) || /^\/api\/products\/[^/]+\/areas$/.test(pathname))) ||
     (req.method === "PATCH" && /^\/api\/(?:products|product-areas|product-workflows)\/[^/]+$/.test(pathname))) return true;
+  if ((["GET", "HEAD"].includes(req.method) && /^\/api\/suite-plans(?:\/[a-f0-9]{64}(?:\/current)?)?$/.test(pathname)) || (req.method === "POST" && pathname === "/api/suite-plans")) return true;
   if (req.method === "POST" && pathname === "/api/agent-feedback") return true;
   if (req.method === "POST" && pathname === "/api/findings") return true;
   if (req.method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) return true;
