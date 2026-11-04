@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { exportJWK, generateKeyPair } from "jose";
 import { assertTenantReleaseEligible, releasePolicySchema, runTenantReleaseMutations } from "./tenant-policy.js";
 
 const now = new Date("2026-11-04T12:00:00Z");
@@ -46,27 +50,81 @@ assert.throws(() => assertTenantReleaseEligible({ ...migrating, migrationReviews
   legacyRunnerCallbacks: { ...review, expiresAt: "invalid" }
 } }, true, now));
 assert.equal(releasePolicySchema.safeParse({ status: "held", owner: "", reason: "", exitCriteria: "" }).success, false);
-for (const id of ["datarobot", "syncly"]) {
-  const manifest = JSON.parse(readFileSync(new URL(`../tenants/${id}.json`, import.meta.url), "utf8"));
-  assert.throws(() => assertTenantReleaseEligible(manifest, false, now), /held|excluded/);
-  const result = spawnSync("pnpm", ["exec", "tsx", "scripts/release.ts", id], { encoding: "utf8" });
-  assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /held|excluded/);
-  assert.doesNotMatch(result.stdout, /Building release/);
-  const check = spawnSync("pnpm", ["exec", "tsx", "scripts/tenant.ts", "release-check", id], { encoding: "utf8" });
-  assert.notEqual(check.status, 0);
-  assert.match(check.stderr, /held|excluded/);
+const root = path.resolve(import.meta.dirname, "..");
+const operations = mkdtempSync(path.join(tmpdir(), "bugspray-tenant-policy-"));
+const suffix = randomUUID().slice(0, 8);
+const heldId = `policy-held-${suffix}`;
+const migrationId = `policy-migration-${suffix}`;
+const canaryId = `policy-canary-${suffix}`;
+const run = (script: string, ...args: string[]) => spawnSync("pnpm", ["exec", "tsx", script, ...args], {
+  cwd: root, encoding: "utf8", env: { ...process.env, BUGSPRAY_OPERATIONS_DIR: operations }
+});
+try {
+  mkdirSync(path.join(operations, "tenants"));
+  const { publicKey } = await generateKeyPair("ES256", { extractable: true });
+  const publicJwk = JSON.stringify({ ...await exportJWK(publicKey), alg: "ES256", use: "sig" });
+  const fixture = (id: string) => ({
+    ...clean, id, name: `Synthetic ${id}`, accountId: "b".repeat(32), publicUrl: `https://${id}.example.invalid`,
+    workerName: id, databaseName: id, databaseId: "77777777-7777-4777-8777-777777777777",
+    artifactsBucket: `${id}-artifacts`, reproQueue: `${id}-repro`, deploymentTier: "production",
+    resourceClaims: { artifactsBucket: true, reproQueue: true },
+    integrationBroker: { mode: "broker", serviceName: "fixture-integrations", publicUrl: "https://broker.example.invalid", publicJwk },
+    humanAccess: {
+      mode: "cloudflare-access", teamDomain: "https://fixture-team.cloudflareaccess.com", audience: "fixture-policy-audience",
+      mcpPublicAccess: {
+        metadata: { applicationId: "fixture-metadata-app", policyId: "fixture-metadata-policy" },
+        registration: { applicationId: "fixture-register-app", policyId: "fixture-register-policy" },
+        token: { applicationId: "fixture-token-app", policyId: "fixture-token-policy" },
+        transport: { applicationId: "fixture-transport-app", policyId: "fixture-transport-policy" }
+      }
+    }
+  });
+  const held = { ...fixture(heldId), releasePolicy: { status: "held", owner: "fixture operator", reason: "Synthetic login verification pending", exitCriteria: "Verify synthetic login" } };
+  const migrationFixture = { ...fixture(migrationId), releasePolicy: migrating.releasePolicy, acceptLegacyRunnerCallbacks: true };
+  for (const manifest of [held, migrationFixture, { ...fixture(canaryId), deploymentTier: "canary" }]) {
+    writeFileSync(path.join(operations, "tenants", `${manifest.id}.json`), `${JSON.stringify(manifest, null, 2)}\n`);
+  }
+  for (const manifest of [held, migrationFixture]) {
+    assert.throws(() => assertTenantReleaseEligible(manifest, false, now), /held|excluded/);
+    const result = run("scripts/release.ts", manifest.id);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /held|excluded/);
+    assert.doesNotMatch(result.stdout, /Building release/);
+    const check = run("scripts/tenant.ts", "release-check", manifest.id);
+    assert.notEqual(check.status, 0);
+    assert.match(check.stderr, /held|excluded/);
+  }
+  const migration = run("scripts/release.ts", migrationId, "--migration-only");
+  assert.notEqual(migration.status, 0);
+  assert.match(migration.stderr, /bounded migration review/);
+  assert.doesNotMatch(migration.stdout, /Building release/);
+  const canary = run("scripts/release.ts", canaryId, "--canary", heldId);
+  assert.notEqual(canary.status, 0);
+  assert.match(canary.stderr, /held/);
+  assert.doesNotMatch(canary.stdout, /Building release/);
+  const batch = run("scripts/release.ts", migrationId, heldId, "--migration-only");
+  assert.notEqual(batch.status, 0);
+  assert.match(batch.stderr, /exactly one/);
+  assert.doesNotMatch(batch.stdout, /Building release/);
+  const ready = run("scripts/tenant.ts", "release-check", canaryId);
+  assert.equal(ready.status, 0, ready.stderr);
+  assert.match(ready.stdout, /passed ordinary release policy checks/);
+  const reviewedAt = new Date(Date.now() - 60_000).toISOString();
+  const saveReview = (expiresAt: string) => writeFileSync(path.join(operations, "tenants", `${migrationId}.json`), JSON.stringify({
+    ...migrationFixture, migrationReviews: { legacyRunnerCallbacks: { ...review, reviewedAt, expiresAt } }
+  }));
+  saveReview(new Date(Date.now() - 30_000).toISOString());
+  const expired = run("scripts/release.ts", migrationId, "--migration-only");
+  assert.notEqual(expired.status, 0);
+  assert.match(expired.stderr, /current and expire/);
+  assert.doesNotMatch(expired.stdout, /Building release/);
+  saveReview(new Date(Date.now() + 86400_000).toISOString());
+  const reviewed = run("scripts/tenant.ts", "release-check", migrationId, "--migration-only");
+  assert.equal(reviewed.status, 0, reviewed.stderr);
+  assert.match(reviewed.stdout, /passed migration release policy checks/);
+} finally {
+  rmSync(operations, { recursive: true, force: true });
 }
-const migration = spawnSync("pnpm", ["exec", "tsx", "scripts/release.ts", "syncly", "--migration-only"], { encoding: "utf8" });
-assert.notEqual(migration.status, 0);
-assert.match(migration.stderr, /bounded migration review/);
-assert.doesNotMatch(migration.stdout, /Building release/);
-const canary = spawnSync("pnpm", ["exec", "tsx", "scripts/release.ts", "canary", "--canary", "datarobot"], { encoding: "utf8" });
-assert.notEqual(canary.status, 0);
-assert.match(canary.stderr, /held/);
-const batch = spawnSync("pnpm", ["exec", "tsx", "scripts/release.ts", "syncly", "datarobot", "--migration-only"], { encoding: "utf8" });
-assert.notEqual(batch.status, 0);
-assert.match(batch.stderr, /exactly one/);
 // Simulate real command durations without changing the host clock or invoking remote tools.
 for (const expiresDuring of ["backup", "migrate", "none"] as const) {
   const calls: string[] = [];
