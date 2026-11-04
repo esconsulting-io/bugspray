@@ -1,0 +1,2 @@
+console.error("Remote migrations must use the reviewed release path: pnpm release:tenants -- <tenant-id> --deploy --backup-dir /private/backups --canary <canary-id>. This preserves checkout, backup, canary and verification safeguards. For an intentional initial provisioning operation, review the target manifest and use the low-level pnpm tenant:migrate -- <tenant-id> command separately; it does not perform a release or its safeguards.");
+process.exitCode = 1;

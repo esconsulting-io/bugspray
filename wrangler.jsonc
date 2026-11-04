@@ -1,10 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "bugspray",
-  "account_id": "db61949d6479ca4de95394f23ef6fd09",
+  "name": "bugspray-local",
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-07-13",
-  "compatibility_flags": ["nodejs_compat", "enable_nodejs_http_server_modules"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "enable_nodejs_http_server_modules"
+  ],
   "workers_dev": false,
   "preview_urls": false,
   "observability": {
@@ -18,12 +20,7 @@
       "enabled": false
     }
   },
-  "routes": [
-    {
-      "pattern": "syncly.bugspray.io",
-      "custom_domain": true
-    }
-  ],
+  "routes": [],
   "assets": {
     "directory": "./dist/web",
     "binding": "ASSETS",
@@ -34,7 +31,11 @@
     {
       "class_name": "BugsprayContainer",
       "image": "./Dockerfile.repro",
-      "instance_type": { "vcpu": 2, "memory_mib": 6144, "disk_mb": 12000 },
+      "instance_type": {
+        "vcpu": 2,
+        "memory_mib": 6144,
+        "disk_mb": 12000
+      },
       "rollout_active_grace_period": 900,
       "max_instances": 5
     }
@@ -50,27 +51,29 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "bugspray",
-      "database_id": "6d32b6e7-5c5e-4af7-8d5b-059f87561a37",
-      "migrations_dir": "migrations"
+      "database_name": "bugspray-local",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations",
+      "remote": false
     }
   ],
   "r2_buckets": [
     {
       "binding": "ARTIFACTS",
-      "bucket_name": "bugspray-artifacts"
+      "bucket_name": "bugspray-local-artifacts",
+      "remote": false
     }
   ],
   "queues": {
     "producers": [
       {
         "binding": "REPRO_QUEUE",
-        "queue": "bugspray-repro"
+        "queue": "bugspray-local-repro"
       }
     ],
     "consumers": [
       {
-        "queue": "bugspray-repro",
+        "queue": "bugspray-local-repro",
         "max_batch_size": 5,
         "max_batch_timeout": 5,
         "max_retries": 2,
@@ -79,20 +82,23 @@
     ]
   },
   "triggers": {
-    "crons": ["*/5 * * * *"]
+    "crons": [
+      "*/5 * * * *"
+    ]
   },
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["BugsprayContainer"]
+      "new_sqlite_classes": [
+        "BugsprayContainer"
+      ]
     }
   ],
   "vars": {
-    "BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS": "1",
     "BUGSPRAY_ENFORCE_PUBLIC_ORIGIN": "1",
-    "BUGSPRAY_HUMAN_AUTH_MODE": "password",
-    "BUGSPRAY_TENANT_ID": "syncly",
-    "BUGSPRAY_TENANT_NAME": "Syncly",
-    "QA_SUITE_PUBLIC_URL": "https://syncly.bugspray.io"
+    "BUGSPRAY_HUMAN_AUTH_MODE": "cloudflare-access",
+    "BUGSPRAY_TENANT_ID": "local",
+    "BUGSPRAY_TENANT_NAME": "Local Bugspray",
+    "QA_SUITE_PUBLIC_URL": "http://localhost:8787"
   }
 }

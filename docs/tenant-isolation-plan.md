@@ -51,7 +51,7 @@ Each tenant receives a dedicated Worker, D1 database, private R2 bucket, Queue, 
 
 ### Control plane
 
-The initial control plane is the reviewed tenant manifest directory in this repository plus the tenant CLI. It stores only non-secret provisioning metadata:
+The initial control plane is the reviewed `bugspray/` manifest directory in the private Syncly infrastructure repository plus the generic tenant CLI in this application repository. Operators select a separate infrastructure checkout with `BUGSPRAY_OPERATIONS_DIR`; personal folders are working/recovery copies, not the team source of truth. It stores only non-secret provisioning metadata:
 
 - immutable tenant ID and display name;
 - Cloudflare account ID and public hostname;
@@ -60,6 +60,8 @@ The initial control plane is the reviewed tenant manifest directory in this repo
 - release evidence recorded by the deployment workflow, with the deployed Git SHA exposed by health checks and migration state retained in each tenant D1 database.
 
 Secrets remain in Cloudflare Worker secrets. Customer findings, artifacts, authentication profiles, integration installations, and OAuth tokens never enter the control plane.
+
+The private infrastructure repository owns configuration review and release orchestration; credentials and recovery material remain in managed secret storage. Public application builds and contributor setup must not need private infrastructure access.
 
 This Git-backed control plane is deliberate for the first tenants: it is auditable, has review and rollback, and avoids creating a privileged web service before it is needed. Replace it with a dedicated control-plane service when self-service tenant creation or the tenant count makes repository-managed manifests a measurable bottleneck. The manifest format remains that service's import/export contract.
 

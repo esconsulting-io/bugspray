@@ -209,6 +209,10 @@ export function createAccessControl(options: AccessOptions) {
     return hasApiTokenValue(req.header("authorization") || "", options.apiToken);
   }
 
+  async function hasServiceCredential(req: express.Request) {
+    return hasApiToken(req) || Boolean(await managedServiceIdentity(req));
+  }
+
   async function managedServiceIdentity(req: express.Request) {
     const token = bearerToken(req.header("authorization") || "");
     if (!token || !options.serviceTokenVerifier) return null;
@@ -237,7 +241,7 @@ export function createAccessControl(options: AccessOptions) {
     return isSameOriginFormSubmission(expected, (name) => req.header(name));
   }
 
-  return { login, logout, requireApiAccess, requireHumanAccess, requireServiceToken, sessionStatus };
+  return { login, logout, requireApiAccess, requireHumanAccess, requireServiceToken, sessionStatus, hasServiceCredential };
 }
 
 async function accessIdentity(assertion: string | null | undefined, verifier: AccessJwtVerifier | undefined) {
@@ -278,6 +282,7 @@ function serviceTokenRoute(req: express.Request) {
   return pathname === "/api/ingestion-stats" ||
     pathname === "/api/operational-health" ||
     /^\/api\/agent-feedback\/[^/]+$/.test(pathname) ||
+    /^\/api\/pr-runs\/[^/]+\/suite-validation$/.test(pathname) ||
     /^\/api\/(?:suite-inventories|suite-planning)(?:\/[^/]+)?$/.test(pathname) ||
     /^\/api\/findings(?:\/[^/]+)?$/.test(pathname) ||
     /^\/api\/auth-profiles(?:\/[^/]+)?$/.test(pathname) ||

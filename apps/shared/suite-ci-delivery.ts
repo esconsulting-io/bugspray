@@ -25,3 +25,13 @@ export type SuiteCiReceipt = {
   // CI artifacts remain authoritative; this is a bounded reporting projection, not raw logs/traces.
   suites: { suiteId: string; reportedStatus: "passed" | "failed" | "blocked" | "not_run"; tests: number; skipped: number; durationMs: number }[];
 };
+
+export type SuiteCiReport = {
+  attempts: {
+    request: import("./suite-ci.js").SuiteCiRequest;
+    suites: { suiteId: string; status: string }[];
+    deliveryStatus: string; status: string; receipt: SuiteCiReceipt | null;
+    blockers: string[]; evidenceDigest: string | null;
+  }[];
+  hasMore: boolean; canSkip: false; canAutoMerge: false;
+};

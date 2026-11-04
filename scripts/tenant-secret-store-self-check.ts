@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   accessVerificationEnvironment,
+  readAccessVerificationBundle,
   readTenantSecretBundle,
   tenantSecretBundleFile,
   tenantSecretBundleSchema,
   writeTenantSecretBundle
 } from "./tenant-secret-store.js";
 
+const previousVerificationDirectory = process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR;
+delete process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR;
 const previousDirectory = process.env.BUGSPRAY_TENANT_SECRETS_DIR;
 const previousClientId = process.env.CF_ACCESS_CLIENT_ID;
 const previousClientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -60,7 +63,26 @@ try {
   writeTenantSecretBundle(file, updated);
   assert.equal(readTenantSecretBundle(file, "abccorp")?.secrets.CF_ACCESS_CLIENT_SECRET, "rotated-secret");
   assert.throws(() => tenantSecretBundleFile("../escape"), /slug/);
+  const minimalFile = path.join(directory, "verifycorp.json");
+  const minimal = { version: 1, tenantId: "verifycorp", accessServiceTokenId: "verification-token", clientId: "verification-client", clientSecret: "verification-secret" };
+  writeFileSync(minimalFile, JSON.stringify(minimal), { mode: 0o600 });
+  process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR = directory;
+  assert.deepEqual(accessVerificationEnvironment("verifycorp", "verification-token"), { CF_ACCESS_CLIENT_ID: "verification-client", CF_ACCESS_CLIENT_SECRET: "verification-secret" });
+  assert.throws(() => accessVerificationEnvironment("verifycorp", "wrong-token"), /does not match/);
+  assert.throws(() => readAccessVerificationBundle(minimalFile, "wrong-tenant"), /does not match/);
+  writeFileSync(minimalFile, JSON.stringify({ ...minimal, BUGSPRAY_DATA_KEY: "must-not-be-required" }));
+  assert.throws(() => accessVerificationEnvironment("verifycorp", "verification-token"), /Invalid tenant Access/);
+  writeFileSync(minimalFile, JSON.stringify(minimal));
+  chmodSync(minimalFile, 0o644);
+  assert.throws(() => accessVerificationEnvironment("verifycorp", "verification-token"), /0600/);
+  chmodSync(minimalFile, 0o600);
+  process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR = "";
+  assert.throws(() => accessVerificationEnvironment("abccorp", "service-token-id"), /must be configured/);
+  process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR = rootInsideRepository();
+  assert.throws(() => accessVerificationEnvironment("verifycorp", "verification-token"), /outside the repository/);
 } finally {
+  if (previousVerificationDirectory === undefined) delete process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR;
+  else process.env.BUGSPRAY_ACCESS_VERIFICATION_DIR = previousVerificationDirectory;
   if (previousDirectory === undefined) delete process.env.BUGSPRAY_TENANT_SECRETS_DIR;
   else process.env.BUGSPRAY_TENANT_SECRETS_DIR = previousDirectory;
   if (previousClientId === undefined) delete process.env.CF_ACCESS_CLIENT_ID;
@@ -69,5 +91,7 @@ try {
   else process.env.CF_ACCESS_CLIENT_SECRET = previousClientSecret;
   rmSync(directory, { recursive: true, force: true });
 }
+
+function rootInsideRepository() { return path.resolve(import.meta.dirname, ".."); }
 
 console.log("tenant secret store self-check passed");

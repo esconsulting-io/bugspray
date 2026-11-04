@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { SuiteValidationReport, ciEvidenceLink } from "./pr-suite-report.js";
+import { syntheticPrSuiteReport } from "../../server/src/pr-suite-report-self-check-fixture.js";
+const { report } = await syntheticPrSuiteReport();
+const render = () => renderToStaticMarkup(<MemoryRouter><SuiteValidationReport report={report} /></MemoryRouter>);
+let html = render();
+for (const text of ["Observation mode", "full established suite execution", "Mandatory smoke", "Dependency rule", "Agent addition", "Original saved expectation", "Actual CI execution", "CI reported historically", "Not run", "Superseded", "Passed", "Failed", "Blocked", "Attempt 3", "without registered automation", "not executed tests"]) assert.ok(html.includes(text), text);
+assert.match(html, /definitionId=22222222-2222-4222-8222-222222222222/);
+assert.match(html, /aria|scope="row"/);
+assert.doesNotMatch(html, /<button|<input|<form/);
+report.ci.attempts = []; report.plans = [];
+html = render(); assert.match(html, /No exact persisted plan/); assert.match(html, /No CI execution evidence/); assert.doesNotMatch(html, />Passed</);
+for (const url of ["javascript:alert(1)", "https://evil.test/example/synthetic-app/actions/runs/123", "https://github.com/example/other/actions/runs/123", "https://github.com/example/synthetic-app/actions/runs/1234", "https://github.com/example/synthetic-app/actions/runs/123/../../settings"]) assert.equal(ciEvidenceLink(report.repository, url, "123"), null);
+assert.ok(ciEvidenceLink(report.repository, "https://github.com/example/synthetic-app/actions/runs/123/attempts/2", "123"));
+console.log("PR suite UI: distinct planning/execution, historical references and safe links passed");

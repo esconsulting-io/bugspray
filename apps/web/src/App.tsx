@@ -1,3 +1,4 @@
+import { PrSuiteValidation } from "./pr-suite-report";
 import { SuiteInventoryPage } from "./suite-inventory";
 import { AFTable, AFModal } from "@useagentflow/ui/react/primitives";
 import type {
@@ -3119,7 +3120,7 @@ function PrRunPage() {
           <CardTitle>
             {prRun.repository} #{prRun.pullRequestNumber}
           </CardTitle>
-          <PrRunConclusionBadge prRun={prRun} />
+          <div className="flex items-center gap-2"><span className="text-xs text-slate-500">Finding replay gate</span><PrRunConclusionBadge prRun={prRun} /></div>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -3148,9 +3149,16 @@ function PrRunPage() {
         </CardContent>
       </Card>
 
+      <PrSuiteValidation runId={prRun.id} />
+
+      <Card><CardHeader><CardTitle>Advisory browser observations</CardTitle></CardHeader><CardContent className="space-y-2 text-sm text-slate-600">
+        <p>Exploration can surface findings within the established route scope. It does not replace registered suite execution or make a merge recommendation.</p>
+        {prRun.findings.filter(f => f.relationship === "discovered").length === 0 ? <p>No discovered finding evidence is attached to this run. This is not a validation pass.</p> : <ul>{prRun.findings.filter(f => f.relationship === "discovered").map(f => <li key={f.findingId}><Link className="text-blue-700 hover:underline" to={`/findings/${encodeURIComponent(f.findingId)}`}>View advisory finding {f.findingId}</Link></li>)}</ul>}
+      </CardContent></Card>
+
       <Card>
         <CardHeader>
-          <CardTitle>Impacted routes</CardTitle>
+          <CardTitle>Impacted routes · advisory sweep scope</CardTitle>
         </CardHeader>
         <CardContent>
           {!impact || impact.impactedRoutes.length === 0 ? (
@@ -3196,9 +3204,10 @@ function PrRunPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Regression replays</CardTitle>
+          <CardTitle>Deterministic finding replay</CardTitle>
         </CardHeader>
         <CardContent>
+          <p className="mb-3 text-sm text-slate-600">Finding replay is separate from registered suite validation. A neutral or empty replay does not establish a required suite pass.</p>
           {prRun.replays.length === 0 ? (
             <EmptyState>No known finding lives on the impacted routes.</EmptyState>
           ) : (

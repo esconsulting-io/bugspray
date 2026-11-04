@@ -17,7 +17,14 @@ export async function checkSearchBrowser(page: Page, base: string, screenshots: 
   await page.getByRole("navigation", { name: "Product views" }).getByRole("button", { name: /^Workflows / }).click();
   const search = page.getByRole("region", { name: "Workflow search", exact: true });
   const input = search.getByRole("searchbox", { name: "Search workflows" });
+  // The unfiltered first page has the same count and names as the search fixture.
+  // Wait for the searched request before paginating instead of accepting stale rows.
+  const searched = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/product-workflows" && url.searchParams.get("query") === "café" && !url.searchParams.has("cursor");
+  });
   await input.fill("café"); await search.getByRole("button", { name: "Search", exact: true }).click();
+  await searched;
   await expect(search.getByRole("status")).toHaveText("20 workflows on this page");
   await expect(page).toHaveURL(new RegExp("query=caf(?:%C3%A9|é)"));
   const firstUrl = page.url();
