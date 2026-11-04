@@ -1,9 +1,13 @@
+import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
+import { suitePlanJsonParser } from "./suite-plan-body.js";
+import { SUITE_PLAN_MAX_BYTES } from "../../shared/suite-plan-bridge.js";
+import { registerSuitePlanRoutes, dispatchSuitePlanRoute, suitePlanRoutePattern } from "./suite-plan-routes.js";
 import { registerSuitePlanningRoute, planningRouteInput } from "./suite-planning-routes.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
-import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
+import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator, workerSuitePlanRuntime } from "./suite-inventory-provider.js";
 import { catalogVideoJsonParser, catalogVideoPartParser } from "./catalog-video-body.js";
 import {
   AGENT_FEEDBACK_RECENT_LIMIT,
@@ -846,6 +850,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   registerPublicGitHubWebhookRoute(app, env, stopRunnerJob);
   app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
   app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
+  app.post("/api/suite-plans", accessControl.requireApiAccess, suitePlanJsonParser);
   app.use(express.json({ limit: "42mb" }));
   app.use("/api", (_req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -2216,6 +2221,11 @@ export function createWorkerMcpApiRequest(
       throw new HttpError(403, `The ${actorRole} bugspray role cannot perform ${method} ${url.pathname}.`);
     }
 
+    if (suitePlanRoutePattern.test(url.pathname)) {
+      if (method === "POST" && typeof init?.body === "string" && Buffer.byteLength(init.body, "utf8") > SUITE_PLAN_MAX_BYTES) throw new HttpError(413, "Plan submission exceeds 512 KiB.");
+      return dispatchSuitePlanRoute(workerSuitePlanRuntime(env), method, url.pathname,
+        Object.fromEntries(url.searchParams), method === "POST" ? parseMcpJsonBody(init?.body) : undefined);
+    }
     const planningMatch = url.pathname.match(/^\/api\/suite-planning\/([^/]+)$/);
     if (method === "GET" && planningMatch) return workerSuitePlanningCoordinator(env).prepare(
       planningRouteInput(decodeRouteSegment(planningMatch[1]), Object.fromEntries(url.searchParams)));
@@ -3253,8 +3263,10 @@ function registerApplicationRoutes(
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   registerInventoryReadRoute(app, workerCandidateInventoryImports(env));
-  registerPrSuiteReportRoute(app, { store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env) });
+  const suitePlanRuntime = workerSuitePlanRuntime(env);
+  registerPrSuiteReportRoute(app, { store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env), source: suitePlanReportSource(suitePlanRuntime) });
   registerSuitePlanningRoute(app, workerSuitePlanningCoordinator(env));
+  registerSuitePlanRoutes(app, suitePlanRuntime);
   registerSuiteDiscoveryRoutes(app, workerSuiteDiscovery(env), res => writeAuditEvent(env, responseActor(res), "UPDATE_SUITE_DISCOVERY", "/api/suite-discovery", 200));
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
     const detail = await getPrRunDetail(env, routeParam(req.params.id));

@@ -1,4 +1,8 @@
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
+import { suitePlanJsonParser } from "./suite-plan-body.js";
+import { initializeSuitePlans } from "./suite-plan-sqlite.js";
+import { createSuitePlanRuntime, suitePlanReportSource } from "./suite-plan-runtime.js";
+import { registerSuitePlanRoutes } from "./suite-plan-routes.js";
 import { initializeSuiteCiDelivery } from "./suite-ci-delivery-sqlite.js";
 import { createCatalog } from "./catalog.js";
 import { registerSuitePlanningRoute } from "./suite-planning-routes.js";
@@ -6,7 +10,7 @@ import { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js"
 import { directSuiteEvidenceProvider } from "./suite-planning-provider.js";
 import { createSuiteDiscovery } from "./suite-discovery.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
-import { createCandidateInventoryImports } from "./suite-inventory-import.js";
+import { createCandidateInventoryImports, type InventoryProvider } from "./suite-inventory-import.js";
 import { initializeSuiteRegistry, createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import { registerLocalInventoryWebhook, registerInventoryReadRoute } from "./suite-inventory-routes.js";
 import { getGitHubManifestBlob, getGitHubPullRequestHead } from "./github-app.js";
@@ -379,18 +383,20 @@ const db = new DatabaseSync(DB_PATH);
 initializeCatalog(db);
 initializeSuiteRegistry(db);
 initializeSuiteCiDelivery(db);
+initializeSuitePlans(db);
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0045_suite_inventory_imports.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0046_suite_discovery_settings.sql"), "utf8"));
 const suiteDiscovery = createSuiteDiscovery({ store: createSqliteSuiteRegistryStore(db),
   defaults: { workspaceId: process.env.BUGSPRAY_TENANT_ID || "local", productId: process.env.BUGSPRAY_SUITE_PRODUCT_ID, manifestPath: process.env.BUGSPRAY_SUITE_MANIFEST_PATH },
   providerReady: async () => Boolean(GITHUB_CONFIG), webhookReady: Boolean(process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET?.trim())
 });
+const suiteInventoryProvider = async (installationId: number): Promise<InventoryProvider | null> => GITHUB_CONFIG ? {
+  getPullRequestHead: (repo, number) => getGitHubPullRequestHead(GITHUB_CONFIG, installationId, repo, number),
+  readManifest: (repo, candidate, path) => getGitHubManifestBlob(GITHUB_CONFIG, installationId, repo, candidate, path)
+} : null;
 const candidateInventoryImports = createCandidateInventoryImports({ store: createSqliteSuiteRegistryStore(db),
   config: suiteDiscovery.configuration,
-  provider: async installationId => GITHUB_CONFIG ? {
-    getPullRequestHead: (repo, number) => getGitHubPullRequestHead(GITHUB_CONFIG, installationId, repo, number),
-    readManifest: (repo, candidate, path) => getGitHubManifestBlob(GITHUB_CONFIG, installationId, repo, candidate, path)
-  } : null
+  provider: suiteInventoryProvider
 });
 db.exec(`
   PRAGMA journal_mode = WAL;
@@ -1740,6 +1746,8 @@ app.use(createLocalBoundary({
   hasServiceCredential: accessControl.hasServiceCredential
 }));
 
+app.post("/api/suite-plans", accessControl.requireApiAccess, suitePlanJsonParser);
+
 app.post(
   "/mcp",
   accessControl.requireServiceToken,
@@ -1948,13 +1956,18 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
 app.use("/api", accessControl.requireApiAccess);
 
 registerInventoryReadRoute(app, candidateInventoryImports);
-registerPrSuiteReportRoute(app, { store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports });
-registerSuitePlanningRoute(app, createSuitePlanningCoordinator({
+const suitePlanningCoordinator = createSuitePlanningCoordinator({
   store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports,
   catalog: createCatalog(createSqliteCatalogStore(db), { principal: "suite-planner", canWrite: false, baseUrl: PUBLIC_URL || `http://127.0.0.1:${PORT}` }),
   readPolicy: () => process.env.BUGSPRAY_SUITE_PLANNING_POLICY,
   provider: async installationId => GITHUB_CONFIG ? directSuiteEvidenceProvider(GITHUB_CONFIG, installationId) : null
-}));
+});
+registerSuitePlanningRoute(app, suitePlanningCoordinator);
+const suitePlanRuntime = createSuitePlanRuntime({ store: createSqliteSuiteRegistryStore(db), configuration: suiteDiscovery.configuration, coordinator: suitePlanningCoordinator,
+  inventoryProvider: suiteInventoryProvider
+});
+registerSuitePlanRoutes(app, suitePlanRuntime);
+registerPrSuiteReportRoute(app, { store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports, source: suitePlanReportSource(suitePlanRuntime) });
 const catalogStore = createSqliteCatalogStore(db);
 const catalogStorage = localCatalogVideoStorage(DATA_DIR);
 registerCatalogRoutes(app, catalogStore, PUBLIC_URL, { videoStorage: catalogStorage, downloadKey: API_TOKEN || crypto.randomUUID() });

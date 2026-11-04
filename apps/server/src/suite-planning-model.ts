@@ -1,3 +1,5 @@
+import type { PlannerOutcome } from "../../shared/suite-plan-bridge.js";
+import type { SuitePlan } from "../../shared/suite-planning.js";
 import { suiteEvidenceSchema } from "../../shared/suite-planning-evidence.js";
 import { z } from "zod";
 import type { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -20,6 +22,7 @@ export type SuiteSampler = Pick<Server, "createMessage">;
 // configured here; MCP cost preferences are hints, not a billing guarantee. One call, no tools.
 export async function planSuitesWithModel(options: Omit<Parameters<typeof planSuites>[0], "planner"> & {
   sampler?: SuiteSampler;
+  onPlan?: (plan: SuitePlan, planner: PlannerOutcome) => Promise<unknown>;
   // Re-collect current candidate, inventory, input and separately trusted policy, then hash.
   // A cached identity or mutable PR text is not a freshness check.
   readCurrentIdentity: () => Promise<PlanningIdentity>;
@@ -88,7 +91,8 @@ export async function planSuitesWithModel(options: Omit<Parameters<typeof planSu
       reason: diagnostics[0], modelVersion: attemptedModelVersion, promptVersion: SUITE_PROMPT_VERSION };
   }
   const plan = await planSuites({ input, policy, readInventory: options.readInventory, readCatalog: options.readCatalog, planner });
-  return { plan, diagnostics, promptVersion: SUITE_PROMPT_VERSION };
+  const persistence = options.onPlan ? await options.onPlan(plan, planner) : undefined;
+  return { plan, diagnostics, promptVersion: SUITE_PROMPT_VERSION, ...(persistence !== undefined ? { persistence } : {}) };
 }
 
 // Trusted provider/impact adapters only, never request-body values. The provider must bound

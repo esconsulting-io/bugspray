@@ -1,3 +1,5 @@
+import { checkSuitePlanBridgeAdapters } from "./suite-plan-bridge-adapter-contract.js";
+import { checkSuitePlanBridge } from "./suite-plan-bridge-contract.js";
 import { checkVideoHistoryAdapter, checkVideoHistoryTools } from "./catalog-video-history-adapter-self-check.js";
 import { checkVideoHistory } from "./catalog-video-history-self-check.js";
 import { once } from "node:events";
@@ -49,6 +51,8 @@ try {
   await checkSearch(store);
   await checkRetrieval(store);
   const planningFixture = await checkPlanningCoordinator(createD1SuiteRegistryStore(db), store);
+  const bridgeFixture = await checkSuitePlanBridge(createD1SuiteRegistryStore(db), store);
+  await checkSuitePlanBridgeAdapters(bridgeFixture, createD1SuiteRegistryStore(db));
   await checkAncestors(store);
   await checkAncestorRaces(store);
   await checkVideoTransfers(store, r2CatalogVideoStorage(proxy.env));
@@ -90,6 +94,15 @@ try {
     const response = await fetch(url, { headers: { Authorization: `Bearer ${planningEnv.QA_SUITE_TOKEN}` } });
     assert.equal(response.status, 200); assert.equal((await response.json() as {status:string}).status, "blocked");
   } finally { await new Promise<void>(resolve => planningHttp.close(() => resolve())); }
+  const bridgeEnv = { ...env, BUGSPRAY_TENANT_ID: bridgeFixture.scope.workspaceId, BUGSPRAY_SUITE_PRODUCT_ID: bridgeFixture.scope.productId };
+  const bridgeApi = createWorkerMcpApiRequest(bridgeEnv, undefined, "reviewer");
+  const storedPlan = await bridgeApi(`/suite-plans/${bridgeFixture.plan.id}?pr=${bridgeFixture.request.pr}`) as { status: string; plan: { id: string } };
+  assert.equal(storedPlan.status, "stored"); assert.equal(storedPlan.plan.id, bridgeFixture.plan.id);
+  const readOnlyBridgeApi = createWorkerMcpApiRequest(bridgeEnv, undefined, "read_only");
+  await assert.rejects(readOnlyBridgeApi("/suite-plans", { method: "POST", body: JSON.stringify(bridgeFixture.submission) }), /cannot perform/);
+  const adminBridgeApi = createWorkerMcpApiRequest(bridgeEnv, undefined, "admin");
+  const unconfiguredDispatch = await adminBridgeApi(`/suite-plans/${bridgeFixture.plan.id}/dispatch?pr=${bridgeFixture.request.pr}`, { method: "POST", body: "{}" }) as { status: string; blockers: string[] };
+  assert.equal(unconfiguredDispatch.status, "blocked"); assert.ok(unconfiguredDispatch.blockers.includes("ci_transport_unconfigured"));
   const api = createWorkerMcpApiRequest(env, undefined, "reviewer", { type: "user", id: "d1-reviewer", email: "reviewer@example.com", name: "Reviewer" });
   await checkAncestorAdapter(api);
   await checkSearchAdapter(api, "d1-search");

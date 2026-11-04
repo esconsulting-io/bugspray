@@ -12,7 +12,7 @@ export type SuiteCiTransport = {
   // Fetch authenticated, size-bounded CI evidence. No public callback or arbitrary URL fetch.
   readResult(request: SuiteCiRequest, signal: AbortSignal): Promise<string | null>;
 };
-export type SuiteCiActive = { status: "blocked"; blockers: string[] } | { status: "available"; current: SuiteCiCurrent };
+export type SuiteCiActive = { status: "superseded"; reason: string } | { status: "blocked"; blockers: string[] } | { status: "available"; current: SuiteCiCurrent };
 const prSchema = suiteCiRequestSchema.shape.pullRequestNumber;
 const requestIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -46,7 +46,7 @@ export function createSuiteCiDelivery(context: {
   }
   async function active(request: SuiteCiRequest) {
     const latest = await bounded(signal => context.readCurrent(request.pullRequestNumber, signal));
-    if (latest.status === "blocked") return latest;
+    if (latest.status !== "available") return latest;
     if (!latest.current.requiredSuiteIds.length) return { status: "blocked" as const, blockers: ["mandatory_smoke_unavailable"] };
     const check = await checkSuiteCiRequest(request, latest.current);
     return check.status === "current" ? latest : check;
