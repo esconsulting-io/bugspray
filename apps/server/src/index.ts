@@ -1,3 +1,4 @@
+import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { initializeSuiteCiDelivery } from "./suite-ci-delivery-sqlite.js";
 import { createCatalog } from "./catalog.js";
 import { registerSuitePlanningRoute } from "./suite-planning-routes.js";
@@ -1941,6 +1942,7 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
 app.use("/api", accessControl.requireApiAccess);
 
 registerInventoryReadRoute(app, candidateInventoryImports);
+registerPrSuiteReportRoute(app, { store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports });
 registerSuitePlanningRoute(app, createSuitePlanningCoordinator({
   store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports,
   catalog: createCatalog(createSqliteCatalogStore(db), { principal: "suite-planner", canWrite: false, baseUrl: PUBLIC_URL || `http://127.0.0.1:${PORT}` }),

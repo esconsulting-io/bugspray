@@ -54,6 +54,7 @@ export function requiredServiceTokenScope(method: string, pathname: string): Ser
   if (method !== "GET" && method !== "HEAD") return null;
   if (pathname === "/api/ingestion-stats" || pathname === "/api/operational-health") return "read";
   if (/^\/api\/agent-feedback\/[^/]+$/.test(pathname)) return "read";
+  if (/^\/api\/pr-runs\/[^/]+\/suite-validation$/.test(pathname)) return "read";
   if (/^\/api\/(?:findings|auth-profiles|artifacts|repro-runs|pr-runs|suite-inventories|suite-planning)(?:\/[^/]+)?$/.test(pathname)) return "read";
   return null;
 }
