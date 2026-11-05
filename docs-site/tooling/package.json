@@ -1,0 +1,11 @@
+{
+  "name": "bugspray-docs-tools",
+  "private": true,
+  "packageManager": "pnpm@11.1.2",
+  "scripts": {
+    "dev": "cd .. && mint dev --no-open --port 3012",
+    "validate": "cd .. && mint validate",
+    "links": "cd .. && mint broken-links --check-anchors"
+  },
+  "devDependencies": { "mint": "4.2.1204" }
+}

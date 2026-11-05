@@ -1,0 +1,18 @@
+{
+  "title": "[Synthetic example] Saved view loses its filters",
+  "description": "What happened:\nA saved view reopened without filters.\n\nExpected behavior:\nSaved filters return after reload.\n\nActual behavior:\nThe view shows all items.\n\nUser impact:\nThe user must rebuild the filter.\n\nEvidence:\nSynthetic documentation example; no application was tested.",
+  "analysis": "Synthetic API example. No root cause was investigated.",
+  "analysisConfidence": "low",
+  "url": "https://app.example.com/views",
+  "severity": 4,
+  "reproSteps": [
+    "Save a filtered view",
+    "Reload the page",
+    "Reopen the view and inspect its filters"
+  ],
+  "tags": [
+    "synthetic-example"
+  ],
+  "requiresAuth": false,
+  "notifySlack": false
+}

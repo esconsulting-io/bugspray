@@ -1,0 +1,7 @@
+packages:
+  - .
+allowBuilds:
+  '@scarf/scarf': false
+  esbuild: true
+  keytar: false
+  sharp: true

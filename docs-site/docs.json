@@ -1,0 +1,94 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Bugspray",
+  "description": "Connected QA for developers and AI agents.",
+  "colors": {
+    "primary": "#315BEB",
+    "light": "#6485FF",
+    "dark": "#315BEB"
+  },
+  "logo": {
+    "light": "/assets/logo-light.svg",
+    "dark": "/assets/logo-dark.svg"
+  },
+  "favicon": "/assets/favicon.svg",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Guides",
+        "groups": [
+          {
+            "group": "Start here",
+            "pages": [
+              "index",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Understand Bugspray",
+            "pages": [
+              "concepts/catalog",
+              "concepts/workflows",
+              "concepts/test-suites"
+            ]
+          },
+          {
+            "group": "Use Bugspray",
+            "pages": [
+              "guides/findings-and-replay",
+              "guides/reference-videos",
+              "guides/ai-agents",
+              "guides/register-suites",
+              "guides/pr-validation",
+              "guides/integrations"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Operate & develop",
+        "groups": [
+          {
+            "group": "Self-hosting",
+            "pages": [
+              "self-hosting/overview",
+              "self-hosting/node",
+              "self-hosting/cloudflare",
+              "self-hosting/upgrades"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/configuration",
+              "reference/http-api",
+              "reference/mcp",
+              "reference/troubleshooting"
+            ]
+          },
+          {
+            "group": "Project",
+            "pages": [
+              "contributing",
+              "reference/source-map"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Repository",
+        "href": "https://github.com/SynclyUS/bugspray"
+      }
+    ]
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/SynclyUS/bugspray"
+    }
+  }
+}
