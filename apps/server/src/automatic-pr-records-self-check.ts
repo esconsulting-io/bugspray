@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { requireSharedFixtureCleanup } from "./shared-fixture-evidence.js";
+import { requireSharedFixtureCleanup, requireReadonlySharedFixtureCleanup } from "./shared-fixture-evidence.js";
 import { sharedRecordsDeclarationSchema } from "../../shared/devnext-default.js";
 import { createAutomaticRecordsProvider } from "./automatic-pr-records.js";
 import { recordsPilotFixture } from "./records-pilot-fixture.js";
@@ -14,7 +14,7 @@ let defaultMode = false, proofUnavailable = false, proofChanged = false, proofSt
 let enabled = true, stale = false, wrongActor = false, duplicate = false, outcome: "passed" | "failed" = "passed", markerSha = f.input.candidate.headCommit;
 let publicationEvent: string | undefined = "pull_request_target", publicationArtifactReads = 0;
 let dispatched = 0, checks = 0, request: SuiteCiRequest;
-let authorization: unknown;
+let authorization: unknown, fixtureOverride: unknown;
 let p = { ...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.v1.json", import.meta.url), "utf8")), enabled: true, expiresAt: new Date(f.time+3600000).toISOString(), allowedApiPrs: [5600], defaultApiPr: 5600, dispatcher: { id: 123, login: "synthetic[bot]", type: "Bot" } };
 const actor = p.dispatcher;
 const run = { id: 30,path: ".github/workflows/e2e-evals.yml",event:"workflow_dispatch",head_sha:f.control.runnerCommit,head_branch:"main",display_title:"",status:"completed",conclusion:"success",run_attempt:1,created_at:new Date(f.time).toISOString(),repository:{id:341532874,full_name:"SynclyUS/snc-spa"},actor,triggering_actor:actor };
@@ -28,20 +28,33 @@ const actions: RecordsActions = async operation => {
     case "preview-runs": return {workflow_runs:[{...run,event:publicationEvent,id:10,path:".github/workflows/pr-preview-deploy.yml",display_title:`SPA preview automatic PR ${f.control.declaration.pr}`} ]};
     case "baseline": return {workflow_runs:[{...run,path:".github/workflows/pr-build-main.yml",head_sha:f.input.candidate.headCommit}]};
     case "artifacts": return {artifacts: operation.runId===10 ? [{id:11,name:`spa-preview-${f.control.declaration.pr}-10`,expired:false,size_in_bytes:123},{id:12,name:"bugspray-preview-publication",expired:false,size_in_bytes:123}] : [{id:31,name:`records-ci-${request.requestId}`,expired:false,size_in_bytes:1000}]};
-    case "artifact": if (operation.runId===10) publicationArtifactReads++; return {text:JSON.stringify(operation.file==="bugspray-preview.json"? {schemaVersion:defaultMode?2:1,candidate:markerSha,pullRequestNumber:f.control.declaration.pr,previewRunId:10,...(defaultMode?{backend:explicitPair?{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}:{kind:"dev-next",origin:"https://api.next.syncly-dev.net"}}:{apiPr:5600})} : {schemaVersion:1,authorization,request,...(defaultMode&&!fixturesMissing?{fixtures}:{}),result:{schemaVersion:1,requestId:request.requestId,attempt:1,runId:"30",runAttempt:1,artifactUrl:"https://github.com/SynclyUS/snc-spa/actions/runs/30/attempts/1",before:request.environment,after:request.environment,outcomes:request.suiteIds.map(suiteId=>({suiteId,status:outcome,tests:1,skipped:0,durationMs:1,detail:"Synthetic provider result"}))}})};
+    case "artifact": if (operation.runId===10) publicationArtifactReads++; return {text:JSON.stringify(operation.file==="bugspray-preview.json"? {schemaVersion:defaultMode?2:1,candidate:markerSha,pullRequestNumber:f.control.declaration.pr,previewRunId:10,...(defaultMode?{backend:explicitPair?{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}:{kind:"dev-next",origin:"https://api.next.syncly-dev.net"}}:{apiPr:5600})} : {schemaVersion:1,authorization,request,...(defaultMode&&!fixturesMissing?{fixtures:fixtureOverride??fixtures}:{}),result:{schemaVersion:1,requestId:request.requestId,attempt:1,runId:"30",runAttempt:1,artifactUrl:"https://github.com/SynclyUS/snc-spa/actions/runs/30/attempts/1",before:request.environment,after:request.environment,outcomes:request.suiteIds.map(suiteId=>({suiteId,status:outcome,tests:1,skipped:0,durationMs:1,detail:"Synthetic provider result"}))}})};
     case "dispatch-standing": dispatched++;return{accepted:true};
     case "suite-check": checks++;return{accepted:true};
     case "runs": return {workflow_runs:Array.from({length:duplicate?2:1},(_,i)=>({...run,id:30+i,display_title:`Records request ${request.requestId}`,actor:wrongActor?{...actor,id:999}:actor}))};
     default: throw new Error("unexpected synthetic operation");
   }
 };
-const fixtures = { schemaVersion: 1, profile: "uuid-owned-records/v1", receipts: f.request.suiteIds.map(suiteId=>{
+const fixtures = { schemaVersion: 2, profile: "uuid-owned-private-views-readonly-accounts/v1", receipts: f.request.suiteIds.map(suiteId=>{
   const leaseId=randomUUID(),prefix=`Syncly Pilot ${leaseId}`;
-  const resources=[...Array.from({length:2},(_,i)=>({kind:"account",id:randomUUID(),name:`${prefix} account${i}`,cleanup:"deleted"})),
-    {kind:"column-config",id:randomUUID(),name:`${prefix} layout`,accessType:"private",cleanup:"deleted"},
+  const resources=[{kind:"column-config",id:randomUUID(),name:`${prefix} layout`,accessType:"private",cleanup:"deleted"},
     ...Array.from({length:suiteId==="records-private-view"?2:1},(_,i)=>({kind:"view",id:randomUUID(),name:`${prefix} view${i}`,accessType:"private",cleanup:"deleted"}))];
-  return {suiteId,leaseId,prefix,identity:{tenant:"syncly",userId:f.control.declaration.userId},crmWriteback:{crm:null,enabled:false},journalPersisted:true,status:"cleaned",resources};
+  return {suiteId,leaseId,prefix,identity:{tenant:"syncly",userId:f.control.declaration.userId},crmWriteback:{crm:"salesforce",enabled:true},selection:{mode:"existing-accounts-read-only",sampleSize:2,scopeCount:2,selectionDigest:"a".repeat(64),beforeDigest:"a".repeat(64),afterDigest:"a".repeat(64)},writeBoundary:"private-view-only/v1",journalPersisted:true,status:"cleaned",resources};
 }) };
+// Historical native receipts retain their strict disconnected-CRM and account ownership contract.
+const nativeFixtures = { schemaVersion:1,profile:"uuid-owned-records/v1",receipts:fixtures.receipts.map(({selection:_selection,writeBoundary:_boundary,...receipt})=>({
+  ...receipt,crmWriteback:{crm:null,enabled:false},resources:[...receipt.resources,...Array.from({length:2},()=>({kind:"account",id:randomUUID(),name:`${receipt.prefix} historical native account`,cleanup:"deleted"}))]
+}))};
+const fixtureIdentity={tenant:"syncly",userId:f.control.declaration.userId};
+requireSharedFixtureCleanup(nativeFixtures,fixtureIdentity);
+assert.throws(()=>requireSharedFixtureCleanup(fixtures,fixtureIdentity));
+assert.throws(()=>requireReadonlySharedFixtureCleanup(nativeFixtures,fixtureIdentity));
+const connectedNative=structuredClone(nativeFixtures);Object.assign(connectedNative.receipts[0].crmWriteback,{crm:"salesforce",enabled:true});
+assert.throws(()=>requireSharedFixtureCleanup(connectedNative,fixtureIdentity),"Old native profile never admits active CRM");
+for (const crmWriteback of [{crm:null,enabled:false},{crm:"salesforce",enabled:true},{crm:"salesforce",enabled:false},{crm:"hubspot",enabled:true}]) {
+  const observed=structuredClone(fixtures);Object.assign(observed.receipts[0].crmWriteback,crmWriteback);
+  requireReadonlySharedFixtureCleanup(observed,fixtureIdentity);
+}
 const provider = createAutomaticRecordsProvider({actions,now:()=>f.time,fetch:async(input)=>String(input).endsWith("/syncly-deployment.json") ? (proofReads++, proofUnavailable ? new Response(null,{status:503}) : Response.json({schemaVersion:1,kind:"dev-next",origin:"https://api.next.syncly-dev.net",repository:"SynclyUS/api",servedCommit:proofChanged?"f".repeat(40):f.control.declaration.apiCandidate,proof:"runtime-deployment-environment",deployedAt:new Date(f.time-120000).toISOString(),observedAt:new Date(f.time-(proofStale?120000:0)).toISOString()})) : String(input).endsWith("/health") ? Response.json({message:"OK",redis:"PONG"}) : String(input).includes(".well-known")? Response.json({schema_version:1,repository:"SynclyUS/api",pr:5600,available:true,latest_ready:true,status:"READY",failure:null,requested:{sha:f.control.declaration.apiCandidate,generation_id:"synthetic-generation"},deployed:f.control.preview.api.deployed,expires_at:pairedExpiry,session_id:f.control.preview.api.sessionId}):new Response("synthetic HTML")});
 const value = await provider.preview(f.control.declaration.pr,f.input.candidate.headCommit,f.control.runnerCommit);assert.ok(value);
 const {requestId:_,...original}=f.request;
@@ -76,6 +89,8 @@ assert.equal(shared.authorization.schemaVersion,2);
 assert.equal("apiPr" in shared.authorization.declaration,false);
 assert.equal("apiCandidate" in shared.authorization.declaration,false);
 assert.equal(shared.environment.services[1].servedCommit,f.control.declaration.apiCandidate);
+assert.equal(shared.authorization.declaration.fixtureProfile,"shared-dev-next-existing-records/v1");
+assert.deepEqual(shared.environment.fixtures,[{id:"records-preview-api-crud",version:"v1"},{id:"shared-dev-next-existing-records",version:"v1"}]);
 assert.match(shared.environment.services[1].revision,/^[a-f0-9]{64}$/);
 const {requestId:_old,...oldBody}=request;
 const sharedBody={...oldBody,environment:shared.environment,deliveryPolicyDigest:await (await import("./suite-planning.js")).planningDigest(shared.policy)};
@@ -83,18 +98,28 @@ request={...sharedBody,requestId:await suiteCiRequestId(sharedBody)};authorizati
 await provider.transport.dispatch(request,new AbortController().signal);assert.equal(dispatched,2);
 await provider.publish(request.pullRequestNumber,f.input.candidate.headCommit,shared.authorization.policyDigest,"passed",request);assert.equal(checks,2);
 fixturesMissing=true;await assert.rejects(provider.transport.readResult(request));fixturesMissing=false;
+fixtureOverride=nativeFixtures;await assert.rejects(provider.transport.readResult(request),"Historical native evidence cannot pass the existing-records collector");fixtureOverride=undefined;
 for(const bad of ["failed","unknown"]) {fixtures.receipts[0].status=bad;await assert.rejects(provider.transport.readResult(request));}fixtures.receipts[0].status="cleaned";
 proofUnavailable=true;await assert.rejects(provider.transport.dispatch(request,new AbortController().signal));proofUnavailable=false;
 proofChanged=true;await assert.rejects(provider.transport.dispatch(request,new AbortController().signal));proofChanged=false;
 proofStale=true;await assert.rejects(provider.transport.dispatch(request,new AbortController().signal));proofStale=false;
 assert.equal(dispatched,2);assert.equal(checks,2);
-requireSharedFixtureCleanup(fixtures,{tenant:"syncly",userId:f.control.declaration.userId});
+requireReadonlySharedFixtureCleanup(fixtures,{tenant:"syncly",userId:f.control.declaration.userId});
 for(const mutate of [
  (r:any)=>{r.receipts[0].resources[0].name="not-owned";}, (r:any)=>{r.receipts[0].resources[0].cleanup="unknown";},
  (r:any)=>{r.receipts[0].resources[1].id=r.receipts[0].resources[0].id;}, (r:any)=>{r.receipts[0].journalPersisted=false;},
- (r:any)=>{r.receipts[0].crmWriteback={crm:"salesforce",enabled:true};}, (r:any)=>{r.receipts[0].identity.userId="other-user";},
- (r:any)=>{r.receipts[0].resources.pop();}
-]) {const changed=structuredClone(fixtures);mutate(changed);assert.throws(()=>requireSharedFixtureCleanup(changed,{tenant:"syncly",userId:f.control.declaration.userId}));}
+ (r:any)=>{r.receipts[0].crmWriteback={crm:null,enabled:true};}, (r:any)=>{r.receipts[0].identity.userId="other-user";},
+ (r:any)=>{r.receipts[0].resources.pop();},
+ (r:any)=>{r.receipts[0].resources.push({kind:"account",id:randomUUID(),name:`${r.receipts[0].prefix} account`,cleanup:"deleted"});},
+ (r:any)=>{r.receipts[0].selection.afterDigest="b".repeat(64);}, (r:any)=>{r.receipts[0].selection.scopeCount=3;},
+ (r:any)=>{r.receipts[0].selection.recordIds=[randomUUID()];}, (r:any)=>{r.receipts[0].writeBoundary="account-write-allowed";},
+ (r:any)=>{r.receipts.pop();}, (r:any)=>{r.receipts[1].suiteId=r.receipts[0].suiteId;},
+ (r:any)=>{r.receipts[1].leaseId=r.receipts[0].leaseId;r.receipts[1].prefix=r.receipts[0].prefix;},
+ (r:any)=>{r.receipts[0].resources[0].accessType="public";}, (r:any)=>{r.receipts[0].resources[0].cleanup="not_created";},
+ (r:any)=>{r.receipts[0].selection.sampleSize=1;}, (r:any)=>{r.receipts[0].selection.beforeDigest="A".repeat(64);},
+ (r:any)=>{r.receipts[0].accountNames=["must never upload existing names"];},
+ (r:any)=>{r.schemaVersion=1;}, (r:any)=>{r.profile="uuid-owned-records/v1";}
+]) {const changed=structuredClone(fixtures);mutate(changed);assert.throws(()=>requireReadonlySharedFixtureCleanup(changed,{tenant:"syncly",userId:f.control.declaration.userId}));}
 assert.equal(sharedRecordsDeclarationSchema.safeParse({...shared.authorization.declaration,apiPr:5600}).success,false);
 explicitPair=true;
 const proofCount=proofReads;
@@ -110,4 +135,4 @@ assert.deepEqual(await provider.workflowReference(30),{requestId:request.request
 assert.equal(await provider.workflowReference(999),null);
 run.conclusion="cancelled";assert.deepEqual(await provider.executionState(request),{state:"completed",failed:true});run.conclusion="success";
 enabled=false;await assert.rejects(provider.transport.dispatch(request, new AbortController().signal));assert.equal(dispatched,2);
-console.log("Automatic Records provider: independent main policy, pull_request_target-only publisher attestation, selected API/shared Dev Next, fresh source/baseline, owned cleanup evidence, full result/actor binding, failed evidence cannot publish success passed; no network/model/live execution");
+console.log("Automatic Records provider: independent main policy, pull_request_target-only publisher attestation, selected API/shared Dev Next, fresh source/baseline, read-only existing-account selection, private-only cleanup evidence, strict historical native separation, full result/actor binding, failed evidence cannot publish success passed; no network/model/live execution");

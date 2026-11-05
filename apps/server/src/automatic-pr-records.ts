@@ -1,6 +1,6 @@
 import { AutomaticPrEvidenceError, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
-import { defaultPublicationSchema, devNextDeploymentSchema, DEV_NEXT_ORIGIN, selectedBackendSchema, sharedFixtureEvidenceSchema } from "../../shared/devnext-default.js";
-import { requireSharedFixtureCleanup } from "./shared-fixture-evidence.js";
+import { defaultPublicationSchema, devNextDeploymentSchema, DEV_NEXT_ORIGIN, selectedBackendSchema, sharedFixtureEnvelopeSchema } from "../../shared/devnext-default.js";
+import { requireReadonlySharedFixtureCleanup } from "./shared-fixture-evidence.js";
 import { z } from "zod";
 import { standingAuthorizationSchema, standingExecutionPolicySchema, standingPolicyReady, automaticPrSnapshotSchema } from "../../shared/automatic-pr.js";
 import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, RECORDS_SUITES } from "../../shared/records-pilot.js";
@@ -110,13 +110,13 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       tenant: z.string().parse(p.tenant), userId: z.string().parse(p.userId), approvalReference: `standing-policy:${p.policyId}:${await planningDigest(p)}`, previewRunId: published.id };
     const declaration = selected.kind === "api-pr"
       ? { ...commonDeclaration, schemaVersion: 3 as const, fixtureProfile: p.schemaVersion === 1 ? p.fixtureProfile : p.apiPrFixtureProfile, apiPr: selected.apiPr, apiCandidate: servedCommit }
-      : { ...commonDeclaration, schemaVersion: 4 as const, fixtureProfile: p.schemaVersion === 2 ? p.defaultBackend.fixtureProfile : "shared-dev-next-native/v1",
+      : { ...commonDeclaration, schemaVersion: 4 as const, fixtureProfile: p.schemaVersion === 2 ? p.defaultBackend.fixtureProfile : "shared-dev-next-existing-records/v1",
         backend: { kind: "dev-next", deployment: devNextDeploymentSchema.omit({ observedAt: true }).parse((observation as { deployment: unknown }).deployment) } };
     const authorization = standingAuthorizationSchema.parse({ kind: "standing-policy", schemaVersion: p.schemaVersion, policyId: p.policyId, policyDigest: await planningDigest(p), declaration });
     const environment = { origin, deploymentId: `records:${await planningDigest(preview)}`, services: [
       { service: "web", repository: RECORDS_REPOSITORY, revision: htmlDigest, servedCommit: candidate, source: "candidate" as const },
       { service: "api", repository: "synclyus/api", revision: apiRevision, servedCommit, source: "compatible-baseline" as const }
-    ], fixtures: [{ id: "records-preview-api-crud", version: "v1" }, ...(selected.kind === "dev-next" ? [{ id: "shared-dev-next-native", version: "v1" }] : [])] };
+    ], fixtures: [{ id: "records-preview-api-crud", version: "v1" }, ...(selected.kind === "dev-next" ? [{ id: "shared-dev-next-existing-records", version: "v1" }] : [])] };
     const deliveryPolicy = { scope: p.scope, revision, pilotVerified: true, fullBaselineStatus: "verified" as const, changedServiceIds: ["web"],
       runners: RECORDS_SUITES.map(suiteId => ({ suiteId, runner: { provider: "github-actions" as const, workflow: RECORDS_WORKFLOW, job: "records-preview", suite: suiteId } })),
       compatibility: [{ service: "api", revision: apiRevision, evidenceDigest: await planningDigest(preview.api) }] };
@@ -184,11 +184,11 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         const r = matches[0], p = await policy();
         if (r.path !== RECORDS_WORKFLOW || r.event !== "workflow_dispatch" || r.head_branch !== "main" || r.head_sha !== request.trustedAdapterRevision || r.run_attempt !== 1 || r.repository.id !== p.repositoryId || r.repository.full_name.toLowerCase() !== RECORDS_REPOSITORY || [r.actor,r.triggering_actor].some(a=>a.id!==p.dispatcher!.id || a.login!==p.dispatcher!.login || a.type!==p.dispatcher!.type)) throw new Error("standing_untrusted_run");
         if (r.status !== "completed") return null;
-        const envelope = z.object({ schemaVersion: z.literal(1), authorization: standingAuthorizationSchema, request: suiteCiRequestSchema, result: suiteCiResultSchema, fixtures: sharedFixtureEvidenceSchema.optional() }).strict().parse(await artifact(r.id, `records-ci-${request.requestId}`));
+        const envelope = z.object({ schemaVersion: z.literal(1), authorization: standingAuthorizationSchema, request: suiteCiRequestSchema, result: suiteCiResultSchema, fixtures: sharedFixtureEnvelopeSchema.optional() }).strict().parse(await artifact(r.id, `records-ci-${request.requestId}`));
         await equal(envelope.request, request); const value = await verify(request); await equal(envelope.authorization, value.authorization);
         const result = envelope.result;
         if (value.authorization.declaration.schemaVersion === 4 && result.outcomes.every(o=>o.status === "passed")) {
-          requireSharedFixtureCleanup(envelope.fixtures, value.authorization.declaration);
+          requireReadonlySharedFixtureCleanup(envelope.fixtures, value.authorization.declaration);
         }
         if (result.runId !== String(r.id) || result.runAttempt !== r.run_attempt || result.requestId !== request.requestId || result.attempt !== request.attempt || result.artifactUrl !== `https://github.com/SynclyUS/snc-spa/actions/runs/${r.id}/attempts/${r.run_attempt}` || (r.conclusion !== "success" && result.outcomes.every(o=>o.status === "passed"))) throw new Error("standing_result_binding");
         return JSON.stringify(result);

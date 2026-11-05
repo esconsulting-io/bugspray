@@ -22,7 +22,7 @@ export const standingExecutionPolicyV1Schema = z.object({
 }).strict().refine(p => p.scope.workspaceId === "syncly" && p.scope.repository === "synclyus/snc-spa" && p.scope.productId === "87f62a55-8d3a-4a29-bad8-bbf07da8328e", "Policy must bind the registered Syncly product.");
 const { schemaVersion: _version, policyId: _id, defaultApiPr: _default, allowedApiPrs: _allowlist, fixtureProfile: _profile, tenant: _tenant, userId: _user, ...defaultPolicyFields } = standingExecutionPolicyV1Schema.shape;
 export const standingExecutionPolicyV2Schema = z.object({ ...defaultPolicyFields, schemaVersion: z.literal(2), policyId: z.literal("syncly-records-full/v2"),
-  defaultBackend: devNextBackendSchema.extend({ fixtureProfile: z.literal("shared-dev-next-native/v1"), deploymentPath: z.literal("/.well-known/syncly-deployment.json") }),
+  defaultBackend: devNextBackendSchema.extend({ fixtureProfile: z.literal("shared-dev-next-existing-records/v1"), deploymentPath: z.literal("/.well-known/syncly-deployment.json") }),
   apiPrFixtureProfile: z.literal("owned-search-preview-api-crud/v1"), allowedApiPrs: z.union([z.literal("selected-ready"), standingExecutionPolicyV1Schema.shape.allowedApiPrs]),
   minimumApiPrRemainingSeconds: z.literal(720),
   tenant: standingExecutionPolicyV1Schema.shape.tenant, userId: standingExecutionPolicyV1Schema.shape.userId
