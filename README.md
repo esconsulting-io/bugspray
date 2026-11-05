@@ -1,12 +1,33 @@
-# bugspray
+# Bugspray
 
-Bugspray is a QA findings inbox with a React UI, HTTP API and self-describing MCP server. It stores reproduction steps, screenshots, browser videos, logs and Playwright scripts, and can connect findings to GitHub, Linear and Slack.
+**AI-powered QA you can watch and replay.**
+
+Connect your AI agent to Bugspray to explore your app, reproduce bugs, and show you what went wrong—with video evidence, clear reproduction steps, and tests you can run again to verify a fix.
+
+[Get started](#local-quickstart) · [Connect an agent](docs-site/guides/ai-agents.mdx) · [Test pull requests](#test-pull-requests-with-github) · [Documentation](docs-site/index.mdx)
+
+![Bugspray showing a synthetic bug report with a recorded reproduction, synchronized steps and run result.](docs/readme-assets/finding-video.png)
+
+*Actual local Bugspray UI with synthetic demo findings and recording.*
+
+## Explore. Reproduce. Watch. Verify.
+
+Give an agent a real user flow to exercise—creating a task, completing a checkout, or editing a profile. Bugspray connects the investigation to evidence your team can review and replay.
+
+- **Explore your app in a browser.** On a browser-enabled deployment, connected agents can navigate pages, click, type and drag, inspect the UI, and investigate console and network activity. Authentication profiles let them exercise signed-in workflows with dedicated test accounts.
+- **See the bug happen.** Agents submit deterministic Playwright reproductions. Bugspray validates the submitted script and records the reproduction as video, with steps you can follow and seek through. Findings keep the observed behavior, expected result, analysis and supporting evidence together.
+- **Replay it after a fix.** Run the saved reproduction again to check whether the bug remains. Configured PR testing can replay known findings against a candidate preview, while keeping new exploratory observations separate from regression results.
+- **Bring the team into the loop.** Review findings, discuss them, assign remediation, and optionally connect GitHub, Linear and Slack for issue tracking and notifications.
+
+### Give agents context about your product
+
+The catalog is a shared reference for how your app should behave. Organize products into areas and workflows, describe expected outcomes, and attach optional walkthrough videos. Saved versions preserve earlier expectations so people and agents can inspect what changed. You can also connect repository-owned test suites and browse their declared coverage.
+
+Learn about the [catalog](docs-site/concepts/catalog.mdx), [workflows](docs-site/concepts/workflows.mdx), and [test suites](docs-site/concepts/test-suites.mdx).
 
 ## Local quickstart
 
-Use **Node.js 22.19** and **pnpm 11.1.2**, the versions used to validate this guide. The package declares Node `>=22.12`; this guide makes no compatibility claim for every version in that range. macOS is exercised for local development; Linux is the container target. Windows and other Node majors are not validated support targets.
-
-Repository access is currently required. Publication rights for Bugspray and the bundled AgentFlow packages are separate release decisions; this checkout does not establish an open-source license or redistribution permission.
+Run the UI, API and MCP server with **Node.js 22.19.0** and **pnpm 11.1.2**, the versions verified for this guide on macOS. The package declares Node `>=22.12`; other versions and native Windows development have not been validated here.
 
 ```sh
 git clone https://github.com/SynclyUS/bugspray.git
@@ -15,34 +36,58 @@ pnpm install --frozen-lockfile
 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 pnpm dev
 ```
 
-Open [http://127.0.0.1:3737](http://127.0.0.1:3737). The API is at `/api` and Streamable HTTP MCP at `/mcp` on the same origin. Stop the server with Ctrl-C. No Cloudflare, GitHub, Linear, Slack or organization package-registry credentials are needed for the local inbox. AgentFlow dependencies currently resolve from tracked `vendor/*.tgz` archives; installing them does not settle their publication rights.
+Open **[http://127.0.0.1:3737](http://127.0.0.1:3737)**. The findings inbox starts empty; try the [synthetic HTTP submission example](docs/api.md#submit-through-http) to add a finding without running code. Stop the server with Ctrl-C.
 
-The server creates `data/qa.sqlite` and `data/artifacts/` in this checkout. Keep these private and backed up. For another checkout or disposable experiment, set `QA_SUITE_DATA_DIR` to a different absolute directory. If port 3737 is occupied, use `PORT=3738` and open that port. No data reset is required for a first run.
+This starts local storage, the UI and agent connections with repro execution disabled. Browser exploration and recorded reproductions need the additional agent, browser and execution setup described below. No Cloudflare account or integration credentials are needed for this first run.
 
-Reproduction scripts are executable code. Keep execution disabled for evaluation and read the [trust model](docs/trust-model.md) before enabling it. Browser authentication and repros additionally need Chromium (`pnpm exec playwright install chromium`); recording/transcoding paths need `ffmpeg`, and Linux native capture needs Xvfb. These are optional for browsing the inbox.
+Local data lives in `data/qa.sqlite` and `data/artifacts/`. Keep it private and backed up. For disposable experiments or another checkout, set `QA_SUITE_DATA_DIR` to a distinct absolute directory. If port 3737 is occupied, use `PORT=3738 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 pnpm dev` and open that port.
 
-## Capabilities and deployment modes
+Repository access is currently required. Public release preparation is underway; licensing and bundled AgentFlow package redistribution remain owner decisions. See the [release policy](docs/releases.md).
 
-| Mode / feature | Available behavior | Prerequisites / boundary |
-| --- | --- | --- |
-| Local Node server | Findings, artifacts, comments, catalog, HTTP and MCP | Single trusted workstation; SQLite and filesystem storage; ordinary loopback UI needs no login |
-| Local browser authentication / repros | Visible sign-in and explicitly enabled Playwright execution | Dedicated test accounts, Chromium, recording dependencies; trusted submitted code |
-| Self-hosted Node / Compose | Password-protected server behind an operator-managed HTTPS proxy | Explicit public origin, strong password/API token and private storage; Compose currently needs the vendor-input packaging fix and container validation |
-| Hosted Cloudflare | Per-tenant Worker, D1, private R2, Queue and Container runner; Access and brokered integrations | Operator-provisioned infrastructure, keys, policy and canary validation; not created by local startup |
-| Product catalog | Areas, workflows, immutable history, lifecycle, search and reference videos | Local SQLite or hosted D1; catalog declarations do not prove tests passed |
-| Suite inventory and planning | Candidate-bound manifests, catalog links, planning/reporting and bounded CI artifact contracts | Experimental; CI handoff remains blocked, with no automatic suite dispatch or permission to skip tests |
-| GitHub / Linear / Slack | Optional issue linking, synchronization and notifications | Provider applications and tenant selections; see [configuration](docs/configuration.md) |
+## Choose your next step
 
-Hosted APIs and local APIs have different authentication and browser-discovery capabilities. Settings shows the setup supported by the running deployment. For an existing hosted service, use its Settings-generated OAuth configuration; unattended MCP clients need a dedicated tenant-bound `mcp`-scoped service token. Local use does not require access to Bugspray's hosted service.
+| I want to… | Start here |
+| --- | --- |
+| Have an agent explore my app and report bugs | [Connect an AI agent](docs-site/guides/ai-agents.mdx). Local Streamable HTTP MCP is at `http://127.0.0.1:3737/mcp`; a stdio bridge is also available. Use live tool discovery for the running deployment's browser and reporting capabilities. |
+| Record reproductions and verify fixes | [Findings and replay](docs-site/guides/findings-and-replay.mdx). Read the [trust model](docs/trust-model.md), install Chromium with `pnpm exec playwright install chromium`, then explicitly enable trusted repro execution. Recording/transcoding paths also need `ffmpeg`; Linux native capture needs Xvfb. |
+| Test a pull request preview | [GitHub setup below](#test-pull-requests-with-github) and the [PR validation guide](docs-site/guides/pr-validation.mdx). |
+| Submit findings from scripts or tooling | [HTTP API, upload schema and `pnpm qa-submit`](docs/api.md). Attach evidence and repro scripts to a structured finding. |
+| Connect existing tests or document expected behavior | [Test suites](docs-site/concepts/test-suites.mdx) and [product workflows](docs-site/concepts/workflows.mdx). |
+| Link my team's tools | [Configuration](docs/configuration.md) for optional GitHub, Linear and Slack integrations. |
 
-## Documentation
+Hosted interactive MCP uses the deployment's Settings-generated OAuth configuration; unattended hosted agents need dedicated, tenant-bound, `mcp`-scoped service tokens. The ordinary loopback quickstart needs no login. Browser tools and authentication capabilities depend on the deployment.
 
-- [API, MCP, finding submissions and repro reference](docs/api.md)
-- [Configuration and optional integrations](docs/configuration.md)
-- [Deployment guide](docs/deployment.md), [upgrade and recovery](docs/upgrading.md), [trust model](docs/trust-model.md)
-- [Contributing and checks](CONTRIBUTING.md), [security reporting](SECURITY.md), [community conduct](CODE_OF_CONDUCT.md)
-- [Release policy and publication checklist](docs/releases.md)
-- [Domain concepts](CONCEPTS.md), [tenant architecture](docs/tenant-isolation-plan.md), [observability](docs/observability.md)
-- [Suite registry](docs/suite-registry.md), [CI handoff limitations](docs/suite-ci-handoff.md), [suite pilot readiness](docs/suite-pilot-readiness.md)
+## Test pull requests with GitHub
 
-The [scheduled cloud QA prompt](docs/cloud-agent-instructions.md) and [PR sweep prompt](docs/pr-sweep-agent-instructions.md) describe repository-specific automation, not prerequisites for external local use.
+With the PR workflow configured, a `bugspray` label or `@bugspray` comment requests QA against a pull request's preview. Bugspray can replay relevant known bugs and report results back to GitHub; a connected agent can explore the preview and file new findings with evidence.
+
+Your CI builds and publishes the preview. The **GitHub App** delivers repository events and gives Bugspray permission to read changes, publish checks and update PR comments. Agent and browser execution are configured separately. Installing the App or starting the local server alone does not create that complete workflow.
+
+### Set up the GitHub App when self-hosting
+
+For an independent installation, create and install your own GitHub App on the repositories you want to connect:
+
+1. Configure its App ID, slug and private key on your Bugspray deployment, or on your operator-managed integration broker. Keep the key in secret storage.
+2. Configure the installation callback and signed webhook delivery for that deployment. Enable the repository permissions and events required by the features you use.
+3. Connect and select the repository in Bugspray Settings. Configure your preview URL pattern and authorize the test authentication profile for those preview origins.
+4. Set up the agent and browser runner that will exercise the preview, then verify the complete flow with a test PR.
+
+See [GitHub configuration](docs/configuration.md#optional-provider-credentials), [deployment](docs/deployment.md), and [PR validation](docs-site/guides/pr-validation.mdx) for the supported paths. The integrated webhook/replay gate currently runs through the Cloudflare Worker and runner deployment; the plain Node quickstart does not provide that orchestration. Repository-test selection and CI dispatch have additional provider-specific setup and limited pilot support, described in the guide.
+
+## Run it your way
+
+| Runtime | What you need |
+| --- | --- |
+| **Local Node** | The quickstart above. SQLite and filesystem storage on one trusted workstation; optional browser and repro setup. |
+| **Self-hosted Node** | A production build, private persistent storage, an explicit HTTPS origin, access credentials and an operator-managed reverse proxy. Compose currently needs the documented vendor-input packaging fix and image validation before use. |
+| **Operator-hosted Cloudflare** | Provisioned Worker, D1, private R2, Queue and Container runner, plus Access policies, keys and integration configuration. Local startup does not create these resources. |
+
+Follow the [self-hosting overview](docs-site/self-hosting/overview.mdx), [deployment reference](docs/deployment.md), and [upgrade and recovery guide](docs/upgrading.md). Linux is the container target; validate the exact image and platform before deployment.
+
+## Documentation and contributing
+
+Start with the [documentation home](docs-site/index.mdx) or [full quickstart](docs-site/quickstart.mdx). The [API reference](docs/api.md), [configuration](docs/configuration.md), [trust model](docs/trust-model.md) and [observability guide](docs/observability.md) cover deeper setup and operation.
+
+To contribute, read [Contributing](CONTRIBUTING.md), the [contributor guide](docs-site/contributing.mdx), [agent instructions](AGENTS.md) and [domain vocabulary](CONCEPTS.md). See [Security](SECURITY.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and [release and publication policy](docs/releases.md).
+
+The [scheduled cloud QA prompt](docs/cloud-agent-instructions.md) and [PR sweep prompt](docs/pr-sweep-agent-instructions.md) are repository-specific automation references.
