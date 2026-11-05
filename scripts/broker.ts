@@ -21,6 +21,11 @@ const manifestSchema = z.object({
   mcpPublicUrl: z.string().url(),
   portalPublicUrl: z.string().url(),
   managePortalDomains: z.boolean().default(true),
+  githubWebhook: z.object({
+    tenantId: z.string().regex(/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/),
+    installationId: z.number().int().positive().safe(),
+    serviceName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/)
+  }).strict().optional(),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),
   publicJwk: z.string(),
@@ -301,7 +306,12 @@ function renderConfig(manifest: BrokerManifest) {
       migrations_dir: "../broker-migrations"
     }],
     triggers: { crons: ["0 * * * *"] },
+    ...(manifest.githubWebhook ? { services: [{ binding: "GITHUB_WEBHOOK_TENANT", service: manifest.githubWebhook.serviceName }] } : {}),
     vars: {
+      ...(manifest.githubWebhook ? {
+        BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID: manifest.githubWebhook.tenantId,
+        BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID: String(manifest.githubWebhook.installationId)
+      } : {}),
       BUGSPRAY_BROKER_PUBLIC_JWK: manifest.publicJwk,
       BUGSPRAY_BROKER_PUBLIC_URL: manifest.publicUrl,
       BUGSPRAY_MCP_PUBLIC_URL: manifest.mcpPublicUrl,

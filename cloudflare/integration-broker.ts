@@ -47,10 +47,14 @@ import {
 } from "./mcp-gateway.js";
 import { importBrokerSigningKeys } from "./broker-signing.js";
 import { handleWorkspacePortalRequest, isWorkspacePortalRequest } from "./workspace-portal.js";
+import { brokerGitHubWebhookPath, forwardGitHubWebhook } from "./github-webhook-ingress.js";
 
 type BrokerBindings = McpGatewayBindings & {
   BUGSPRAY_PORTAL_PUBLIC_URL: string;
   BUGSPRAY_RELEASE_SHA?: string;
+  GITHUB_WEBHOOK_TENANT?: Fetcher;
+  BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID?: string;
+  BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
   BUGSPRAY_GITHUB_APP_SLUG?: string;
@@ -97,6 +101,16 @@ export default {
       }
       if (request.method === "GET" && url.pathname === "/health") {
         return json({ ok: true, releaseSha: env.BUGSPRAY_RELEASE_SHA?.trim() || null });
+      }
+      if (url.pathname === brokerGitHubWebhookPath) {
+        return await forwardGitHubWebhook(request, {
+          tenantId: env.BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID,
+          installationId: env.BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID,
+          fetcher: env.GITHUB_WEBHOOK_TENANT,
+          tenant: (installationId, tenantId) => first(env.CONTROL_DB,
+            "SELECT t.id, t.public_origin FROM broker_tenants t JOIN broker_github_installations i ON i.tenant_id=t.id WHERE i.installation_id=? AND t.id=? AND t.active=1",
+            [installationId, tenantId])
+        });
       }
       if (request.method === "POST" && url.pathname.startsWith("/internal/")) {
         const tenant = await authenticateTenant(request, env);

@@ -168,6 +168,15 @@ try {
   writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, managePortalDomains: "false" }));
   assert.notEqual(run("broker", ["config"]).status, 0, "Domain management requires an actual boolean");
   writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
+  writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, githubWebhook: {
+    tenantId: "example", installationId: 123, serviceName: "private-tenant"
+  } }));
+  assert.equal(run("broker", ["config"]).status, 0);
+  const webhookConfig = JSON.parse(readFileSync(path.join(repositoryRoot, ".wrangler", "broker.json"), "utf8"));
+  assert.deepEqual(webhookConfig.services, [{ binding: "GITHUB_WEBHOOK_TENANT", service: "private-tenant" }]);
+  assert.equal(webhookConfig.vars.BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID, "123");
+  assert.equal(webhookConfig.vars.BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID, "example");
+  writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
   // Selecting a private store must never resurrect a tracked tenant absent from that store.
   const missing = run("tenant", ["config", "syncly"]);
   assert.notEqual(missing.status, 0);
