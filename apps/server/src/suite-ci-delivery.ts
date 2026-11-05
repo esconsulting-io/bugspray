@@ -1,3 +1,4 @@
+import { RECORDS_CI_READINESS_MS, RECORDS_CI_RESULT_MS, RECORDS_CI_DISPATCH_MS } from "./records-ci-timing.js";
 import { z } from "zod";
 import { registryBindingSchema, registryScopeSchema, type RegistryBinding, type SuiteInventory } from "../../shared/suite-registry.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
@@ -22,6 +23,7 @@ export function createSuiteCiDelivery(context: {
   scope: unknown; store: SuiteRegistryStore;
   // Trusted server composition only; never selected by request JSON or model output.
   admission?: "standing-request/v2";
+  providerTiming?: "composed-standing/v2";
   readCurrent(pr: number, signal: AbortSignal): Promise<SuiteCiActive>;
   readInventory(binding: RegistryBinding): Promise<SuiteInventory>;
   readPolicy(signal: AbortSignal, request: SuiteCiRequest): Promise<unknown>;
@@ -32,6 +34,7 @@ export function createSuiteCiDelivery(context: {
   const values = [scope.workspaceId, scope.repository, scope.productId];
   const where = "workspace_id=? AND repository=? AND product_id=?";
   const now = context.now ?? Date.now;
+  const composed = context.providerTiming === "composed-standing/v2";
   function bounded<T>(operation: (signal: AbortSignal) => Promise<T>, timeoutMs = 15000): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const controller = new AbortController();
@@ -61,7 +64,7 @@ export function createSuiteCiDelivery(context: {
   async function readiness(request: SuiteCiRequest) {
     const [inventory, policy, attestation] = await Promise.all([
       bounded(() => context.readInventory(registryBindingSchema.parse(request.identity.inventory))),
-      bounded(signal => context.readPolicy(signal, request)), bounded(signal => context.attest(request, signal))
+      bounded(signal => context.readPolicy(signal, request), composed ? RECORDS_CI_READINESS_MS : 15000), bounded(signal => context.attest(request, signal), composed ? RECORDS_CI_READINESS_MS : 15000)
     ]);
     return suiteCiReadiness(request, inventory, policy, attestation, now());
   }
@@ -94,7 +97,7 @@ export function createSuiteCiDelivery(context: {
         const nextBlockers = await readiness(request);
         if (nextBlockers.length) { await deliveryState(request.requestId, token, "blocked", nextBlockers); return { status: "blocked" as const, blockers: nextBlockers }; }
         invoked = true;
-        await bounded(signal => context.transport.dispatch(request, signal));
+        await bounded(signal => context.transport.dispatch(request, signal), composed ? RECORDS_CI_DISPATCH_MS : 15000);
       } catch {
         // A timeout/exception can follow remote acceptance. Never automatically resend this ID.
         if (!invoked) {
@@ -114,7 +117,7 @@ export function createSuiteCiDelivery(context: {
       const stored = await row(requestId);
       if (!stored) return { status: "not_found" as const };
       const request = parseSuiteCiArtifact(suiteCiRequestSchema, String(stored.request_json)); checkScope(request);
-      const read = await bounded(signal => context.transport.readResult(request, signal)).then(json => ({ json }), () => null);
+      const read = await bounded(signal => context.transport.readResult(request, signal), composed ? RECORDS_CI_RESULT_MS : 15000).then(json => ({ json }), () => null);
       if (!read) return { status: "blocked" as const, blockers: ["ci_evidence_unavailable"] };
       const json = read.json;
       if (json === null) return { status: "pending" as const };

@@ -70,7 +70,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     return { status: "available" as const, current: value };
   }
   function delivery(p: Policy, request: SuiteCiRequest) {
-    return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion===2 ? "standing-request/v2" : undefined, readCurrent: () => active(p, request), readInventory: providers.readInventory,
+    return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion===2 ? "standing-request/v2" : undefined, providerTiming: "composed-standing/v2", readCurrent: () => active(p, request), readInventory: providers.readInventory,
       readPolicy: async () => { const v = await providers.preview(request.pullRequestNumber, request.identity.candidate.headCommit, p.runnerCommit); if (!v) throw new Error("automatic_preview_unavailable"); return v.policy; },
       attest: providers.attest, transport: providers.transport, now });
   }

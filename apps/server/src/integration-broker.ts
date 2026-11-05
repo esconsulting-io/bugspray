@@ -37,23 +37,20 @@ export async function readIntegrationBrokerConfig(env: BugsprayBindings): Promis
   return { fetcher: env.INTEGRATION_BROKER, publicKey: await key, publicUrl, token };
 }
 
+function brokerJsonRequest(config: IntegrationBrokerConfig, pathname: string, tenantId: string, body: Record<string, unknown>, signal: AbortSignal) {
+  return new Request(`${config.publicUrl}${pathname}`, { method: "POST", body: JSON.stringify(body), signal,
+    headers: { Authorization: `Bearer ${config.token}`, "Content-Type": "application/json", "X-Bugspray-Tenant": tenantId } });
+}
+
 export async function brokerRequest<T>(
   config: IntegrationBrokerConfig,
   pathname: string,
   tenantId: string,
   body: Record<string, unknown>,
-  options: { preserveSafeClientErrors?: boolean } = {}
+  options: { preserveSafeClientErrors?: boolean; signal?: AbortSignal; timeoutMs?: number } = {}
 ): Promise<T> {
-  const response = await config.fetcher.fetch(new Request(`${config.publicUrl}${pathname}`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.token}`,
-      "Content-Type": "application/json",
-      "X-Bugspray-Tenant": tenantId
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000)
-  }));
+  const signal = AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? 30_000), ...(options.signal ? [options.signal] : [])]);
+  const response = await config.fetcher.fetch(brokerJsonRequest(config, pathname, tenantId, body, signal));
   const result = await response.json().catch(() => null) as
     (T & { error?: string; error_description?: string }) | null;
   if (!response.ok || !result) {
@@ -83,16 +80,7 @@ export async function brokerStream(
   const timeout = setTimeout(() => controller.abort(), BROKER_HEADERS_TIMEOUT_MS);
   let response: Response;
   try {
-    response = await config.fetcher.fetch(new Request(`${config.publicUrl}${pathname}`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.token}`,
-        "Content-Type": "application/json",
-        "X-Bugspray-Tenant": tenantId
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal
-    }));
+    response = await config.fetcher.fetch(brokerJsonRequest(config, pathname, tenantId, body, controller.signal));
   } finally {
     // Cleared before the body is touched, so the timer can only ever fire on a broker that never
     // sent headers -- never on a download that is making progress.

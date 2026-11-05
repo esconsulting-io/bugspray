@@ -1,3 +1,4 @@
+import { recordsBrokerOperationMs } from "./records-ci-timing.js";
 import { AutomaticPrEvidenceError, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
 import { defaultPublicationSchema, devNextDeploymentSchema, DEV_NEXT_ORIGIN, selectedBackendSchema, sharedFixtureEnvelopeSchema } from "../../shared/devnext-default.js";
 import { requireReadonlySharedFixtureCleanup } from "./shared-fixture-evidence.js";
@@ -19,9 +20,10 @@ const publicationSchema=z.union([defaultPublicationSchema,z.object({schemaVersio
 const equal = async (a: unknown, b: unknown) => { if (await planningDigest(a) !== await planningDigest(b)) throw new Error("standing_binding_changed"); };
 
 // Tenant and broker independently read reviewed main policy, source state and preview before dispatch.
-export function createAutomaticRecordsProvider(options: { actions: RecordsActions; now?: () => number; fetch?: typeof fetch }) {
+export function createAutomaticRecordsProvider(options: { actions: RecordsActions; now?: () => number; fetch?: typeof fetch; signal?: AbortSignal }) {
   const actions = options.actions, now = options.now ?? Date.now, fetcher = options.fetch ?? fetch;
-  const signal = () => AbortSignal.timeout(15000);
+  const signal = () => AbortSignal.any([AbortSignal.timeout(15000), ...(options.signal ? [options.signal] : [])]);
+  const operationSignal = (operation: {kind:string;state?:string}) => AbortSignal.any([AbortSignal.timeout(recordsBrokerOperationMs(operation)), ...(options.signal ? [options.signal] : [])]);
   async function loadPolicy() {
     const raw = z.object({ encoding: z.literal("base64"), content: z.string().max(32 * 1024) }).parse(await actions({ kind: "standing-policy" }, signal()));
     const p = standingExecutionPolicySchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(raw.content.replace(/\s/g,"")), c=>c.charCodeAt(0)))));
@@ -170,13 +172,13 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         await equal(result.before, request.environment); await equal(result.after, request.environment);
         if (result.outcomes.length !== RECORDS_SUITES.length || RECORDS_SUITES.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0))) throw new Error("standing_full_pass_required");
       }
-      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(request ? { request } : {}) }, signal());
+      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(request ? { request } : {}) }, operationSignal({kind:"suite-check",state}));
     },
     async readPolicy() { return { policy: await loadPolicy(), runnerCommit: await main() }; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),
     async attest(request: SuiteCiRequest) { await verify(request); return { observedAt: new Date(now()).toISOString(), expiresAt: new Date(now()+60000).toISOString(), ready: true, environment: request.environment }; },
     transport: {
-      dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { const value = await verify(request, true); callerSignal.throwIfAborted(); await actions({ kind: "dispatch-standing", request, authorization: value.authorization }, AbortSignal.any([callerSignal, signal()])); },
+      dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { const value = await verify(request, true); callerSignal.throwIfAborted(); await actions({ kind: "dispatch-standing", request, authorization: value.authorization }, AbortSignal.any([callerSignal, operationSignal({kind:"dispatch-standing"})])); },
       readResult: async (request: SuiteCiRequest) => {
         const matches = (await runs()).filter(r=>r.display_title === `Records request ${request.requestId}`);
         if (!matches.length) return null;
