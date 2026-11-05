@@ -44,7 +44,10 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
       if (!response.ok && response.status !== 302) { await response.body?.cancel(); throw new Error(`records_github_http_${response.status}`); }
       return response;
     }
-    const json = async (path: string) => JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await boundedBytes(await read(path), 1024 * 1024)));
+    // A 100-run GitHub page repeats full repository metadata and can exceed 1 MiB.
+    // Keep list coverage while bounding decoded bytes; artifact/content reads retain 1 MiB.
+    const runListLimit = 4 * 1024 * 1024;
+    const json = async (path: string, limit = 1024 * 1024) => JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await boundedBytes(await read(path), limit)));
     const workflow = encodeURIComponent(RECORDS_WORKFLOW.split("/").at(-1)!);
     async function dispatchInputs(inputs: Record<string, string>) {
       const body = JSON.stringify({ ref: "main", inputs });
@@ -79,7 +82,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
         }
         throw new Error("selection_history_budget_exhausted");
       }
-      case "preview-runs": return json("/actions/workflows/pr-preview-deploy.yml/runs?per_page=100");
+      case "preview-runs": return json("/actions/workflows/pr-preview-deploy.yml/runs?per_page=100", runListLimit);
       case "suite-check": {
         const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
         const previous = z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable() })).max(100) }).parse(await json(`/commits/${operation.candidate}/check-runs?check_name=${encodeURIComponent(AUTOMATIC_PR_CHECK)}&per_page=100`)).check_runs.filter(r=>r.name === AUTOMATIC_PR_CHECK && r.external_id === externalId);
@@ -96,8 +99,8 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
         if (operation.request.identity.scope.repository !== RECORDS_REPOSITORY) throw new Error("records_standing_binding");
         return dispatchInputs({ profile: "records-bugspray", request_json: JSON.stringify(operation.request), standing_policy_json: JSON.stringify(operation.authorization) });
       }
-      case "baseline": return json(`/actions/runs?head_sha=${operation.candidate}&per_page=100`);
-      case "runs": return json(`/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100`);
+      case "baseline": return json(`/actions/runs?head_sha=${operation.candidate}&per_page=100`, runListLimit);
+      case "runs": return json(`/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100`, runListLimit);
       case "run": return json(`/actions/runs/${operation.runId}`);
       case "artifacts": return json(`/actions/runs/${operation.runId}/artifacts?per_page=100`);
       case "artifact": {

@@ -8,6 +8,15 @@ const config = { appId: "123", slug: "synthetic", privateKey: privateKey.export(
 const repository = { id: 341532874, fullName: "SynclyUS/snc-spa" }, f = await recordsPilotFixture();
 const archive = execFileSync("python3", ["-c", "import io,zipfile,sys\nb=io.BytesIO()\nwith zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:z.writestr('result.json','{}')\nsys.stdout.buffer.write(b.getvalue())"]);
 let mode = "normal", permission = "", dispatched = 0, selectedComment = "/preview api=5600";
+const repositoryUrls = Object.fromEntries([
+  "archive_url","assignees_url","blobs_url","branches_url","collaborators_url","comments_url","commits_url","compare_url","contents_url","contributors_url","deployments_url","downloads_url","events_url","forks_url","git_commits_url","git_refs_url","git_tags_url","issue_comment_url","issue_events_url","issues_url","keys_url","labels_url","languages_url","merges_url","milestones_url","notifications_url","pulls_url","releases_url","stargazers_url","statuses_url","subscribers_url","subscription_url","tags_url","teams_url","trees_url","hooks_url"
+].map(key=>[key,`https://api.github.com/repos/SyntheticOrganization/synthetic-records-validation-repository/${key}/{synthetic_ref}`]));
+const metadataRepository = {id:341532874,name:"snc-spa",full_name:"SynclyUS/snc-spa",private:true,...repositoryUrls};
+const fullRunPage = {total_count:1139,workflow_runs:Array.from({length:100},(_,i)=>({
+  id:1000-i,path:".github/workflows/pr-preview-deploy.yml",event:"pull_request_target",head_sha:f.control.runnerCommit,head_branch:"main",display_title:`SPA preview automatic PR ${3660+i}`,status:"completed",conclusion:"success",run_attempt:1,created_at:new Date(f.time).toISOString(),
+  repository:metadataRepository,head_repository:metadataRepository,actor:{id:123,login:"synthetic[bot]",type:"Bot"},triggering_actor:{id:123,login:"synthetic[bot]",type:"Bot"},pull_requests:[]
+}))};
+assert.ok(Buffer.byteLength(JSON.stringify(fullRunPage))>1024*1024,"Realistic 100-run metadata page reproduces the former JSON bound");
 const original = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input));
@@ -30,6 +39,10 @@ globalThis.fetch = async (input, init) => {
     {id:73,body:"ordinary discussion",created_at:"2026-11-05T00:00:02Z",user:{login:"maintainer"}}
   ]);
   if (url.pathname.includes("/collaborators/")) return Response.json({permission:url.pathname.includes("triage-user")?"triage":"write"});
+  if (/\/actions\/(?:workflows\/[^/]+\/)?runs$/.test(url.pathname)) {
+    assert.equal(url.searchParams.get("per_page"),"100","Keep the full existing search window");
+    return mode === "oversize-run-list" ? new Response(" ".repeat(4*1024*1024+1)) : Response.json(fullRunPage);
+  }
   if (url.pathname.endsWith("/dispatches")) {
     assert.equal(permission, JSON.stringify({ actions: "write" }));
     const dispatchedBody = JSON.parse(String(init?.body));
@@ -43,6 +56,7 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.pathname.endsWith("/zip")) return new Response(null, { status: 302, headers: { Location: mode === "redirect" ? "https://foreign.example/token-should-never-arrive" : "https://synthetic.blob.core.windows.net/signed?not-a-real-secret" } });
   if (url.pathname.endsWith("/artifacts/31")) return Response.json({ workflow_run: { id: mode === "wrong-run" ? 999 : 30 }, expired: mode === "expired", size_in_bytes: archive.length });
+  if(mode==="oversize-non-list")return new Response(" ".repeat(1024*1024+1));
   return Response.json({ object: { sha: f.control.runnerCommit } });
 };
 try {
@@ -53,7 +67,13 @@ try {
   assert.equal(dispatched, 2);
   await actions({ kind: "pr", pr: 3660 }, signal); assert.equal(permission, JSON.stringify({ pull_requests: "read" }));
   await actions({ kind: "standing-policy" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
-  await actions({ kind: "preview-runs" }, signal); assert.equal(permission, JSON.stringify({ actions: "read" }));
+  mode="oversize-non-list";
+  await assert.rejects(actions({kind:"standing-policy"},signal),/Response exceeds the read limit/,"Ordinary JSON reads keep their existing 1 MiB limit");mode="normal";
+  for (const operation of [{kind:"preview-runs"} as const,{kind:"runs"} as const,{kind:"baseline",candidate:f.control.runnerCommit} as const]) {
+    assert.deepEqual(await actions(operation,signal),fullRunPage,"All 100 metadata records survive transport; provider still owns trust checks");
+    assert.equal(permission,JSON.stringify({actions:"read"}));
+    mode="oversize-run-list";await assert.rejects(actions(operation,signal),/Response exceeds the read limit/);mode="normal";
+  }
   assert.deepEqual(await actions({kind:"selection",pr:3660},signal),{commentId:71,createdAt:"2026-11-05T00:00:00Z",backend:{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}},"Repository permission is independently verified; triage cannot change selected backend");
   for (const prefix of ["/preview", "@bugspray"]) for (const selector of ["5600", "SynclyUS/api#5600", "https://api-pr-5600.syncly-dev.net", "https://api-pr-5600.syncly-dev.net/"]) {
     selectedComment = `${prefix} api=${selector}`;
