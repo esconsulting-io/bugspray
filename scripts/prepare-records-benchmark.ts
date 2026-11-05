@@ -52,18 +52,18 @@ for (const change of changes) {
   const patch = git("diff", "--no-ext-diff", "--no-color", "--unified=3", baseCommit, candidate, "--", change.path);
   const bytes = Buffer.byteLength(patch);
   if (patch.length > 3500 || bytes > 3500 || patchBytes + bytes > 3500) {
-    gaps.push(`historical_patch_omitted_budget:${change.path}`);
+    gaps.push(`patch_budget:${change.path}`);
   } else { patches.push({ path: change.path, patch }); patchBytes += bytes; }
 }
 const subject = git("show", "-s", "--format=%s", candidate).trim();
 const prepared = {
   status: "ready",
   input: planningInputSchema.parse({ ...input, version: "retrospective-records-benchmark-v1", candidate: { baseCommit, headCommit: candidate },
-    inventory: binding, inventoryId, changes, acceptanceCriteria: [subject],
+    inventory: binding, inventoryId, changes, acceptanceCriteria: [],
     providerSources: { patches, acceptanceSources: [{ source: "candidate_git_commit_subject", text: subject }],
       sourceDigest: hash(git("diff", "--no-ext-diff", "--no-color", baseCommit, candidate)), gaps, complete: false },
     uncertainties: ["unknown_impact", "missing_service", "incomplete_retrieval", "policy_change"],
-    evidence: [{ id: "historical-candidate-subject", summary: subject }, ...patches.map((p, i) => ({ id: `historical-diff-${i}`, summary: `${p.path}\n${p.patch}` }))],
+    evidence: [{ id: "acceptance-source-0", summary: `candidate_git_commit_subject\n${subject}` }, ...patches.map((p, i) => ({ id: `provider-diff-${i}`, summary: `${p.path}\n${p.patch}` }))],
   }),
   policy,
   inventory: { ...inventory, ...binding, id: inventoryId, manifest } satisfies SuiteInventory,
