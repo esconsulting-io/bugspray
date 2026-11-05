@@ -16,6 +16,7 @@ import { planningRouteInput } from "./suite-planning-routes.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import type { checkSuitePlanBridge } from "./suite-plan-bridge-contract.js";
 import { HttpError } from "./validation.js";
+import { isTenantRole } from "../../shared/types.js";
 
 export async function checkSuitePlanBridgeAdapters(f: Awaited<ReturnType<typeof checkSuitePlanBridge>>, store: SuiteRegistryStore) {
   const runtime = createSuitePlanRuntime({ store, configuration: async () => ({ workspaceId: f.scope.workspaceId, productId: f.scope.productId }),
@@ -85,4 +86,29 @@ export async function checkSuitePlanBridgeAdapters(f: Awaited<ReturnType<typeof 
     assert.equal(tenantRoleAllowsRequest("reviewer", "POST", `/api/suite-plans/${f.plan.id}/dispatch`), false);
     assert.equal(tenantRoleAllowsRequest("admin", "POST", `/api/suite-plans/${f.plan.id}/dispatch`), true);
   } finally { await new Promise<void>(resolve => http.close(() => resolve())); }
+  // Exercise the hosted human-role boundary, rather than the password-admin fixture above.
+  const hosted = express();
+  hosted.post("/api/suite-plans", suitePlanJsonParser);
+  const hostedAccess = createAccessControl({ enabled: true, adminPassword: "", apiToken: token, publicOrigin: "", secureCookie: false,
+    accessJwtVerifier: async assertion => {
+      if (!isTenantRole(assertion)) throw new Error("Unknown synthetic identity");
+      return { id: assertion, email: `${assertion}@example.com`, name: assertion, role: assertion };
+    },
+    authorizeIdentity: (identity, req) => Boolean(identity.role) && tenantRoleAllowsRequest(identity.role!, req.method, req.path)
+  });
+  hosted.use(hostedAccess.requireApiAccess);
+  registerSuitePlanRoutes(hosted, runtime);
+  const hostedHttp = hosted.listen(0, "127.0.0.1"); await once(hostedHttp, "listening");
+  const hostedAddress = hostedHttp.address(); assert.ok(hostedAddress && typeof hostedAddress !== "string");
+  const hostedBase = `http://127.0.0.1:${hostedAddress.port}`;
+  try {
+    for (const role of ["read_only", "reviewer", "admin", "owner"]) {
+      const response = await fetch(hostedBase + "/api/suite-plans", { method: "POST",
+        headers: { "Content-Type": "application/json", Origin: hostedBase, "Cf-Access-Jwt-Assertion": role },
+        body: JSON.stringify(latestSubmission)
+      });
+      assert.equal(response.status, ["admin", "owner"].includes(role) ? 200 : 403, `${role} plan-save authorization`);
+      if (response.ok) assert.equal((await response.json() as { status: string }).status, "duplicate");
+    }
+  } finally { await new Promise<void>(resolve => hostedHttp.close(() => resolve())); }
 }
