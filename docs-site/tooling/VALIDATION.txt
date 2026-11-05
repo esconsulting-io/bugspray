@@ -1,0 +1,60 @@
+Bugspray Mintlify site validation — 5 November 2026
+
+Scope
+- Dedicated docs-site source root only; no app packages, app lockfiles,
+  existing operations references, root README or README assets changed.
+- Source review baseline: origin/main dfdbac0, including signed broker ingress.
+- Official config schema: https://mintlify.com/docs.json
+- Official CLI reference: https://www.mintlify.com/docs/cli/commands
+- Retrieved Mintlify CLI: mint 4.2.1204, pinned in this isolated workspace.
+
+Checks
+- pnpm install --frozen-lockfile in the new app worktree succeeded.
+- Node 22.19 / pnpm 11.1.2 started the local app with a new private synthetic
+  data directory, free HTTP/HMR ports and repro execution disabled.
+- Anonymous settings, findings schema and findings reads returned success.
+- The exact finding.json example was accepted by the live multipart API,
+  created one synthetic metadata-only finding and requested no notification.
+- The documented stdio MCP client configuration connected, discovered 51 tools
+  and read get_reporting_guide against the isolated local server.
+- The exact suites.json example passed the actual shared manifest schema.
+- Registry import/read commands passed using a disposable committed Git
+  repository with a synthetic origin, exact commit and dedicated CLI database.
+  No remote fetch, provider access, suite execution or catalog coverage assumed.
+- Mintlify strict build/config/MDX validation passed.
+- Mintlify broken-links --check-anchors passed.
+- tooling/check.py checks all 21 pages are navigated, 94 links/source targets,
+  assets, every JSON block, shell syntax and exact example-file equality.
+- All 21 actual local-preview routes returned HTTP 200.
+- Browser review covered light/dark home, diagrams, quickstart steps/code,
+  390px mobile layout/navigation, agent tab changes and PR evidence tables.
+- Local preview search requires Mintlify activation; it was not activated.
+  No account, hosted project or publication was created for local review.
+- A JSON download link that passed static checks but returned 404 in the
+  preview was removed. Copyable inline examples remain the documented path.
+- Screenshots contain synthetic documentation only and are retained outside
+  the repository with the task handoff. No customer pages/data were captured.
+
+Tooling dependency audit
+pnpm audit was run against this docs-only workspace. Upstream Mintlify CLI
+transitives currently report 20 high, 16 moderate and 1 low advisory, with no
+critical advisories. The audited tree is pinned here, separate from app/runtime
+dependencies. Automatic blanket overrides included incompatible major/pre-1.0
+migrations, so they were not retained or represented as verified fixes.
+Recheck upstream CLI/transitive fixes before hosted build automation or wider
+use with untrusted inputs. This is a local preview toolchain, not a deployed
+application dependency. No global environment or application dependency changes.
+
+Deliberate limits
+No full app suite/container build, production deployment, provider mutation,
+remote migration, execution enablement, license decision or public export.
+Local instruction checks do not certify clean-store installation without
+repository access, all platforms, live hosted OAuth or general PR orchestration.
+The narrow verified-preview pilot is separate from automatic plan/CI/report
+acceptance; signed ingress implementation alone does not close that acceptance.
+
+Owner handoff
+Before public release: approve project license and AgentFlow redistribution,
+review export/history/assets, establish maintainers/security/update commitments,
+validate the container packaging fix and target platforms, and choose hosted docs
+publication separately. None is required to review this local documentation PR.

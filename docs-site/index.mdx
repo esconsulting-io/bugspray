@@ -1,0 +1,52 @@
+---
+title: "QA that connects expectations to evidence"
+sidebarTitle: "Introduction"
+description: "Define what should work. Investigate what breaks. Keep validation tied to the exact change."
+---
+
+Bugspray is an integrated QA system for developers and AI agents. It connects product expectations, exploratory QA, reproducible findings and automated validation so you can understand both **what was checked** and **what the evidence supports**.
+
+<Columns cols={2}>
+  <Card title="Try it locally" icon="rocket" href="/quickstart">Start the app and store your first synthetic finding. No provider account required.</Card>
+  <Card title="Connect an AI agent" icon="robot" href="/guides/ai-agents">Give your agent the reporting guide, catalog and evidence tools through MCP.</Card>
+</Columns>
+
+## Follow one behavior through the system
+
+Imagine a small project app called **Example Desk**. A user saves a filtered view, reloads the page and expects the same filters to return.
+
+```mermaid
+flowchart LR
+  A[Product expectations] --> B[Explore and test]
+  B --> C[Finding and evidence]
+  C --> D[Fix and replay]
+  A --> E[Registered suites]
+  E --> F[PR plan and CI evidence]
+  D --> F
+```
+
+1. **Describe the behavior.** Create the product, its Views area and a “Save and reopen a view” workflow with a clear expected result.
+2. **Investigate.** A developer, QA reviewer or agent tests the behavior. When it breaks, record exact steps, observed impact and inspected screenshots or video.
+3. **Reproduce and verify.** Attach a deterministic Playwright repro and, on a trusted execution-enabled deployment, replay it against the original app or a candidate fix.
+4. **Connect existing automation.** A repository manifest declares which suites intend to cover that workflow. PR planning and result reporting retain the candidate, saved expectations and environment identity.
+
+A workflow is an expectation. A finding is an observation. A suite declaration is intended coverage. **A passing result requires actual execution evidence.**
+
+## Choose your next step
+
+<Columns cols={2}>
+  <Card title="Build your product catalog" icon="book" href="/concepts/catalog">Organize products, areas and durable workflow expectations.</Card>
+  <Card title="Review findings and replay" icon="magnifying-glass" href="/guides/findings-and-replay">Understand evidence, repro outcomes and candidate verification.</Card>
+  <Card title="Validate a pull request" icon="code-branch" href="/guides/pr-validation">Read plans, exact identities, suite receipts and explicit gaps.</Card>
+  <Card title="Run your own instance" icon="server" href="/self-hosting/overview">Choose local Node or an operator-managed deployment.</Card>
+</Columns>
+
+<Note>
+These docs prepare a future public release. Repository access is currently required. The project license, bundled dependency redistribution and hosted publication remain owner decisions. Local use is available from an authorized checkout; there is no public hosted demo assumed here.
+</Note>
+
+## What is ready to use?
+
+The local app supports findings, evidence, collaboration, the product catalog, suite inventory, HTTP and MCP. Browser authentication and repro execution need additional local dependencies and trusted test accounts. GitHub, Linear and Slack are optional connections.
+
+Suite planning and CI integration are experimental. A narrow three-test pilot has passed unattended against a verified preview with normal authentication and real API access. That does not establish generic automatic label-to-plan-to-CI-to-report operation, safe test skipping or auto-merge. See the [PR validation guide](/guides/pr-validation) for the boundaries.
