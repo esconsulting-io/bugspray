@@ -7,7 +7,7 @@ const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const config = { appId: "123", slug: "synthetic", privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(), apiUrl: "https://synthetic-github.example", webhookSecret: "" };
 const repository = { id: 341532874, fullName: "SynclyUS/snc-spa" }, f = await recordsPilotFixture();
 const archive = execFileSync("python3", ["-c", "import io,zipfile,sys\nb=io.BytesIO()\nwith zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:z.writestr('result.json','{}')\nsys.stdout.buffer.write(b.getvalue())"]);
-let mode = "normal", permission = "", dispatched = 0;
+let mode = "normal", permission = "", dispatched = 0, selectedComment = "/preview api=5600";
 const original = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input));
@@ -25,7 +25,7 @@ globalThis.fetch = async (input, init) => {
   const headers = new Headers(init?.headers); assert.equal(headers.get("Authorization"), "Bearer synthetic-scoped-token");
   assert.equal(init?.redirect, "manual");
   if (url.pathname.endsWith("/issues/3660/comments")) return Response.json([
-    {id:71,body:"/preview api=5600",created_at:"2026-11-05T00:00:00Z",user:{login:"maintainer"}},
+    {id:71,body:selectedComment,created_at:"2026-11-05T00:00:00Z",user:{login:"maintainer"}},
     {id:72,body:"/preview api=9999",created_at:"2026-11-05T00:00:01Z",user:{login:"triage-user"}},
     {id:73,body:"ordinary discussion",created_at:"2026-11-05T00:00:02Z",user:{login:"maintainer"}}
   ]);
@@ -55,6 +55,10 @@ try {
   await actions({ kind: "standing-policy" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
   await actions({ kind: "preview-runs" }, signal); assert.equal(permission, JSON.stringify({ actions: "read" }));
   assert.deepEqual(await actions({kind:"selection",pr:3660},signal),{commentId:71,createdAt:"2026-11-05T00:00:00Z",backend:{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}},"Repository permission is independently verified; triage cannot change selected backend");
+  for (const prefix of ["/preview", "@bugspray"]) for (const selector of ["5600", "SynclyUS/api#5600", "https://api-pr-5600.syncly-dev.net", "https://api-pr-5600.syncly-dev.net/"]) {
+    selectedComment = `${prefix} api=${selector}`;
+    assert.deepEqual(await actions({kind:"selection",pr:3660},signal),{commentId:71,createdAt:"2026-11-05T00:00:00Z",backend:{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}},selectedComment);
+  }
   assert.equal(permission,JSON.stringify({pull_requests:"read"}));
   assert.deepEqual(await actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal), { text: "{}" });
   assert.equal(permission, JSON.stringify({ actions: "read" }));

@@ -29,6 +29,15 @@ try {
 const payload={action:"created",repository:{id:341532874,full_name:"SynclyUS/snc-spa"},installation:{id:1},sender:{login:"maintainer"},issue:{number:7,html_url:"https://github.com/SynclyUS/snc-spa/pull/7",pull_request:{}},comment:{id:77,body:"/preview api=5600",author_association:"COLLABORATOR"}};
 assert.equal(classifyGitHubWebhookEvent("issue_comment",payload)!.previewSelectionRequested,true);
 assert.equal(classifyGitHubWebhookEvent("issue_comment",{...payload,comment:{...payload.comment,body:"ordinary discussion"}})!.previewSelectionRequested,undefined);
-for(const body of ["text /preview api=5600","```\n/preview api=5600\n```","/preview api=0","/preview api=2147483648"]) assert.equal(previewBackendCommand(body),null);
-assert.deepEqual(previewBackendCommand("/preview api=default"),{kind:"dev-next",origin:"https://api.next.syncly-dev.net"});
+for(const body of ["text /preview api=5600","```\n/preview api=5600\n```","/preview api=0","/preview api=2147483647","/preview api=2147483648"]) assert.equal(previewBackendCommand(body),null);
+for (const prefix of ["/preview", "@bugspray"]) {
+  for (const selector of ["123", "SynclyUS/api#123", "https://api-pr-123.syncly-dev.net", "https://api-pr-123.syncly-dev.net/"]) {
+    const body = `${prefix} api=${selector}`;
+    assert.deepEqual(previewBackendCommand(body),{kind:"api-pr",apiPr:123,origin:"https://api-pr-123.syncly-dev.net"},body);
+    assert.equal(classifyGitHubWebhookEvent("issue_comment",{...payload,comment:{...payload.comment,body}})!.previewSelectionRequested,true,body);
+  }
+  assert.deepEqual(previewBackendCommand(`${prefix} api=default`),{kind:"dev-next",origin:"https://api.next.syncly-dev.net"});
+  for (const selector of ["Other/api#123", "SynclyUS/other#123", "synclyus/api#123", "https://api-pr-123.next.syncly-dev.net", "http://api-pr-123.syncly-dev.net", "https://api-pr-123.syncly-dev.net.evil.test", "https://api-pr-123.syncly-dev.net/graphql", "https://api-pr-123.syncly-dev.net?x=1", "https://api-pr-123.syncly-dev.net#x", "https://api-pr-2147483647.syncly-dev.net", "https://api-pr-2147483648.syncly-dev.net", "SynclyUS/api#0", "0123"]) assert.equal(previewBackendCommand(`${prefix} api=${selector}`),null,selector);
+  for (const body of [`text ${prefix} api=123`, `\`${prefix} api=123\``, `\`\`\`\n${prefix} api=123\n\`\`\``, `${prefix} api=123 trailing`, `${prefix}\napi=123`, prefix]) assert.equal(previewBackendCommand(body),null,body);
+}
 console.log("Automatic admission migration preserves historical/manual guards; standing per-environment idempotency and exact selection command classification passed; no live calls");
