@@ -14,7 +14,7 @@
       "severity": "medium",
       "detectingSuiteIds": ["records-private-view"],
       "evidence": ["records-rehearsal-2026-11-04/rehearsal-3dd777820/outcomes.json", "records-rehearsal-2026-11-04/save-view-blocker-3dd777820.json"],
-      "limitation": "Historical local full-three browser observation, not an App-issued receipt. Independent read-only probe confirms Save View click produces no dialog while Save Column Set works. Same component regression red/green replay verifies the broken handler. No fresh execution or identical-test fixed browser pair claimed."
+      "limitation": "Historical local full-three browser observation, not an App-issued receipt. Independent read-only probe confirms Save View click produces no dialog while Save Column Set works. Adapted shallow component replay verifies only the changed shared-modal contract; its initial TypeError was a stub artifact and is not product-failure evidence. No fresh execution or identical-test fixed browser pair claimed."
     },
     {
       "id": "long-filter-historical-unclassified",
