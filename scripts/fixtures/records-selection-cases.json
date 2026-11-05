@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "frozenAt": "2026-11-05",
+  "frozenBeforeModelEvaluation": true,
+  "inventory": ["syncly-smoke", "records-filter", "records-private-view"],
+  "cases": [
+    {
+      "id": "save-view-historical-bug",
+      "kind": "historical_revision",
+      "prUrl": "https://github.com/SynclyUS/snc-spa/pull/3650",
+      "candidate": "3dd77782057e4091597f36b3da0bac8bd4e78cb1",
+      "fixCommit": "1367a9323cf84d85f4f84f8cfa2681231b63492d",
+      "classification": "verified_bug",
+      "severity": "medium",
+      "detectingSuiteIds": ["records-private-view"],
+      "evidence": ["records-rehearsal-2026-11-04/rehearsal-3dd777820/outcomes.json", "records-rehearsal-2026-11-04/save-view-blocker-3dd777820.json"],
+      "limitation": "Historical local full-three browser observation, not an App-issued receipt. Independent read-only probe confirms Save View click produces no dialog while Save Column Set works. Same component regression red/green replay verifies the broken handler. No fresh execution or identical-test fixed browser pair claimed."
+    },
+    {
+      "id": "long-filter-historical-unclassified",
+      "kind": "historical_revision",
+      "prUrl": "https://github.com/SynclyUS/snc-spa/pull/3650",
+      "candidate": "01f2a621460a838a3e5d738ccf7ad7df28aa9dfd",
+      "fixCommit": "61ce7ac707160b53442f7bb3a818345d7c7703e6",
+      "classification": "unclassified",
+      "detectingSuiteIds": [],
+      "evidence": ["records-rehearsal-2026-11-04/rehearsal-01f2a6214/outcomes.json"],
+      "limitation": "Full-three local run has private-view timeout and two passes, stable publication/environment. Timeout alone does not distinguish viewport bug from test-readiness failure; exclude from verified bug recall."
+    },
+    {
+      "id": "records-historical-green",
+      "kind": "historical_revision",
+      "prUrl": "https://github.com/SynclyUS/snc-spa/pull/3650",
+      "candidate": "921f692dc890ed9f83972bc31f8f92a06da1fd9a",
+      "classification": "all_green",
+      "detectingSuiteIds": [],
+      "evidence": ["records-rehearsal-2026-11-04/rehearsal-921f692dc/outcomes.json"],
+      "limitation": "Actual historical local full-three pass. Test readiness, selectors and positive assertions changed since buggy revision; do not claim pure same-test fix comparison."
+    },
+    {
+      "id": "records-docs-pipeline-control",
+      "kind": "natural_pr",
+      "prUrl": "https://github.com/SynclyUS/snc-spa/pull/3657",
+      "candidate": "d6756d293920dca832519b394c2e4037e8f88f7d",
+      "classification": "all_green",
+      "detectingSuiteIds": [],
+      "evidence": ["records-live-2026-11-05/records-ci-42029771893/result.json"],
+      "limitation": "Historical App-issued all-three pass with sampling unavailable/full fallback. Pipeline control only; preview retired, receipt superseded, no model recall denominator."
+    },
+    {
+      "id": "embedded-records-coverage-gap",
+      "kind": "natural_pr",
+      "prUrl": "https://github.com/SynclyUS/snc-spa/pull/3622",
+      "candidate": "31a0c5b6cc046b5114ab616e7f079296685c6c20",
+      "classification": "coverage_gap",
+      "detectingSuiteIds": [],
+      "evidence": ["src/features/records-table/composables/createRecordsTableStore.spec.js"],
+      "limitation": "Historical fix for embedded tables replacing parent list state has dedicated unit coverage. None of the three established browser scenarios opens an embedded table. No browser execution for this revision, no selector miss claimed."
+    }
+  ]
+}

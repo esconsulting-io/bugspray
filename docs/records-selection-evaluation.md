@@ -1,0 +1,64 @@
+# Records selection evaluation
+
+The benchmark compares a real model proposal with all three established Records browser scenarios. It does not dispatch CI, approve plans, skip tests or change production behavior. The machine-readable [frozen cases](../scripts/fixtures/records-selection-cases.json) separate a verified historical Save View bug, an unclassified timeout, an all-green fix-era control, a historical App-issued pipeline control and an embedded-table coverage gap. These cases were frozen before model evaluation.
+
+## Ground truth and limits
+
+At `3dd77782057e4091597f36b3da0bac8bd4e78cb1`, actual historical local browser execution passed Accounts smoke and filtering and failed private-view saving: one test each, zero skips. The saved report retains matching publication before/after, API generation before/after and successful complete baseline `41845870120`. The separate normal-auth, read-only `save-view-blocker-3dd777820.json` probe clicked Save View without a dialog, while Save Column Set opened correctly; it performed zero mutations. Commit `1367a9323cf84d85f4f84f8cfa2681231b63492d` replaces the broken component-ref call with the shared modal manager.
+
+A local historical component replay applies the same fixed-era regression to each exact component revision. After isolating unrelated shallow child imports against available local dependencies and excluding the newly introduced accessible-label assertion, pre-fix code throws `recordsViewManager.value?.openViewModal is not a function`; the fixed component passes. This supports the functional diagnosis. It is an adapted component replay, not a fresh full-browser execution or an exact historical dependency install. The original browser failure is a latent product bug discovered by the pilot; the PR is not proven to have introduced it.
+
+The historical manifest actually exists at that revision and its SHA-256 matches the retained report: `f6f80d0d6fbbca04ae5e061d6418592f6c0316f05d526776d26e44c59d88ab17`. The reports are under the task-owned `pilot-output/records-rehearsal-2026-11-04` directory outside this repository. They are historical local observations, explicitly `controlled_browser_rehearsal_not_bugspray_receipt`. Never forge a CI envelope or current authorization for them.
+
+At `01f2a621460a838a3e5d738ccf7ad7df28aa9dfd`, the same full inventory has two passes and a private-view timeout with stable source/environment. The timeout alone does not establish a long-filter product bug; classify it as unclassified and exclude it from bug recall. At `921f692dc890ed9f83972bc31f8f92a06da1fd9a` all three pass, but selectors and test readiness also changed. That is a separate historical control, not a pure identical-test before/after comparison. Earlier all-three failures involving fixture deletion/identity or unavailable authentication remain environment/fixture failures, not selector misses.
+
+The embedded-table state fix in PR [#3622](https://github.com/SynclyUS/snc-spa/pull/3622) has dedicated unit coverage. The three browser scenarios never open an embedded table: that is a browser coverage gap and has no recall denominator. The docs-only PR [#3657](https://github.com/SynclyUS/snc-spa/pull/3657), run `42029771893`, proves historical App delivery/full observation with fallback. Its retired preview and superseded receipt do not become fresh results. Green cases alone cannot measure bug recall.
+
+## Model input discipline
+
+Retrospective historical evaluation must use candidate-era Git changes and commit evidence. Current PR #3650 title/body contains later fixes and results and must not enter historical prompts. If as-of PR metadata is unavailable, record the gap. Saved catalog definitions used retrospectively must retain their exact definition IDs and be labeled as retrospective snapshots unless their historical existence is proven. Do not feed this document, case labels, expected detecting suites, browser outcomes, future patches or the adjudication file to the model.
+
+The selector interface is `{ plan, proposal, diagnostics }`: `proposal` is the strict raw model recommendation, `plan.selectedSuites` includes deterministic smoke/dependency/fallback broadening, and `plan.observationSuiteIds` is always the full inventory. A missing or rejected proposal has unknown model recall, even when fallback catches every failure. A reconstructed historical plan is not a server-current saved plan and grants no execution authority.
+
+`scripts/prepare-records-benchmark.ts` builds bounded retrospective envelopes from a read-only frontend checkout and an existing sanitized prepared-input template. It reads only the frozen candidates, actual Git paths/patches and candidate commit subject; it never reads observations or adjudication. It preserves omitted-patch gaps and replaces the template's current PR text/evidence. A frozen main-line anchor establishes merge bases; an ancestral fix commit uses its parent and explicitly represents that constituent commit, not the entire integration PR. The embedded-table fix predates suite registration, so its current inventory is explicitly retrospective. Catalog/policy snapshots remain retrospective in every envelope. This coverage-gap input can measure a real model proposal, but cannot produce browser recall without an actual full-suite observation.
+
+```sh
+pnpm exec tsx scripts/prepare-records-benchmark.ts /path/to/frontend current-prepared.json 3dd77782057e4091597f36b3da0bac8bd4e78cb1 historical-input.json
+```
+
+Pass only the resulting `.prepared` to the planner; keep `.provenance` beside the assessment. The provenance digest covers the full template, and each source digest covers the full Git diff even when patches exceed the model budget. Original source/observation files remain external audit evidence.
+
+## Reproduce the comparison
+
+Run `pnpm install --frozen-lockfile` in the task worktree first. No dependencies are added. The evaluation accepts existing sanitized artifacts only:
+
+```sh
+pnpm exec tsx scripts/evaluate-records-selection.ts planning.json receipt.json adjudication.json assessment.json
+# Historical LOCAL observation, without constructing a CI receipt:
+pnpm exec tsx scripts/evaluate-records-selection.ts planning.json outcomes.json adjudication.json assessment.json measurements.json --historical
+pnpm exec tsx scripts/evaluate-records-selection-self-check.ts
+```
+
+The receipt input is the existing `{ request, result }` envelope (outer metadata is allowed). Historical input is the original local `outcomes.json`. Measurements have nullable `planningLatencyMs`, `inputTokens`, `outputTokens` and `costUsd`; supply null when not measured. CLI files must be sanitized; the tool never reads credentials or private traces. It writes artifact digests, identity, suite outcomes and relevant metadata, excluding outcome detail text.
+
+The adjudication is evaluation-only:
+
+```json
+{
+  "caseId": "save-view-historical-bug",
+  "kind": "historical_revision",
+  "candidate": "3dd77782057e4091597f36b3da0bac8bd4e78cb1",
+  "frozenCasesDigest": "<canonical suiteCiValueDigest of the frozen cases JSON>",
+  "coverageGaps": [],
+  "failures": [{
+    "suiteId": "records-private-view",
+    "cause": "verified_bug",
+    "evidence": "Historical full-inventory report plus independent read-only modal probe",
+    "severity": "medium"
+  }]
+}
+```
+
+Every comparison checks frozen case/candidate/labels, complete inventory, one executed scenario per suite with zero skips, manifest identity, unchanged publication/environment and raw-versus-accepted model provenance. CI evidence additionally checks plan/request/candidate/base/input/policy identity, run/attempt link and effective selection. These are local comparison checks, not a substitute for authenticated artifact retrieval or production receipt verification. Original artifacts must remain available for audit.
+
+`rawModelRecall` measures the accepted model-only IDs; `modelWithMandatoryRecall` restores mandatory smoke/dependencies; `effectiveRecall` includes fallback. Misses list the genuinely bug-detecting suites omitted at each layer. Environment, flaky and unclassified failures exclude a case from recall. All-green cases return null recall. Report sample counts and the tiny benchmark's limits beside any aggregate; report fallback and planning-blocked counts separately. No speedup follows from subset size: the full suite still runs, summed suite durations are not wall time savings, and unmeasured durations, tokens and cost remain null.
