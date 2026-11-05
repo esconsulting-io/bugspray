@@ -15,7 +15,7 @@ export const devNextDeploymentSchema = z.object({ schemaVersion: z.literal(1), k
   proof: z.literal("runtime-deployment-environment") }).strict();
 export const stableDevNextDeploymentSchema = devNextDeploymentSchema.omit({ observedAt: true });
 export const sharedRecordsDeclarationSchema = z.object({ ...declarationFields, schemaVersion: z.literal(4),
-  fixtureProfile: z.literal("shared-dev-next-native/v1"), tenant: recordsDeclarationSchema.shape.tenant, userId: recordsDeclarationSchema.shape.userId,
+  fixtureProfile: z.literal("shared-dev-next-existing-records/v1"), tenant: recordsDeclarationSchema.shape.tenant, userId: recordsDeclarationSchema.shape.userId,
   backend: z.object({ kind: z.literal("dev-next"), deployment: stableDevNextDeploymentSchema }).strict()
 }).strict().superRefine((d, ctx) => {
   if (d.origin !== `https://pr-${d.pr}.next.syncly-dev.net` || d.apiOrigin !== DEV_NEXT_ORIGIN || d.graphqlUrl !== `${DEV_NEXT_ORIGIN}/graphql`) ctx.addIssue({ code: "custom", message: "Use exact frontend and Dev Next origins." });
@@ -29,3 +29,20 @@ export const sharedFixtureEvidenceSchema = z.object({ schemaVersion: z.literal(1
   status: z.enum(["cleaned", "failed", "unknown"]), resources: z.array(resourceSchema).max(5)
 }).strict()).max(3) }).strict();
 export type SharedFixtureEvidence = z.infer<typeof sharedFixtureEvidenceSchema>;
+
+// Existing accounts are read-only references, never resources owned for deletion.
+const selectionDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const readonlySelectionSchema = z.object({ mode: z.literal("existing-accounts-read-only"), sampleSize: z.literal(2), scopeCount: z.literal(2),
+  selectionDigest, beforeDigest: selectionDigest, afterDigest: selectionDigest
+}).strict().refine(s => s.selectionDigest === s.beforeDigest && s.selectionDigest === s.afterDigest, "Read-only account selection changed.");
+const readonlyCrmObservationSchema = z.union([
+  z.object({ crm: z.null(), enabled: z.literal(false) }).strict(),
+  z.object({ crm: z.enum(["salesforce", "hubspot"]), enabled: z.boolean() }).strict()
+]);
+export const readonlySharedFixtureEvidenceSchema = z.object({ schemaVersion: z.literal(2), profile: z.literal("uuid-owned-private-views-readonly-accounts/v1"),
+  receipts: z.array(sharedFixtureEvidenceSchema.shape.receipts.element.extend({
+    crmWriteback: readonlyCrmObservationSchema, selection: readonlySelectionSchema, writeBoundary: z.literal("private-view-only/v1"),
+    resources: z.array(resourceSchema.extend({ kind: z.enum(["view", "column-config"]), accessType: z.literal("private") })).max(3)
+  }).strict()).max(3)
+}).strict();
+export const sharedFixtureEnvelopeSchema = z.union([sharedFixtureEvidenceSchema, readonlySharedFixtureEvidenceSchema]);

@@ -41,7 +41,7 @@
   "defaultBackend": {
     "kind": "dev-next",
     "origin": "https://api.next.syncly-dev.net",
-    "fixtureProfile": "shared-dev-next-native/v1",
+    "fixtureProfile": "shared-dev-next-existing-records/v1",
     "deploymentPath": "/.well-known/syncly-deployment.json"
   },
   "apiPrFixtureProfile": "owned-search-preview-api-crud/v1",
