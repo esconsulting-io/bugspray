@@ -20,6 +20,7 @@ const manifestSchema = z.object({
   publicUrl: z.string().url(),
   mcpPublicUrl: z.string().url(),
   portalPublicUrl: z.string().url(),
+  managePortalDomains: z.boolean().default(true),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),
   publicJwk: z.string(),
@@ -288,8 +289,10 @@ function renderConfig(manifest: BrokerManifest) {
     routes: [
       { pattern: brokerUrl.hostname, custom_domain: true },
       { pattern: mcpUrl.hostname, custom_domain: true },
-      { pattern: portalUrl.hostname, custom_domain: true },
-      { pattern: `www.${portalUrl.hostname}`, custom_domain: true }
+      ...(manifest.managePortalDomains ? [
+        { pattern: portalUrl.hostname, custom_domain: true },
+        { pattern: `www.${portalUrl.hostname}`, custom_domain: true }
+      ] : [])
     ],
     d1_databases: [{
       binding: "CONTROL_DB",
