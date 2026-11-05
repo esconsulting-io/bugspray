@@ -39,7 +39,7 @@ Routes are scoped to current deployment discovery and selected repository/produc
 
 | Operation | Contract |
 | --- | --- |
-| `POST /api/suite-plans` | Strict `saveSuitePlanSchema`; stored/duplicate metadata or blocked/superseded, never CI authorization. |
+| `POST /api/suite-plans` | Human Admin/Owner or existing scoped MCP service access. Strict `saveSuitePlanSchema`; stored/duplicate metadata or blocked/superseded, never CI authorization. |
 | `GET /api/suite-plans?pr=N` | Scoped index `{status: available, scope, items: [{planId,candidateCommit,createdAt}], hasMore}`. |
 | `GET /api/suite-plans/:id?pr=N` | `{status: stored, scope, plan, createdAt}` or not_found. Stored does not mean current. |
 | `GET /api/suite-plans/:id/current?pr=N` | Current, superseded with reason, blocked with concrete dependency blockers, or not_found. Performs real fresh reads. |

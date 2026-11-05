@@ -21,6 +21,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
   if (isCatalogBatchRead(method, routePath)) return "read_only";
   if (method === "POST" && /^\/api\/product-workflows\/[^/]+\/videos\/[^/]+\/download$/.test(routePath)) return "read_only";
   if (method === "POST" && /^\/api\/product-workflows\/[^/]+\/videos$/.test(routePath)) return "reviewer";
+  if (method === "POST" && routePath === "/api/suite-plans") return "admin";
   if (method === "POST" && /^\/api\/suite-plans\/[^/]+\/(?:dispatch|collect)$/.test(routePath)) return "admin";
   if (routePath === "/api/admin/metrics") return "admin";
   if (
