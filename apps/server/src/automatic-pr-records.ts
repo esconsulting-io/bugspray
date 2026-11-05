@@ -1,5 +1,8 @@
+import { AutomaticPrEvidenceError, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
+import { defaultPublicationSchema, devNextDeploymentSchema, DEV_NEXT_ORIGIN, selectedBackendSchema, sharedFixtureEvidenceSchema } from "../../shared/devnext-default.js";
+import { requireSharedFixtureCleanup } from "./shared-fixture-evidence.js";
 import { z } from "zod";
-import { standingAuthorizationSchema, standingExecutionPolicySchema, automaticPrSnapshotSchema } from "../../shared/automatic-pr.js";
+import { standingAuthorizationSchema, standingExecutionPolicySchema, standingPolicyReady, automaticPrSnapshotSchema } from "../../shared/automatic-pr.js";
 import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, RECORDS_SUITES } from "../../shared/records-pilot.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
 import { planningDigest } from "./suite-planning.js";
@@ -8,10 +11,11 @@ import type { RecordsActions } from "./records-github-actions.js";
 import { suiteCiRequestId } from "./suite-ci.js";
 
 const positive = z.number().int().positive();
-const runSchema = z.object({ id: positive, path: z.string(), event: z.string(), head_sha: z.string(), head_branch: z.string(), display_title: z.string(),
-  status: z.string(), conclusion: z.string().nullable(), run_attempt: positive,
+const runSchema = z.object({ id: positive, path: z.string(), event: z.string(), created_at: z.iso.datetime(), head_sha: z.string(), head_branch: z.string(), display_title: z.string(),
+  status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, pull_requests: z.array(z.object({number:positive})).max(100).optional(),
   repository: z.object({ id: positive, full_name: z.string() }),
   actor: z.object({ id: positive, login: z.string(), type: z.string() }), triggering_actor: z.object({ id: positive, login: z.string(), type: z.string() }) });
+const publicationSchema=z.union([defaultPublicationSchema,z.object({schemaVersion:z.literal(1),candidate:z.string().regex(/^[a-f0-9]{40}$/),pullRequestNumber:positive,previewRunId:positive,apiPr:positive}).strict()]);
 const equal = async (a: unknown, b: unknown) => { if (await planningDigest(a) !== await planningDigest(b)) throw new Error("standing_binding_changed"); };
 
 // Tenant and broker independently read reviewed main policy, source state and preview before dispatch.
@@ -25,13 +29,14 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
   }
   async function policy() {
     const p = await loadPolicy();
-    if (!p.enabled || !p.expiresAt || Date.parse(p.expiresAt) <= now() || !p.dispatcher || !p.defaultApiPr || !p.allowedApiPrs.includes(p.defaultApiPr)) throw new Error("standing_policy_disabled_or_incomplete");
+    if (!standingPolicyReady(p, now())) throw new Error("standing_policy_disabled_or_incomplete");
     return p;
   }
   async function main() { return z.object({ object: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }) }).parse(await actions({ kind: "main" }, signal())).object.sha; }
   const runs = async () => z.object({ workflow_runs: z.array(runSchema).max(100) }).parse(await actions({ kind: "runs" }, signal())).workflow_runs;
-  async function artifact(runId: number, name: string, file: "result.json" | "bugspray-preview.json" = "result.json") {
+  async function artifact(runId: number, name: string, file: "result.json" | "bugspray-preview.json" = "result.json", optional = false) {
     const list = z.object({ artifacts: z.array(z.object({ id: positive, name: z.string(), expired: z.boolean(), size_in_bytes: z.number() })).max(100) }).parse(await actions({ kind: "artifacts", runId }, signal())).artifacts.filter(a => a.name === name && !a.expired);
+    if (optional && list.length===0) return null;
     if (list.length !== 1 || list[0].size_in_bytes > 1024 * 1024) throw new Error("standing_artifact_missing_or_ambiguous");
     return JSON.parse(z.object({ text: z.string().max(768 * 1024) }).parse(await actions({ kind: "artifact", runId, artifactId: list[0].id, file }, signal())).text);
   }
@@ -44,52 +49,86 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     if (!response.ok) { await response.body?.cancel(); throw new Error("standing_preview_unavailable"); }
     return boundedBytes(response, max);
   }
+  async function selection(pr: number) {
+    return z.object({ commentId: positive.nullable(), createdAt:z.iso.datetime().nullable().optional(), backend: selectedBackendSchema }).strict().parse(await actions({ kind: "selection", pr }, signal()));
+  }
   async function api(apiPr: number) {
     const m = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readPublic(`https://api-pr-${apiPr}.syncly-dev.net/.well-known/syncly-preview.json`)));
     if (m.schema_version !== 1 || m.repository !== "SynclyUS/api" || m.pr !== apiPr || m.available !== true || m.latest_ready !== true || m.status !== "READY" || m.failure !== null ||
       !/^[a-f0-9]{40}$/.test(m.requested?.sha ?? "") || m.requested.sha !== m.deployed?.sha || m.requested?.generation_id !== m.deployed?.generation_id || m.expires_at * 1000 <= now() || !["core", "search"].every(v => m.deployed?.capabilities?.includes(v))) throw new Error("standing_api_not_qualified");
     return m;
   }
-  async function preview(pr: number, candidate: string, revision: string) {
+  async function preview(pr: number, candidate: string, revision: string, requireRemaining = false) {
     const p = await policy(); await current(pr, candidate);
     if (await main() !== revision) throw new Error("standing_runner_main_changed");
-    const publications = z.object({ workflow_runs: z.array(z.object({ id: positive, display_title: z.string(), path: z.string(), event: z.string(), status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, repository: z.object({ id: positive, full_name: z.string() }) })).max(100) }).parse(await actions({ kind: "preview-runs" }, signal())).workflow_runs;
-    const published = publications.filter(r => r.display_title === `SPA preview automatic PR ${pr}` && r.path === ".github/workflows/pr-preview-deploy.yml").sort((a,b)=>b.id-a.id)[0];
-    if (!published || published.status !== "completed" || published.conclusion !== "success") return null;
-    if (published.event !== "pull_request_target") throw new Error("standing_publication_event");
-    // Authenticated attestation is emitted by trusted main publisher tooling after controller
-    // activation. It is separate from candidate-controlled bundle bytes and requires no new host.
-    if (published.repository.id !== p.repositoryId || published.repository.full_name.toLowerCase() !== RECORDS_REPOSITORY) throw new Error("standing_publication_repository");
+    const publications = z.object({ workflow_runs: z.array(z.object({ id: positive, display_title: z.string(), path: z.string(), event: z.string(), created_at: z.iso.datetime(), head_sha: z.string().regex(/^[a-f0-9]{40}$/), head_branch: z.string(), status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, repository: z.object({ id: positive, full_name: z.string() }) })).max(100) }).parse(await actions({ kind: "preview-runs" }, signal())).workflow_runs;
+    const intent=p.schemaVersion===2?await selection(pr):null;
+    let published: typeof publications[number] | undefined, marker: z.infer<typeof publicationSchema> | undefined;
+    for (const run of publications.filter(r=>[`SPA preview automatic PR ${pr}`,`SPA preview request PR ${pr}`,`SPA preview refresh PR ${pr}`].includes(r.display_title)&&r.path===".github/workflows/pr-preview-deploy.yml").sort((a,b)=>b.id-a.id)) {
+      const automatic=run.display_title===`SPA preview automatic PR ${pr}`;
+      if (automatic ? run.event!=="pull_request_target" : !(run.event==="pull_request_target" || (["issue_comment","workflow_dispatch"].includes(run.event)&&run.head_branch==="main"&&run.head_sha===revision))) throw new Error("standing_publication_event");
+      if (run.repository.id!==p.repositoryId || run.repository.full_name.toLowerCase()!==RECORDS_REPOSITORY) throw new Error("standing_publication_repository");
+      if (intent?.createdAt && Date.parse(run.created_at)<Date.parse(intent.createdAt)) continue;
+      if (run.status!=="completed" || run.conclusion!=="success") continue;
+      const raw=await artifact(run.id,"bugspray-preview-publication","bugspray-preview.json",true);
+      if (!raw) continue; // ignored/unprivileged comments may create workflow runs, never controller evidence
+      const value=publicationSchema.parse(raw);
+      if (value.candidate!==candidate || value.pullRequestNumber!==pr || value.previewRunId!==run.id) continue;
+      published=run;marker=value;break;
+    }
+    if (!published || !marker) return null;
     const origin = `https://pr-${pr}.next.syncly-dev.net`;
-    const marker = z.object({ schemaVersion: z.literal(1), candidate: z.string().regex(/^[a-f0-9]{40}$/), pullRequestNumber: positive, previewRunId: positive, apiPr: positive }).strict().parse(await artifact(published.id, "bugspray-preview-publication", "bugspray-preview.json"));
-    if (marker.candidate !== candidate || marker.pullRequestNumber !== pr || marker.previewRunId !== published.id || !p.allowedApiPrs.includes(marker.apiPr)) throw new Error("standing_preview_marker_changed");
-    const apiPr = marker.apiPr, m = await api(apiPr);
+    const selected = marker.schemaVersion === 1 ? { kind: "api-pr" as const, apiPr: marker.apiPr, origin: `https://api-pr-${marker.apiPr}.syncly-dev.net` } : marker.backend;
+    if (p.schemaVersion === 2) {
+      if (!intent || await planningDigest(selected) !== await planningDigest(intent.backend)) throw new AutomaticPrEvidenceError("selection_pending");
+    }
+    let observation: unknown, apiRevision: string, servedCommit: string;
+    if (selected.kind === "dev-next") {
+      if (p.schemaVersion !== 2) throw new Error("standing_default_backend_not_authorized");
+      const proof = devNextDeploymentSchema.parse(JSON.parse(new TextDecoder().decode(await readPublic(`${DEV_NEXT_ORIGIN}/.well-known/syncly-deployment.json`))));
+      const observed = Date.parse(proof.observedAt), deployed = Date.parse(proof.deployedAt);
+      if (observed > now()+5000 || now()-observed > 60000 || deployed > observed) throw new Error("standing_deployment_proof_stale");
+      z.object({ message: z.literal("OK"), redis: z.literal("PONG") }).parse(JSON.parse(new TextDecoder().decode(await readPublic(`${DEV_NEXT_ORIGIN}/health`))));
+      const { observedAt: _observedAt, ...deployment } = proof;
+      observation = { kind: "dev-next", origin: DEV_NEXT_ORIGIN, deployment };
+      apiRevision = await planningDigest(deployment); servedCommit = proof.servedCommit;
+    } else {
+      if (!(p.allowedApiPrs === "selected-ready" || p.allowedApiPrs.includes(selected.apiPr))) throw new Error("standing_pair_not_authorized");
+      const m = await api(selected.apiPr);
+      if (p.schemaVersion === 2 && requireRemaining && (m.expires_at*1000-now() < p.minimumApiPrRemainingSeconds*1000)) throw new Error("standing_pair_remaining_lifetime_insufficient");
+      observation = { sessionId: m.session_id, expiresAt: m.expires_at, deployed: m.deployed };
+      apiRevision = String(m.deployed.image_digest); servedCommit = String(m.deployed.sha);
+    }
     const bytes = await readPublic(`${origin}/`, 1024 * 1024);
     const htmlDigest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
-    const preview = { publication: { candidate, runId: published.id, attempt: published.run_attempt, artifactId: 0, htmlDigest, url: `https://github.com/SynclyUS/snc-spa/actions/runs/${published.id}` }, api: { sessionId: m.session_id, expiresAt: m.expires_at, deployed: m.deployed } };
+    const preview = { publication: { candidate, runId: published.id, attempt: published.run_attempt, artifactId: 0, htmlDigest, url: `https://github.com/SynclyUS/snc-spa/actions/runs/${published.id}` }, api: observation };
     // Read actual artifact metadata, matching the runner's independent publication observation.
     const artifacts = z.object({ artifacts: z.array(z.object({ id: positive, name: z.string(), expired: z.boolean() })).max(100) }).parse(await actions({ kind: "artifacts", runId: published.id }, signal())).artifacts.filter(a=>a.name === `spa-preview-${pr}-${published.id}` && !a.expired);
     if (artifacts.length !== 1) throw new Error("standing_publication_artifact_missing");
     preview.publication.artifactId = artifacts[0].id;
-    const declaration = { schemaVersion: 3 as const, fixtureProfile: p.fixtureProfile, pr, apiPr, candidate, apiCandidate: m.deployed.sha,
-      origin, apiOrigin: `https://api-pr-${apiPr}.syncly-dev.net`, graphqlUrl: `https://api-pr-${apiPr}.syncly-dev.net/graphql`,
-      tenant: p.tenant, userId: p.userId, approvalReference: `standing-policy:${p.policyId}:${await planningDigest(p)}`, previewRunId: published.id };
-    const authorization = standingAuthorizationSchema.parse({ kind: "standing-policy", schemaVersion: 1, policyId: p.policyId, policyDigest: await planningDigest(p), declaration });
+    const commonDeclaration = { pr, candidate, origin, apiOrigin: selected.origin, graphqlUrl: `${selected.origin}/graphql`,
+      tenant: z.string().parse(p.tenant), userId: z.string().parse(p.userId), approvalReference: `standing-policy:${p.policyId}:${await planningDigest(p)}`, previewRunId: published.id };
+    const declaration = selected.kind === "api-pr"
+      ? { ...commonDeclaration, schemaVersion: 3 as const, fixtureProfile: p.schemaVersion === 1 ? p.fixtureProfile : p.apiPrFixtureProfile, apiPr: selected.apiPr, apiCandidate: servedCommit }
+      : { ...commonDeclaration, schemaVersion: 4 as const, fixtureProfile: p.schemaVersion === 2 ? p.defaultBackend.fixtureProfile : "shared-dev-next-native/v1",
+        backend: { kind: "dev-next", deployment: devNextDeploymentSchema.omit({ observedAt: true }).parse((observation as { deployment: unknown }).deployment) } };
+    const authorization = standingAuthorizationSchema.parse({ kind: "standing-policy", schemaVersion: p.schemaVersion, policyId: p.policyId, policyDigest: await planningDigest(p), declaration });
     const environment = { origin, deploymentId: `records:${await planningDigest(preview)}`, services: [
       { service: "web", repository: RECORDS_REPOSITORY, revision: htmlDigest, servedCommit: candidate, source: "candidate" as const },
-      { service: "api", repository: "synclyus/api", revision: String(m.deployed.image_digest), servedCommit: String(m.deployed.sha), source: "compatible-baseline" as const }
-    ], fixtures: [{ id: "records-preview-api-crud", version: "v1" }] };
+      { service: "api", repository: "synclyus/api", revision: apiRevision, servedCommit, source: "compatible-baseline" as const }
+    ], fixtures: [{ id: "records-preview-api-crud", version: "v1" }, ...(selected.kind === "dev-next" ? [{ id: "shared-dev-next-native", version: "v1" }] : [])] };
     const deliveryPolicy = { scope: p.scope, revision, pilotVerified: true, fullBaselineStatus: "verified" as const, changedServiceIds: ["web"],
       runners: RECORDS_SUITES.map(suiteId => ({ suiteId, runner: { provider: "github-actions" as const, workflow: RECORDS_WORKFLOW, job: "records-preview", suite: suiteId } })),
-      compatibility: [{ service: "api", revision: String(m.deployed.image_digest), evidenceDigest: await planningDigest(preview.api) }] };
+      compatibility: [{ service: "api", revision: apiRevision, evidenceDigest: await planningDigest(preview.api) }] };
     const baseline = z.object({ workflow_runs: z.array(z.object({ id: positive, path: z.string(), head_sha: z.string(), status: z.string(), conclusion: z.string().nullable() })).max(100) }).parse(await actions({ kind: "baseline", candidate }, signal())).workflow_runs.filter(r=>r.path === ".github/workflows/pr-build-main.yml" && r.head_sha === candidate).sort((a,b)=>b.id-a.id)[0];
-    if (!baseline || baseline.status !== "completed" || baseline.conclusion !== "success") return null;
+    if (!baseline || (baseline.status === "completed" && baseline.conclusion !== "success")) throw new AutomaticPrEvidenceError("baseline_missing_or_failed");
+    if (baseline.status !== "completed") return null;
     return { environment, policy: deliveryPolicy, authorization };
   }
-  async function verify(request: SuiteCiRequest) {
+  async function verify(request: SuiteCiRequest, requireRemaining = false) {
     const { requestId, ...body } = suiteCiRequestSchema.parse(request);
     if (requestId !== await suiteCiRequestId(body) || request.attempt !== 1) throw new Error("standing_request_binding");
-    const value = await preview(request.pullRequestNumber, request.identity.candidate.headCommit, request.trustedAdapterRevision);
+    const value = await preview(request.pullRequestNumber, request.identity.candidate.headCommit, request.trustedAdapterRevision, requireRemaining);
     if (!value) throw new Error("standing_preview_not_ready");
     await equal(request.environment, value.environment);
     await equal(request.identity.scope, value.policy.scope); await equal(request.suiteIds, RECORDS_SUITES);
@@ -97,8 +136,29 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     return value;
   }
   const provider = {
-    current, preview,
-    async publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest) {
+    workflowReference: async (runId: number) => {
+      const r = runSchema.parse(await actions({kind:"run",runId},signal()));
+      if (r.id!==runId || r.repository.id!==341532874 || r.repository.full_name.toLowerCase()!==RECORDS_REPOSITORY) return null;
+      if (r.path===".github/workflows/pr-build-main.yml" && r.event==="pull_request" && r.pull_requests?.length===1) return {pullRequestNumber:r.pull_requests[0].number};
+      if (r.path===RECORDS_WORKFLOW && r.event==="workflow_dispatch" && r.head_branch==="main") {
+        const match=/^Records request ([a-f0-9]{64})$/.exec(r.display_title);return match?{requestId:match[1]}:null;
+      }
+      if (r.path!==".github/workflows/pr-preview-deploy.yml" || !["pull_request_target","issue_comment","workflow_dispatch"].includes(r.event)) return null;
+      const match=/^SPA preview (automatic|request|refresh) PR ([1-9][0-9]*)$/.exec(r.display_title);
+      if (!match || (match[1]==="automatic"&&r.event!=="pull_request_target") || (r.event!=="pull_request_target"&&r.head_branch!=="main")) return null;
+      return {pullRequestNumber:Number(match[2])};
+    },
+    current, preview, selection, readSelection: selection,
+    listOpenPrs: async (page: number) => z.array(automaticPrSnapshotSchema).max(25).parse(await actions({ kind: "open-prs", page }, signal())),
+    executionState: async (request: SuiteCiRequest) => {
+      const matches = (await runs()).filter(r=>r.display_title === `Records request ${request.requestId}`);
+      if (!matches.length) return { state: "pending" as const, failed: false };
+      if (matches.length !== 1) return { state: "completed" as const, failed: true };
+      const r=matches[0],p=await policy();
+      const invalid = r.path!==RECORDS_WORKFLOW || r.event!=="workflow_dispatch" || r.head_sha!==request.trustedAdapterRevision || r.head_branch!=="main" || r.repository.id!==p.repositoryId || r.run_attempt!==1 || [r.actor,r.triggering_actor].some(a=>a.id!==p.dispatcher!.id || a.login!==p.dispatcher!.login || a.type!==p.dispatcher!.type);
+      return { state: invalid || r.status==="completed" ? "completed" as const : "pending" as const, failed: invalid || (r.status==="completed" && r.conclusion!=="success") };
+    },
+    async publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure) {
       await current(pr, candidate);
       if (await planningDigest(await policy()) !== policyDigest) throw new Error("standing_policy_changed");
       if (state === "passed") {
@@ -110,13 +170,13 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         await equal(result.before, request.environment); await equal(result.after, request.environment);
         if (result.outcomes.length !== RECORDS_SUITES.length || RECORDS_SUITES.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0))) throw new Error("standing_full_pass_required");
       }
-      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(request ? { request } : {}) }, signal());
+      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(request ? { request } : {}) }, signal());
     },
     async readPolicy() { return { policy: await loadPolicy(), runnerCommit: await main() }; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),
     async attest(request: SuiteCiRequest) { await verify(request); return { observedAt: new Date(now()).toISOString(), expiresAt: new Date(now()+60000).toISOString(), ready: true, environment: request.environment }; },
     transport: {
-      dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { const value = await verify(request); callerSignal.throwIfAborted(); await actions({ kind: "dispatch-standing", request, authorization: value.authorization }, AbortSignal.any([callerSignal, signal()])); },
+      dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { const value = await verify(request, true); callerSignal.throwIfAborted(); await actions({ kind: "dispatch-standing", request, authorization: value.authorization }, AbortSignal.any([callerSignal, signal()])); },
       readResult: async (request: SuiteCiRequest) => {
         const matches = (await runs()).filter(r=>r.display_title === `Records request ${request.requestId}`);
         if (!matches.length) return null;
@@ -124,9 +184,12 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         const r = matches[0], p = await policy();
         if (r.path !== RECORDS_WORKFLOW || r.event !== "workflow_dispatch" || r.head_branch !== "main" || r.head_sha !== request.trustedAdapterRevision || r.run_attempt !== 1 || r.repository.id !== p.repositoryId || r.repository.full_name.toLowerCase() !== RECORDS_REPOSITORY || [r.actor,r.triggering_actor].some(a=>a.id!==p.dispatcher!.id || a.login!==p.dispatcher!.login || a.type!==p.dispatcher!.type)) throw new Error("standing_untrusted_run");
         if (r.status !== "completed") return null;
-        const envelope = z.object({ schemaVersion: z.literal(1), authorization: standingAuthorizationSchema, request: suiteCiRequestSchema, result: suiteCiResultSchema }).strict().parse(await artifact(r.id, `records-ci-${request.requestId}`));
+        const envelope = z.object({ schemaVersion: z.literal(1), authorization: standingAuthorizationSchema, request: suiteCiRequestSchema, result: suiteCiResultSchema, fixtures: sharedFixtureEvidenceSchema.optional() }).strict().parse(await artifact(r.id, `records-ci-${request.requestId}`));
         await equal(envelope.request, request); const value = await verify(request); await equal(envelope.authorization, value.authorization);
         const result = envelope.result;
+        if (value.authorization.declaration.schemaVersion === 4 && result.outcomes.every(o=>o.status === "passed")) {
+          requireSharedFixtureCleanup(envelope.fixtures, value.authorization.declaration);
+        }
         if (result.runId !== String(r.id) || result.runAttempt !== r.run_attempt || result.requestId !== request.requestId || result.attempt !== request.attempt || result.artifactUrl !== `https://github.com/SynclyUS/snc-spa/actions/runs/${r.id}/attempts/${r.run_attempt}` || (r.conclusion !== "success" && result.outcomes.every(o=>o.status === "passed"))) throw new Error("standing_result_binding");
         return JSON.stringify(result);
       }

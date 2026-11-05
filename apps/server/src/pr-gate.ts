@@ -1,4 +1,4 @@
-import { scheduleAutomaticPr } from "./automatic-pr-runtime.js";
+import { scheduleAutomaticPr, scheduleAutomaticWorkflow } from "./automatic-pr-runtime.js";
 import { workerCandidateInventoryImports } from "./suite-inventory-provider.js";
 import type {
   PrRun,
@@ -165,7 +165,17 @@ export async function receiveGitHubWebhook(
 
   let event: GitHubWebhookEvent | null;
   try {
-    event = classifyGitHubWebhookEvent(request.event, parseGitHubWebhookPayload(request.body));
+    const payload = parseGitHubWebhookPayload(request.body);
+    if (request.event === "workflow_run") {
+      try {
+        const automatic = await scheduleAutomaticWorkflow(env,payload);
+        return logWebhookAttempt(env,attempt,{status:202,outcome:"accepted",body:{automatic}});
+      } catch {
+        console.warn("Automatic workflow scheduling unavailable", { kind: "provider_or_storage_unavailable" });
+        return logWebhookAttempt(env,attempt,{status:503,outcome:"error",body:{error:"Automatic workflow scheduling unavailable; retry delivery."},error:"automatic_workflow_schedule_unavailable"});
+      }
+    }
+    event = classifyGitHubWebhookEvent(request.event, payload);
   } catch (error) {
     return rejectWebhookPayload(env, attempt, error);
   }

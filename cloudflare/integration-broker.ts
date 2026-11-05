@@ -155,7 +155,7 @@ export default {
             await createAutomaticRecordsProvider({ actions }).transport.dispatch(operation.request, signal);
             result = { accepted: true };
           } else if (operation.kind === "suite-check") {
-            await createAutomaticRecordsProvider({ actions }).publish(operation.pr, operation.candidate, operation.policyDigest, operation.state, operation.request);
+            await createAutomaticRecordsProvider({ actions }).publish(operation.pr, operation.candidate, operation.policyDigest, operation.state, operation.request, operation.reason);
             result = { accepted: true };
           } else result = await actions(operation, signal);
           await auditBestEffort(env, tenant.id, ["dispatch", "dispatch-standing"].includes(operation.kind) ? "DISPATCH_RECORDS_CI" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK" : "READ_RECORDS_CI", repository.fullName, 200);
