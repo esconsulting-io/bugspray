@@ -154,6 +154,20 @@ try {
   const brokerConfig = JSON.parse(readFileSync(path.join(repositoryRoot, ".wrangler", "broker.json"), "utf8"));
   assert.equal(brokerConfig.account_id, manifest.accountId);
   assert.equal(brokerConfig.name, "private-broker");
+  assert.deepEqual(brokerConfig.routes.map((route: { pattern: string }) => route.pattern),
+    ["broker.example.com", "mcp.example.com", "portal.example.com", "www.portal.example.com"]);
+  const brokerManifest = JSON.parse(readFileSync(brokerManifestPath(), "utf8"));
+  writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, managePortalDomains: false }));
+  const externalPortal = run("broker", ["config"]);
+  assert.equal(externalPortal.status, 0, externalPortal.stderr);
+  const externalConfig = JSON.parse(readFileSync(path.join(repositoryRoot, ".wrangler", "broker.json"), "utf8"));
+  assert.deepEqual(externalConfig.routes.map((route: { pattern: string }) => route.pattern),
+    ["broker.example.com", "mcp.example.com"]);
+  assert.equal(externalConfig.vars.BUGSPRAY_PORTAL_PUBLIC_URL, "https://portal.example.com");
+  assert.deepEqual(externalConfig.d1_databases, brokerConfig.d1_databases);
+  writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, managePortalDomains: "false" }));
+  assert.notEqual(run("broker", ["config"]).status, 0, "Domain management requires an actual boolean");
+  writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
   // Selecting a private store must never resurrect a tracked tenant absent from that store.
   const missing = run("tenant", ["config", "syncly"]);
   assert.notEqual(missing.status, 0);
