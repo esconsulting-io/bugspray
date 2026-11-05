@@ -1,12 +1,33 @@
-# bugspray
+# Bugspray
 
-Bugspray is a QA findings inbox with a React UI, HTTP API and self-describing MCP server. It stores reproduction steps, screenshots, browser videos, logs and Playwright scripts, and can connect findings to GitHub, Linear and Slack.
+**Connected QA for developers and AI agents.**
+
+Bugspray brings product expectations, exploratory testing, reproducible findings and automated validation into one place. Define how your product should work, give agents that context, and review what actually happened—with evidence you can inspect and regressions you can replay.
+
+[Get started](#local-quickstart) · [Documentation](docs-site/index.mdx) · [Connect an agent](docs-site/guides/ai-agents.mdx) · [Self-hosting](docs-site/self-hosting/overview.mdx)
+
+![Bugspray's workflow catalog showing the expected account-filter behavior, ordered steps and saved version history in a synthetic Atlas Workspace.](docs/readme-assets/workflow.png)
+
+*Actual local Bugspray UI with fictional product data. Saved expectations give people and agents a shared reference for QA.*
+
+## From expected behavior to evidence
+
+Consider a simple expectation: **an account filter should stay active after opening an account and returning to the list.** Bugspray helps carry that expectation through the QA process:
+
+1. **Describe the behavior.** Organize your product into areas and workflows. Save the expected result, prerequisites, steps and optional reference videos. Each edit preserves an immutable definition so earlier expectations remain inspectable.
+2. **Explore and capture problems.** Developers and MCP-connected agents can read the catalog, investigate the product and submit findings with reproduction steps, analysis, screenshots, video, logs and Playwright scripts. Review findings together, track remediation and optionally link GitHub or Linear issues and notify Slack.
+3. **Replay a regression.** On an execution-enabled deployment, run a trusted finding's repro to verify a fix. The PR quality gate can replay relevant findings against a candidate preview and record advisory exploration separately. Candidate replays do not change the finding's canonical remediation status.
+4. **Connect repository tests.** Register an existing executable suite such as `accounts-navigation` and declare the workflows it intends to cover. PR planning and reporting preserve the proposed selection, reasons, gaps and actual CI evidence as separate records.
+
+A **workflow ID** identifies the enduring behavior; a **definition ID** identifies its exact saved expectation. A **suite ID** identifies repository-owned executable tests. Workflows and suites can have many-to-many links: those links declare intended coverage, while actual run records bind results to an exact candidate, environment and definitions. A saved plan or successful finding replay is not a suite pass.
+
+Read more about the [catalog](docs-site/concepts/catalog.mdx), [workflows and saved definitions](docs-site/concepts/workflows.mdx), [test suites](docs-site/concepts/test-suites.mdx), and [findings and replay](docs-site/guides/findings-and-replay.mdx).
+
+**PR suite validation is experimental.** Inventory, planning, the plan/CI bridge and reporting are implemented; CI execution support is currently limited to a fixed pilot provider with independent human approval and operator setup. A general label → plan → CI → report flow is not yet proven end to end. Bugspray does not automatically execute arbitrary repository suites, authorize test skipping or auto-merge. See [PR validation](docs-site/guides/pr-validation.mdx) and the [implementation boundaries](docs/records-ci-provider.md).
 
 ## Local quickstart
 
-Use **Node.js 22.19** and **pnpm 11.1.2**, the versions used to validate this guide. The package declares Node `>=22.12`; this guide makes no compatibility claim for every version in that range. macOS is exercised for local development; Linux is the container target. Windows and other Node majors are not validated support targets.
-
-Repository access is currently required. Publication rights for Bugspray and the bundled AgentFlow packages are separate release decisions; this checkout does not establish an open-source license or redistribution permission.
+Run the UI, API and MCP server locally with **Node.js 22.19.0** and **pnpm 11.1.2**, the versions verified for this guide on macOS. The package declares Node `>=22.12`; other versions and native Windows development have not been validated here.
 
 ```sh
 git clone https://github.com/SynclyUS/bugspray.git
@@ -15,34 +36,38 @@ pnpm install --frozen-lockfile
 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 pnpm dev
 ```
 
-Open [http://127.0.0.1:3737](http://127.0.0.1:3737). The API is at `/api` and Streamable HTTP MCP at `/mcp` on the same origin. Stop the server with Ctrl-C. No Cloudflare, GitHub, Linear, Slack or organization package-registry credentials are needed for the local inbox. AgentFlow dependencies currently resolve from tracked `vendor/*.tgz` archives; installing them does not settle their publication rights.
+Open **[http://127.0.0.1:3737](http://127.0.0.1:3737)**. Go to **Products → New product** to start your catalog. The findings inbox starts empty; use the [synthetic HTTP submission example](docs/api.md#submit-through-http) to try adding a finding without running code. Stop the server with Ctrl-C.
 
-The server creates `data/qa.sqlite` and `data/artifacts/` in this checkout. Keep these private and backed up. For another checkout or disposable experiment, set `QA_SUITE_DATA_DIR` to a different absolute directory. If port 3737 is occupied, use `PORT=3738` and open that port. No data reset is required for a first run.
+No Cloudflare account, provider credentials or browser installation is needed to browse and author local catalog records or store findings. Repository access is currently required. This is preparation for a future public release; licensing and bundled AgentFlow package redistribution remain owner decisions. See the [release policy](docs/releases.md).
 
-Reproduction scripts are executable code. Keep execution disabled for evaluation and read the [trust model](docs/trust-model.md) before enabling it. Browser authentication and repros additionally need Chromium (`pnpm exec playwright install chromium`); recording/transcoding paths need `ffmpeg`, and Linux native capture needs Xvfb. These are optional for browsing the inbox.
+Local data lives in `data/qa.sqlite` and `data/artifacts/`. Keep it private and backed up. For disposable experiments or another checkout, set `QA_SUITE_DATA_DIR` to a distinct absolute directory. If port 3737 is occupied, use `PORT=3738 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 pnpm dev` and open that port.
 
-## Capabilities and deployment modes
+## Choose your next step
 
-| Mode / feature | Available behavior | Prerequisites / boundary |
-| --- | --- | --- |
-| Local Node server | Findings, artifacts, comments, catalog, HTTP and MCP | Single trusted workstation; SQLite and filesystem storage; ordinary loopback UI needs no login |
-| Local browser authentication / repros | Visible sign-in and explicitly enabled Playwright execution | Dedicated test accounts, Chromium, recording dependencies; trusted submitted code |
-| Self-hosted Node / Compose | Password-protected server behind an operator-managed HTTPS proxy | Explicit public origin, strong password/API token and private storage; Compose currently needs the vendor-input packaging fix and container validation |
-| Hosted Cloudflare | Per-tenant Worker, D1, private R2, Queue and Container runner; Access and brokered integrations | Operator-provisioned infrastructure, keys, policy and canary validation; not created by local startup |
-| Product catalog | Areas, workflows, immutable history, lifecycle, search and reference videos | Local SQLite or hosted D1; catalog declarations do not prove tests passed |
-| Suite inventory and planning | Candidate-bound manifests, catalog links, planning/reporting and bounded CI artifact contracts | Experimental; CI handoff remains blocked, with no automatic suite dispatch or permission to skip tests |
-| GitHub / Linear / Slack | Optional issue linking, synchronization and notifications | Provider applications and tenant selections; see [configuration](docs/configuration.md) |
+| I want to… | Start here |
+| --- | --- |
+| Give an agent product context and a place to report findings | [AI agent guide](docs-site/guides/ai-agents.mdx). Streamable HTTP MCP is at `http://127.0.0.1:3737/mcp`; a local stdio bridge is also available. Use live tool discovery for the running deployment's capabilities. |
+| Submit findings from scripts or tooling | [HTTP API, upload schema and `pnpm qa-submit`](docs/api.md). Attach evidence and repro scripts to a structured finding. |
+| Verify fixes and replay regressions | [Findings and replay](docs-site/guides/findings-and-replay.mdx). Read the [trust model](docs/trust-model.md), install Chromium with `pnpm exec playwright install chromium`, then explicitly enable trusted repro execution. Recording/transcoding paths also need `ffmpeg`; Linux native capture needs Xvfb. |
+| Connect tests my repository already owns | [Test suites](docs-site/concepts/test-suites.mdx) and the [registry reference](docs/suite-registry.md). Register candidate-bound manifests, then inspect declarations and validation evidence. |
+| Link my team's tools | [Configuration](docs/configuration.md) for optional GitHub, Linear and Slack integrations. |
 
-Hosted APIs and local APIs have different authentication and browser-discovery capabilities. Settings shows the setup supported by the running deployment. For an existing hosted service, use its Settings-generated OAuth configuration; unattended MCP clients need a dedicated tenant-bound `mcp`-scoped service token. Local use does not require access to Bugspray's hosted service.
+Hosted and local deployments expose different authentication and browser capabilities. Settings shows the supported setup: hosted interactive MCP uses its generated OAuth configuration; unattended hosted agents need dedicated, tenant-bound, `mcp`-scoped service tokens. The ordinary loopback quickstart needs no login.
 
-## Documentation
+## Run it your way
 
-- [API, MCP, finding submissions and repro reference](docs/api.md)
-- [Configuration and optional integrations](docs/configuration.md)
-- [Deployment guide](docs/deployment.md), [upgrade and recovery](docs/upgrading.md), [trust model](docs/trust-model.md)
-- [Contributing and checks](CONTRIBUTING.md), [security reporting](SECURITY.md), [community conduct](CODE_OF_CONDUCT.md)
-- [Release policy and publication checklist](docs/releases.md)
-- [Domain concepts](CONCEPTS.md), [tenant architecture](docs/tenant-isolation-plan.md), [observability](docs/observability.md)
-- [Suite registry](docs/suite-registry.md), [CI handoff limitations](docs/suite-ci-handoff.md), [suite pilot readiness](docs/suite-pilot-readiness.md)
+| Runtime | What you need |
+| --- | --- |
+| **Local Node** | The quickstart above. SQLite and filesystem storage on one trusted workstation. |
+| **Self-hosted Node** | A production build, private persistent storage, an explicit HTTPS origin, access credentials and an operator-managed reverse proxy. Compose is available, but its current Dockerfile needs the vendor-input packaging fix and image validation before use. |
+| **Operator-hosted Cloudflare** | Provisioned Worker, D1, private R2, Queue and Container runner, plus Access policies, keys and integration broker configuration. Local startup does not create these resources. |
 
-The [scheduled cloud QA prompt](docs/cloud-agent-instructions.md) and [PR sweep prompt](docs/pr-sweep-agent-instructions.md) describe repository-specific automation, not prerequisites for external local use.
+Follow the [self-hosting overview](docs-site/self-hosting/overview.mdx), [deployment reference](docs/deployment.md), and [upgrade and recovery guide](docs/upgrading.md) for prerequisites and operational steps. Linux is the container target; validate the exact image and platform before deployment.
+
+## Documentation and contributing
+
+Start with the [documentation home](docs-site/index.mdx) or [full quickstart](docs-site/quickstart.mdx). The [API reference](docs/api.md), [configuration](docs/configuration.md), [trust model](docs/trust-model.md) and [observability guide](docs/observability.md) cover deeper setup and operation.
+
+To contribute, read [Contributing](CONTRIBUTING.md), the [contributor guide](docs-site/contributing.mdx), [agent instructions](AGENTS.md) and [domain vocabulary](CONCEPTS.md). See [Security](SECURITY.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and [release and publication policy](docs/releases.md) for reporting and release decisions.
+
+The [scheduled cloud QA prompt](docs/cloud-agent-instructions.md) and [PR sweep prompt](docs/pr-sweep-agent-instructions.md) are repository-specific automation references.
