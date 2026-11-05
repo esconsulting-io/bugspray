@@ -95,7 +95,7 @@ export function createRecordsPilotAdapters(context: { scope: RegistryScope; acti
     return validateRecordsControl(c, scope, now());
   }
   async function readPublic(url: string, signal: AbortSignal, limit = 1024 * 1024) {
-    const response = await fetcher(url, { signal, redirect: "error", cache: "no-store" });
+    const response = await fetcher(url, { signal, redirect: "manual", cache: "no-store" });
     if (!response.ok) { await response.body?.cancel(); throw new Error("records_preview_unavailable"); }
     return boundedBytes(response, limit);
   }

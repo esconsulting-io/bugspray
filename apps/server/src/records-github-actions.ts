@@ -50,7 +50,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
           const url = new URL(response.headers.get("Location") || ""); await response.body?.cancel();
           if (url.protocol !== "https:" || url.username || url.password || url.port || ![".blob.core.windows.net", ".actions.githubusercontent.com"].some(suffix => url.hostname.endsWith(suffix))) throw new Error("records_artifact_redirect_rejected");
           // Signed download URL receives no App token. Never log it or allow another redirect.
-          archive = await fetch(url, { signal, redirect: "error" });
+          archive = await fetch(url, { signal, redirect: "manual" });
           if (!archive.ok) { await archive.body?.cancel(); throw new Error("records_artifact_download_failed"); }
         }
         return { text: readActionsJsonZip(await boundedBytes(archive, 1024 * 1024), operation.file, 768 * 1024) };

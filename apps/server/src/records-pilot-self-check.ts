@@ -29,9 +29,14 @@ const actions: RecordsActions = async op => {
   if (op.kind === "artifact") return { text: JSON.stringify(op.runId === 20 ? f.control : { schemaVersion: 1, approvalRunId: 20, request: f.request, result: result() }) };
   assert.equal(op.kind, "dispatch"); sends++; return { accepted: true };
 };
-const fetcher: typeof fetch = async url => String(url).endsWith("syncly-preview.json") ? Response.json({ schema_version: 1, repository: "SynclyUS/api", pr: f.control.declaration.apiPr,
+const fetcher: typeof fetch = async (url, init) => {
+  assert.equal(init?.redirect, "manual", "Workers supports manual redirect rejection");
+  const api = String(url).endsWith("syncly-preview.json");
+  if ((api && mode === "api-redirect") || (!api && mode === "html-redirect")) return new Response(null, { status: 302, headers: { Location: "https://foreign.example/rejected" } });
+  return api ? Response.json({ schema_version: 1, repository: "SynclyUS/api", pr: f.control.declaration.apiPr,
   available: true, latest_ready: true, status: "READY", failure: null, requested: { sha: f.control.declaration.apiCandidate, generation_id: "synthetic-generation" },
   session_id: f.control.preview.api.sessionId, expires_at: f.control.preview.api.expiresAt, deployed: mode === "deployment-changed" ? { ...f.control.preview.api.deployed, generation_id: "replacement" } : f.control.preview.api.deployed }) : new Response(mode === "html-changed" ? "changed" : "synthetic HTML");
+};
 const adapters = () => createRecordsPilotAdapters({ scope: f.scope, actions, now: () => clock, fetch: fetcher })!;
 assert.equal(createRecordsPilotAdapters({ scope: { ...f.scope, workspaceId: "another" }, actions }), undefined);
 const db = new DatabaseSync(":memory:");
@@ -48,7 +53,7 @@ try {
   assert.equal(collected.status, "recorded");
   assert.equal((await bridge().collect(f.plan.id, f.control.declaration.pr, f.request.requestId)).status, "duplicate");
   assert.equal((await bridge().ciReport(f.control.declaration.pr)).attempts[0].status, "passed");
-  for (const next of ["html-changed", "deployment-changed", "baseline-failed"]) {
+  for (const next of ["html-changed", "deployment-changed", "baseline-failed", "api-redirect", "html-redirect"]) {
     mode = next; assert.equal((await bridge().ciReport(f.control.declaration.pr)).attempts[0].status, next === "baseline-failed" ? "blocked" : "invalidated", next);
   }
   for (const next of ["wrong-run", "duplicate-runs", "bot", "runner-changed"]) {

@@ -13,7 +13,8 @@ globalThis.fetch = async (input, init) => {
   const url = new URL(String(input));
   if (url.hostname.endsWith(".blob.core.windows.net")) {
     assert.equal(init?.headers, undefined, "never forward the App token to signed artifact storage");
-    assert.equal(init?.redirect, "error"); return new Response(archive);
+    assert.equal(init?.redirect, "manual", "Workers supports manual redirect rejection");
+    return mode === "download-redirect" ? new Response(null, { status: 302, headers: { Location: "https://foreign.example/rejected" } }) : new Response(archive);
   }
   assert.equal(url.origin, config.apiUrl);
   if (url.pathname.endsWith("/access_tokens")) {
@@ -40,7 +41,7 @@ try {
   await actions({ kind: "dispatch", request: f.request, approvalRunId: 20 }, signal); assert.equal(dispatched, 1);
   assert.deepEqual(await actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal), { text: "{}" });
   assert.equal(permission, JSON.stringify({ actions: "read" }));
-  for (const next of ["redirect", "wrong-run", "expired"]) { mode = next; await assert.rejects(actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal)); }
+  for (const next of ["redirect", "download-redirect", "wrong-run", "expired"]) { mode = next; await assert.rejects(actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal)); }
   assert.throws(() => directRecordsActions(config, 123, { ...repository, id: 999 }));
   await assert.rejects(actions({ kind: "dispatch", request: { ...f.request, command: "untrusted" }, approvalRunId: 20 } as never, signal));
 } finally { globalThis.fetch = original; }
