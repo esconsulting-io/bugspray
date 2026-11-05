@@ -97,6 +97,9 @@ const sharedBody={...oldBody,environment:shared.environment,deliveryPolicyDigest
 request={...sharedBody,requestId:await suiteCiRequestId(sharedBody)};authorization=shared.authorization;
 await provider.transport.dispatch(request,new AbortController().signal);assert.equal(dispatched,2);
 await provider.publish(request.pullRequestNumber,f.input.candidate.headCommit,shared.authorization.policyDigest,"passed",request);assert.equal(checks,2);
+const cancelled=new AbortController();cancelled.abort();
+await assert.rejects(provider.transport.dispatch(request,cancelled.signal),{name:"AbortError"});
+assert.equal(dispatched,2,"Even successful preview verification cannot dispatch after caller cancellation");
 fixturesMissing=true;await assert.rejects(provider.transport.readResult(request));fixturesMissing=false;
 fixtureOverride=nativeFixtures;await assert.rejects(provider.transport.readResult(request),"Historical native evidence cannot pass the existing-records collector");fixtureOverride=undefined;
 for(const bad of ["failed","unknown"]) {fixtures.receipts[0].status=bad;await assert.rejects(provider.transport.readResult(request));}fixtures.receipts[0].status="cleaned";

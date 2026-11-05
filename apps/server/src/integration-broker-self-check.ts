@@ -1,3 +1,5 @@
+import { workerRecordsActions } from "./records-pilot-provider.js";
+import { recordsPilotFixture } from "./records-pilot-fixture.js";
 import assert from "node:assert/strict";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
@@ -17,6 +19,9 @@ const env = {
     async fetch(request: Request) {
       received.push(request);
       const { pathname } = new URL(request.url);
+      if (pathname === "/internal/cancelled") {
+        return new Promise<Response>((_resolve,reject)=>request.signal.addEventListener("abort",()=>reject(new Error("synthetic caller cancelled")),{once:true}));
+      }
       if (pathname === "/internal/broken") {
         return Response.json({ error: "The GitHub installation does not belong to this tenant." }, { status: 403 });
       }
@@ -65,6 +70,25 @@ await assert.rejects(
   () => brokerStream(config, "/internal/broken", "abc-corp", {}),
   /does not belong to this tenant/
 );
+
+// Standing compositions carry their larger bounded exchange budget through the real client seam.
+const f = await recordsPilotFixture();
+const records = await workerRecordsActions({...env,BUGSPRAY_TENANT_ID:"syncly"},f.scope,{installationId:123,repository:{id:341532874,fullName:"SynclyUS/snc-spa"}});
+assert.ok(records);
+const originalTimeout=AbortSignal.timeout, timeoutBudgets:number[]=[];
+AbortSignal.timeout=(ms:number)=>{timeoutBudgets.push(ms);return originalTimeout(ms);};
+try {
+  await records({kind:"dispatch-standing",request:f.request,authorization:{kind:"standing-policy",schemaVersion:1,policyId:"syncly-records-full/v1",policyDigest:"a".repeat(64),declaration:f.control.declaration}},new AbortController().signal);
+  assert.equal(timeoutBudgets.at(-1),60000);
+  await records({kind:"suite-check",pr:f.request.pullRequestNumber,candidate:f.input.candidate.headCommit,policyDigest:"a".repeat(64),state:"passed",request:f.request},new AbortController().signal);
+  assert.equal(timeoutBudgets.at(-1),120000);
+  await records({kind:"main"},new AbortController().signal);
+  assert.equal(timeoutBudgets.at(-1),30000,"ordinary/manual broker exchanges keep their original deadline");
+  const caller=new AbortController();
+  const cancelled=brokerRequest(config,"/internal/cancelled","syncly",{},{signal:caller.signal,timeoutMs:60000});
+  caller.abort();await assert.rejects(cancelled,/synthetic caller cancelled/);
+  assert.equal(received.at(-1)!.signal.aborted,true,"caller cancellation reaches the service-binding Request");
+} finally { AbortSignal.timeout=originalTimeout; }
 
 const now = Math.floor(Date.now() / 1000);
 const signed = await new SignJWT({

@@ -1,3 +1,4 @@
+import { recordsBrokerOperationMs } from "./records-ci-timing.js";
 import type { RegistryScope } from "../../shared/suite-registry.js";
 import type { GitHubRepositoryRef } from "./github-app.js";
 import { githubAppConfig } from "./github-app.js";
@@ -12,8 +13,11 @@ export async function workerRecordsActions(env: BugsprayBindings, scope: Registr
   let actions: RecordsActions;
   if (broker) actions = (operation, signal) => {
     signal.throwIfAborted();
+    const timeoutMs = recordsBrokerOperationMs(operation);
+    // Only standing dispatch/passed-check compositions change the existing 30s exchange.
+    const options = timeoutMs > 15000 ? { signal, timeoutMs } : {};
     return brokerRequest(broker, "/internal/github/records-actions", env.BUGSPRAY_TENANT_ID,
-      { installationId: connection.installationId, repositoryId: connection.repository.id, repository: connection.repository.fullName, operation });
+      { installationId: connection.installationId, repositoryId: connection.repository.id, repository: connection.repository.fullName, operation }, options);
   };
   else {
     const config = githubAppConfig(env); if (!config) return undefined;

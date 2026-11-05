@@ -1,3 +1,4 @@
+import { RECORDS_CI_LEAF_MS } from "./records-ci-timing.js";
 import { previewBackendCommand } from "../../shared/preview-selection.js";
 import { AUTOMATIC_PR_CHECK, AUTOMATIC_PR_POLICY_PATH, standingAuthorizationSchema } from "../../shared/automatic-pr.js";
 import { z } from "zod";
@@ -38,7 +39,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
     const token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions });
     const prefix = `/repos/${RECORDS_REPOSITORY}`;
     async function read(path: string, init?: RequestInit) {
-      const response = await fetch(`${config.apiUrl}${prefix}${path}`, { ...init, signal, redirect: "manual", headers: {
+      const response = await fetch(`${config.apiUrl}${prefix}${path}`, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(RECORDS_CI_LEAF_MS)]), redirect: "manual", headers: {
         Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Bugspray-Records-CI", Authorization: `Bearer ${token}`, ...init?.headers
       } });
       if (!response.ok && response.status !== 302) { await response.body?.cancel(); throw new Error(`records_github_http_${response.status}`); }

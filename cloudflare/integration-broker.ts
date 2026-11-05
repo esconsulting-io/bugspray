@@ -1,3 +1,4 @@
+import { recordsBrokerOperationMs } from "../apps/server/src/records-ci-timing.js";
 import { createAutomaticRecordsProvider } from "../apps/server/src/automatic-pr-records.js";
 import { registryBindingSchema } from "../apps/shared/suite-registry.js";
 import { directRecordsActions, recordsActionsOperationSchema } from "../apps/server/src/records-github-actions.js";
@@ -142,7 +143,7 @@ export default {
           const repository = githubRepositoryRef(body);
           const operation = recordsActionsOperationSchema.parse(body.operation);
           const actions = directRecordsActions(githubConfig(env), installationId, repository);
-          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15000)]);
+          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(recordsBrokerOperationMs(operation))]);
           let result: unknown;
           if (operation.kind === "dispatch") {
             // A tenant cannot turn this service binding into an arbitrary Actions dispatcher.
@@ -152,10 +153,10 @@ export default {
             await adapters.transport.dispatch(operation.request, signal);
             result = { accepted: true };
           } else if (operation.kind === "dispatch-standing") {
-            await createAutomaticRecordsProvider({ actions }).transport.dispatch(operation.request, signal);
+            await createAutomaticRecordsProvider({ actions, signal }).transport.dispatch(operation.request, signal);
             result = { accepted: true };
           } else if (operation.kind === "suite-check") {
-            await createAutomaticRecordsProvider({ actions }).publish(operation.pr, operation.candidate, operation.policyDigest, operation.state, operation.request, operation.reason);
+            await createAutomaticRecordsProvider({ actions, signal }).publish(operation.pr, operation.candidate, operation.policyDigest, operation.state, operation.request, operation.reason);
             result = { accepted: true };
           } else result = await actions(operation, signal);
           await auditBestEffort(env, tenant.id, ["dispatch", "dispatch-standing"].includes(operation.kind) ? "DISPATCH_RECORDS_CI" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK" : "READ_RECORDS_CI", repository.fullName, 200);
