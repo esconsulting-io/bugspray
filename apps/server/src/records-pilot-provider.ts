@@ -6,7 +6,7 @@ import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker
 import { directRecordsActions, type RecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
 
-export async function workerRecordsPilotAdapters(env: BugsprayBindings, scope: RegistryScope, connection: { installationId: number; repository: GitHubRepositoryRef }) {
+export async function workerRecordsActions(env: BugsprayBindings, scope: RegistryScope, connection: { installationId: number; repository: GitHubRepositoryRef }) {
   if (scope.workspaceId !== "syncly" || scope.repository !== "synclyus/snc-spa" || scope.productId !== "87f62a55-8d3a-4a29-bad8-bbf07da8328e" || connection.repository.id !== 341532874) return undefined;
   const broker = await readIntegrationBrokerConfig(env);
   let actions: RecordsActions;
@@ -20,5 +20,10 @@ export async function workerRecordsPilotAdapters(env: BugsprayBindings, scope: R
     if (connection.repository.fullName.toLowerCase() !== "synclyus/snc-spa" || connection.repository.id !== 341532874) return undefined;
     actions = directRecordsActions(config, connection.installationId, connection.repository);
   }
-  return createRecordsPilotAdapters({ scope, actions });
+  return actions;
+}
+
+export async function workerRecordsPilotAdapters(env: BugsprayBindings, scope: RegistryScope, connection: { installationId: number; repository: GitHubRepositoryRef }) {
+  const actions = await workerRecordsActions(env, scope, connection);
+  return actions ? createRecordsPilotAdapters({ scope, actions }) : undefined;
 }

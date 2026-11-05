@@ -51,7 +51,21 @@ export function workerSuitePlanningCoordinator(env: BugsprayBindings) {
 }
 
 export function workerSuitePlanRuntime(env: BugsprayBindings, ci?: SuitePlanCiAdapters) {
-  return createSuitePlanRuntime({ store: createD1SuiteRegistryStore(env.DB), configuration: workerSuiteDiscovery(env).configuration,
+  const runtime = createSuitePlanRuntime({ store: createD1SuiteRegistryStore(env.DB), configuration: workerSuiteDiscovery(env).configuration,
     coordinator: workerSuitePlanningCoordinator(env), inventoryProvider: installationId => readInventoryProvider(env, installationId),
     ci: ci ?? ((scope, connection) => workerRecordsPilotAdapters(env, scope, connection)) });
+  return async () => {
+    const value = await runtime();
+    if (value.status !== "available" || env.BUGSPRAY_AUTOMATIC_PR_ENABLED !== "1") return value;
+    const manualReport = value.bridge.ciReport;
+    return { ...value, bridge: { ...value.bridge, ciReport: async (pr: number) => {
+      const report = await manualReport(pr);
+      try {
+        const { readAutomaticPrCi } = await import("./automatic-pr-runtime.js");
+        const automatic = await readAutomaticPrCi(env, pr);
+        if (automatic) report.attempts = report.attempts.map(a=>automatic.attempts.find(b=>b.request.requestId===a.request.requestId) ?? a);
+      } catch { /* Preserve fail-closed manual projection if automatic providers are unavailable. */ }
+      return report;
+    } } };
+  };
 }

@@ -19,7 +19,7 @@ globalThis.fetch = async (input, init) => {
   assert.equal(url.origin, config.apiUrl);
   if (url.pathname.endsWith("/access_tokens")) {
     const body = JSON.parse(String(init?.body)); assert.deepEqual(body.repository_ids, [repository.id]);
-    assert.ok([JSON.stringify({ actions: "read" }), JSON.stringify({ actions: "write" }), JSON.stringify({ contents: "read" })].includes(JSON.stringify(body.permissions)));
+    assert.ok([JSON.stringify({ actions: "read" }), JSON.stringify({ actions: "write" }), JSON.stringify({ contents: "read" }), JSON.stringify({ pull_requests: "read" }), JSON.stringify({ checks: "write" })].includes(JSON.stringify(body.permissions)));
     permission = JSON.stringify(body.permissions); return Response.json({ token: "synthetic-scoped-token" });
   }
   const headers = new Headers(init?.headers); assert.equal(headers.get("Authorization"), "Bearer synthetic-scoped-token");
@@ -28,7 +28,11 @@ globalThis.fetch = async (input, init) => {
     assert.equal(permission, JSON.stringify({ actions: "write" }));
     const dispatchedBody = JSON.parse(String(init?.body));
     assert.deepEqual(JSON.parse(dispatchedBody.inputs.request_json), f.request);
-    assert.deepEqual({ ...dispatchedBody, inputs: { ...dispatchedBody.inputs, request_json: undefined } }, { ref: "main", inputs: { profile: "records-bugspray", request_json: undefined, approval_run_id: "20" } });
+    if (dispatchedBody.inputs.standing_policy_json) {
+      assert.equal(dispatchedBody.inputs.approval_run_id, undefined);
+      assert.equal(dispatchedBody.inputs.profile, "records-bugspray");
+      assert.equal(JSON.parse(dispatchedBody.inputs.standing_policy_json).kind, "standing-policy");
+    } else assert.deepEqual({ ...dispatchedBody, inputs: { ...dispatchedBody.inputs, request_json: undefined } }, { ref: "main", inputs: { profile: "records-bugspray", request_json: undefined, approval_run_id: "20" } });
     dispatched++; return new Response(null, { status: 204 });
   }
   if (url.pathname.endsWith("/zip")) return new Response(null, { status: 302, headers: { Location: mode === "redirect" ? "https://foreign.example/token-should-never-arrive" : "https://synthetic.blob.core.windows.net/signed?not-a-real-secret" } });
@@ -39,6 +43,11 @@ try {
   const actions = directRecordsActions(config, 123, repository), signal = new AbortController().signal;
   await actions({ kind: "main" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
   await actions({ kind: "dispatch", request: f.request, approvalRunId: 20 }, signal); assert.equal(dispatched, 1);
+  await actions({ kind: "dispatch-standing", request: f.request, authorization: { kind: "standing-policy", schemaVersion: 1, policyId: "syncly-records-full/v1", policyDigest: "a".repeat(64), declaration: f.control.declaration } }, signal);
+  assert.equal(dispatched, 2);
+  await actions({ kind: "pr", pr: 3660 }, signal); assert.equal(permission, JSON.stringify({ pull_requests: "read" }));
+  await actions({ kind: "standing-policy" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
+  await actions({ kind: "preview-runs" }, signal); assert.equal(permission, JSON.stringify({ actions: "read" }));
   assert.deepEqual(await actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal), { text: "{}" });
   assert.equal(permission, JSON.stringify({ actions: "read" }));
   for (const next of ["redirect", "download-redirect", "wrong-run", "expired"]) { mode = next; await assert.rejects(actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal)); }

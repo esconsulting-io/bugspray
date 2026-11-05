@@ -57,7 +57,7 @@ const manifestSchema = z.object({
     passwordAuth: z.boolean()
   }).strict(),
   acceptLegacyRunnerCallbacks: z.boolean().default(false),
-  suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional() }).strict().optional(),
+  suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional(), automaticPrEnabled: z.boolean().default(false), hostedAiEnabled: z.boolean().default(false) }).strict().optional(),
   integrationBroker: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("direct") }).strict(),
     z.object({
@@ -496,6 +496,7 @@ function renderConfig(manifest: TenantManifest) {
       migrations_dir: "../../migrations"
     }],
     r2_buckets: [{ binding: "ARTIFACTS", bucket_name: manifest.artifactsBucket }],
+    ...(manifest.suiteInventory?.hostedAiEnabled ? { ai: { binding: "AI" } } : {}),
     queues: {
       producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }],
       consumers: [{
@@ -517,6 +518,8 @@ function renderConfig(manifest: TenantManifest) {
       BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
       ...(manifest.suiteInventory ? { BUGSPRAY_SUITE_PRODUCT_ID: manifest.suiteInventory.productId, BUGSPRAY_SUITE_MANIFEST_PATH: manifest.suiteInventory.manifestPath } : {}),
       ...(manifest.suiteInventory?.planningPolicy ? { BUGSPRAY_SUITE_PLANNING_POLICY: JSON.stringify(manifest.suiteInventory.planningPolicy) } : {}),
+      ...(manifest.suiteInventory?.automaticPrEnabled ? { BUGSPRAY_AUTOMATIC_PR_ENABLED: "1" } : {}),
+      ...(manifest.suiteInventory?.hostedAiEnabled ? { BUGSPRAY_SUITE_HOSTED_AI_ENABLED: "1" } : {}),
       ...(manifest.acceptLegacyRunnerCallbacks ? { BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1" } : {}),
       BUGSPRAY_TENANT_ID: manifest.id,
       BUGSPRAY_TENANT_NAME: manifest.name,

@@ -1,3 +1,4 @@
+import { reconcileAutomaticPrs } from "../apps/server/src/automatic-pr-runtime.js";
 import { cleanupCatalogVideos } from "../apps/server/src/catalog-videos.js";
 import { r2CatalogVideoStorage } from "../apps/server/src/catalog-video-storage.js";
 import { createD1CatalogStore } from "../apps/server/src/catalog-d1.js";
@@ -54,7 +55,7 @@ import {
   run,
   statement,
   type BugsprayBindings,
-  type RunnerQueueMessage
+  type ReproQueueMessage
 } from "../apps/server/src/cloudflare-storage.js";
 import { readTenantDeployment, requestMatchesTenantOrigin } from "../apps/server/src/tenant.js";
 import { authenticateManagedServiceToken } from "../apps/server/src/service-tokens.js";
@@ -193,7 +194,7 @@ export default {
     return withSecurityHeaders(response, tenant.id);
   },
 
-  async queue(batch: MessageBatch<RunnerQueueMessage>, requestBindings: WorkerBindings) {
+  async queue(batch: MessageBatch<ReproQueueMessage>, requestBindings: WorkerBindings) {
     const tenant = readTenantDeployment(requestBindings);
     if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") {
       for (const message of batch.messages) {
@@ -216,6 +217,12 @@ export default {
       return;
     }
     for (const message of batch.messages) {
+      if (message.body?.kind === "automatic-pr") {
+        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
+        try { await reconcileAutomaticPrs(requestBindings); message.ack(); }
+        catch { message.retry({ delaySeconds: 60 }); }
+        continue;
+      }
       const jobId = message.body?.jobId;
       const tenantId = message.body?.tenantId;
       const token = message.body?.token;
@@ -402,24 +409,15 @@ export default {
     if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") return;
     context.waitUntil(runScheduledMaintenance(requestBindings));
   }
-} satisfies ExportedHandler<WorkerBindings, RunnerQueueMessage>;
+} satisfies ExportedHandler<WorkerBindings, ReproQueueMessage>;
 
 async function runScheduledMaintenance(requestBindings: WorkerBindings) {
   const errors: unknown[] = [];
-  try {
-    await runScheduledCleanup(requestBindings);
-  } catch (error) {
-    errors.push(error);
-  }
-  try {
-    await emitOperationalHealth(requestBindings);
-  } catch (error) {
-    errors.push(error);
+  for (const task of [runScheduledCleanup, reconcileAutomaticPrs, emitOperationalHealth]) {
+    try { await task(requestBindings); } catch (error) { errors.push(error); }
   }
   if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) {
-    throw new AggregateError(errors, "Scheduled cleanup and operational health checks failed.");
-  }
+  if (errors.length > 1) throw new AggregateError(errors, "Scheduled maintenance tasks failed.");
 }
 
 async function handleMcpRequest(
@@ -701,7 +699,7 @@ function writeRunnerCleanupFailure(error: unknown, tenantId: string, jobId: stri
 }
 
 function retryRunnerDeferFailure(
-  message: Message<RunnerQueueMessage>,
+  message: Message<ReproQueueMessage>,
   event: "runner_claim_recovery_defer_failed" | "runner_capacity_defer_failed",
   error: unknown,
   tenantId: string,
