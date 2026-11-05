@@ -1,3 +1,4 @@
+import { scheduleAutomaticPr } from "./automatic-pr-runtime.js";
 import { workerCandidateInventoryImports } from "./suite-inventory-provider.js";
 import type {
   PrRun,
@@ -181,6 +182,10 @@ export async function receiveGitHubWebhook(
     console.error("Candidate inventory import failed", error);
     inventory = { status: "import_error", reason: "Inventory persistence failed; retry the delivery." };
   }
+  // Separate durable registered-suite orchestration; never starts the advisory browser sweep.
+  try { await scheduleAutomaticPr(env, event, request.event); }
+  catch { console.warn("Automatic PR scheduling unavailable", { kind: "provider_or_storage_unavailable" });
+    return logWebhookAttempt(env, attempt, { status: 503, outcome: "error", body: { error: "Automatic PR scheduling unavailable; retry delivery." }, error: "automatic_pr_schedule_unavailable" }); }
   // A signed delivery stays valid forever, so anyone holding a captured one could replay it after
   // its run finished and open a fresh run and check run on the same commit indefinitely.
   const alreadyProcessed = await first<{ id: string; pr_run_id: string | null }>(

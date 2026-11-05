@@ -21,6 +21,7 @@ interface RenderedConfig {
   routes: Array<{ pattern: string }>;
   r2_buckets: Array<{ bucket_name: string }>;
   services: unknown;
+  ai?: { binding: string };
 }
 const readConfig = (filename: string) => JSON.parse(readFileSync(filename, "utf8")) as RenderedConfig;
 
@@ -82,6 +83,15 @@ try {
   const external = readConfig(generated(externalId));
   assert.equal(external.vars.BUGSPRAY_SUITE_PRODUCT_ID, manifest.suiteInventory.productId);
   assert.equal(external.vars.BUGSPRAY_SUITE_MANIFEST_PATH, manifest.suiteInventory.manifestPath);
+  assert.equal(external.ai, undefined);
+  assert.equal(external.vars.BUGSPRAY_AUTOMATIC_PR_ENABLED, undefined);
+  assert.equal(external.vars.BUGSPRAY_SUITE_HOSTED_AI_ENABLED, undefined);
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, automaticPrEnabled: true, hostedAiEnabled: true } });
+  assert.equal(run("config", "--", externalId).status, 0);
+  const automatic = readConfig(generated(externalId));
+  assert.deepEqual(automatic.ai, { binding: "AI" });
+  assert.equal(automatic.vars.BUGSPRAY_AUTOMATIC_PR_ENABLED, "1");
+  assert.equal(automatic.vars.BUGSPRAY_SUITE_HOSTED_AI_ENABLED, "1");
   const planningPolicy = { schemaVersion: 1, version: "synthetic-policy", revision: "a".repeat(40),
     scope: { workspaceId: externalId, repository: "example/synthetic-app", productId: manifest.suiteInventory.productId },
     smokeSuiteIds: ["smoke"], dependencySuiteIds: [], fallbackSuiteIds: ["smoke"] };

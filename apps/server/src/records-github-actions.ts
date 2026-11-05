@@ -1,16 +1,24 @@
+import { AUTOMATIC_PR_CHECK, AUTOMATIC_PR_POLICY_PATH, standingAuthorizationSchema } from "../../shared/automatic-pr.js";
 import { z } from "zod";
 import { createInstallationToken, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { boundedBytes, readActionsJsonZip } from "./github-actions-artifact.js";
 import { RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
+
 import { suiteCiRequestSchema } from "../../shared/suite-ci.js";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("main") }).strict(),
+  z.object({ kind: z.literal("pr"), pr: id }).strict(),
+  z.object({ kind: z.literal("preview-runs") }).strict(),
+  z.object({ kind: z.literal("standing-policy") }).strict(),
+  z.object({ kind: z.literal("suite-check"), pr: id, candidate: z.string().regex(/^[a-f0-9]{40}$/), policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    state: z.enum(["pending","passed","failed"]), request: suiteCiRequestSchema.optional() }).strict(),
+  z.object({ kind: z.literal("dispatch-standing"), request: suiteCiRequestSchema, authorization: standingAuthorizationSchema }).strict(),
   z.object({ kind: z.literal("runs") }).strict(),
   z.object({ kind: z.literal("baseline"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   z.object({ kind: z.literal("run"), runId: id }).strict(),
-  z.object({ kind: z.literal("artifact"), runId: id, artifactId: id, file: z.enum(["approval.json", "result.json", "outcomes.json"]) }).strict(),
+  z.object({ kind: z.literal("artifact"), runId: id, artifactId: id, file: z.enum(["approval.json", "result.json", "outcomes.json", "bugspray-preview.json"]) }).strict(),
   z.object({ kind: z.literal("artifacts"), runId: id }).strict(),
   z.object({ kind: z.literal("dispatch"), request: suiteCiRequestSchema, approvalRunId: id }).strict()
 ]);
@@ -23,7 +31,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
   if (repository.id !== 341532874 || repository.fullName.toLowerCase() !== RECORDS_REPOSITORY) throw new Error("records_repository_not_approved");
   return async (raw, signal) => {
     const operation = recordsActionsOperationSchema.parse(raw);
-    const permissions: Record<string, "read" | "write"> = operation.kind === "main" ? { contents: "read" } : { actions: operation.kind === "dispatch" ? "write" : "read" };
+    const permissions: Record<string, "read" | "write"> = ["main", "standing-policy"].includes(operation.kind) ? { contents: "read" } : operation.kind === "pr" ? { pull_requests: "read" } : operation.kind === "suite-check" ? { checks: "write" } : { actions: ["dispatch", "dispatch-standing"].includes(operation.kind) ? "write" : "read" };
     const token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions });
     const prefix = `/repos/${RECORDS_REPOSITORY}`;
     async function read(path: string, init?: RequestInit) {
@@ -35,8 +43,34 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
     }
     const json = async (path: string) => JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await boundedBytes(await read(path), 1024 * 1024)));
     const workflow = encodeURIComponent(RECORDS_WORKFLOW.split("/").at(-1)!);
+    async function dispatchInputs(inputs: Record<string, string>) {
+      const body = JSON.stringify({ ref: "main", inputs });
+      if (body.length > 60000) throw new Error("records_dispatch_budget_exhausted");
+      const response = await read(`/actions/workflows/${workflow}/dispatches`, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      await response.body?.cancel();
+      if (response.status !== 204) throw new Error("records_dispatch_not_accepted");
+      return { accepted: true };
+    }
     switch (operation.kind) {
       case "main": return json("/git/ref/heads/main");
+      case "pr": return json(`/pulls/${operation.pr}`);
+      case "preview-runs": return json("/actions/workflows/pr-preview-deploy.yml/runs?per_page=100");
+      case "suite-check": {
+        const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
+        const previous = z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable() })).max(100) }).parse(await json(`/commits/${operation.candidate}/check-runs?check_name=${encodeURIComponent(AUTOMATIC_PR_CHECK)}&per_page=100`)).check_runs.filter(r=>r.name === AUTOMATIC_PR_CHECK && r.external_id === externalId);
+        if (previous.length > 1) throw new Error("automatic_duplicate_checks");
+        const completed = operation.state !== "pending";
+        const body = JSON.stringify({ name: AUTOMATIC_PR_CHECK, head_sha: operation.candidate, external_id: externalId,
+          status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: operation.state === "passed" ? "success" : "failure" } : {}),
+          output: { title: "Registered suite validation", summary: operation.state === "passed" ? "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory." : operation.state === "failed" ? "Registered suite evidence failed, is incomplete, or no longer matches the candidate. Browser exploration is advisory." : "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory." } });
+        const response = await read(previous.length ? `/check-runs/${previous[0].id}` : "/check-runs", { method: previous.length ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body });
+        await response.body?.cancel(); return { accepted: true };
+      }
+      case "standing-policy": return json(`/contents/${AUTOMATIC_PR_POLICY_PATH}?ref=main`);
+      case "dispatch-standing": {
+        if (operation.request.identity.scope.repository !== RECORDS_REPOSITORY) throw new Error("records_standing_binding");
+        return dispatchInputs({ profile: "records-bugspray", request_json: JSON.stringify(operation.request), standing_policy_json: JSON.stringify(operation.authorization) });
+      }
       case "baseline": return json(`/actions/runs?head_sha=${operation.candidate}&per_page=100`);
       case "runs": return json(`/actions/workflows/${workflow}/runs?event=workflow_dispatch&branch=main&per_page=100`);
       case "run": return json(`/actions/runs/${operation.runId}`);
@@ -58,12 +92,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
       case "dispatch": {
         const request = operation.request;
         if (request.identity.scope.repository !== RECORDS_REPOSITORY || !request.deliveryPolicyDigest) throw new Error("records_dispatch_binding");
-        const body = JSON.stringify({ ref: "main", inputs: { profile: "records-bugspray", request_json: JSON.stringify(request), approval_run_id: String(operation.approvalRunId) } });
-        if (body.length > 60000) throw new Error("records_dispatch_budget_exhausted");
-        const response = await read(`/actions/workflows/${workflow}/dispatches`, { method: "POST", headers: { "Content-Type": "application/json" }, body });
-        await response.body?.cancel();
-        if (response.status !== 204) throw new Error("records_dispatch_not_accepted");
-        return { accepted: true };
+        return dispatchInputs({ profile: "records-bugspray", request_json: JSON.stringify(request), approval_run_id: String(operation.approvalRunId) });
       }
     }
   };

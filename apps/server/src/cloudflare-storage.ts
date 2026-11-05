@@ -7,10 +7,13 @@ export const RUNNER_CAPACITY_RETRY_DELAY_SECONDS = 15;
 export const RUNNER_CLAIM_TTL_SECONDS = 2 * 60;
 
 export type BugsprayBindings = {
+  AI?: Ai;
+  BUGSPRAY_AUTOMATIC_PR_ENABLED?: string;
+  BUGSPRAY_SUITE_HOSTED_AI_ENABLED?: string;
   ASSETS: Fetcher;
   ARTIFACTS: R2Bucket;
   DB: D1Database;
-  REPRO_QUEUE: Queue<RunnerQueueMessage>;
+  REPRO_QUEUE: Queue<ReproQueueMessage>;
   REPRO_CONTAINER: DurableObjectNamespace;
   INTEGRATION_BROKER?: Fetcher;
   BUGSPRAY_ADMIN_PASSWORD?: string;
@@ -49,7 +52,10 @@ export type BugsprayBindings = {
   QA_SUITE_TOKEN: string;
 };
 
+export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; jobId?: never; token?: never };
+export type ReproQueueMessage = RunnerQueueMessage | AutomaticPrQueueMessage;
 export type RunnerQueueMessage = {
+  kind?: "runner";
   jobId: string;
   tenantId?: string;
   token: string;

@@ -1,3 +1,4 @@
+import { createAutomaticRecordsProvider } from "../apps/server/src/automatic-pr-records.js";
 import { registryBindingSchema } from "../apps/shared/suite-registry.js";
 import { directRecordsActions, recordsActionsOperationSchema } from "../apps/server/src/records-github-actions.js";
 import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-adapter.js";
@@ -150,8 +151,14 @@ export default {
             if (!adapters) throw badRequest("Records scope is not approved.");
             await adapters.transport.dispatch(operation.request, signal);
             result = { accepted: true };
+          } else if (operation.kind === "dispatch-standing") {
+            await createAutomaticRecordsProvider({ actions }).transport.dispatch(operation.request, signal);
+            result = { accepted: true };
+          } else if (operation.kind === "suite-check") {
+            await createAutomaticRecordsProvider({ actions }).publish(operation.pr, operation.candidate, operation.policyDigest, operation.state, operation.request);
+            result = { accepted: true };
           } else result = await actions(operation, signal);
-          await auditBestEffort(env, tenant.id, operation.kind === "dispatch" ? "DISPATCH_RECORDS_CI" : "READ_RECORDS_CI", repository.fullName, 200);
+          await auditBestEffort(env, tenant.id, ["dispatch", "dispatch-standing"].includes(operation.kind) ? "DISPATCH_RECORDS_CI" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK" : "READ_RECORDS_CI", repository.fullName, 200);
           return json(result);
         }
         if (url.pathname === "/internal/github/pull-request/suite-evidence") {
