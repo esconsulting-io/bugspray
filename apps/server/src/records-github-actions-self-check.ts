@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { directRecordsActions } from "./records-github-actions.js";
+import { recordsPilotFixture } from "./records-pilot-fixture.js";
+const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const config = { appId: "123", slug: "synthetic", privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(), apiUrl: "https://synthetic-github.example", webhookSecret: "" };
+const repository = { id: 341532874, fullName: "SynclyUS/snc-spa" }, f = await recordsPilotFixture();
+const archive = execFileSync("python3", ["-c", "import io,zipfile,sys\nb=io.BytesIO()\nwith zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED) as z:z.writestr('result.json','{}')\nsys.stdout.buffer.write(b.getvalue())"]);
+let mode = "normal", permission = "", dispatched = 0;
+const original = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (url.hostname.endsWith(".blob.core.windows.net")) {
+    assert.equal(init?.headers, undefined, "never forward the App token to signed artifact storage");
+    assert.equal(init?.redirect, "error"); return new Response(archive);
+  }
+  assert.equal(url.origin, config.apiUrl);
+  if (url.pathname.endsWith("/access_tokens")) {
+    const body = JSON.parse(String(init?.body)); assert.deepEqual(body.repository_ids, [repository.id]);
+    assert.ok([JSON.stringify({ actions: "read" }), JSON.stringify({ actions: "write" }), JSON.stringify({ contents: "read" })].includes(JSON.stringify(body.permissions)));
+    permission = JSON.stringify(body.permissions); return Response.json({ token: "synthetic-scoped-token" });
+  }
+  const headers = new Headers(init?.headers); assert.equal(headers.get("Authorization"), "Bearer synthetic-scoped-token");
+  assert.equal(init?.redirect, "manual");
+  if (url.pathname.endsWith("/dispatches")) {
+    assert.equal(permission, JSON.stringify({ actions: "write" }));
+    const dispatchedBody = JSON.parse(String(init?.body));
+    assert.deepEqual(JSON.parse(dispatchedBody.inputs.request_json), f.request);
+    assert.deepEqual({ ...dispatchedBody, inputs: { ...dispatchedBody.inputs, request_json: undefined } }, { ref: "main", inputs: { profile: "records-bugspray", request_json: undefined, approval_run_id: "20" } });
+    dispatched++; return new Response(null, { status: 204 });
+  }
+  if (url.pathname.endsWith("/zip")) return new Response(null, { status: 302, headers: { Location: mode === "redirect" ? "https://foreign.example/token-should-never-arrive" : "https://synthetic.blob.core.windows.net/signed?not-a-real-secret" } });
+  if (url.pathname.endsWith("/artifacts/31")) return Response.json({ workflow_run: { id: mode === "wrong-run" ? 999 : 30 }, expired: mode === "expired", size_in_bytes: archive.length });
+  return Response.json({ object: { sha: f.control.runnerCommit } });
+};
+try {
+  const actions = directRecordsActions(config, 123, repository), signal = new AbortController().signal;
+  await actions({ kind: "main" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
+  await actions({ kind: "dispatch", request: f.request, approvalRunId: 20 }, signal); assert.equal(dispatched, 1);
+  assert.deepEqual(await actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal), { text: "{}" });
+  assert.equal(permission, JSON.stringify({ actions: "read" }));
+  for (const next of ["redirect", "wrong-run", "expired"]) { mode = next; await assert.rejects(actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal)); }
+  assert.throws(() => directRecordsActions(config, 123, { ...repository, id: 999 }));
+  await assert.rejects(actions({ kind: "dispatch", request: { ...f.request, command: "untrusted" }, approvalRunId: 20 } as never, signal));
+} finally { globalThis.fetch = original; }
+console.log("Records GitHub transport: fixed main workflow, per-repository least scopes, bounded authenticated ZIP, safe redirects and rejected external input passed");

@@ -82,6 +82,16 @@ try {
   const external = readConfig(generated(externalId));
   assert.equal(external.vars.BUGSPRAY_SUITE_PRODUCT_ID, manifest.suiteInventory.productId);
   assert.equal(external.vars.BUGSPRAY_SUITE_MANIFEST_PATH, manifest.suiteInventory.manifestPath);
+  const planningPolicy = { schemaVersion: 1, version: "synthetic-policy", revision: "a".repeat(40),
+    scope: { workspaceId: externalId, repository: "example/synthetic-app", productId: manifest.suiteInventory.productId },
+    smokeSuiteIds: ["smoke"], dependencySuiteIds: [], fallbackSuiteIds: ["smoke"] };
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy } });
+  assert.equal(run("config", "--", externalId).status, 0);
+  assert.deepEqual(JSON.parse(readConfig(generated(externalId)).vars.BUGSPRAY_SUITE_PLANNING_POLICY), planningPolicy);
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy: { ...planningPolicy, scope: { ...planningPolicy.scope, workspaceId: "foreign" } } } });
+  assert.notEqual(run("config", "--", externalId).status, 0);
+  save(manifest);
+
   assert.deepEqual(external.services, [{ binding: "INTEGRATION_BROKER", service: manifest.integrationBroker.serviceName }]);
   assert.equal(external.vars.BUGSPRAY_HUMAN_AUTH_MODE, "cloudflare-access");
   assert.equal(external.vars.BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS, undefined);
