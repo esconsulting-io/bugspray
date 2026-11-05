@@ -53,9 +53,10 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
   async function preview(pr: number, candidate: string, revision: string) {
     const p = await policy(); await current(pr, candidate);
     if (await main() !== revision) throw new Error("standing_runner_main_changed");
-    const publications = z.object({ workflow_runs: z.array(z.object({ id: positive, display_title: z.string(), path: z.string(), status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, repository: z.object({ id: positive, full_name: z.string() }) })).max(100) }).parse(await actions({ kind: "preview-runs" }, signal())).workflow_runs;
+    const publications = z.object({ workflow_runs: z.array(z.object({ id: positive, display_title: z.string(), path: z.string(), event: z.string(), status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, repository: z.object({ id: positive, full_name: z.string() }) })).max(100) }).parse(await actions({ kind: "preview-runs" }, signal())).workflow_runs;
     const published = publications.filter(r => r.display_title === `SPA preview automatic PR ${pr}` && r.path === ".github/workflows/pr-preview-deploy.yml").sort((a,b)=>b.id-a.id)[0];
     if (!published || published.status !== "completed" || published.conclusion !== "success") return null;
+    if (published.event !== "pull_request_target") throw new Error("standing_publication_event");
     // Authenticated attestation is emitted by trusted main publisher tooling after controller
     // activation. It is separate from candidate-controlled bundle bytes and requires no new host.
     if (published.repository.id !== p.repositoryId || published.repository.full_name.toLowerCase() !== RECORDS_REPOSITORY) throw new Error("standing_publication_repository");
