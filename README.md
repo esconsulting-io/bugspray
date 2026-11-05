@@ -36,7 +36,7 @@ pnpm install --frozen-lockfile
 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 pnpm dev
 ```
 
-Open **[http://127.0.0.1:3737](http://127.0.0.1:3737)**. Go to **Products → New product** to start your catalog. The findings inbox starts empty; use the [synthetic HTTP submission example](docs/api.md#submit-through-http) to try adding a finding without running code. Stop the server with Ctrl-C.
+Open **[http://127.0.0.1:3737](http://127.0.0.1:3737)**. Go to **Catalog → New product** to start your catalog. The findings inbox starts empty; use the [synthetic HTTP submission example](docs/api.md#submit-through-http) to try adding a finding without running code. Stop the server with Ctrl-C.
 
 No Cloudflare account, provider credentials or browser installation is needed to browse and author local catalog records or store findings. Repository access is currently required. This is preparation for a future public release; licensing and bundled AgentFlow package redistribution remain owner decisions. See the [release policy](docs/releases.md).
 
