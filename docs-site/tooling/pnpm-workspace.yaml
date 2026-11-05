@@ -1,5 +1,6 @@
 packages:
   - .
+nodeLinker: hoisted
 allowBuilds:
   '@scarf/scarf': false
   esbuild: true

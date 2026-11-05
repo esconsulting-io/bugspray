@@ -1,0 +1,35 @@
+name: Deploy to Mintlify
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs-site/**
+      - .github/workflows/mintlify.yml
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: mintlify-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.0.10
+        with:
+          version: 11.1.2
+          run_install: false
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: 22.19.0
+      - name: Install isolated documentation tools
+        run: pnpm --dir docs-site/tooling install --frozen-lockfile
+      - name: Publish docs-site with GitHub OIDC
+        run: ./docs-site/tooling/node_modules/.bin/mint deploy --subdomain bugspray --directory docs-site
