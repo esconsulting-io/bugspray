@@ -2,4 +2,7 @@ import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 export function initializeSuiteCiDelivery(db: DatabaseSync) {
   db.exec(readFileSync(new URL("../../../migrations/0047_suite_ci_deliveries.sql", import.meta.url), "utf8"));
+  if (!db.prepare("PRAGMA table_info(suite_ci_deliveries)").all().some(column=>column.name === "admission_version")) {
+    for (const migration of ["0049_automatic_pr_work.sql", "0050_automatic_pr_reconciliation.sql"]) db.exec(readFileSync(new URL(`../../../migrations/${migration}`, import.meta.url), "utf8"));
+  }
 }

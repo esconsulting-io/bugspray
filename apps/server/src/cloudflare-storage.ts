@@ -52,7 +52,7 @@ export type BugsprayBindings = {
   QA_SUITE_TOKEN: string;
 };
 
-export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; jobId?: never; token?: never };
+export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; jobId?: never; token?: never };
 export type ReproQueueMessage = RunnerQueueMessage | AutomaticPrQueueMessage;
 export type RunnerQueueMessage = {
   kind?: "runner";

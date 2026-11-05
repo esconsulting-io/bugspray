@@ -20,6 +20,8 @@ const requestIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
 // The context is established by a trusted authorized coordinator, never from request-body fields.
 export function createSuiteCiDelivery(context: {
   scope: unknown; store: SuiteRegistryStore;
+  // Trusted server composition only; never selected by request JSON or model output.
+  admission?: "standing-request/v2";
   readCurrent(pr: number, signal: AbortSignal): Promise<SuiteCiActive>;
   readInventory(binding: RegistryBinding): Promise<SuiteInventory>;
   readPolicy(signal: AbortSignal, request: SuiteCiRequest): Promise<unknown>;
@@ -74,9 +76,9 @@ export function createSuiteCiDelivery(context: {
       const blockers = await readiness(request).catch(() => ["ci_readiness_unavailable"]);
       const token = crypto.randomUUID();
       await store.batch([{ sql: `INSERT INTO suite_ci_deliveries
-        (workspace_id,repository,product_id,request_id,pull_request_number,plan_id,attempt,request_json,claim_token,delivery_status,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,'reserved',?) ON CONFLICT DO NOTHING`,
-        values: [...values, request.requestId, request.pullRequestNumber, request.planId, request.attempt, JSON.stringify(request), token, new Date(now()).toISOString()] }]);
+        (workspace_id,repository,product_id,request_id,pull_request_number,plan_id,attempt,request_json,claim_token,delivery_status,created_at,admission_version)
+        VALUES (?,?,?,?,?,?,?,?,?,'reserved',?,?) ON CONFLICT DO NOTHING`,
+        values: [...values, request.requestId, request.pullRequestNumber, request.planId, request.attempt, JSON.stringify(request), token, new Date(now()).toISOString(), context.admission ?? "plan-attempt/v1"] }]);
       const claimed = await row(request.requestId);
       if (!claimed) return { status: "rejected" as const, reason: "attempt_already_reserved" };
       if (claimed.claim_token !== token) return { status: "duplicate" as const, deliveryStatus: String(claimed.delivery_status) };

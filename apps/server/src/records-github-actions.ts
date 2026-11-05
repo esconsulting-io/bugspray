@@ -1,3 +1,4 @@
+import { previewBackendCommand } from "../../shared/preview-selection.js";
 import { AUTOMATIC_PR_CHECK, AUTOMATIC_PR_POLICY_PATH, standingAuthorizationSchema } from "../../shared/automatic-pr.js";
 import { z } from "zod";
 import { createInstallationToken, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
@@ -10,10 +11,12 @@ const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("main") }).strict(),
   z.object({ kind: z.literal("pr"), pr: id }).strict(),
+  z.object({ kind: z.literal("open-prs"), page: id }).strict(),
+  z.object({ kind: z.literal("selection"), pr: id }).strict(),
   z.object({ kind: z.literal("preview-runs") }).strict(),
   z.object({ kind: z.literal("standing-policy") }).strict(),
   z.object({ kind: z.literal("suite-check"), pr: id, candidate: z.string().regex(/^[a-f0-9]{40}$/), policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
-    state: z.enum(["pending","passed","failed"]), request: suiteCiRequestSchema.optional() }).strict(),
+    state: z.enum(["pending","passed","failed"]), reason: z.enum(["candidate_inventory_missing_or_invalid","baseline_missing_or_failed","current_evidence_unavailable_or_invalid","ci_failed_or_missing_evidence"]).optional(), request: suiteCiRequestSchema.optional() }).strict(),
   z.object({ kind: z.literal("dispatch-standing"), request: suiteCiRequestSchema, authorization: standingAuthorizationSchema }).strict(),
   z.object({ kind: z.literal("runs") }).strict(),
   z.object({ kind: z.literal("baseline"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
@@ -31,7 +34,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
   if (repository.id !== 341532874 || repository.fullName.toLowerCase() !== RECORDS_REPOSITORY) throw new Error("records_repository_not_approved");
   return async (raw, signal) => {
     const operation = recordsActionsOperationSchema.parse(raw);
-    const permissions: Record<string, "read" | "write"> = ["main", "standing-policy"].includes(operation.kind) ? { contents: "read" } : operation.kind === "pr" ? { pull_requests: "read" } : operation.kind === "suite-check" ? { checks: "write" } : { actions: ["dispatch", "dispatch-standing"].includes(operation.kind) ? "write" : "read" };
+    const permissions: Record<string, "read" | "write"> = ["main", "standing-policy"].includes(operation.kind) ? { contents: "read" } : ["pr", "open-prs", "selection"].includes(operation.kind) ? { pull_requests: "read" } : operation.kind === "suite-check" ? { checks: "write" } : { actions: ["dispatch", "dispatch-standing"].includes(operation.kind) ? "write" : "read" };
     const token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions });
     const prefix = `/repos/${RECORDS_REPOSITORY}`;
     async function read(path: string, init?: RequestInit) {
@@ -54,6 +57,28 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
     switch (operation.kind) {
       case "main": return json("/git/ref/heads/main");
       case "pr": return json(`/pulls/${operation.pr}`);
+      case "open-prs": return json(`/pulls?state=open&base=main&per_page=25&page=${operation.page}&sort=created&direction=asc`);
+      case "selection": {
+        const commentSchema = z.object({ id, body: z.string().max(262144).nullable(), created_at: z.iso.datetime(), user: z.object({ login: z.string().regex(/^[a-zA-Z0-9-]{1,39}(?:\[bot\])?$/) }) });
+        const path = `/issues/${operation.pr}/comments?per_page=100`;
+        const first = await read(path);
+        const last = /<[^>]*[?&]page=([0-9]+)[^>]*>;\s*rel="last"/.exec(first.headers.get("Link") || "");
+        const decode = async (response: Response) => z.array(commentSchema).max(100).parse(JSON.parse(new TextDecoder().decode(await boundedBytes(response,1024*1024))));
+        let page = last ? Number(last[1]) : 1, permissions = 0;
+        if (!Number.isSafeInteger(page) || page < 1) throw new Error("selection_page_invalid");
+        let comments = page === 1 ? await decode(first) : (await first.body?.cancel(), await decode(await read(`${path}&page=${page}`)));
+        for (let pages=0; pages<3; pages++) {
+          for (const comment of [...comments].reverse()) {
+            const backend = previewBackendCommand(comment.body || ""); if (!backend) continue;
+            if (++permissions>10) throw new Error("selection_permission_budget_exhausted");
+            const permission = z.object({ permission: z.string() }).parse(await json(`/collaborators/${encodeURIComponent(comment.user.login)}/permission`)).permission;
+            if (["admin","write","maintain"].includes(permission)) return { commentId: comment.id, createdAt: comment.created_at, backend };
+          }
+          if (page === 1) return { commentId: null, createdAt: null, backend: {kind:"dev-next",origin:"https://api.next.syncly-dev.net"} };
+          page--; comments = await decode(await read(`${path}&page=${page}`));
+        }
+        throw new Error("selection_history_budget_exhausted");
+      }
       case "preview-runs": return json("/actions/workflows/pr-preview-deploy.yml/runs?per_page=100");
       case "suite-check": {
         const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
@@ -62,7 +87,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
         const completed = operation.state !== "pending";
         const body = JSON.stringify({ name: AUTOMATIC_PR_CHECK, head_sha: operation.candidate, external_id: externalId,
           status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: operation.state === "passed" ? "success" : "failure" } : {}),
-          output: { title: "Registered suite validation", summary: operation.state === "passed" ? "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory." : operation.state === "failed" ? "Registered suite evidence failed, is incomplete, or no longer matches the candidate. Browser exploration is advisory." : "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory." } });
+          output: { title: "Registered suite validation", summary: operation.reason === "candidate_inventory_missing_or_invalid" ? "Candidate .bugspray/suites.json is missing or invalid. Update this branch from current main, retain the registered manifest, and pass the current-head baseline. No tests were skipped as a pass." : operation.reason === "baseline_missing_or_failed" ? "Current-head baseline is missing or failed. Update this branch from current main and pass its baseline before registered-suite validation." : operation.state === "passed" ? "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory." : operation.state === "failed" ? "Registered suite evidence failed, is incomplete, or no longer matches the candidate. Browser exploration is advisory." : "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory." } });
         const response = await read(previous.length ? `/check-runs/${previous[0].id}` : "/check-runs", { method: previous.length ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body });
         await response.body?.cancel(); return { accepted: true };
       }

@@ -1,3 +1,4 @@
+import { previewBackendCommand } from "../../shared/preview-selection.js";
 import type { PrRunTriggerSource } from "../../shared/types.js";
 import { z } from "zod";
 import { badRequest } from "./validation.js";
@@ -50,6 +51,8 @@ export type GitHubWebhookHeaders = {
 export type GitHubWebhookTrigger = "gate_requested" | "pull_request_closed" | "ignored";
 
 export type GitHubWebhookEvent = {
+  previewSelectionRequested?: boolean;
+  commentId?: number;
   trigger: GitHubWebhookTrigger;
   reason: string | null;
   action: string;
@@ -97,6 +100,7 @@ const issueCommentEventSchema = z.object({
   installation: installationSchema.optional(),
   sender: senderSchema.optional(),
   comment: z.object({
+    id: z.number().int().positive().optional(),
     body: z.string().max(262_144).nullable(),
     /** Optional in the schema so an absent association is refused with a logged reason rather than a 400. */
     author_association: z.string().trim().max(100).optional()
@@ -206,7 +210,8 @@ function classifyIssueCommentEvent(payload: unknown): GitHubWebhookEvent {
     pullRequestUrl: parsed.issue.pull_request?.html_url || parsed.issue.html_url,
     headSha: null,
     triggeredBy: parsed.sender?.login ?? null,
-    triggerSource: null
+    triggerSource: null,
+    ...(parsed.action === "created" && parsed.issue.pull_request && parsed.comment.id && previewBackendCommand(parsed.comment.body || "") ? { previewSelectionRequested: true, commentId: parsed.comment.id } : {})
   };
   if (parsed.action !== "created") {
     return { ...base, trigger: "ignored", reason: `issue_comment.${parsed.action} is not a gate trigger.` };

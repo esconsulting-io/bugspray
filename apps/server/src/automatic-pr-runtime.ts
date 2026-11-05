@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { createAutomaticPrFlow } from "./automatic-pr.js";
@@ -23,7 +24,15 @@ async function runtime(env: BugsprayBindings) {
   const actions = await workerRecordsActions(env, scope, connection); if (!actions) return null;
   const provider = createAutomaticRecordsProvider({ actions });
   const coordinator = workerSuitePlanningCoordinator(env), registry = createSuiteRegistry(store, { scope, canImport: false });
+  const planningBlockers = new Map<string,string[]>();
   return createAutomaticPrFlow(store, { ...provider, installationId: connection.installationId, readInventory: registry.read,
+    workflowPr: async runId => {
+      const reference=await provider.workflowReference(runId);if(!reference)return null;
+      if (reference.pullRequestNumber) return reference.pullRequestNumber;
+      const row=(await store.all("SELECT pull_request_number FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?",[scope.workspaceId,scope.repository,scope.productId,reference.requestId!]))[0];
+      return row?Number(row.pull_request_number):null;
+    },
+    planningBlockers: (pr,candidate)=>planningBlockers.get(`${pr}:${candidate}`) ?? [],
     plan: async (pr, candidate, allowModel) => {
       await provider.current(pr, candidate);
       // Recover inventory provider outages durably; webhook acceptance alone is not an import receipt.
@@ -32,7 +41,8 @@ async function runtime(env: BugsprayBindings) {
         pullRequestUrl: `https://github.com/${scope.repository}/pull/${pr}`, headSha: candidate,
         trigger: "ignored", reason: null, triggerSource: null, triggeredBy: null }, "pull_request");
       const value = await coordinator.prepare({ pr, candidate, repository: scope.repository });
-      if (value.status !== "ready") return null;
+      if (value.status !== "ready") { planningBlockers.set(`${pr}:${candidate}`,value.blockers); return null; }
+      planningBlockers.delete(`${pr}:${candidate}`);
       // Missing binding or explicit opt-in uses deterministic safe fallback, never laptop OAuth.
       const host = allowModel && env.BUGSPRAY_SUITE_HOSTED_AI_ENABLED === "1" && env.AI
         ? createWorkersAiSuiteSampler({ maxCalls: 1, invoke: (model, body, signal) => { signal.throwIfAborted(); return env.AI!.run(model, body); } }) : null;
@@ -53,18 +63,27 @@ async function runtime(env: BugsprayBindings) {
   });
 }
 export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWebhookEvent, eventName: string) {
-  if (eventName !== "pull_request" || !automaticPrActions.some(action=>action===event.action)) return { status: "not_triggered" };
+  if (!(eventName === "issue_comment" && event.previewSelectionRequested) && (eventName !== "pull_request" || !automaticPrActions.some(action=>action===event.action))) return { status: "not_triggered" };
   const flow = await runtime(env);
   const result = flow ? await flow.onEvent(event, eventName) : { status: "disabled" };
   // Durable queue wakeup starts planning independently of the frontend preview workflow.
   // If send fails, webhook retry and scheduled reconciliation recover the already stored work.
-  if (result.status === "scheduled") await env.REPRO_QUEUE.send({ kind: "automatic-pr", tenantId: env.BUGSPRAY_TENANT_ID });
+  if (result.status === "scheduled") await env.REPRO_QUEUE.send({ kind: "automatic-pr", tenantId: env.BUGSPRAY_TENANT_ID, pullRequestNumber: event.pullRequestNumber });
   return result;
 }
-export async function reconcileAutomaticPrs(env: BugsprayBindings) {
-  const flow = await runtime(env); await flow?.reconcile();
+export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: number) {
+  const flow = await runtime(env); await flow?.reconcile(targetPr);
 }
 
 export async function readAutomaticPrCi(env: BugsprayBindings, pr: number) {
   const flow = await runtime(env); return flow ? flow.report(pr) : null;
+}
+
+export async function scheduleAutomaticWorkflow(env: BugsprayBindings, raw: unknown) {
+  const payload=z.object({action:z.string(),installation:z.object({id:z.number().int().positive()}),repository:z.object({id:z.number().int().positive(),full_name:z.string()}),workflow_run:z.object({id:z.number().int().positive()})}).parse(raw);
+  if (payload.action!=="completed") return {status:"not_triggered"};
+  const flow=await runtime(env);if(!flow)return {status:"disabled"};
+  const result=await flow.onWorkflow({installationId:payload.installation.id,repositoryId:payload.repository.id,repository:payload.repository.full_name,runId:payload.workflow_run.id});
+  if (result.status==="scheduled"&&"pullRequestNumber" in result) await env.REPRO_QUEUE.send({kind:"automatic-pr",tenantId:env.BUGSPRAY_TENANT_ID,pullRequestNumber:result.pullRequestNumber});
+  return result;
 }

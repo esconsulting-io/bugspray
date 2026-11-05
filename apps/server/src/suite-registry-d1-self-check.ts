@@ -18,6 +18,10 @@ try {
   await checkSuiteRegistry(createD1SuiteRegistryStore(proxy.env.DB));
   const ciMigration = await readFile(new URL("../../../migrations/0047_suite_ci_deliveries.sql", import.meta.url), "utf8");
   for (let i = 0; i < 2; i++) await proxy.env.DB.batch(unstable_splitSqlQuery(ciMigration).map(s => proxy.env.DB.prepare(s)));
+  for (const file of ["0049_automatic_pr_work.sql", "0050_automatic_pr_reconciliation.sql"]) {
+    const migration = await readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8");
+    await proxy.env.DB.batch(unstable_splitSqlQuery(migration).map(s=>proxy.env.DB.prepare(s)));
+  }
   await checkSuiteCiDelivery(createD1SuiteRegistryStore(proxy.env.DB));
   for (const file of ["0043_product_workflow_catalog.sql", "0045_suite_inventory_imports.sql", "0046_suite_discovery_settings.sql"]) {
     const migration = await readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8");

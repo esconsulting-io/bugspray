@@ -22,7 +22,7 @@ export async function forwardGitHubWebhook(request: Request, configuration: {
   }
   const body = await readBoundedRequestBody(request, 2 * 1024 * 1024);
   if (!body) return reject(413, "GitHub webhook exceeds 2 MiB.");
-  if (!["pull_request", "issue_comment"].includes(event)) {
+  if (!["pull_request", "issue_comment", "workflow_run"].includes(event)) {
     return Response.json({ ignored: "Unsupported webhook event." }, { status: 202 });
   }
   let installationId: number;

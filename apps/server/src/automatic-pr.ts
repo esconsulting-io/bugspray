@@ -1,4 +1,5 @@
-import { automaticPrActions, automaticPrSnapshotSchema, standingExecutionPolicySchema, type StandingAuthorization, type StandingExecutionPolicy } from "../../shared/automatic-pr.js";
+import { AutomaticPrEvidenceError, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
+import { automaticPrActions, automaticPrSnapshotSchema, standingExecutionPolicySchema, standingPolicyReady, type StandingAuthorization, type StandingExecutionPolicy } from "../../shared/automatic-pr.js";
 import type { SuiteCiEnvironment, SuiteCiRequest } from "../../shared/suite-ci.js";
 import type { SuiteCiDeliveryPolicy } from "../../shared/suite-ci-delivery.js";
 import type { SuitePlan } from "../../shared/suite-planning.js";
@@ -12,17 +13,22 @@ import type { GitHubWebhookEvent } from "./github-webhook.js";
 
 export type AutomaticPrProviders = {
   installationId: number;
-  publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest): Promise<void>;
+  workflowPr?(runId: number): Promise<number | null>;
+  readSelection?(pr: number): Promise<{ commentId: number | null; backend: unknown }>;
+  planningBlockers?(pr: number, candidate: string): string[];
+  listOpenPrs?(page: number): Promise<unknown[]>;
+  executionState?(request: SuiteCiRequest): Promise<{ state: "pending" | "completed"; failed: boolean }>;
+  publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure): Promise<void>;
   readPolicy(): Promise<{ policy: unknown; runnerCommit: string }>;
   readPr(pr: number): Promise<unknown>;
   plan(pr: number, candidate: string, allowModel: boolean): Promise<SuitePlan | null>;
   isCurrent(plan: SuitePlan, pr: number): Promise<boolean>;
   readInventory(binding: RegistryBinding): Promise<SuiteInventory>;
-  preview(pr: number, candidate: string, runnerCommit: string): Promise<{ environment: SuiteCiEnvironment; policy: SuiteCiDeliveryPolicy; authorization: StandingAuthorization } | null>;
+  preview(pr: number, candidate: string, runnerCommit: string, requireRemaining?: boolean): Promise<{ environment: SuiteCiEnvironment; policy: SuiteCiDeliveryPolicy; authorization: StandingAuthorization } | null>;
   attest(request: SuiteCiRequest, signal: AbortSignal): Promise<unknown>;
   transport: SuiteCiTransport;
 };
-const terminal = ["passed", "failed", "superseded", "blocked"];
+export const AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS = 60 * 60 * 1000;
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: StandingExecutionPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId;
 const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
 
@@ -32,7 +38,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const value = await providers.readPolicy();
     const p = standingExecutionPolicySchema.parse(value.policy);
     if (!/^[a-f0-9]{40}$/.test(value.runnerCommit)) throw new Error("automatic_runner_revision_invalid");
-    if (!p.enabled || !p.expiresAt || Date.parse(p.expiresAt) <= now() || !p.dispatcher || !p.allowedApiPrs.length || !p.defaultApiPr || !p.allowedApiPrs.includes(p.defaultApiPr)) return null;
+    if (!standingPolicyReady(p, now())) return null;
     return { policy: p, runnerCommit: value.runnerCommit, digest: await planningDigest(p) };
   }
   type Policy = NonNullable<Awaited<ReturnType<typeof policy>>>;
@@ -42,6 +48,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
   async function update(p: Policy, pr: number, candidate: string, token: string, state: string, reason: string | null = null) {
     await store.batch([{ sql: `UPDATE automatic_pr_work SET state=?,reason=?,updated_at=? WHERE ${where} AND lease_token=?`, values: [state, reason, new Date(now()).toISOString(), ...key(p, pr, candidate), token] }]);
   }
+  async function enqueue(p: Policy, pr: number, candidate: string, pending = false) {
+    const time = new Date(now()).toISOString();
+    await store.batch([{sql:`INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET state=CASE WHEN ?=1 THEN 'waiting_preview' ELSE 'waiting_plan' END,updated_at=excluded.updated_at WHERE ?=1 OR automatic_pr_work.state='superseded'`,values:[...key(p,pr,candidate),time,time,pending?1:0,pending?1:0]}]);
+  }
   async function current(p: Policy, pr: number, candidate: string) {
     const latest = automaticPrSnapshotSchema.parse(await providers.readPr(pr));
     return latest.number === pr && eligible(latest, p.policy) && latest.head.sha === candidate;
@@ -50,6 +60,8 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const fresh = await policy();
     if (!fresh || fresh.digest !== p.digest || fresh.runnerCommit !== request.trustedAdapterRevision) return { status: "blocked" as const, blockers: ["standing_policy_disabled_expired_or_changed"] };
     if (!await current(p, request.pullRequestNumber, request.identity.candidate.headCommit)) return { status: "superseded" as const, reason: "candidate_or_eligibility_changed" };
+    const selected = await read(p, request.pullRequestNumber, request.identity.candidate.headCommit);
+    if (selected?.request_id !== request.requestId) return { status: "superseded" as const, reason: "selected_environment_changed" };
     const record = await createSuitePlanStore(store, p.policy.scope).read(request.planId, request.pullRequestNumber);
     if (!record || !await providers.isCurrent(record.plan, request.pullRequestNumber)) return { status: "blocked" as const, blockers: ["automatic_plan_not_current"] };
     const requiredSuiteIds = [...new Set([...record.plan.policy.smokeSuiteIds, ...record.plan.policy.dependencySuiteIds, ...(record.plan.fallback ? record.plan.policy.fallbackSuiteIds : []), ...p.policy.mandatorySuiteIds])];
@@ -58,24 +70,27 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     return { status: "available" as const, current: value };
   }
   function delivery(p: Policy, request: SuiteCiRequest) {
-    return createSuiteCiDelivery({ scope: p.policy.scope, store, readCurrent: () => active(p, request), readInventory: providers.readInventory,
+    return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion===2 ? "standing-request/v2" : undefined, readCurrent: () => active(p, request), readInventory: providers.readInventory,
       readPolicy: async () => { const v = await providers.preview(request.pullRequestNumber, request.identity.candidate.headCommit, p.runnerCommit); if (!v) throw new Error("automatic_preview_unavailable"); return v.policy; },
       attest: providers.attest, transport: providers.transport, now });
   }
   async function advance(p: Policy, pr: number, candidate: string) {
     const token = crypto.randomUUID(), time = new Date(now()).toISOString();
-    await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_token=?,lease_expires_at=? WHERE ${where} AND state NOT IN ('passed','failed','blocked','superseded') AND (lease_expires_at IS NULL OR lease_expires_at<?)`, values: [token, new Date(now() + 600000).toISOString(), ...key(p, pr, candidate), time] }]);
+    await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_token=?,lease_expires_at=? WHERE ${where} AND state<>'superseded' AND (lease_expires_at IS NULL OR lease_expires_at<?)`, values: [token, new Date(now() + 600000).toISOString(), ...key(p, pr, candidate), time] }]);
     let row = await read(p, pr, candidate);
-    if (!row || row.lease_token !== token || terminal.includes(String(row.state))) return;
+    if (!row || row.lease_token !== token) return;
     try {
       if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded", "candidate_or_eligibility_changed"); return; }
       await providers.publish(pr, candidate, p.digest, "pending");
       // Run the readiness read and planning concurrently; neither can authorize dispatch alone.
-      const previewTask = providers.preview(pr, candidate, p.runnerCommit);
+      const previewTask = providers.preview(pr, candidate, p.runnerCommit, !row.request_id);
       const planningTask = (async () => {
         const plans = createSuitePlanStore(store, p.policy.scope);
-        if (row.plan_id) return (await plans.read(String(row.plan_id), pr))?.plan ?? null;
-        const allowModel = !row.planning_claim;
+        if (row.plan_id) {
+          const stored=await plans.read(String(row.plan_id),pr);
+          if (stored && await providers.isCurrent(stored.plan,pr)) return stored.plan;
+        }
+        const allowModel = !row.planning_claim && !row.plan_id;
         if (allowModel) await store.batch([{ sql: `UPDATE automatic_pr_work SET planning_claim=?,planning_started_at=? WHERE ${where} AND lease_token=? AND planning_claim IS NULL`, values: [token, time, ...key(p, pr, candidate), token] }]);
         // An interrupted model reservation is never sampled again: recover with deterministic fallback.
         const plan = await providers.plan(pr, candidate, allowModel);
@@ -87,9 +102,11 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         return plan;
       })();
       const results = await Promise.allSettled([planningTask, previewTask]);
-      if (results.some(r => r.status === "rejected")) throw new Error("automatic_provider_unavailable");
       const plan = results[0].status === "fulfilled" ? results[0].value : null;
       const preview = results[1].status === "fulfilled" ? results[1].value : null;
+      if (!plan && providers.planningBlockers?.(pr,candidate).some(b=>/^inventory_(missing|invalid|not_imported)$/.test(b))) throw new AutomaticPrEvidenceError("candidate_inventory_missing_or_invalid");
+      const rejected=results.find(r=>r.status==="rejected");
+      if (rejected?.status==="rejected") throw rejected.reason;
       if (!plan || !preview) { await update(p, pr, candidate, token, plan ? "waiting_preview" : "waiting_plan", "current_plan_and_preview_required"); return; }
       if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded"); return; }
       const authorization = preview.authorization;
@@ -98,9 +115,14 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         trustedAdapterRevision: p.runnerCommit, deliveryPolicyDigest: await planningDigest(preview.policy),
         attempt: 1, mode: "observation" as const, suiteIds: [...p.policy.observationSuiteIds], selectedSuiteIds: plan.selectedSuites.map(s => s.suiteId), environment: preview.environment, canSkip: false as const, canAutoMerge: false as const };
       const request: SuiteCiRequest = { ...body, requestId: await suiteCiRequestId(body) };
-      row = await read(p, pr, candidate);
-      if (row.request_id && row.request_id !== request.requestId) { await update(p, pr, candidate, token, "blocked", "automatic_request_binding_changed"); return; }
-      await store.batch([{ sql: `UPDATE automatic_pr_work SET request_id=?,state='dispatching' WHERE ${where} AND lease_token=?`, values: [request.requestId, ...key(p, pr, candidate), token] }]);
+      if (row.request_id !== request.requestId) {
+        const ready = await providers.preview(pr,candidate,p.runnerCommit,true);
+        if (!ready || await planningDigest(ready.environment) !== await planningDigest(preview.environment)) throw new AutomaticPrEvidenceError("selection_pending");
+      }
+      // New authenticated publication/backend/source => new immutable request; identical wakeups
+      // reuse the same request ID and CI claim. Historical requests remain linked and immutable.
+      await store.batch([{ sql: `UPDATE automatic_pr_work SET request_id=?,state='dispatching' WHERE ${where} AND lease_token=?`, values: [request.requestId, ...key(p, pr, candidate), token] },
+        { sql: "INSERT INTO automatic_pr_requests (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,request_id,created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", values: [...key(p, pr, candidate),request.requestId,time] }]);
       const service = delivery(p, request);
       const dispatched = await service.dispatch(JSON.stringify(request));
       if (["delivered", "delivery_unknown", "duplicate"].includes(dispatched.status)) {
@@ -108,13 +130,22 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const report = await service.report(pr);
         const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
         const status = attempt?.status;
-        const state = status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
-        if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request);
+        const execution = providers.executionState ? await providers.executionState(request) : null;
+        const stored = (await store.all("SELECT created_at FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,request.requestId]))[0];
+        const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
+        const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
+        const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
+        if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined);
         await update(p, pr, candidate, token, state);
-      } else await update(p, pr, candidate, token, dispatched.status === "superseded" ? "superseded" : "blocked", "ci_dispatch_blocked");
-    } catch {
-      // Retry provider outages via cron; never publish success without a correlated CI receipt.
-      await update(p, pr, candidate, token, "waiting_plan", "automatic_provider_unavailable_or_invalid");
+      } else {
+        if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request);
+        await update(p, pr, candidate, token, dispatched.status === "superseded" ? "superseded" : "blocked", "ci_dispatch_blocked");
+      }
+    } catch (error) {
+      const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
+      const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
+      await providers.publish(pr,candidate,p.digest,pending ? "pending" : "failed",undefined,pending ? undefined : reason).catch(()=>console.warn("Automatic PR check publication unavailable",{kind:"provider_unavailable"}));
+      await update(p, pr, candidate, token, pending ? "waiting_preview" : "blocked", pending ? "selection_pending" : reason);
     } finally {
       await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_expires_at=NULL,lease_token=NULL WHERE ${where} AND lease_token=?`, values: [...key(p, pr, candidate), token] }]);
     }
@@ -124,28 +155,77 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const p = await policy(); if (!p) throw new Error("standing_policy_disabled");
       const scope = p.policy.scope;
       const rows = await store.all("SELECT request_json FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND pull_request_number=? ORDER BY created_at DESC LIMIT 30", [scope.workspaceId,scope.repository,scope.productId,pr]);
-      const work = await store.all("SELECT request_id FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND pull_request_number=? AND policy_digest=?", [scope.workspaceId,scope.repository,scope.productId,pr,p.digest]);
+      const work = await store.all("SELECT request_id FROM automatic_pr_requests WHERE workspace_id=? AND repository=? AND product_id=? AND pull_request_number=? AND policy_digest=?", [scope.workspaceId,scope.repository,scope.productId,pr,p.digest]);
       const ids = new Set(work.map(w=>w.request_id));
-      const stored = rows.map(r=>JSON.parse(String(r.request_json)) as SuiteCiRequest).find(r=>ids.has(r.requestId));
+      const snapshot = automaticPrSnapshotSchema.parse(await providers.readPr(pr));
+      const selected = await read(p,pr,snapshot.head.sha);
+      const requests = rows.map(r=>JSON.parse(String(r.request_json)) as SuiteCiRequest);
+      const stored = requests.find(r=>r.requestId===selected?.request_id) ?? requests.find(r=>ids.has(r.requestId));
       if (!stored) return null;
       const report = await delivery(p, stored).report(pr);
-      return { ...report, attempts: report.attempts.filter(a=>ids.has(a.request.requestId)) };
+      const attempts = report.attempts.filter(a=>ids.has(a.request.requestId));
+      if (selected?.state === "failed" || selected?.state === "blocked") {
+        const latest = attempts.find(a=>a.request.requestId===selected.request_id);
+        if (latest && latest.status!=="superseded") {
+          latest.status="blocked";latest.blockers=[...new Set([...latest.blockers,String(selected.reason || "ci_failed_or_missing_evidence")])];
+          latest.suites=latest.suites.map(s=>({...s,status:"blocked"}));
+        }
+      }
+      return { ...report, attempts };
+    },
+    async onWorkflow(event: { installationId: number; repositoryId: number; repository: string; runId: number }) {
+      const p = await policy(); if (!p) return {status:"disabled"};
+      if (event.installationId!==providers.installationId || event.repositoryId!==p.policy.repositoryId || event.repository.toLowerCase()!==p.policy.scope.repository) return {status:"ignored"};
+      const number = await providers.workflowPr?.(event.runId); if (!number) return {status:"ignored"};
+      const pr = automaticPrSnapshotSchema.parse(await providers.readPr(number));
+      if (pr.number!==number || !eligible(pr,p.policy)) return {status:"ineligible_or_superseded"};
+      await enqueue(p,number,pr.head.sha);
+      return {status:"scheduled",pullRequestNumber:number};
     },
     async onEvent(event: GitHubWebhookEvent, eventName: string) {
-      if (eventName !== "pull_request" || !automaticPrActions.some(a => a === event.action)) return { status: "not_triggered" };
+      const selectionEvent = eventName === "issue_comment" && event.previewSelectionRequested && event.commentId;
+      if (!selectionEvent && (eventName !== "pull_request" || !automaticPrActions.some(a => a === event.action))) return { status: "not_triggered" };
       const p = await policy(); if (!p) return { status: "disabled" };
-      if (event.installationId !== providers.installationId || event.repositoryId !== p.policy.repositoryId || event.repository.toLowerCase() !== p.policy.scope.repository || !event.headSha || !/^[a-f0-9]{40}$/.test(event.headSha)) return { status: "ignored" };
+      if (event.installationId !== providers.installationId || event.repositoryId !== p.policy.repositoryId || event.repository.toLowerCase() !== p.policy.scope.repository ) return { status: "ignored" };
+      if (selectionEvent) {
+        const selected = await providers.readSelection?.(event.pullRequestNumber);
+        if (!selected || selected.commentId !== event.commentId) return { status: "ignored" };
+        const pr = automaticPrSnapshotSchema.parse(await providers.readPr(event.pullRequestNumber));
+        if (!eligible(pr,p.policy) || pr.number !== event.pullRequestNumber) return { status: "ineligible_or_superseded" };
+        await enqueue(p,pr.number,pr.head.sha,true);
+        await providers.publish(pr.number,pr.head.sha,p.digest,"pending");
+        return { status: "scheduled" };
+      }
+      if (!event.headSha || !/^[a-f0-9]{40}$/.test(event.headSha)) return {status:"ignored"};
       if (!await current(p, event.pullRequestNumber, event.headSha)) return { status: "ineligible_or_superseded" };
-      const time = new Date(now()).toISOString();
-      await store.batch([{ sql: `INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, values: [...key(p, event.pullRequestNumber, event.headSha), time, time] }]);
+      await enqueue(p,event.pullRequestNumber,event.headSha);
       return { status: "scheduled" };
     },
-    async reconcile() {
+    async reconcile(targetPr?: number) {
       const p = await policy(); if (!p) return;
+      if (targetPr !== undefined) {
+        if (!Number.isSafeInteger(targetPr) || targetPr<1) throw new Error("invalid_automatic_target");
+        const pr = automaticPrSnapshotSchema.parse(await providers.readPr(targetPr));
+        if (pr.number===targetPr && eligible(pr,p.policy)) await advance(p,targetPr,pr.head.sha);
+      }
+      if (providers.listOpenPrs) {
+        const scopeValues = [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,p.digest];
+        await store.batch([{ sql: "INSERT INTO automatic_pr_discovery (workspace_id,repository,product_id,policy_digest) VALUES (?,?,?,?) ON CONFLICT DO NOTHING", values: scopeValues }]);
+        const discovery = (await store.all("SELECT next_page FROM automatic_pr_discovery WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=?",scopeValues))[0];
+        const page = Number(discovery.next_page);
+        const snapshots = await providers.listOpenPrs(page);
+        if (snapshots.length > 25) throw new Error("automatic_discovery_budget_exhausted");
+        for (const snapshot of snapshots) {
+          const pr = automaticPrSnapshotSchema.parse(snapshot);
+          if (!eligible(pr,p.policy)) continue;
+          await enqueue(p,pr.number,pr.head.sha);
+        }
+        await store.batch([{ sql: "UPDATE automatic_pr_discovery SET next_page=?,cycle_completed_at=CASE WHEN ?=1 THEN ? ELSE cycle_completed_at END WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND next_page=?",values:[snapshots.length===25?page+1:1,snapshots.length===25?0:1,new Date(now()).toISOString(),...scopeValues,page] }]);
+      }
       const s = p.policy.scope;
       // New policy revision invalidates old candidates; it never reuses their authorization.
       await store.batch([{ sql: "UPDATE automatic_pr_work SET state='superseded',reason='standing_policy_changed' WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest<>? AND state<>'superseded'", values: [s.workspaceId,s.repository,s.productId,p.digest] }]);
-      const rows = await store.all("SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND state NOT IN ('passed','failed','blocked','superseded') ORDER BY updated_at LIMIT 10", [s.workspaceId,s.repository,s.productId,p.digest]);
+      const rows = await store.all("SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND state<>'superseded' AND COALESCE(reason,'')<>'candidate_inventory_missing_or_invalid' ORDER BY updated_at LIMIT 10", [s.workspaceId,s.repository,s.productId,p.digest]);
       for (const row of rows) await advance(p, Number(row.pull_request_number), String(row.candidate_commit));
     }
   };

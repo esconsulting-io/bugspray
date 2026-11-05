@@ -24,6 +24,12 @@ globalThis.fetch = async (input, init) => {
   }
   const headers = new Headers(init?.headers); assert.equal(headers.get("Authorization"), "Bearer synthetic-scoped-token");
   assert.equal(init?.redirect, "manual");
+  if (url.pathname.endsWith("/issues/3660/comments")) return Response.json([
+    {id:71,body:"/preview api=5600",created_at:"2026-11-05T00:00:00Z",user:{login:"maintainer"}},
+    {id:72,body:"/preview api=9999",created_at:"2026-11-05T00:00:01Z",user:{login:"triage-user"}},
+    {id:73,body:"ordinary discussion",created_at:"2026-11-05T00:00:02Z",user:{login:"maintainer"}}
+  ]);
+  if (url.pathname.includes("/collaborators/")) return Response.json({permission:url.pathname.includes("triage-user")?"triage":"write"});
   if (url.pathname.endsWith("/dispatches")) {
     assert.equal(permission, JSON.stringify({ actions: "write" }));
     const dispatchedBody = JSON.parse(String(init?.body));
@@ -48,6 +54,8 @@ try {
   await actions({ kind: "pr", pr: 3660 }, signal); assert.equal(permission, JSON.stringify({ pull_requests: "read" }));
   await actions({ kind: "standing-policy" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
   await actions({ kind: "preview-runs" }, signal); assert.equal(permission, JSON.stringify({ actions: "read" }));
+  assert.deepEqual(await actions({kind:"selection",pr:3660},signal),{commentId:71,createdAt:"2026-11-05T00:00:00Z",backend:{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}},"Repository permission is independently verified; triage cannot change selected backend");
+  assert.equal(permission,JSON.stringify({pull_requests:"read"}));
   assert.deepEqual(await actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal), { text: "{}" });
   assert.equal(permission, JSON.stringify({ actions: "read" }));
   for (const next of ["redirect", "download-redirect", "wrong-run", "expired"]) { mode = next; await assert.rejects(actions({ kind: "artifact", runId: 30, artifactId: 31, file: "result.json" }, signal)); }

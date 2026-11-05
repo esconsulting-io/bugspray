@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 2,
+  "policyId": "syncly-records-full/v2",
+  "enabled": false,
+  "scope": {
+    "workspaceId": "syncly",
+    "repository": "synclyus/snc-spa",
+    "productId": "87f62a55-8d3a-4a29-bad8-bbf07da8328e"
+  },
+  "repositoryId": 341532874,
+  "baseBranch": "main",
+  "runner": {
+    "workflow": ".github/workflows/e2e-evals.yml",
+    "ref": "refs/heads/main"
+  },
+  "allowedEventActions": [
+    "opened",
+    "reopened",
+    "ready_for_review",
+    "synchronize"
+  ],
+  "observationSuiteIds": [
+    "syncly-smoke",
+    "records-filter",
+    "records-private-view"
+  ],
+  "mandatorySuiteIds": [
+    "syncly-smoke"
+  ],
+  "maxAttempts": 1,
+  "expiresAt": null,
+  "dispatcher": {
+    "id": 305598043,
+    "login": "bugsprayio[bot]",
+    "type": "Bot"
+  },
+  "tenant": "syncly",
+  "userId": "auth0|67fef3ba355994e428491a51",
+  "canSkip": false,
+  "canAutoMerge": false,
+  "defaultBackend": {
+    "kind": "dev-next",
+    "origin": "https://api.next.syncly-dev.net",
+    "fixtureProfile": "shared-dev-next-native/v1",
+    "deploymentPath": "/.well-known/syncly-deployment.json"
+  },
+  "apiPrFixtureProfile": "owned-search-preview-api-crud/v1",
+  "allowedApiPrs": "selected-ready",
+  "minimumApiPrRemainingSeconds": 720
+}

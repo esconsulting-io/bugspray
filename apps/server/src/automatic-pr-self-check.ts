@@ -5,28 +5,31 @@ import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import { createAutomaticPrFlow, type AutomaticPrProviders } from "./automatic-pr.js";
 import { recordsPilotFixture } from "./records-pilot-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
-import { standingExecutionPolicySchema } from "../../shared/automatic-pr.js";
+import { standingExecutionPolicyV1Schema, standingExecutionPolicyV2Schema, standingAuthorizationSchema } from "../../shared/automatic-pr.js";
 import { planningDigest } from "./suite-planning.js";
 import type { SuiteCiRequest } from "../../shared/suite-ci.js";
 
-async function fixture() {
+async function fixture(version2=false) {
   const db = new DatabaseSync(":memory:");
   for (const name of readdirSync(new URL("../../../migrations/", import.meta.url)).filter(n=>n.endsWith(".sql")).sort()) db.exec(readFileSync(new URL(`../../../migrations/${name}`, import.meta.url), "utf8"));
   const store = createSqliteSuiteRegistryStore(db), f = await recordsPilotFixture();
   let time = f.time, planned = 0, dispatched = 0, available = false, failDispatch = false, failPlan = false, partial = false;
   const calls: boolean[] = [], checks: string[] = [];
-  let policy = standingExecutionPolicySchema.parse({ ...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.v1.json", import.meta.url), "utf8")), enabled: true,
-    expiresAt: new Date(time+3600000).toISOString(), allowedApiPrs: [5600], defaultApiPr: 5600, dispatcher: { id: 123, login: "synthetic[bot]", type: "Bot" } });
+  const published: {pr:number;state:string;reason?:string}[]=[];
+  let environment = f.request.environment, deliveryPolicy = f.control.policy;
+  const legacyPolicy = standingExecutionPolicyV1Schema.parse({ ...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.v1.json", import.meta.url), "utf8")), enabled: true,
+    expiresAt: new Date(time+3600000).toISOString(), allowedApiPrs: [5600,5601], defaultApiPr: 5600, dispatcher: { id: 123, login: "synthetic[bot]", type: "Bot" } });
+  let policy: ReturnType<typeof standingExecutionPolicyV1Schema.parse> | ReturnType<typeof standingExecutionPolicyV2Schema.parse> = version2 ? standingExecutionPolicyV2Schema.parse({...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.devnext.v2.json",import.meta.url),"utf8")),enabled:true,expiresAt:new Date(time+3600000).toISOString(),dispatcher:legacyPolicy.dispatcher}) : legacyPolicy;
   const snapshot = { number: f.control.declaration.pr, state: "open", draft: false, base: { ref: "main", repo: { id: 341532874 } }, head: { sha: f.input.candidate.headCommit, repo: { id: 341532874 } } };
   let previewReady = false, dispatchedRequest: SuiteCiRequest | null = null;
   const providers: AutomaticPrProviders = { installationId: 1,
     readPolicy: async () => ({ policy, runnerCommit: f.control.runnerCommit }), readPr: async () => snapshot,
     plan: async (_pr,_candidate,allowModel) => { planned++; calls.push(allowModel); if (failPlan) { failPlan=false; throw new Error("synthetic interruption"); } return f.plan; },
     isCurrent: async () => true, readInventory: async () => f.inventory,
-    preview: async () => { if (!previewReady) return null; return { environment: f.request.environment, policy: f.control.policy,
-      authorization: { kind: "standing-policy", schemaVersion: 1, policyId: policy.policyId, policyDigest: await planningDigest(policy), declaration: { ...f.control.declaration, approvalReference: `standing-policy:${policy.policyId}:${await planningDigest(policy)}` } } }; },
+    preview: async () => { if (!previewReady) return null; return { environment, policy: deliveryPolicy,
+      authorization: standingAuthorizationSchema.parse({ kind: "standing-policy", schemaVersion: policy.schemaVersion, policyId: policy.policyId, policyDigest: await planningDigest(policy), declaration: { ...f.control.declaration, approvalReference: `standing-policy:${policy.policyId}:${await planningDigest(policy)}` } }) }; },
     attest: async request => ({ observedAt: new Date(time).toISOString(), expiresAt: new Date(time+60000).toISOString(), ready: true, environment: request.environment }),
-    publish: async (_pr,_sha,_digest,state) => { checks.push(state); },
+    publish: async (pr,_sha,_digest,state,_request,reason) => { checks.push(state); published.push({pr,state,reason}); },
     transport: { dispatch: async request => { dispatched++; dispatchedRequest=request; if (failDispatch) throw new Error("synthetic ambiguous dispatch"); }, readResult: async request => available ? JSON.stringify({ schemaVersion: 1, requestId: request.requestId, attempt: 1,
       runId: "123", runAttempt: 1, artifactUrl: "https://github.com/synclyus/snc-spa/actions/runs/123", before: request.environment, after: request.environment,
       outcomes: request.suiteIds.slice(0,partial?1:3).map(suiteId=>({ suiteId,status:"passed",tests:1,skipped:0,durationMs:1,detail:"Synthetic offline evidence" })) }) : null }
@@ -34,9 +37,12 @@ async function fixture() {
   const flow = createAutomaticPrFlow(store, providers, ()=>time);
   const event: GitHubWebhookEvent = { action: "opened", installationId: 1, repositoryId: 341532874, repository: f.scope.repository, pullRequestNumber: snapshot.number,
     headSha: snapshot.head.sha, pullRequestUrl: "https://github.com/SynclyUS/snc-spa/pull/3660", trigger: "ignored", reason: null, triggerSource: null, triggeredBy: "synthetic" };
-  const state = () => String(db.prepare("SELECT state FROM automatic_pr_work").get()?.state);
-  return { db, f, flow, providers, event, snapshot, state, calls, checks, policy,
-    metrics: ()=>({ planned,dispatched,dispatchedRequest }), preview: ()=>{previewReady=true;}, result: ()=>{available=true;}, partial: ()=>{partial=true;}, failDispatch: ()=>{failDispatch=true;}, failPlan: ()=>{failPlan=true;}, disable: ()=>{policy={...policy,enabled:false};}, expire: ()=>{time+=3600001;}, advance: ()=>{time+=1000;} };
+  const state = () => String(db.prepare("SELECT state FROM automatic_pr_work WHERE pull_request_number=?").get(snapshot.number)?.state);
+  return { db, f, flow, providers, event, snapshot, state, calls, checks, policy, published,
+    metrics: ()=>({ planned,dispatched,dispatchedRequest }), preview: ()=>{previewReady=true;}, pendingSelection: ()=>{previewReady=false;}, pair: ()=>{
+      environment={...environment,deploymentId:"paired-api-publication",services:environment.services.map(v=>v.service==="api"?{...v,revision:`sha256:${"e".repeat(64)}`,servedCommit:"f".repeat(40)}:v)};
+      deliveryPolicy={...deliveryPolicy,compatibility:[{service:"api",revision:`sha256:${"e".repeat(64)}`,evidenceDigest:"f".repeat(64)}]};previewReady=true;
+    }, result: ()=>{available=true;}, partial: ()=>{partial=true;}, failDispatch: ()=>{failDispatch=true;}, failPlan: ()=>{failPlan=true;}, disable: ()=>{policy={...policy,enabled:false};}, expire: ()=>{time+=3600001;}, advance: ()=>{time+=1000;} };
 }
 {
   const x = await fixture();
@@ -73,4 +79,49 @@ for (const mutate of [(x:Awaited<ReturnType<typeof fixture>>)=>{x.snapshot.draft
 {
   const x=await fixture();try{x.expire();assert.equal((await x.flow.onEvent(x.event,"pull_request")).status,"disabled");}finally{x.db.close();}
 }
-console.log("Automatic PR orchestration: durable dedupe, restart fallback, readiness join, scope/eligibility, expiry, supersession, ambiguous delivery, full-three result collection passed; synthetic providers, no model or live executions");
+{
+  const x=await fixture(true);try{
+    x.preview();x.result();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"passed");
+    const original=x.metrics().dispatchedRequest!.requestId;
+    x.providers.readSelection=async()=>({commentId:77,backend:{kind:"api-pr",apiPr:5601}});x.pendingSelection();
+    const selection={...x.event,action:"created",headSha:null,previewSelectionRequested:true,commentId:77};
+    await x.flow.onEvent(selection,"issue_comment");assert.equal(x.checks.at(-1),"pending");
+    await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"Pending new pairing cannot reuse default green or dispatch old environment");assert.equal(x.state(),"waiting_preview");
+    x.pair();await Promise.all([x.flow.reconcile(),createAutomaticPrFlow((await import("./suite-registry-sqlite.js")).createSqliteSuiteRegistryStore(x.db),x.providers,()=>x.f.time).reconcile()]);assert.equal(x.metrics().dispatched,2);assert.equal(x.state(),"passed");
+    assert.notEqual(x.metrics().dispatchedRequest!.requestId,original);assert.equal(x.db.prepare("SELECT COUNT(*) AS n FROM suite_ci_deliveries WHERE receipt_json IS NOT NULL").get()!.n,2);
+    await x.flow.onEvent(selection,"issue_comment");await x.flow.reconcile();assert.equal(x.metrics().dispatched,2,"Replayed selection and identical environment cannot duplicate execution");
+    const report=await x.flow.report(x.snapshot.number);assert.equal(report!.attempts.filter(r=>r.status==="passed").length,1);assert.equal(report!.attempts.find(r=>r.request.requestId===original)!.status,"superseded");
+  }finally{x.db.close();}
+}
+for(const failed of [true,false]) {
+  const x=await fixture();try{x.preview();x.providers.executionState=async()=>({state:"completed",failed});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"failed","Completed workflow without valid result must finish non-green, including cancellation/failure");assert.equal(x.checks.at(-1),"failed");}finally{x.db.close();}
+}
+{
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.providers.executionState=async()=>({state:"pending",failed:false});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.expire();await x.flow.reconcile();assert.equal(x.state(),"failed","Ambiguous/no-result request must reach bounded non-green evidence deadline");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
+}
+{
+  const x=await fixture();try{
+    const inventory=Array.from({length:48},(_,i)=>({...structuredClone(x.snapshot),number:100+i}));
+    inventory.slice(0,3).forEach(v=>{v.draft=true;});inventory.slice(3,5).forEach(v=>{v.head.repo.id=123;});
+    const pages:number[]=[];x.providers.listOpenPrs=async(page)=>{pages.push(page);return inventory.slice((page-1)*25,page*25);};
+    x.providers.readPr=async(pr)=>({...x.snapshot,number:pr});x.providers.plan=async()=>null;x.providers.planningBlockers=()=>["inventory_missing"];
+    await x.flow.reconcile();x.advance();await x.flow.reconcile();
+    assert.deepEqual(pages,[1,2]);assert.equal(x.db.prepare("SELECT COUNT(*) AS n FROM automatic_pr_work").get()!.n,43,"Backfill actual trusted list snapshots only, excluding draft/fork");
+    assert.ok(x.db.prepare("SELECT cycle_completed_at FROM automatic_pr_discovery").get()!.cycle_completed_at);
+    assert.ok(x.published.some(r=>r.state==="failed"&&r.reason==="candidate_inventory_missing_or_invalid"),"Old missing manifests get actionable non-green diagnosis");
+    x.providers.plan=async(pr)=>pr===99999?x.f.plan:null;x.providers.planningBlockers=(pr)=>pr===99999?[]:["inventory_missing"];x.preview();x.result();
+    await x.flow.onEvent({...x.event,pullRequestNumber:99999},"pull_request");await x.flow.reconcile(99999);assert.equal(x.metrics().dispatched,1,"Target wakeup must run new valid PR before rotating old blocked backlog");
+  }finally{x.db.close();}
+}
+{
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.result();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.expire();await x.flow.reconcile();assert.equal(x.state(),"passed","Evidence timeout must not invalidate a verified current passed receipt");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
+}
+{
+  const x=await fixture();try{x.providers.workflowPr=async()=>x.snapshot.number;
+    assert.equal((await x.flow.onWorkflow({installationId:999,repositoryId:341532874,repository:x.f.scope.repository,runId:30})).status,"ignored");
+    const wake={installationId:1,repositoryId:341532874,repository:x.f.scope.repository,runId:30};
+    assert.equal((await x.flow.onWorkflow(wake)).status,"scheduled");assert.equal(x.metrics().planned,0,"Signed completion schedules durable work without sampling inline");
+    await x.flow.reconcile(x.snapshot.number);await x.flow.onWorkflow(wake);await x.flow.reconcile(x.snapshot.number);assert.equal(x.metrics().planned,1);
+  }finally{x.db.close();}
+}
+console.log("Automatic PR orchestration: durable per-environment dedupe, same-SHA selection transition, resumable open-PR discovery, bounded terminal failures, restart fallback, readiness join, scope/eligibility, expiry, supersession, ambiguous delivery, full-three result collection passed; synthetic providers, no model or live executions");

@@ -219,7 +219,7 @@ export default {
     for (const message of batch.messages) {
       if (message.body?.kind === "automatic-pr") {
         if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
-        try { await reconcileAutomaticPrs(requestBindings); message.ack(); }
+        try { await reconcileAutomaticPrs(requestBindings,message.body.pullRequestNumber); message.ack(); }
         catch { message.retry({ delaySeconds: 60 }); }
         continue;
       }
@@ -413,7 +413,7 @@ export default {
 
 async function runScheduledMaintenance(requestBindings: WorkerBindings) {
   const errors: unknown[] = [];
-  for (const task of [runScheduledCleanup, reconcileAutomaticPrs, emitOperationalHealth]) {
+  for (const task of [runScheduledCleanup, (bindings: WorkerBindings)=>reconcileAutomaticPrs(bindings), emitOperationalHealth]) {
     try { await task(requestBindings); } catch (error) { errors.push(error); }
   }
   if (errors.length === 1) throw errors[0];
