@@ -81,7 +81,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     if (!row || row.lease_token !== token) return;
     try {
       if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded", "candidate_or_eligibility_changed"); return; }
-      await providers.publish(pr, candidate, p.digest, "pending");
+      if (!row.request_id && !["passed","failed","blocked"].includes(String(row.state))) await providers.publish(pr, candidate, p.digest, "pending");
       // Run the readiness read and planning concurrently; neither can authorize dispatch alone.
       const previewTask = providers.preview(pr, candidate, p.runnerCommit, !row.request_id);
       const planningTask = (async () => {
@@ -119,6 +119,9 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const ready = await providers.preview(pr,candidate,p.runnerCommit,true);
         if (!ready || await planningDigest(ready.environment) !== await planningDigest(preview.environment)) throw new AutomaticPrEvidenceError("selection_pending");
       }
+      // A duplicate selection event can create an unbound pending check for an
+      // existing request. Bind it again without restarting its immutable execution.
+      await providers.publish(pr,candidate,p.digest,"pending",request);
       // New authenticated publication/backend/source => new immutable request; identical wakeups
       // reuse the same request ID and CI claim. Historical requests remain linked and immutable.
       await store.batch([{ sql: `UPDATE automatic_pr_work SET request_id=?,state='dispatching' WHERE ${where} AND lease_token=?`, values: [request.requestId, ...key(p, pr, candidate), token] },
