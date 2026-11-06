@@ -74,6 +74,29 @@ for (const mutate of [(x:Awaited<ReturnType<typeof fixture>>)=>{x.snapshot.draft
   const x=await fixture();try{x.preview();x.result();x.partial();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"failed");assert.ok(!x.checks.includes("passed"));}finally{x.db.close();}
 }
 {
+  const x=await fixture(true);
+  try {
+    let boundRequest: string | undefined;
+    const publish=x.providers.publish;
+    x.providers.publish=async(pr,sha,digest,state,request,reason)=>{
+      if(state==="pending") boundRequest=request?.requestId;
+      if(state==="passed") assert.equal(request?.requestId,boundRequest,"A result must bind the current pending check before completion, including duplicate selector wakeups");
+      await publish(pr,sha,digest,state,request,reason);
+    };
+    x.providers.readSelection=async()=>({commentId:900,backend:{kind:"dev-next",origin:"https://api.next.syncly-dev.net"}});
+    x.preview();x.result();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();
+    assert.equal(x.state(),"passed");
+    const event={...x.event,commentId:900,previewSelectionRequested:true};
+    for(let duplicate=0;duplicate<2;duplicate++) {
+      await x.flow.onEvent(event,"issue_comment");await x.flow.reconcile();
+      assert.equal(x.state(),"passed","Repeated same-selector events recover the current verified result");
+      assert.equal(x.metrics().dispatched,1,"Repeated selector events do not execute the immutable request again");
+    }
+    const count=x.checks.length;await x.flow.reconcile();
+    assert.deepEqual(x.checks.slice(count),["pending","passed"],"Routine reconciliation binds the same request without an unbound reset");
+  } finally {x.db.close();}
+}
+{
   const x=await fixture();try{await x.flow.onEvent(x.event,"pull_request");x.snapshot.head.sha="f".repeat(40);await x.flow.reconcile();assert.equal(x.state(),"superseded");assert.equal(x.metrics().dispatched,0);}finally{x.db.close();}
 }
 {

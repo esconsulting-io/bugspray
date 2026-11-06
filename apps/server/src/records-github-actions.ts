@@ -86,14 +86,33 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
       case "preview-runs": return json("/actions/workflows/pr-preview-deploy.yml/runs?per_page=100", runListLimit);
       case "suite-check": {
         const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
-        const previous = z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable() })).max(100) }).parse(await json(`/commits/${operation.candidate}/check-runs?check_name=${encodeURIComponent(AUTOMATIC_PR_CHECK)}&per_page=100`)).check_runs.filter(r=>r.name === AUTOMATIC_PR_CHECK && r.external_id === externalId);
-        if (previous.length > 1) throw new Error("automatic_duplicate_checks");
+        const listChecks = async () => z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable(), status: z.enum(["queued","in_progress","completed"]), conclusion: z.string().nullable(), app: z.object({ id }) })).max(100) }).parse(await json(`/commits/${operation.candidate}/check-runs?check_name=${encodeURIComponent(AUTOMATIC_PR_CHECK)}&app_id=${encodeURIComponent(config.appId)}&filter=latest&per_page=100`)).check_runs.filter(r=>r.name === AUTOMATIC_PR_CHECK && r.app.id === Number(config.appId) && (r.external_id === externalId || /^:request:[a-f0-9]{64}$/.test(r.external_id?.slice(externalId.length) ?? "") && r.external_id?.startsWith(externalId))).sort((a,b)=>b.id-a.id);
+        const previous = await listChecks();
+        const latest = previous[0];
+        const requestExternalId = operation.request ? `${externalId}:request:${operation.request.requestId}` : undefined;
+        // GitHub's documented update schema has no null-conclusion reset. Reopen with
+        // a fresh check, and bind it before dispatch so late older results cannot turn it green.
+        if (operation.state !== "pending" && operation.request && latest?.external_id !== requestExternalId && !(latest?.external_id === externalId && latest.status === "completed")) throw new Error("automatic_check_request_superseded");
+        if (operation.state === "passed" && (!operation.request || !latest)) throw new Error("automatic_check_request_required");
+        if (operation.state === "pending" && requestExternalId === latest?.external_id && latest?.status === "completed") return { accepted: true };
+        const create = !latest || operation.state === "pending" && (latest.status === "completed" || !operation.request && latest.external_id !== externalId || Boolean(requestExternalId && latest.external_id !== externalId && latest.external_id !== requestExternalId));
+        const boundExternalId = requestExternalId ?? (create ? externalId : latest?.external_id) ?? externalId;
         const completed = operation.state !== "pending";
-        const body = JSON.stringify({ name: AUTOMATIC_PR_CHECK, head_sha: operation.candidate, external_id: externalId,
+        const body = JSON.stringify({ name: AUTOMATIC_PR_CHECK, head_sha: operation.candidate, external_id: boundExternalId,
           status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: operation.state === "passed" ? "success" : "failure" } : {}),
           output: { title: "Registered suite validation", summary: operation.reason === "candidate_inventory_missing_or_invalid" ? "Candidate .bugspray/suites.json is missing or invalid. Update this branch from current main, retain the registered manifest, and pass the current-head baseline. No tests were skipped as a pass." : operation.reason === "baseline_missing_or_failed" ? "Current-head baseline is missing or failed. Update this branch from current main and pass its baseline before registered-suite validation." : operation.state === "passed" ? "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory." : operation.state === "failed" ? "Registered suite evidence failed, is incomplete, or no longer matches the candidate. Browser exploration is advisory." : "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory." } });
-        const response = await read(previous.length ? `/check-runs/${previous[0].id}` : "/check-runs", { method: previous.length ? "PATCH" : "POST", headers: { "Content-Type": "application/json" }, body });
-        await response.body?.cancel(); return { accepted: true };
+        let observed;
+        try {
+          const response = await read(create ? "/check-runs" : `/check-runs/${latest!.id}`, { method: create ? "POST" : "PATCH", headers: { "Content-Type": "application/json" }, body });
+          observed = z.object({ id, status: z.string(), conclusion: z.string().nullable(), external_id: z.string() }).parse(JSON.parse(new TextDecoder().decode(await boundedBytes(response,1024*1024))));
+        } catch (error) {
+          if (!create) throw error;
+          // An accepted POST can lose its response. Observe once; never repeat the POST.
+          observed = (await listChecks()).find(r=>r.id > (latest?.id ?? 0) && r.external_id === boundExternalId);
+          if (!observed) throw new Error("automatic_check_create_unknown");
+        }
+        if (observed.external_id !== boundExternalId || (completed ? observed.status !== "completed" || observed.conclusion !== (operation.state === "passed" ? "success" : "failure") : observed.status !== "in_progress" || observed.conclusion !== null)) throw new Error("automatic_check_state_not_applied");
+        return { accepted: true };
       }
       case "standing-policy": return json(`/contents/${AUTOMATIC_PR_POLICY_PATH}?ref=main`);
       case "dispatch-standing": {
