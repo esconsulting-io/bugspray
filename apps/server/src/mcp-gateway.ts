@@ -45,9 +45,8 @@ export function registerMcpGatewayTenantRoutes(
       { state },
       { preserveSafeClientErrors: true }
     );
-    preventOAuthResponseCaching(res);
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Content-Security-Policy", consentContentSecurityPolicy(consent.redirectOrigin));
+    validatedOAuthRedirect(consent.redirectOrigin);
+    setOAuthPageHeaders(res);
     res.status(200).type("html").send(consentPage(env.BUGSPRAY_TENANT_NAME, state, consent));
   }));
 
@@ -69,8 +68,9 @@ export function registerMcpGatewayTenantRoutes(
       },
       { preserveSafeClientErrors: true }
     );
-    preventOAuthResponseCaching(res);
-    res.redirect(302, validatedOAuthRedirect(result.redirectTo).href);
+    const redirectTo = validatedOAuthRedirect(result.redirectTo).href;
+    setOAuthPageHeaders(res);
+    res.status(200).type("html").send(callbackNavigationPage(redirectTo));
   }));
 }
 
@@ -197,13 +197,25 @@ function validatedOAuthRedirect(value: string) {
   return url;
 }
 
-function consentContentSecurityPolicy(redirectOrigin: string) {
-  const clientOrigin = validatedOAuthRedirect(redirectOrigin).origin;
-  return `default-src 'none'; base-uri 'none'; form-action 'self' ${clientOrigin}; frame-ancestors 'none'; style-src 'unsafe-inline'`;
+function callbackNavigationPage(redirectTo: string) {
+  const destination = escapeHtml(redirectTo);
+  // A form redirect keeps the consent page's form-action policy across the client's own redirects.
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="refresh" content="0;url=${destination}">
+  <title>Return to your MCP client</title>
+</head>
+<body><a href="${destination}">Continue to your MCP client</a></body>
+</html>`;
 }
 
-function preventOAuthResponseCaching(res: express.Response) {
+function setOAuthPageHeaders(res: express.Response) {
   res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline'");
 }
 
 async function hashRequestBody(value: ArrayBuffer | ArrayBufferView) {

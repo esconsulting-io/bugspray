@@ -49,6 +49,7 @@ const db = createSqliteD1(database);
 
 const { privateKey, publicJwk } = await brokerSigningFixture();
 const brokerRequests: Request[] = [];
+let callbackUrl = "https://chatgpt.com/connector_platform_oauth_redirect?code=approved&state=chatgpt-state";
 const bindings = {
   ARTIFACTS: {},
   DB: db,
@@ -76,9 +77,7 @@ const bindings = {
         return Response.json({ clientName: "ChatGPT", redirectOrigin: "https://chatgpt.com" });
       }
       if (pathname === "/internal/mcp/authorize") {
-        return Response.json({
-          redirectTo: "https://chatgpt.com/connector_platform_oauth_redirect?code=approved&state=chatgpt-state"
-        });
+        return Response.json({ redirectTo: callbackUrl });
       }
       return Response.json({ error: "Unexpected broker route." }, { status: 404 });
     }
@@ -132,6 +131,12 @@ try {
   assert.equal(login.status, 200);
   const cookie = login.headers.get("set-cookie")?.split(";", 1)[0];
   assert.ok(cookie);
+  const decide = ({ decision = "approve", origin = bindings.QA_SUITE_PUBLIC_URL } = {}) => fetch(`${baseUrl}/oauth/gateway/authorize`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie, Origin: origin },
+    body: new URLSearchParams({ state, decision })
+  });
 
   const consent = await fetch(`${baseUrl}/oauth/gateway/authorize?state=${state}`, {
     headers: { Cookie: cookie }
@@ -139,8 +144,8 @@ try {
   assert.equal(consent.status, 200);
   assert.match(
     consent.headers.get("content-security-policy") || "",
-    /form-action 'self' https:\/\/chatgpt\.com;/,
-    "the consent form can follow its approval redirect only to the registered MCP client origin"
+    /form-action 'self';/,
+    "consent decisions only post to Bugspray, even when the client callback redirects elsewhere"
   );
   assert.match(await consent.text(), /Allow ChatGPT to access Syncly/);
   assert.equal(new URL(brokerRequests.at(-1)!.url).pathname, "/internal/mcp/authorization-request");
@@ -157,15 +162,7 @@ try {
     "OAuth error pages keep the default same-origin form policy"
   );
 
-  const crossOriginDecision = await fetch(`${baseUrl}/oauth/gateway/authorize`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Cookie: cookie,
-      Origin: "https://attacker.example"
-    },
-    body: new URLSearchParams({ state, decision: "approve" })
-  });
+  const crossOriginDecision = await decide({ origin: "https://attacker.example" });
   assert.equal(crossOriginDecision.status, 403);
 
   const privacyBrowserDecision = await postFormWithBrowserHeaders(
@@ -176,22 +173,21 @@ try {
     },
     new URLSearchParams({ state, decision: "approve" })
   );
-  assert.equal(privacyBrowserDecision.status, 302,
+  assert.equal(privacyBrowserDecision.status, 200,
     `privacy browsers can approve access when Fetch Metadata proves a same-origin form navigation: ${privacyBrowserDecision.body}`);
+  assert.match(privacyBrowserDecision.body, /http-equiv="refresh"/);
 
-  const approved = await fetch(`${baseUrl}/oauth/gateway/authorize`, {
-    method: "POST",
-    redirect: "manual",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Cookie: cookie,
-      Origin: bindings.QA_SUITE_PUBLIC_URL
-    },
-    body: new URLSearchParams({ state, decision: "approve" })
-  });
-  assert.equal(approved.status, 302);
-  assert.equal(approved.headers.get("location"),
-    "https://chatgpt.com/connector_platform_oauth_redirect?code=approved&state=chatgpt-state");
+  const approved = await decide();
+  assert.equal(approved.status, 200);
+  assert.match(approved.headers.get("content-type") || "", /text\/html/);
+  assert.equal(approved.headers.get("cache-control"), "no-store");
+  assert.equal(approved.headers.get("pragma"), "no-cache");
+  assert.equal(approved.headers.get("referrer-policy"), "no-referrer");
+  assert.match(approved.headers.get("content-security-policy") || "", /form-action 'self';/);
+  const returnPage = await approved.text();
+  assert.match(returnPage, /http-equiv="refresh"/);
+  assert.match(returnPage, /code=approved&amp;state=chatgpt-state/);
+  assert.match(returnPage, /<a href="https:\/\/chatgpt.com\//);
   const authorizationRequest = brokerRequests.at(-1)!;
   assert.equal(new URL(authorizationRequest.url).pathname, "/internal/mcp/authorize");
   const authorizationBody = await authorizationRequest.json() as {
@@ -199,6 +195,25 @@ try {
   };
   assert.equal(authorizationBody.actor.email, "");
   assert.equal(authorizationBody.actor.role, "owner");
+
+  for (const redirectTo of [
+    "https://client.example/callback?error=access_denied&state=original-state",
+    "http://127.0.0.1:8787/callback?code=approved&state=original-state",
+    "https://client.example/callback?label='quoted'&state=original-state"
+  ]) {
+    callbackUrl = redirectTo;
+    const response = await decide({ decision: redirectTo.includes("access_denied") ? "deny" : "approve" });
+    assert.equal(response.status, 200, "denial and loopback clients use the same validated browser return");
+    const page = await response.text();
+    assert.match(page, /&amp;state=original-state/);
+    if (redirectTo.includes("label=")) assert.match(page, /label=%27quoted%27/, "callback quotes stay URL-encoded in the HTML destinations");
+  }
+
+  for (const redirectTo of ["javascript:alert(1)", "http://client.example/callback", "https://user:password@client.example/callback", "https://client.example/callback#fragment"]) {
+    callbackUrl = redirectTo;
+    const response = await decide();
+    assert.equal(response.status, 502, "unsafe broker callbacks remain rejected before rendering a browser return");
+  }
 } finally {
   server.close();
   await once(server, "close");
