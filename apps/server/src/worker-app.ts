@@ -6070,7 +6070,10 @@ function registerInternalRunnerRoutes(
         }
       } else if (Number(runRow.platform_retry || 0) === 0 &&
         ((completedOutcome === "failed_to_run" && completedError?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX)) ||
-          (completedOutcome === "inconclusive" && isPlaywrightReadinessTimeout(completedError)))) {
+          (completedOutcome === "inconclusive" && isPlaywrightReadinessTimeout(completedError))) &&
+        // Generic validation retries update the canonical finding. A PR replay is hypothetical:
+        // preserve its failure and require a fresh gate run rather than mutating that finding.
+        !await first(env.DB, "SELECT 1 AS found FROM pr_run_replays WHERE repro_run_id = ?", [String(runRow.id)])) {
         await queueWorkerValidationRun(env, runRow, {
           delaySeconds: platformRetryDelay(completedError),
           platformRetry: true

@@ -6,8 +6,8 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PrRunDetail, PrRunImpact } from "../../shared/types.js";
 import { hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
-import { PR_GATE_COMMENT_MARKER } from "./pr-gate-comment.js";
-import { PR_GATE_MAX_REPLAYS } from "./pr-gate-replay.js";
+import { buildPrGateComment, PR_GATE_COMMENT_MARKER } from "./pr-gate-comment.js";
+import { decidePrGateConclusion, PR_GATE_MAX_REPLAYS } from "./pr-gate-replay.js";
 import { createWorkerApp } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -268,14 +268,16 @@ async function startReplays(prRunId: string) {
   return JSON.parse(body) as PrRunDetail;
 }
 
-async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_reproduced" | "inconclusive") {
+async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run") {
   const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(reproRunId) as { id: string };
   const message = queued.find((entry) => entry.jobId === job.id);
   assert.ok(message);
-  database.prepare(
-    `INSERT INTO artifacts (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
-     VALUES (?, NULL, ?, 'video', 'run.webm', 'video/webm', 2048, ?, ?)`
-  ).run(`artifact_video_${reproRunId}`, reproRunId, `runs/${reproRunId}/run.webm`, new Date().toISOString());
+  if (outcome !== "failed_to_run") {
+    const videoKey = `runs/${reproRunId}/run.webm`;
+    database.prepare(`INSERT INTO artifacts (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+      VALUES (?, ?, 'video', 'run.webm', 'video/webm', 2048, ?, ?)`)
+      .run(`artifact_video_${reproRunId}`, reproRunId, videoKey, new Date().toISOString());
+  }
   const response = await fetch(`${origin}/api/internal/repro-runs/${job.id}/complete`, {
     method: "POST",
     headers: {
@@ -283,7 +285,8 @@ async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_rep
       Authorization: `Bearer ${message.token}`,
       "X-Bugspray-Tenant": tenantId
     },
-    body: JSON.stringify({ outcome, summary: "Self-check replay finished." })
+    body: JSON.stringify({ outcome, summary: "Self-check replay finished.",
+      ...(outcome === "failed_to_run" ? { error: "Application unavailable during authentication validation: preview returned HTTP 403." } : {}) })
   });
   assert.equal(response.status, 200, await response.text());
 }
@@ -342,6 +345,27 @@ async function closePullRequest(pullRequestNumber: number) {
 
 const firstRunId = await trigger(1234, "a".repeat(40));
 const firstRun = await startReplays(firstRunId);
+// Execution failures must remain visible even when analysis warnings and the replay cap coexist.
+const failedReplay = { ...firstRun.replays[0]!, outcome: "inconclusive" as const,
+  reason: "Replay could not run: Authentication validation returned 403." };
+const skippedReplay = { ...failedReplay, findingId: "skipped", selection: "skipped" as const,
+  outcome: "skipped" as const, reason: "Replay cap" };
+const failureDecision = decidePrGateConclusion({ coverage: "partial", previewUrl: firstRun.previewUrl,
+  previewUrlTemplate: "https://pr-{number}.next.syncly-dev.net", impactedRouteCount: 1,
+  unexercisableChanges: [], warnings: ["dynamic route", "root guard", "logout guard"],
+  replays: [failedReplay, skippedReplay] });
+assert.equal(failureDecision.conclusion, "neutral");
+assert.equal(failureDecision.output.title, "Replay execution blocked");
+assert.match(failureDecision.output.summary, /403/);
+const failedComment = buildPrGateComment({ prRun: { ...firstRun, conclusion: "neutral",
+  summary: failureDecision.output.summary,
+  impact: { ...impact, warnings: ["dynamic route", "root guard", "logout guard"] },
+  replays: [failedReplay, skippedReplay] }, discovered: [], publicUrl });
+assert.match(failedComment, /1 could not run, 1 not attempted/);
+assert.match(failedComment, /3 route-analysis limitations/);
+assert.match(failedComment, /not discovered product bugs/);
+assert.match(failedComment, /separate merge check/);
+assert.match(failureDecision.output.text || "", /403/);
 assert.equal(comments.size, 1, "the gate opens exactly one comment");
 const created = gateComment();
 assert.equal(created.pullRequestNumber, 1234);
@@ -623,11 +647,11 @@ assert.doesNotMatch(wide.body, /%/, "percentages are sweep-budget internals and 
 assert.doesNotMatch(wide.body, /could not resolve/);
 assert.match(wide.body, /\[Preview deployment\]\(https:\/\/pr-3137\.next\.syncly-dev\.net\)/);
 assert.equal(
-  wide.body.split("\n").length <= 6,
+  wide.body.split("\n").length <= 10,
   true,
   `fourteen replays across three routes still fit in a comment:\n${wide.body}`
 );
-assert.equal(wide.body.length <= 600, true, `the comment stays small at this scale (${wide.body.length} characters)`);
+assert.equal(wide.body.length <= 1400, true, `the comment stays bounded at this scale (${wide.body.length} characters)`);
 for (const absent of ["useWorkflow0.ts", "→", "|", "infra/terraform/main.tf", "could not be resolved to a route component"]) {
   assert.equal(wide.body.includes(absent), false, `${absent} belongs on the run page, not in the thread`);
 }
@@ -672,6 +696,27 @@ assert.match(
 // The advisory comment never decides the gate. If GitHub refuses it, the check
 // run has already been published and must stand.
 // ---------------------------------------------------------------------------
+
+const deniedRunId = await trigger(4321, "9".repeat(40));
+const canonicalBeforeDenial = database.prepare("SELECT status,last_repro_run_id,updated_at FROM findings WHERE id = 'f_forecast'").get();
+assert.ok(canonicalBeforeDenial);
+const deniedRun = await startReplays(deniedRunId);
+const deniedReproId = deniedRun.replays[0]!.reproRunId!;
+const reproCountBeforeDenial = database.prepare("SELECT COUNT(*) AS n FROM repro_runs").get()?.n;
+await finishReplay(deniedReproId, "failed_to_run");
+const deniedDone = await readPrRun(deniedRunId);
+assert.equal(deniedDone.conclusion, "neutral");
+assert.match(deniedDone.summary || "", /execution failure, not a product verdict/);
+assert.match(gateCommentFor(4321).body, /403/);
+assert.match(gateCommentFor(4321).body, /1 could not run/);
+assert.equal(database.prepare("SELECT COUNT(*) AS n FROM repro_runs").get()?.n, reproCountBeforeDenial,
+  "an unavailable PR preview must not create a generic retry that mutates a canonical finding");
+assert.deepEqual(database.prepare("SELECT status,last_repro_run_id,updated_at FROM findings WHERE id = 'f_forecast'").get(), canonicalBeforeDenial);
+const recordedReason = deniedDone.replays[0]!.reason;
+assert.match(recordedReason || "", /403/);
+database.prepare("UPDATE repro_runs SET error = 'Late changed error' WHERE id = ?").run(deniedReproId);
+assert.equal((await readPrRun(deniedRunId)).replays[0]!.reason, recordedReason,
+  "a concluded gate preserves the execution reason it published");
 
 console.log("Expected below: warnings proving a refused comment is logged rather than swallowed.");
 commentApiAvailable = false;

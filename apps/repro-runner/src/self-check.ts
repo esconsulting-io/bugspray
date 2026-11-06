@@ -461,6 +461,11 @@ assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 const credentialPostHosts: string[] = [];
 const authServerHandler = (request: IncomingMessage, response: ServerResponse) => {
   const sessionCookie = "session=valid";
+  if (request.url === "/denied-preview") {
+    response.writeHead(403, { "Content-Type": "text/html" });
+    response.end("<h1>Access denied</h1>");
+    return;
+  }
   if (request.url === "/unavailable-api") {
     request.socket.destroy();
     return;
@@ -577,7 +582,7 @@ const authStatePath = path.join(authStateDir, "storage-state.json");
 writeFileSync(authStatePath, JSON.stringify({ cookies: [], origins: [] }));
 try {
   const baseUrl = `http://127.0.0.1:${authAddress.port}`;
-  const result = await validateAuthInChild({
+  const normalAuthInput = {
     statePath: authStatePath,
     loginUrl: `${baseUrl}/login`,
     verifyUrl: `${baseUrl}/settings`,
@@ -587,7 +592,8 @@ try {
       password: "test-password",
       allowedOrigins: []
     }
-  });
+  };
+  const result = await validateAuthInChild(normalAuthInput);
   assert.equal(result.valid, true, result.error || undefined);
   assert.equal(result.reauthenticated, true);
   assert.equal(
@@ -595,16 +601,9 @@ try {
     true
   );
   const previewResult = await validateAuthInChild({
-    statePath: authStatePath,
-    loginUrl: `${baseUrl}/login`,
+    ...normalAuthInput,
     verifyUrl: `http://localhost:${previewAuthAddress.port}/settings`,
     authStateOrigin: new URL(baseUrl).origin,
-    timeoutSeconds: 10,
-    automaticReauth: {
-      username: "test@example.com",
-      password: "test-password",
-      allowedOrigins: []
-    }
   });
   assert.equal(previewResult.valid, true, previewResult.error || undefined);
   assert.equal(previewResult.reauthenticated, true, "a preview login must not pass authentication preflight");
@@ -626,66 +625,44 @@ try {
     [{ name: "session", value: "valid" }]
   );
   const delayedResult = await validateAuthInChild({
-    statePath: authStatePath,
+    ...normalAuthInput,
     loginUrl: `${baseUrl}/delayed-login`,
     verifyUrl: `${baseUrl}/delayed-settings`,
-    timeoutSeconds: 10,
-    automaticReauth: {
-      username: "test@example.com",
-      password: "test-password",
-      allowedOrigins: []
-    }
   });
   assert.equal(delayedResult.valid, true, delayedResult.error || undefined);
   const navigationRaceResult = await validateAuthInChild({
-    statePath: authStatePath,
+    ...normalAuthInput,
     loginUrl: `${baseUrl}/navigation-race-login`,
     verifyUrl: `${baseUrl}/navigation-race-settings`,
-    timeoutSeconds: 2,
-    automaticReauth: {
-      username: "test@example.com",
-      password: "test-password",
-      allowedOrigins: []
-    }
+    timeoutSeconds: 2
   });
   assert.equal(navigationRaceResult.valid, true, navigationRaceResult.error || undefined);
   assert.equal(navigationRaceResult.reauthenticated, true);
   const outageResult = await validateAuthInChild({
-    statePath: authStatePath,
-    loginUrl: `${baseUrl}/login`,
+    ...normalAuthInput,
     verifyUrl: `${baseUrl}/outage-settings`,
-    timeoutSeconds: 10,
-    automaticReauth: {
-      username: "test@example.com",
-      password: "test-password",
-      allowedOrigins: []
-    }
   });
   assert.equal(outageResult.valid, false);
   assert.match(outageResult.error || "", /^Application unavailable during authentication validation:/);
+  const credentialPostsBeforeDenial = credentialPostHosts.length;
+  const deniedResult = await validateAuthInChild({
+    ...normalAuthInput, verifyUrl: `${baseUrl}/denied-preview`
+  });
+  assert.equal(deniedResult.valid, false, "a 403 document cannot prove authentication");
+  assert.match(deniedResult.error || "", /^Application unavailable during authentication validation:.*HTTP 403/);
+  assert.equal(credentialPostHosts.length, credentialPostsBeforeDenial, "do not reauthenticate on an unavailable preview");
   const failedResult = await validateAuthInChild({
-    statePath: authStatePath,
-    loginUrl: `${baseUrl}/login`,
+    ...normalAuthInput,
     verifyUrl: `${baseUrl}/settings`,
-    timeoutSeconds: 10,
-    automaticReauth: {
-      username: "test@example.com",
-      password: "wrong-password",
-      allowedOrigins: []
-    }
+    automaticReauth: { ...normalAuthInput.automaticReauth, password: "wrong-password" }
   });
   assert.equal(failedResult.valid, false);
   assert.match(failedResult.error || "", /^Automatic reauthentication failed:/);
   const hangingResult = await validateAuthInChild({
-    statePath: authStatePath,
+    ...normalAuthInput,
     loginUrl: `${baseUrl}/hanging-login`,
     verifyUrl: `${baseUrl}/hanging-settings`,
-    timeoutSeconds: 2,
-    automaticReauth: {
-      username: "test@example.com",
-      password: "test-password",
-      allowedOrigins: []
-    }
+    timeoutSeconds: 2
   });
   assert.equal(hangingResult.valid, false);
   assert.match(hangingResult.error || "", /^Automatic reauthentication failed:/);

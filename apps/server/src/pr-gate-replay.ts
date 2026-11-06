@@ -578,7 +578,8 @@ export async function listPrGateReplays(env: BugsprayBindings, prRunId: string):
     env.DB,
     `SELECT replays.*, findings.public_number AS finding_number,
             findings.title AS finding_title, findings.url AS finding_url,
-            repro_runs.outcome AS repro_outcome, repro_runs.finished_at AS repro_finished_at
+            repro_runs.outcome AS repro_outcome, repro_runs.finished_at AS repro_finished_at,
+            repro_runs.summary AS repro_summary, repro_runs.error AS repro_error
        FROM pr_run_replays AS replays
        JOIN findings ON findings.id = replays.finding_id
        LEFT JOIN repro_runs ON repro_runs.id = replays.repro_run_id
@@ -598,7 +599,9 @@ export async function listPrGateReplays(env: BugsprayBindings, prRunId: string):
       selectedStatus,
       selection,
       reproRunId: (row.repro_run_id as string | null) ?? null,
-      reason: (row.reason as string | null) ?? null,
+      reason: (row.reason as string | null) ?? (row.repro_finished_at && row.repro_outcome === "failed_to_run"
+        ? `Replay could not run: ${String(row.repro_error || row.repro_summary || "Runner execution failed.").slice(0, 1000)}`
+        : null),
       // The recorded verdict wins once the run has concluded on it. Reading through to the repro
       // run for a settled run would let a late finish, or the run's eventual cleanup, restate
       // what the gate already reported on the pull request.
@@ -632,6 +635,10 @@ export function replayOutcome(
   if (reproOutcome === "reproduced") return selectedStatus === "fixed" ? "regressed" : "reproduced";
   if (reproOutcome === "not_reproduced") return "not_reproduced";
   return "inconclusive";
+}
+
+export function failedPrGateReplays(replays: PrRunReplay[]) {
+  return replays.filter(replay => replay.outcome === "inconclusive" && replay.reason?.startsWith("Replay could not run:"));
 }
 
 export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConclusion {
@@ -690,7 +697,20 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
       }
     };
   }
-  // Ahead of the replay counts on purpose: a warning says a route or a finding may be missing
+  const executionFailures = failedPrGateReplays(replays);
+  if (executionFailures.length) {
+    return {
+      conclusion: "neutral",
+      settled: true,
+      output: {
+        title: "Replay execution blocked",
+        summary: `${executionFailures.length} selected replay${executionFailures.length === 1 ? "" : "s"} could not run; ` +
+          `this is an execution failure, not a product verdict. ${[...new Set(executionFailures.map(replay => replay.reason))].slice(0, 2).join(" ")}`,
+        text: detail
+      }
+    };
+  }
+  // A warning says a route or a finding may be missing
   // from the selection altogether, so the counts below it are drawn from a short list.
   if (input.warnings.length) {
     return {
@@ -698,7 +718,7 @@ export function decidePrGateConclusion(input: PrGateConclusionInput): PrGateConc
       settled: true,
       output: {
         title: "Incomplete evidence",
-        summary: `${input.warnings.length} thing${input.warnings.length === 1 ? "" : "s"} the gate could not resolve mean${input.warnings.length === 1 ? "s" : ""} a finding it should have replayed may have been missed.`,
+        summary: `${input.warnings.length} route-analysis limitation${input.warnings.length === 1 ? "" : "s"} may have excluded routes or findings from selection. These are analysis warnings, not discovered product bugs.`,
         text: detail
       }
     };
@@ -851,8 +871,8 @@ async function recordPrGateReplayOutcomes(env: BugsprayBindings, prRunId: string
     if (replay.outcome === "pending") continue;
     await run(
       env.DB,
-      "UPDATE pr_run_replays SET outcome = ? WHERE pr_run_id = ? AND finding_id = ? AND outcome IS NULL",
-      [replay.outcome, prRunId, replay.findingId]
+      "UPDATE pr_run_replays SET outcome = ?, reason = COALESCE(reason, ?) WHERE pr_run_id = ? AND finding_id = ? AND outcome IS NULL",
+      [replay.outcome, replay.reason, prRunId, replay.findingId]
     );
   }
 }
@@ -990,7 +1010,10 @@ export function replayReport(input: PrGateConclusionInput): string {
   } else {
     lines.push("", "| Finding | Route | Status when selected | Replay |", "| --- | --- | --- | --- |");
     for (const replay of input.replays) {
-      lines.push(`| ${escapeCell(replay.findingTitle)} | \`${escapeCell(replay.routePath)}\` | ${replay.selectedStatus} | ${prRunReplayOutcomeLabel(replay.outcome)} |`);
+      // The cap is explained once below; repeating its reason on hundreds of skipped rows
+      // can exceed GitHub's check-output limit and hide the execution failures altogether.
+      const reason = replay.reason && replay.outcome !== "skipped" ? `: ${escapeCell(replay.reason)}` : "";
+      lines.push(`| ${escapeCell(replay.findingTitle)} | \`${escapeCell(replay.routePath)}\` | ${replay.selectedStatus} | ${prRunReplayOutcomeLabel(replay.outcome)}${reason} |`);
     }
   }
   const skipped = input.replays.filter((replay) => replay.outcome === "skipped");
