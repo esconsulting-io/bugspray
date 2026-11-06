@@ -1215,6 +1215,16 @@ function observeAuthApplicationFailure(page: Page) {
   return () => failure;
 }
 
+function authenticationHttpFailure(status: number | undefined, verifyUrl: string) {
+  return `${APPLICATION_UNAVAILABLE_ERROR_PREFIX}${new URL(verifyUrl).origin} returned HTTP ${status ?? "no response"} before authentication could be verified. Check preview deployment and access; this does not establish that saved credentials are invalid.`;
+}
+
+function authenticationFailureSummary(error: string | null) {
+  return error?.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX)
+    ? "Application unavailable; authentication could not be verified."
+    : "Authentication state is invalid.";
+}
+
 async function automaticReauthenticatePage(
   page: Page,
   input: Pick<AuthChildInput, "loginUrl" | "verifyUrl" | "authStateOrigin" | "automaticReauth">,
@@ -1291,7 +1301,7 @@ async function automaticReauthenticatePage(
     throw new Error("The application returned to the login page.");
   }
   if (!response || response.status() < 200 || response.status() >= 300) {
-    throw new Error(`Authentication validation returned ${response?.status() ?? "no HTTP response"}.`);
+    throw new Error(authenticationHttpFailure(response?.status(), input.verifyUrl));
   }
 }
 
@@ -1327,6 +1337,11 @@ export async function validateAuthInChild(input: AuthChildInput): Promise<AuthCh
     await settleAuthPage(page);
     const initialApplicationFailure = applicationFailure();
     if (initialApplicationFailure) return { valid: false, error: initialApplicationFailure };
+    // A denied/missing preview document is not a login rejection. Do not submit credentials
+    // or mark the saved session invalid on the strength of an infrastructure response.
+    if (!response || response.status() >= 400) {
+      return { valid: false, error: authenticationHttpFailure(response?.status(), input.verifyUrl) };
+    }
     let reauthenticated = false;
     if (!authenticatedPage(page, input.loginUrl, input.verifyUrl)) {
       if (!input.automaticReauth) {
@@ -1339,17 +1354,18 @@ export async function validateAuthInChild(input: AuthChildInput): Promise<AuthCh
         await automaticReauthenticatePage(page, input, input.timeoutSeconds * 1000);
         reauthenticated = true;
       } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
         return {
           valid: false,
           error: applicationFailure() ||
-            `${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`
+            (detail.startsWith(APPLICATION_UNAVAILABLE_ERROR_PREFIX) ? detail : `${AUTOMATIC_REAUTH_ERROR_PREFIX}${detail}`)
         };
       }
     }
     const finalApplicationFailure = applicationFailure();
     if (finalApplicationFailure) return { valid: false, error: finalApplicationFailure };
     if (!reauthenticated && (!response || response.status() < 200 || response.status() >= 300)) {
-      return { valid: false, error: `Authentication validation returned ${response?.status() ?? "no HTTP response"}.` };
+      return { valid: false, error: authenticationHttpFailure(response?.status(), input.verifyUrl) };
     }
     return {
       valid: true,
@@ -1418,7 +1434,7 @@ async function runAuthValidation(runId: string, bundle: ValidateAuthBundle): Pro
     ? { outcome: "reproduced", summary: "Authentication state is valid.", error: null, exitCode: null, artifactIds: [] }
     : {
         outcome: "failed_to_run",
-        summary: "Authentication state is invalid.",
+        summary: authenticationFailureSummary(result.error),
         error: result.error || "Authentication validation failed.",
         exitCode: null,
         artifactIds: []
@@ -1968,7 +1984,7 @@ async function main() {
       if (authCheck && !authCheck.valid) {
         completion = {
           outcome: "failed_to_run",
-          summary: "Authentication state is invalid.",
+          summary: authenticationFailureSummary(authCheck.error),
           error: authCheck.error || "Authentication validation failed.",
           exitCode: null,
           artifactIds: []

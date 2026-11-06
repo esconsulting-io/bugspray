@@ -28,7 +28,7 @@ import { PR_RUN_REPLAY_OUTCOME_LABELS } from "../../shared/pr-gate.js";
 import { all, run, type BugsprayBindings } from "./cloudflare-storage.js";
 import type { GitHubRepositoryRef } from "./github-app.js";
 import { getPrRun, type PrGateConnection } from "./pr-gate.js";
-import { getPrRunDetail } from "./pr-gate-replay.js";
+import { failedPrGateReplays, getPrRunDetail } from "./pr-gate-replay.js";
 import { nowIso } from "./utils.js";
 
 /** Identifies bugspray's comment in a thread it does not otherwise own. */
@@ -58,15 +58,30 @@ export type PrGateCommentInput = {
 export function buildPrGateComment({ prRun, discovered, publicUrl }: PrGateCommentInput): string {
   const base = publicUrl.replace(/\/$/, "");
   const runUrl = `${base}/pr-runs/${prRun.id}`;
-  // One sentence, then links. A reviewer wants to know whether this found a problem; everything
-  // that supports the answer -- routes, chains, per-finding results, evidence -- is on the run
-  // page. Counts and percentages in a pull request thread read as a dashboard, not a review.
+  // Lead with the verdict, then distinguish execution, coverage and the independent suite gate.
+  // The run page keeps the per-finding evidence and route import chains.
   return [
     PR_GATE_COMMENT_MARKER,
     verdictSentence(prRun, discovered, base),
     "",
+    ...executionDetails(prRun),
     links(prRun, runUrl).join(" · ")
   ].join("\n");
+}
+
+function executionDetails(prRun: PrRunDetail): string[] {
+  if (!prRun.conclusion) return [];
+  const selected = prRun.replays.filter(replay => replay.selection !== "skipped");
+  const skipped = prRun.replays.length - selected.length;
+  const failed = failedPrGateReplays(prRun.replays).length;
+  const lines = [
+    `Known-finding replays: ${prRun.replays.length} candidates; ${selected.length} selected, ${failed} could not run, ${skipped} not attempted (replay cap). This retests known findings, not a full exploratory test.`,
+    `Results: ${prRun.replays.filter(replay => replay.outcome === "regressed").length} regressed, ${prRun.replays.filter(replay => replay.outcome === "not_reproduced").length} not reproduced, ${prRun.replays.filter(replay => replay.outcome === "reproduced").length} already-open findings reproduced, ${prRun.replays.filter(replay => replay.outcome === "inconclusive").length - failed} other inconclusive, ${prRun.replays.filter(replay => replay.outcome === "blocked" || replay.outcome === "uncovered").length} blocked or without a usable script, ${prRun.replays.filter(replay => replay.outcome === "pending").length} pending.`,
+  ];
+  const warnings = prRun.impact?.warnings.length || 0;
+  if (warnings) lines.push(`Separately, ${warnings} route-analysis limitation${warnings === 1 ? "" : "s"} may have excluded routes from selection. These are not discovered product bugs; see run details.`);
+  lines.push("Required registered Playwright suites are a separate merge check; this replay result does not establish whether they passed.", "");
+  return lines;
 }
 
 /** The whole comment, in one sentence. */
