@@ -175,7 +175,7 @@ export async function postFindingToSlack(
 async function slackFetch<T = Record<string, unknown>>(apiUrl: string, pathname: string, init: RequestInit) {
   const response = await fetch(`${apiUrl.replace(/\/$/, "")}${pathname}`, {
     ...init,
-    signal: AbortSignal.timeout(10_000)
+    signal: init.signal || AbortSignal.timeout(10_000)
   });
   const body = await response.json().catch(() => null) as (T & { ok?: boolean; error?: string }) | null;
   if (!response.ok || body?.ok === false) {
@@ -192,6 +192,8 @@ export function escapeSlack(value: string) {
 /** Calls a fixed Slack Web API method without following caller-supplied response URLs. */
 export async function slackCall<T = Record<string, unknown>>(apiUrl: string, accessToken: string, method: string, body: Record<string, unknown>) {
   return slackFetch<T>(apiUrl, `/${method}`, { method: "POST", redirect: "error",
+    // Modal triggers and interaction acknowledgements expire after three seconds.
+    signal: AbortSignal.timeout(method === "views.open" ? 1500 : 10_000),
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 

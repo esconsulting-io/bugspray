@@ -48,6 +48,7 @@ for (const adapter of ["sqlite", "d1"] as const) {
   let releaseLaunch: (() => void) | undefined;
   let runStatus = "RUNNING";
   let slackUserEmail = "alex@example.com";
+  let slowModal = false;
   globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     if (input instanceof Request) init = { method: input.method, headers: input.headers, body: await input.text() };
@@ -72,6 +73,10 @@ for (const adapter of ["sqlite", "d1"] as const) {
     if (method === "upload") return new Response("ok");
     const body = init?.body instanceof URLSearchParams ? Object.fromEntries(init.body) : JSON.parse(String(init?.body));
     calls.push({ method, body });
+    if (method === "views.open" && slowModal) return new Promise<Response>((_resolve, reject) => {
+      const guard = setTimeout(() => reject(new Error("Modal request exceeded Slack's acknowledgement deadline")), 3000);
+      init!.signal!.addEventListener("abort", () => { clearTimeout(guard); reject(init!.signal!.reason); }, { once: true });
+    });
     if (method === "users.info") return Response.json({ ok: true, user: { profile: { email: slackUserEmail } } });
     if (method === "files.getUploadURLExternal") return Response.json({ ok: true, upload_url: "https://slack.test/upload", file_id: "video-1" });
     return Response.json({ ok: true, ts: "123.456" });
@@ -160,6 +165,13 @@ for (const adapter of ["sqlite", "d1"] as const) {
     db.prepare("UPDATE findings SET status='dismissed' WHERE id='finding-race'").run();
     releaseLaunch!(); await racing; releaseLaunch = undefined;
     assert.equal(getFinding("finding-race")?.status, "dismissed", "A late agent launch cannot reopen a teammate's closed finding");
+    if (adapter === "sqlite") {
+      slowModal = true;
+      const started = Date.now();
+      await assert.rejects(actions.accept(click("bugspray_false_positive", "slow-modal")), { name: "TimeoutError" });
+      assert(Date.now() - started < 2900, "A stalled Slack modal must fail inside the three-second acknowledgement window");
+      slowModal = false;
+    }
 
     const app = express(); registerSlackActionRoute(app, secret, actions);
     const server = app.listen(0, "127.0.0.1");
