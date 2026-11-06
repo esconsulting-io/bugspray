@@ -266,17 +266,12 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
   return (
     <div className="min-h-screen">
       <RouteScrollManager />
-      <header className="border-b border-slate-200 bg-white">
-        <div className="flex h-14 items-center justify-between px-4">
+      <header className="bugspray-masthead border-b bg-white">
+        <div className="bugspray-masthead-inner flex items-center justify-between">
           <Link
             viewTransition
             to="/"
-            className="text-base text-slate-950"
-            style={{
-              fontFamily: '"Open Sans Variable", sans-serif',
-              fontWeight: 762.5,
-              letterSpacing: "-0.0225em",
-            }}
+            className="bugspray-wordmark"
           >
             bugspray.io
           </Link>
@@ -290,7 +285,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           </div>
         </div>
       </header>
-      <main className={cn("mx-auto px-4 py-6", fullWidthPage ? "max-w-none" : "max-w-[1800px]")}>
+      <main className={cn("bugspray-workspace mx-auto px-4 py-6", fullWidthPage ? "max-w-none" : "max-w-[1800px]")}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
@@ -761,8 +756,16 @@ function Dashboard() {
 
   return (
     <div className="space-y-4">
+      <div className="bugspray-page-intro">
+        <div>
+          <p className="bugspray-eyebrow">Quality assurance</p>
+          <h1>Findings</h1>
+          <p className="bugspray-page-description">Review, reproduce, and resolve.</p>
+        </div>
+        <Link to="/products" className="bugspray-catalog-link">Explore test catalog <span aria-hidden="true">↗</span></Link>
+      </div>
       <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 p-4">
+        <CardContent className="bugspray-filters flex flex-wrap items-center gap-2 p-4">
           <MenuSelect
             className={cn("w-40", status && statusColor(status as FindingStatus), status && "hover:brightness-95")}
             value={status}

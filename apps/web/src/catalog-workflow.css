@@ -15,8 +15,8 @@
 .workflow-definition p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .workflow-behavior { display: flex; flex-direction: column; gap: 12px; }
 .workflow-behavior p { color: #000; font-size: 18px; line-height: 29px; letter-spacing: -.01em; }
-.workflow-expected { margin-top: 42px; border-left: 2px solid #315beb; padding: 3px 0 3px 20px; display: flex; flex-direction: column; gap: 12px; }
-.workflow-expected h2 { color: #315beb; }
+.workflow-expected { margin-top: 42px; border-left: 2px solid var(--catalog-accent); padding: 3px 0 3px 20px; display: flex; flex-direction: column; gap: 12px; }
+.workflow-expected h2 { color: var(--catalog-accent); }
 .workflow-expected p { color: #000; font-size: 16px; line-height: 27px; }
 .workflow-prerequisites { margin-top: 50px; display: flex; flex-direction: column; gap: 10px; }
 .workflow-prerequisites p { color: #000; font-size: 14px; line-height: 23px; }
@@ -30,11 +30,11 @@
 .workflow-history-rail h2 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 15px; font-weight: 500; line-height: 18px; color: #000; }
 .workflow-history-rail > p { margin: 0; color: #71717a; font-size: 13px; line-height: 21px; }
 .workflow-history-row { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid transparent; border-radius: 7px; background: transparent; text-align: left; width: 100%; color: #18181b; cursor: pointer; }
-.workflow-history-row[aria-current="true"] { background: #f4f6ff; border-color: #dce2fc; color: #315beb; }
+.workflow-history-row[aria-current="true"] { background: var(--catalog-accent-soft); border-color: var(--bugspray-rule); color: var(--catalog-accent); }
 .workflow-history-row:hover { background: #f4f4f5; }
-.workflow-history-row[aria-current="true"]:hover { background: #f4f6ff; }
+.workflow-history-row[aria-current="true"]:hover { background: var(--catalog-accent-soft); }
 .workflow-history-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: #d4d4d8; }
-.workflow-history-row[aria-current="true"] .workflow-history-dot { background: #315beb; }
+.workflow-history-row[aria-current="true"] .workflow-history-dot { background: var(--catalog-accent); }
 .workflow-history-row-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
 .workflow-history-row-copy strong { font-size: 14px; font-weight: 500; line-height: 18px; }
 .workflow-history-row-copy small { color: #71717a; font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
@@ -49,7 +49,7 @@
 .workflow-reference-content code, .workflow-reference-content a { overflow-wrap: anywhere; }
 .workflow-reference-content a { text-decoration: underline; }
 .workflow-copy-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.workflow-historical-notice { display: flex; align-items: center; gap: 10px; min-height: 44px; border: 1px solid #dce2fc; border-radius: 7px; background: #f4f6ff; color: #315beb; padding: 10px 14px; font-size: 13px; line-height: 16px; margin-top: 34px; }
+.workflow-historical-notice { display: flex; align-items: center; gap: 10px; min-height: 44px; border: 1px solid var(--bugspray-rule); border-radius: 7px; background: var(--catalog-accent-soft); color: var(--catalog-accent); padding: 10px 14px; font-size: 13px; line-height: 16px; margin-top: 34px; }
 .workflow-historical-notice + .workflow-grid { margin-top: 36px; }
 .workflow-feedback { margin-top: 20px; font-size: 14px; line-height: 22px; }
 .workflow-error { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; font-size: 14px; line-height: 22px; }

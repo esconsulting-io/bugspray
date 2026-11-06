@@ -39,12 +39,17 @@ await withCatalogServer(async base => {
     });
     await page.goto(`${base}/suite-inventory`);
     await expect(page.getByText("Product Synthetic product")).toBeVisible();
+    const heading = await page.locator(".catalog-page-heading").boundingBox();
+    assert.ok(heading);
+    assert.equal(heading.x, 272); assert.equal(heading.y, 118);
+    assert.ok(heading.height >= 78, "The editorial heading must leave room for its description");
+    const headingGrowth = heading.height - 78;
     for (const [selector, x, y, height] of [
-      [".catalog-page-heading",272,118,78], [".suite-binding",272,248,62], [".suite-help-link",272,213,20],
+      [".suite-binding",272,248,62], [".suite-help-link",272,213,20],
       [".suite-snapshots+.suite-footnote",272,762,23], [".suite-snapshot-columns",272,433,42], [".suite-snapshot-row:not(.suite-snapshot-columns)",272,475,78]
     ] as const) {
       const bounds=await page.locator(selector).first().boundingBox(); assert.ok(bounds);
-      assert.equal(bounds.x,x); assert.equal(bounds.y,y); assert.equal(bounds.height,height);
+      assert.equal(bounds.x,x); assert.equal(bounds.y,y + headingGrowth); assert.equal(bounds.height,height);
     }
     await page.screenshot({ path: path.join(output,"17-snapshots.png"), animations: "disabled" });
     const help=page.getByRole("button",{name:"How test suites connect"}); await help.click();
@@ -60,7 +65,7 @@ await withCatalogServer(async base => {
     assert.equal(new URL(page.url()).searchParams.get("repository"),"example/app");
     await expect(page.getByRole("button",{name:/Synthetic saved-view round trip/})).toBeVisible();
     await expect(page.getByText("Current when checked",{exact:true})).toBeVisible();
-    assert.equal((await page.locator(".suite-declared-row").first().boundingBox())?.y,483);
+    assert.equal((await page.locator(".suite-declared-row").first().boundingBox())?.y,483 + headingGrowth);
     await page.mouse.move(20,400);
     await page.screenshot({path:path.join(output,"18-candidate.png"),animations:"disabled"});
     await page.getByRole("button",{name:"Full commit",exact:true}).click();

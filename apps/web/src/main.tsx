@@ -10,6 +10,7 @@ import "./catalog-ui/catalog.css";
 import "./catalog-workflow.css";
 import "./suite-catalog.css";
 import "./catalog-browsing.css";
+import "./red-edition.css";
 
 const stopDropdownScrolling = initializeDropdownScrolling();
 import.meta.hot?.dispose(stopDropdownScrolling);
