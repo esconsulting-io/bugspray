@@ -1,4 +1,6 @@
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
+import { createSlackFindingActions } from "./slack-finding-actions.js";
+import { registerSlackActionRoute } from "./slack-action-route.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -172,6 +174,7 @@ import {
   readSlackAppConfig,
   slackAuthorizationUrl
 } from "./slack.js";
+import { readFixAgentConfig } from "./fix-agent.js";
 import {
   configuredLinearTeamId,
   convergeLinearIssueAssignee,
@@ -745,6 +748,7 @@ function classifyIngestionError(error: unknown): IngestionOutcome {
 
 export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: string) => Promise<void>) {
   validateBindings(env);
+  readFixAgentConfig(env);
   const tenant = readTenantDeployment(env);
   const app = express();
   const upload = multer({
@@ -847,6 +851,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   );
 
   registerPublicBrokerRoutes(app, env);
+  registerSlackActionRoute(app, env.BUGSPRAY_SLACK_SIGNING_SECRET, workerSlackFindingActions(env));
   registerPublicGitHubWebhookRoute(app, env, stopRunnerJob);
   app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
   app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
@@ -1064,6 +1069,13 @@ function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings)
 
 function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings) {
   const brokerJson = express.json({ limit: "32kb", type: "application/json" });
+  app.post("/api/integrations/broker/slack/actions", express.json({ limit: "128kb" }), asyncRoute(async (req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    if (!broker) throw new HttpError(409, "The integration broker is not configured.");
+    const payload = await verifyBrokerResult<{ interaction: unknown }>(broker, String(req.body?.result || ""),
+      env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "slack_action");
+    res.json(await workerSlackFindingActions(env).accept(payload.interaction));
+  }));
   app.post("/api/integrations/broker/slack/callback", brokerJson, asyncRoute(async (req, res) => {
     const broker = await readIntegrationBrokerConfig(env);
     if (!broker) throw new HttpError(409, "The integration broker is not configured for this deployment.");
@@ -4118,14 +4130,19 @@ async function tryNotifyWorkerSlackFinding(
           }
         }
       : undefined;
+    const current = await getWorkerFinding(env, findingId);
+    const actions = workerSlackFindingActions(env);
     await postFindingToSlack(
       slackApiUrl(env),
       accessToken,
       channelId,
-      await getWorkerFinding(env, findingId) || finding,
+      current || finding,
       `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
       video,
-      notificationKind
+      notificationKind,
+      current && (env.BUGSPRAY_SLACK_SIGNING_SECRET || env.INTEGRATION_BROKER) ? {
+        blocks: await actions.blocks(current), remember: ts => actions.remember(current, channelId, ts)
+      } : undefined
     );
   } catch (error) {
     console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
@@ -4439,6 +4456,20 @@ export async function cancelWorkerRepro(
   return { cancelled: true };
 }
 
+
+export function workerSlackFindingActions(env: BugsprayBindings) {
+  return createSlackFindingActions({
+    store: createD1CatalogStore(env.DB), apiUrl: slackApiUrl(env), publicUrl: env.QA_SUITE_PUBLIC_URL,
+    fixAgent: readFixAgentConfig(env), getFinding: id => getWorkerFinding(env, id),
+    updateFinding: (id, body, actor, expectedStatus) => updateWorkerFinding(env, id, body, actor, expectedStatus),
+    token: async () => {
+      const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id=1");
+      return settings?.slack_access_token ? decryptJson<string>(env.BUGSPRAY_DATA_KEY, String(settings.slack_access_token)) : "";
+    },
+    enqueue: async id => { await env.REPRO_QUEUE.send({ kind: "slack-action", tenantId: env.BUGSPRAY_TENANT_ID, actionId: id }); }
+  });
+}
+
 function registerFindingRoutes(app: express.Express, env: BugsprayBindings, dependencies: AppDependencies) {
   const { getFinding, listArtifacts, validateAuthSelection, stopRunnerJob } = dependencies;
 
@@ -4459,122 +4490,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
   }));
 
   app.patch("/api/findings/:id", asyncRoute(async (req, res) => {
-    const findingId = routeParam(req.params.id);
-    const finding = await getFinding(findingId);
-    if (!finding) return res.status(404).json({ error: "Finding not found." });
-    const actor = responseFindingActivityActor(res);
-    const timestamp = nowIso();
-    const parsedUpdate = parseFindingFieldUpdates(req.body, finding, timestamp);
-    const { updates } = parsedUpdate;
-    const values: SqlValue[] = [...parsedUpdate.values];
-    const activityStatements: ReturnType<typeof statement>[] = [];
-    if (parsedUpdate.authUpdate) {
-      await validateAuthSelection(parsedUpdate.authUpdate.requiresAuth, parsedUpdate.authUpdate.authProfileId);
-    }
-    const assignmentRequested = req.body.assigneeEmail !== undefined;
-    const requestedStatus = req.body.status as FindingStatus | undefined;
-    const priorityRequested = parsedUpdate.severityUpdate !== null;
-    const githubUpdateRequested = priorityRequested || requestedStatus !== undefined;
-    const assigneeEmail = !assignmentRequested
-      ? undefined
-      : await workerAssigneeEmail(env, req.body.assigneeEmail);
-    const assignmentChanged = assigneeEmail !== undefined && assigneeEmail !== finding.assigneeEmail;
-    let statusCompensation: LinearIssueStatusCompensation | undefined;
-    const recoverChanges = async (error: unknown) => {
-      await Promise.all([
-        recoverWorkerLinearIssueChanges(
-          env, finding.id, assignmentChanged, priorityRequested,
-          requestedStatus !== undefined, statusCompensation, error
-        ),
-        ...(githubUpdateRequested ? [reconcileWorkerGitHubFindingIssue(env, finding.id)] : [])
-      ]);
-    };
-    await withWorkerLinearIssueRecovery(async () => {
-      if (assignmentChanged) await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
-      if (priorityRequested) {
-        await syncWorkerLinearIssuePriority(env, { ...finding, severity: parsedUpdate.severityUpdate! });
-      }
-      if (requestedStatus !== undefined) {
-        statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
-      }
-      if (githubUpdateRequested) {
-        await syncWorkerGitHubFindingIssue(env, {
-          ...finding,
-          severity: parsedUpdate.severityUpdate ?? finding.severity,
-          status: requestedStatus ?? finding.status
-        });
-      }
-    }, recoverChanges);
-    const updateGuards = {
-      ...(assignmentRequested ? { expectedAssigneeEmail: finding.assigneeEmail } : {}),
-      ...(requestedStatus !== undefined ? { expectedStatus: finding.status } : {})
-    };
-    if (req.body.status !== undefined) {
-      activityStatements.push(findingChangeActivityStatement(env, {
-        findingId: finding.id,
-        kind: "status_changed",
-        actor,
-        toValue: String(req.body.status),
-        createdAt: timestamp,
-        ...updateGuards
-      }));
-    }
-    if (parsedUpdate.severityUpdate !== null) {
-      activityStatements.push(findingChangeActivityStatement(env, {
-        findingId: finding.id,
-        kind: "severity_changed",
-        actor,
-        toValue: parsedUpdate.severityUpdate,
-        createdAt: timestamp,
-        ...updateGuards
-      }));
-    }
-    if (assignmentChanged) {
-      updates.push("assignee_email = ?");
-      values.push(assigneeEmail);
-      activityStatements.push(findingChangeActivityStatement(env, {
-        findingId: finding.id,
-        kind: "assignee_changed",
-        actor,
-        toValue: assigneeEmail,
-        createdAt: timestamp,
-        ...updateGuards
-      }));
-    }
-    if (!updates.length && assignmentRequested) {
-      await reconcileWorkerLinearIssueAssignee(env, finding.id);
-      const current = await getFinding(finding.id);
-      requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
-      return res.json(current);
-    }
-    if (!updates.length) throw badRequest("No supported updates provided.");
-    const sqlGuard = optimisticFindingUpdateGuard(finding, assignmentRequested, requestedStatus !== undefined);
-    updates.push("updated_at = ?");
-    values.push(timestamp, finding.id, ...sqlGuard.values);
-    const results = await withWorkerLinearIssueRecovery(
-      () => env.DB.batch([
-        ...activityStatements,
-        statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${sqlGuard.clause}`, values)
-      ]),
-      recoverChanges
-    );
-    if (!results.at(-1)?.meta.changes && (assignmentRequested || requestedStatus !== undefined)) {
-      await recoverWorkerLinearIssueChanges(
-        env, finding.id, assignmentRequested, priorityRequested,
-        requestedStatus !== undefined, statusCompensation
-      );
-      if (githubUpdateRequested) await reconcileWorkerGitHubFindingIssue(env, finding.id);
-      if (!await getWorkerFinding(env, finding.id)) throw new HttpError(404, "Finding not found.");
-      throw new HttpError(409, "Finding changed concurrently. Retry the update.");
-    }
-    if (assignmentRequested) await reconcileWorkerLinearIssueAssignee(env, finding.id);
-    if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
-    if (requestedStatus !== undefined) await reconcileWorkerLinearIssueStatus(env, finding.id);
-    if (githubUpdateRequested) await reconcileWorkerGitHubFindingIssue(env, finding.id);
-    const current = await getFinding(finding.id);
-    if (assignmentRequested) requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
-    if (requestedStatus !== undefined) requireExpectedFindingStatus(current?.status, requestedStatus);
-    res.json(current);
+    res.json(await updateWorkerFinding(env, routeParam(req.params.id), req.body, responseFindingActivityActor(res)));
   }));
 
   app.post("/api/findings/:id/comments", asyncRoute(async (req, res) => {
@@ -6479,4 +6395,122 @@ function originFromUrl(value: string | null) {
   } catch {
     return null;
   }
+}
+
+/** Shares authoritative finding updates with Slack actions. */
+async function updateWorkerFinding(env: BugsprayBindings, findingId: string, body: Record<string, unknown>, actor: FindingActivityActor,
+  expectedStatus?: FindingStatus): Promise<Finding> {
+  const getFinding = (id: string) => getWorkerFinding(env, id);
+  const validateAuthSelection = (required: boolean, profileId: string | null) => validateWorkerAuthSelection(env, required, profileId);
+  const finding = await getFinding(findingId);
+  if (!finding) throw new HttpError(404, "Finding not found.");
+  if (expectedStatus !== undefined && finding.status !== expectedStatus) throw new HttpError(409, "Finding status changed. Refresh before retrying.");
+  const timestamp = nowIso();
+  const parsedUpdate = parseFindingFieldUpdates(body, finding, timestamp);
+  const { updates, assignmentRequested, requestedStatus, priorityRequested, githubUpdateRequested } = parsedUpdate;
+  const values: SqlValue[] = [...parsedUpdate.values];
+  const activityStatements: ReturnType<typeof statement>[] = [];
+  if (parsedUpdate.authUpdate) {
+    await validateAuthSelection(parsedUpdate.authUpdate.requiresAuth, parsedUpdate.authUpdate.authProfileId);
+  }
+  const assigneeEmail = !assignmentRequested
+    ? undefined
+    : await workerAssigneeEmail(env, body.assigneeEmail);
+  const assignmentChanged = assigneeEmail !== undefined && assigneeEmail !== finding.assigneeEmail;
+  let statusCompensation: LinearIssueStatusCompensation | undefined;
+  const recoverChanges = async (error: unknown) => {
+    await Promise.all([
+      recoverWorkerLinearIssueChanges(
+        env, finding.id, assignmentChanged, priorityRequested,
+        requestedStatus !== undefined, statusCompensation, error
+      ),
+      ...(githubUpdateRequested ? [reconcileWorkerGitHubFindingIssue(env, finding.id)] : [])
+    ]);
+  };
+  await withWorkerLinearIssueRecovery(async () => {
+    if (assignmentChanged) await syncWorkerLinearIssueAssignee(env, { ...finding, assigneeEmail });
+    if (priorityRequested) {
+      await syncWorkerLinearIssuePriority(env, { ...finding, severity: parsedUpdate.severityUpdate! });
+    }
+    if (requestedStatus !== undefined) {
+      statusCompensation = await syncWorkerLinearIssueStatus(env, { ...finding, status: requestedStatus });
+    }
+    if (githubUpdateRequested) {
+      await syncWorkerGitHubFindingIssue(env, {
+        ...finding,
+        severity: parsedUpdate.severityUpdate ?? finding.severity,
+        status: requestedStatus ?? finding.status
+      });
+    }
+  }, recoverChanges);
+  const updateGuards = {
+    ...(assignmentRequested ? { expectedAssigneeEmail: finding.assigneeEmail } : {}),
+    ...(requestedStatus !== undefined || expectedStatus !== undefined ? { expectedStatus: finding.status } : {})
+  };
+  if (body.status !== undefined) {
+    activityStatements.push(findingChangeActivityStatement(env, {
+      findingId: finding.id,
+      kind: "status_changed",
+      actor,
+      toValue: String(body.status),
+      createdAt: timestamp,
+      ...updateGuards
+    }));
+  }
+  if (parsedUpdate.severityUpdate !== null) {
+    activityStatements.push(findingChangeActivityStatement(env, {
+      findingId: finding.id,
+      kind: "severity_changed",
+      actor,
+      toValue: parsedUpdate.severityUpdate,
+      createdAt: timestamp,
+      ...updateGuards
+    }));
+  }
+  if (assignmentChanged) {
+    updates.push("assignee_email = ?");
+    values.push(assigneeEmail);
+    activityStatements.push(findingChangeActivityStatement(env, {
+      findingId: finding.id,
+      kind: "assignee_changed",
+      actor,
+      toValue: assigneeEmail,
+      createdAt: timestamp,
+      ...updateGuards
+    }));
+  }
+  if (!updates.length && assignmentRequested) {
+    await reconcileWorkerLinearIssueAssignee(env, finding.id);
+    const current = await getFinding(finding.id);
+    requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
+    return current!;
+  }
+  if (!updates.length) throw badRequest("No supported updates provided.");
+  const sqlGuard = optimisticFindingUpdateGuard(finding, assignmentRequested, requestedStatus !== undefined || expectedStatus !== undefined);
+  updates.push("updated_at = ?");
+  values.push(timestamp, finding.id, ...sqlGuard.values);
+  const results = await withWorkerLinearIssueRecovery(
+    () => env.DB.batch([
+      ...activityStatements,
+      statement(env.DB, `UPDATE findings SET ${updates.join(", ")} WHERE id = ?${sqlGuard.clause}`, values)
+    ]),
+    recoverChanges
+  );
+  if (!results.at(-1)?.meta.changes && (assignmentRequested || requestedStatus !== undefined)) {
+    await recoverWorkerLinearIssueChanges(
+      env, finding.id, assignmentRequested, priorityRequested,
+      requestedStatus !== undefined, statusCompensation
+    );
+    if (githubUpdateRequested) await reconcileWorkerGitHubFindingIssue(env, finding.id);
+    if (!await getWorkerFinding(env, finding.id)) throw new HttpError(404, "Finding not found.");
+    throw new HttpError(409, "Finding changed concurrently. Retry the update.");
+  }
+  if (assignmentRequested) await reconcileWorkerLinearIssueAssignee(env, finding.id);
+  if (priorityRequested) await reconcileWorkerLinearIssuePriority(env, finding.id);
+  if (requestedStatus !== undefined) await reconcileWorkerLinearIssueStatus(env, finding.id);
+  if (githubUpdateRequested) await reconcileWorkerGitHubFindingIssue(env, finding.id);
+  const current = await getFinding(finding.id);
+  if (assignmentRequested) requireExpectedFindingAssignee(current?.assigneeEmail, assigneeEmail);
+  if (requestedStatus !== undefined) requireExpectedFindingStatus(current?.status, requestedStatus);
+  return current!;
 }

@@ -1,4 +1,6 @@
 import { recordsBrokerOperationMs } from "../apps/server/src/records-ci-timing.js";
+import { readBoundedRequestBody } from "../apps/shared/http-body.js";
+import { verifySlackSignature } from "../apps/server/src/slack-signature.js";
 import { createAutomaticRecordsProvider } from "../apps/server/src/automatic-pr-records.js";
 import { registryBindingSchema } from "../apps/shared/suite-registry.js";
 import { directRecordsActions, recordsActionsOperationSchema } from "../apps/server/src/records-github-actions.js";
@@ -64,6 +66,7 @@ type BrokerBindings = McpGatewayBindings & {
   BUGSPRAY_LINEAR_CLIENT_SECRET?: string;
   BUGSPRAY_SLACK_CLIENT_ID?: string;
   BUGSPRAY_SLACK_CLIENT_SECRET?: string;
+  BUGSPRAY_SLACK_SIGNING_SECRET?: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   GITHUB_API_URL?: string;
@@ -103,6 +106,9 @@ export default {
       }
       if (request.method === "GET" && url.pathname === "/health") {
         return json({ ok: true, releaseSha: env.BUGSPRAY_RELEASE_SHA?.trim() || null });
+      }
+      if (request.method === "POST" && url.pathname === "/api/integrations/slack/actions") {
+        return await forwardSlackAction(request, env);
       }
       if (url.pathname === brokerGitHubWebhookPath) {
         return await forwardGitHubWebhook(request, {
@@ -200,6 +206,34 @@ export default {
     ]);
   }
 } satisfies ExportedHandler<BrokerBindings>;
+
+/** Resolve routing only from the authenticated Slack workspace, never a caller-supplied tenant URL. */
+async function forwardSlackAction(request: Request, env: BrokerBindings) {
+  const bytes = await readBoundedRequestBody(request, 64 * 1024);
+  if (!bytes) return json({ error: "Slack interaction exceeds 64 KiB." }, 413);
+  if (!verifySlackSignature(env.BUGSPRAY_SLACK_SIGNING_SECRET, request.headers.get("x-slack-request-timestamp"),
+    request.headers.get("x-slack-signature"), new Uint8Array(bytes))) return json({ error: "Invalid Slack signature." }, 401);
+  let interaction: { team?: { id?: string } };
+  try { interaction = JSON.parse(new URLSearchParams(new TextDecoder().decode(bytes)).get("payload") || ""); }
+  catch { return json({ error: "Invalid Slack interaction." }, 400); }
+  if (!interaction || typeof interaction.team?.id !== "string") return json({ error: "Slack workspace is required." }, 400);
+  const tenant = await first(env.CONTROL_DB, `SELECT t.id, t.public_origin FROM broker_tenants t
+    JOIN broker_slack_workspaces s ON s.tenant_id=t.id WHERE s.team_id=? AND t.active=1`, [interaction.team.id]);
+  if (!tenant) return json({ error: "Slack workspace is not connected." }, 403);
+  const origin = validatedOrigin(String(tenant.public_origin));
+  const { privateKey } = await brokerKeys(env);
+  const result = await new SignJWT({ kind: "slack_action", tenantId: tenant.id, interaction })
+    .setProtectedHeader({ alg: "ES256", typ: "JWT" }).setIssuer(env.BUGSPRAY_BROKER_PUBLIC_URL)
+    .setAudience(origin).setJti(crypto.randomUUID()).setIssuedAt().setExpirationTime("2m").sign(privateKey);
+  const response = await fetch(`${origin}/api/integrations/broker/slack/actions`, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(2500),
+    headers: { "Content-Type": "application/json", ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET ? {
+      "CF-Access-Client-Id": env.CF_ACCESS_CLIENT_ID, "CF-Access-Client-Secret": env.CF_ACCESS_CLIENT_SECRET
+    } : {}) }, body: JSON.stringify({ result })
+  });
+  if (!response.headers.get("content-type")?.startsWith("application/json")) return json({ error: "Invalid Slack receiver response." }, 502);
+  return json(await response.json(), response.status);
+}
 
 async function slackAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
   const state = requiredState(body.state);

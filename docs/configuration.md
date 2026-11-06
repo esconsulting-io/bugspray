@@ -34,9 +34,30 @@ Leave these unset for a local inbox. Configuring credentials alone does not choo
 | GitHub App | `BUGSPRAY_GITHUB_APP_ID`, `BUGSPRAY_GITHUB_APP_SLUG`, `BUGSPRAY_GITHUB_APP_PRIVATE_KEY`; setup callback `/api/integrations/github/callback` | Broker owns app credentials; setup callback `/oauth/github/callback`; tenant selects an installation/repository |
 | GitHub webhook / PR gate | Optional `BUGSPRAY_GITHUB_WEBHOOK_SECRET`; signed deliveries to `/api/integrations/github/webhook`; app permissions and preview URL required | Same tenant webhook boundary; brokered repository access does not activate suite dispatch |
 
-Linear requests issue creation/write access. Slack needs `chat:write`, `channels:read` and `groups:read`. Basic GitHub issue linking uses Issues read/write; linked PR status needs Pull requests read. The optional PR gate additionally needs Checks read/write, Pull requests read/write and Contents read. Grant only the capabilities your installation uses. Reconnection may be needed when permissions change.
+Linear requests issue creation/write access. Slack needs `chat:write`, `files:write`, `channels:read`, `groups:read`, `users:read`, and `users:read.email`. Reconnect existing installations to grant the user permissions required by finding actions. Basic GitHub issue linking uses Issues read/write; linked PR status needs Pull requests read. The optional PR gate additionally needs Checks read/write, Pull requests read/write and Contents read. Grant only the capabilities your installation uses.
 
-`LINEAR_API_URL`, `LINEAR_OAUTH_URL`, `SLACK_API_URL` and `GITHUB_API_URL` are endpoint overrides for controlled development/provider tests; use the built-in provider defaults for ordinary use. Never direct real tokens at an untrusted override.
+### Slack finding actions and cloud fixes
+
+Enable Interactivity in the Slack app and set its Request URL to `https://<broker-host>/api/integrations/slack/actions` for hosted tenants, or `https://<server-host>/api/integrations/slack/actions` for a direct deployment. Store the app's `BUGSPRAY_SLACK_SIGNING_SECRET` in that broker/server's secret configuration. The hosted broker authenticates Slack and routes by its saved workspace-to-tenant mapping; the receiving tenant verifies the broker's signed assertion. No additional public tenant Access bypass is needed: the broker uses its existing Access service token.
+
+New finding cards have `Fix`, `False positive`, and `Assign to me` actions. The clicking person's Slack email must match an existing Bug Spray owner, admin, or reviewer membership. Membership is checked again when queued work executes; a Slack installation alone does not grant product access. A mismatch is reported privately and requires the owner to correct membership or the person's account email. False positives require a reason. Existing historical Slack posts are not rewritten to add buttons.
+
+Configure the fix provider per tenant deployment. Cursor Cloud is the first supported provider:
+
+| Setting | Value |
+| --- | --- |
+| `BUGSPRAY_FIX_AGENT` | `cursor` |
+| `BUGSPRAY_FIX_REPOSITORY` | Full HTTPS repository URL connected to that tenant's Cursor account |
+| `BUGSPRAY_FIX_BASE_BRANCH` | Base branch; defaults to `main` |
+| `BUGSPRAY_CURSOR_API_KEY` | Secret API key for that tenant's Cursor account |
+
+For managed tenants, set the non-secret manifest field `fixAgent` to `{ "provider": "cursor", "repository": "https://github.com/example/product", "baseBranch": "main" }`. The tenant configuration generator emits the three non-secret runtime settings. Provision `BUGSPRAY_CURSOR_API_KEY` separately as a tenant Worker secret; never place it in the manifest, repository, or broker. Omitting `fixAgent` leaves fixes unconfigured and the bot explains the missing setup when someone clicks `Fix`.
+
+The [Cursor v1 agent API](https://cursor.com/docs/cloud-agent/api/endpoints) starts a new branch, opens a PR, and skips automatic reviewer requests. Ownership stays with the assigned human. Queued actions and active runs are durable; concurrent clicks reuse the existing run. If a launch response is lost, the run stays `unknown` and blocks another launch until an operator has checked Cursor and reconciled the saved run. Do not clear an unknown run merely to retry: a paid agent may already be running.
+
+Cursor run/PR updates appear in the finding thread; the card follows current finding status and ownership. Local reconciliation runs every 30 seconds; hosted reconciliation uses the tenant's existing five-minute maintenance schedule. A completed agent run or an open PR does not mark a finding fixed; use the existing fix-verification flow. Apply migration `0051_slack_finding_actions.sql` before deploying the tenant code, then deploy the broker and refresh the Slack installation's scopes. Keep live Slack/Cursor verification separate from tests using simulated providers.
+
+`LINEAR_API_URL`, `LINEAR_OAUTH_URL`, `SLACK_API_URL`, `CURSOR_API_URL` and `GITHUB_API_URL` are endpoint overrides for controlled development/provider tests; use the built-in provider defaults for ordinary use. Never direct real tokens at an untrusted override.
 
 Suite discovery can use `BUGSPRAY_TENANT_ID` (local default `local`), `BUGSPRAY_SUITE_PRODUCT_ID` and `BUGSPRAY_SUITE_MANIFEST_PATH` as deployment defaults until an administrator saves discovery settings. `BUGSPRAY_SUITE_PLANNING_POLICY` controls experimental planning policy; it does not authorize execution. See [registry](suite-registry.md) and [planning](suite-planning.md) for contracts.
 

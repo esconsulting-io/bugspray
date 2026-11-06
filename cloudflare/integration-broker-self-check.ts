@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
@@ -684,6 +684,36 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
+
+database.prepare("INSERT INTO broker_slack_workspaces (team_id, tenant_id, team_name, created_at, updated_at) VALUES ('TSLACK','abc-corp','Acme',?,?)").run(now, now);
+const slackSecret = "synthetic-slack-signing-secret";
+const slackTimestamp = String(Math.floor(Date.now() / 1000));
+const interaction = { type: "block_actions", team: { id: "TSLACK" }, user: { id: "UALEX" }, tenantId: "untrusted-other-tenant" };
+const slackBody = new URLSearchParams({ payload: JSON.stringify(interaction) }).toString();
+const slackSignature = "v0=" + createHmac("sha256", slackSecret).update(`v0:${slackTimestamp}:${slackBody}`).digest("hex");
+let slackForwarded = 0;
+globalThis.fetch = async (input, init) => {
+  slackForwarded++;
+  assert.equal(String(input), "https://abc-corp.bugspray.io/api/integrations/broker/slack/actions");
+  const signed = JSON.parse(String(init?.body)).result;
+  const { payload } = await jwtVerify(signed, publicKey, { audience: "https://abc-corp.bugspray.io", issuer: env.BUGSPRAY_BROKER_PUBLIC_URL });
+  assert.equal(payload.kind, "slack_action");
+  assert.equal(payload.tenantId, "abc-corp");
+  assert.deepEqual(payload.interaction, interaction);
+  return Response.json({});
+};
+try {
+  const request = (signature = slackSignature, body = slackBody) => new Request("https://integrations.bugspray.io/api/integrations/slack/actions", {
+    method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Slack-Request-Timestamp": slackTimestamp, "X-Slack-Signature": signature }
+  });
+  const slackEnv = { ...env, BUGSPRAY_SLACK_SIGNING_SECRET: slackSecret };
+  assert.equal((await broker.fetch!(request(), slackEnv as never, {} as never)).status, 200);
+  assert.equal((await broker.fetch!(request("v0=" + "0".repeat(64)), slackEnv as never, {} as never)).status, 401);
+  assert.equal((await broker.fetch!(request(slackSignature, slackBody + "x"), slackEnv as never, {} as never)).status, 401);
+  assert.equal(slackForwarded, 1, "Only signed interactions reach the owning tenant");
+  database.prepare("UPDATE broker_tenants SET active=0 WHERE id='abc-corp'").run();
+  assert.equal((await broker.fetch!(request(), slackEnv as never, {} as never)).status, 403);
+} finally { globalThis.fetch = originalFetch; }
 
 database.close();
 console.log("integration broker worker self-check passed");

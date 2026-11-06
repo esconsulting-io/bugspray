@@ -1,4 +1,7 @@
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
+import { createSlackFindingActions } from "./slack-finding-actions.js";
+import { registerSlackActionRoute } from "./slack-action-route.js";
+import { readFixAgentConfig } from "./fix-agent.js";
 import { directRecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -700,6 +703,7 @@ ensureColumn("settings", "slack_channel_id", "TEXT");
 ensureColumn("settings", "slack_channel_name", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "slack_setup_state_hash", "TEXT");
 ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
+db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0051_slack_finding_actions.sql"), "utf8"));
 db.prepare(`UPDATE repro_runs
   SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
   WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();
@@ -981,11 +985,12 @@ async function tryNotifySlackFinding(
        ORDER BY a.created_at DESC LIMIT 1`
     ).get(findingId, findingId) as Record<string, unknown> | undefined;
     const video = videoRow ? asArtifact(videoRow) : null;
+    const current = getFinding(findingId);
     await postFindingToSlack(
       SLACK_API_URL,
       accessToken,
       channelId,
-      getFinding(findingId) || finding,
+      current || finding,
       bugsprayUrl,
       video
         ? {
@@ -997,7 +1002,10 @@ async function tryNotifySlackFinding(
               Readable.toWeb(fs.createReadStream(resolveStoragePath(video.storagePath))) as unknown as BodyInit
           }
         : undefined,
-      notificationKind
+      notificationKind,
+      current && process.env.BUGSPRAY_SLACK_SIGNING_SECRET ? {
+        blocks: await slackActions.blocks(current), remember: ts => slackActions.remember(current, channelId, ts)
+      } : undefined
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : error;
@@ -1796,6 +1804,18 @@ app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
 });
 
 registerLocalInventoryWebhook(app, candidateInventoryImports, process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+const slackActions = createSlackFindingActions({
+  store: createSqliteCatalogStore(db), apiUrl: SLACK_API_URL, publicUrl: PUBLIC_URL || `http://localhost:${PORT}`,
+  fixAgent: readFixAgentConfig({ BUGSPRAY_FIX_AGENT: process.env.BUGSPRAY_FIX_AGENT,
+    BUGSPRAY_CURSOR_API_KEY: process.env.BUGSPRAY_CURSOR_API_KEY, BUGSPRAY_FIX_REPOSITORY: process.env.BUGSPRAY_FIX_REPOSITORY,
+    BUGSPRAY_FIX_BASE_BRANCH: process.env.BUGSPRAY_FIX_BASE_BRANCH, CURSOR_API_URL: process.env.CURSOR_API_URL }),
+  getFinding, updateFinding: updateLocalFinding,
+  token: async () => String(db.prepare("SELECT slack_access_token FROM settings WHERE id=1").get()?.slack_access_token || ""),
+  enqueue: async (id) => { setImmediate(() => void slackActions.process(id).catch(error => console.error("Slack action processing failed", error))); }
+});
+registerSlackActionRoute(app, process.env.BUGSPRAY_SLACK_SIGNING_SECRET, slackActions);
+const slackReconciliation = setInterval(() => void slackActions.reconcile().catch(error => console.error("Slack reconciliation failed", error)), 30_000);
+slackReconciliation.unref();
 app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
 app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
 app.use(express.json({ limit: "3mb" }));
@@ -2767,124 +2787,128 @@ function replacementStatus(
 }
 
 app.patch("/api/findings/:id", async (req, res) => {
-    const finding = requireFinding(req.params.id);
-    const timestamp = nowIso();
-    const { updates, values, authUpdate, severityUpdate } = parseFindingFieldUpdates(req.body, finding, timestamp);
-    const params: SQLInputValue[] = values;
-    if (authUpdate) {
-      validateAuthSelection(authUpdate.requiresAuth, authUpdate.authProfileId);
+  res.json(await updateLocalFinding(req.params.id, req.body, findingActivityActor(res.locals)));
+});
+
+/** Shares authoritative finding updates with Slack actions. */
+async function updateLocalFinding(findingId: string, body: Record<string, unknown>, actor: import("../../shared/types.js").FindingActivityActor,
+  expectedStatus?: FindingStatus): Promise<Finding> {
+  const finding = requireFinding(findingId);
+  if (expectedStatus !== undefined && finding.status !== expectedStatus) throw new HttpError(409, "Finding status changed. Refresh before retrying.");
+  const timestamp = nowIso();
+  const { updates, values, authUpdate, severityUpdate, assignmentRequested, requestedStatus,
+    priorityRequested, githubUpdateRequested } = parseFindingFieldUpdates(body, finding, timestamp);
+  const params: SQLInputValue[] = values;
+  if (authUpdate) {
+    validateAuthSelection(authUpdate.requiresAuth, authUpdate.authProfileId);
+  }
+  let assignmentChanged = false;
+  let assigneeEmail: string | null | undefined;
+  if (assignmentRequested) {
+    assigneeEmail = validAssigneeEmail(body.assigneeEmail);
+    assignmentChanged = assigneeEmail !== finding.assigneeEmail;
+    if (assignmentChanged) {
+      updates.push("assignee_email = ?");
+      params.push(assigneeEmail);
     }
-    const actor = findingActivityActor(res.locals);
-    const assignmentRequested = req.body.assigneeEmail !== undefined;
-    const requestedStatus = req.body.status as FindingStatus | undefined;
-    const priorityRequested = severityUpdate !== null;
-    const githubUpdateRequested = priorityRequested || requestedStatus !== undefined;
-    let assignmentChanged = false;
-    let assigneeEmail: string | null | undefined;
-    if (assignmentRequested) {
-      assigneeEmail = validAssigneeEmail(req.body.assigneeEmail);
-      assignmentChanged = assigneeEmail !== finding.assigneeEmail;
-      if (assignmentChanged) {
-        updates.push("assignee_email = ?");
-        params.push(assigneeEmail);
-      }
+  }
+  let statusCompensation: LinearIssueStatusCompensation | undefined;
+  const recoverChanges = async (error?: unknown, assignment = assignmentChanged) => {
+    await Promise.all([
+      recoverLinearIssueChanges(
+        finding.id, assignment, priorityRequested, requestedStatus !== undefined, statusCompensation, error
+      ),
+      ...(githubUpdateRequested ? [reconcileGitHubFindingIssue(finding.id)] : [])
+    ]);
+  };
+  try {
+    if (assignmentChanged) await syncLinearIssueAssignee({ ...finding, assigneeEmail: assigneeEmail! });
+    if (priorityRequested) await syncLinearIssuePriority({ ...finding, severity: severityUpdate! });
+    if (requestedStatus !== undefined) {
+      statusCompensation = await syncLinearIssueStatus({ ...finding, status: requestedStatus });
     }
-    let statusCompensation: LinearIssueStatusCompensation | undefined;
-    const recoverChanges = async (error?: unknown, assignment = assignmentChanged) => {
-      await Promise.all([
-        recoverLinearIssueChanges(
-          finding.id, assignment, priorityRequested, requestedStatus !== undefined, statusCompensation, error
-        ),
-        ...(githubUpdateRequested ? [reconcileGitHubFindingIssue(finding.id)] : [])
-      ]);
-    };
-    try {
-      if (assignmentChanged) await syncLinearIssueAssignee({ ...finding, assigneeEmail: assigneeEmail! });
-      if (priorityRequested) await syncLinearIssuePriority({ ...finding, severity: severityUpdate! });
-      if (requestedStatus !== undefined) {
-        statusCompensation = await syncLinearIssueStatus({ ...finding, status: requestedStatus });
-      }
-      if (githubUpdateRequested) {
-        await syncGitHubFindingIssue({
-          ...finding,
-          severity: severityUpdate ?? finding.severity,
-          status: requestedStatus ?? finding.status
+    if (githubUpdateRequested) {
+      await syncGitHubFindingIssue({
+        ...finding,
+        severity: severityUpdate ?? finding.severity,
+        status: requestedStatus ?? finding.status
+      });
+    }
+  } catch (error) {
+    await recoverChanges(error);
+    throw error;
+  }
+  if (updates.length === 0) {
+    if (!assignmentRequested) throw badRequest("No supported updates provided.");
+    await reconcileLinearIssueAssignee(finding.id);
+    const current = requireFinding(finding.id);
+    requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
+    return current;
+  }
+  const guardStatus = requestedStatus !== undefined || expectedStatus !== undefined;
+  const updateGuard = optimisticFindingUpdateGuard(finding, assignmentRequested, guardStatus);
+  updates.push("updated_at = ?");
+  params.push(timestamp, finding.id, ...updateGuard.values);
+  let updated: boolean;
+  try {
+    updated = inImmediateTransaction(() => {
+      const current = requireFinding(finding.id);
+      if (assignmentRequested && current.assigneeEmail !== finding.assigneeEmail) return false;
+      if (guardStatus && current.status !== finding.status) return false;
+      const activity: Array<Parameters<typeof insertFindingActivity>[0]> = [];
+      if (body.status !== undefined && body.status !== current.status) {
+        activity.push({
+          findingId: finding.id,
+          kind: "status_changed",
+          actor,
+          fromValue: current.status,
+          toValue: String(body.status),
+          createdAt: timestamp
         });
       }
-    } catch (error) {
-      await recoverChanges(error);
-      throw error;
-    }
-    if (updates.length === 0) {
-      if (!assignmentRequested) throw badRequest("No supported updates provided.");
-      await reconcileLinearIssueAssignee(finding.id);
-      const current = requireFinding(finding.id);
-      requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
-      return res.json(current);
-    }
-    const updateGuard = optimisticFindingUpdateGuard(finding, assignmentRequested, requestedStatus !== undefined);
-    updates.push("updated_at = ?");
-    params.push(timestamp, finding.id, ...updateGuard.values);
-    let updated: boolean;
-    try {
-      updated = inImmediateTransaction(() => {
-        const current = requireFinding(finding.id);
-        if (assignmentRequested && current.assigneeEmail !== finding.assigneeEmail) return false;
-        if (requestedStatus !== undefined && current.status !== finding.status) return false;
-        const activity: Array<Parameters<typeof insertFindingActivity>[0]> = [];
-        if (req.body.status !== undefined && req.body.status !== current.status) {
-          activity.push({
-            findingId: finding.id,
-            kind: "status_changed",
-            actor,
-            fromValue: current.status,
-            toValue: String(req.body.status),
-            createdAt: timestamp
-          });
-        }
-        if (severityUpdate !== null && severityUpdate !== current.severity) {
-          activity.push({
-            findingId: finding.id,
-            kind: "severity_changed",
-            actor,
-            fromValue: findingSeverityScoreLabel(current.severity),
-            toValue: findingSeverityScoreLabel(severityUpdate),
-            createdAt: timestamp
-          });
-        }
-        if (assignmentChanged) {
-          activity.push({
-            findingId: finding.id,
-            kind: "assignee_changed",
-            actor,
-            fromValue: current.assigneeEmail,
-            toValue: assigneeEmail ?? null,
-            createdAt: timestamp
-          });
-        }
-        const result = db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?${updateGuard.clause}`)
-          .run(...params);
-        if (!result.changes) return false;
-        for (const event of activity) insertFindingActivity(event);
-        return true;
-      });
-    } catch (error) {
-      await recoverChanges(error);
-      throw error;
-    }
-    if (!updated && (assignmentRequested || requestedStatus !== undefined)) {
-      await recoverChanges(undefined, assignmentRequested);
-      throw new HttpError(409, "Finding changed concurrently. Retry the update.");
-    }
-    if (assignmentRequested) await reconcileLinearIssueAssignee(finding.id);
-    if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
-    if (requestedStatus !== undefined) await reconcileLinearIssueStatus(finding.id);
-    if (githubUpdateRequested) await reconcileGitHubFindingIssue(finding.id);
-    const current = requireFinding(finding.id);
-    if (assignmentRequested) requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
-    if (requestedStatus !== undefined) requireExpectedFindingStatus(current.status, requestedStatus);
-    res.json(current);
-});
+      if (severityUpdate !== null && severityUpdate !== current.severity) {
+        activity.push({
+          findingId: finding.id,
+          kind: "severity_changed",
+          actor,
+          fromValue: findingSeverityScoreLabel(current.severity),
+          toValue: findingSeverityScoreLabel(severityUpdate),
+          createdAt: timestamp
+        });
+      }
+      if (assignmentChanged) {
+        activity.push({
+          findingId: finding.id,
+          kind: "assignee_changed",
+          actor,
+          fromValue: current.assigneeEmail,
+          toValue: assigneeEmail ?? null,
+          createdAt: timestamp
+        });
+      }
+      const result = db.prepare(`UPDATE findings SET ${updates.join(", ")} WHERE id = ?${updateGuard.clause}`)
+        .run(...params);
+      if (!result.changes) return false;
+      for (const event of activity) insertFindingActivity(event);
+      return true;
+    });
+  } catch (error) {
+    await recoverChanges(error);
+    throw error;
+  }
+  if (!updated && (assignmentRequested || requestedStatus !== undefined)) {
+    await recoverChanges(undefined, assignmentRequested);
+    throw new HttpError(409, "Finding changed concurrently. Retry the update.");
+  }
+  if (assignmentRequested) await reconcileLinearIssueAssignee(finding.id);
+  if (priorityRequested) await reconcileLinearIssuePriority(finding.id);
+  if (requestedStatus !== undefined) await reconcileLinearIssueStatus(finding.id);
+  if (githubUpdateRequested) await reconcileGitHubFindingIssue(finding.id);
+  const current = requireFinding(finding.id);
+  if (assignmentRequested) requireExpectedFindingAssignee(current.assigneeEmail, assigneeEmail);
+  if (requestedStatus !== undefined) requireExpectedFindingStatus(current.status, requestedStatus);
+  return current;
+}
 
 app.post("/api/findings/:id/comments", (req, res) => {
   const finding = requireFinding(req.params.id);

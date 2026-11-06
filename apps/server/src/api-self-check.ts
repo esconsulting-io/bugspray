@@ -481,7 +481,7 @@ try {
   const slackInstallUrl = new URL(slackInstallResponse.headers.get("location") || "");
   assert.equal(slackInstallUrl.origin, "https://slack.com");
   assert.equal(slackInstallUrl.pathname, "/oauth/v2/authorize");
-  assert.equal(slackInstallUrl.searchParams.get("scope"), "channels:read,groups:read,chat:write,files:write");
+  assert.equal(slackInstallUrl.searchParams.get("scope"), "channels:read,groups:read,chat:write,files:write,users:read,users:read.email");
   assert.equal(slackInstallUrl.searchParams.get("redirect_uri"), `${baseUrl}/api/integrations/slack/callback`);
   const slackState = slackInstallUrl.searchParams.get("state");
   assert.ok(slackState);

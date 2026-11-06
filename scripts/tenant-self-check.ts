@@ -86,6 +86,13 @@ try {
   assert.equal(external.ai, undefined);
   assert.equal(external.vars.BUGSPRAY_AUTOMATIC_PR_ENABLED, undefined);
   assert.equal(external.vars.BUGSPRAY_SUITE_HOSTED_AI_ENABLED, undefined);
+  save({ ...manifest, fixAgent: { provider: "cursor", repository: "https://github.com/example/product", baseBranch: "develop" } });
+  assert.equal(run("config", "--", externalId).status, 0);
+  const fixConfig = readConfig(generated(externalId));
+  assert.equal(fixConfig.vars.BUGSPRAY_FIX_AGENT, "cursor");
+  assert.equal(fixConfig.vars.BUGSPRAY_FIX_REPOSITORY, "https://github.com/example/product");
+  assert.equal(fixConfig.vars.BUGSPRAY_FIX_BASE_BRANCH, "develop");
+  assert.equal(fixConfig.vars.BUGSPRAY_CURSOR_API_KEY, undefined, "Provider secrets never enter generated configuration");
   save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, automaticPrEnabled: true, hostedAiEnabled: true } });
   assert.equal(run("config", "--", externalId).status, 0);
   const automatic = readConfig(generated(externalId));

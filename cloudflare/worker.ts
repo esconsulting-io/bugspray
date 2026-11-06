@@ -18,6 +18,7 @@ import {
   backfillHistoricalReproMedia,
   completeWorkerReproValidation,
   createWorkerApp,
+  workerSlackFindingActions,
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest,
   markDiscoverySessionRunning,
@@ -217,6 +218,12 @@ export default {
       return;
     }
     for (const message of batch.messages) {
+      if (message.body?.kind === "slack-action") {
+        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
+        try { await workerSlackFindingActions(requestBindings).process(message.body.actionId); message.ack(); }
+        catch (error) { console.error("Slack action queue failed", error); message.retry({ delaySeconds: 60 }); }
+        continue;
+      }
       if (message.body?.kind === "automatic-pr") {
         if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
         try { await reconcileAutomaticPrs(requestBindings,message.body.pullRequestNumber); message.ack(); }
@@ -413,7 +420,8 @@ export default {
 
 async function runScheduledMaintenance(requestBindings: WorkerBindings) {
   const errors: unknown[] = [];
-  for (const task of [runScheduledCleanup, (bindings: WorkerBindings)=>reconcileAutomaticPrs(bindings), emitOperationalHealth]) {
+  for (const task of [runScheduledCleanup, (bindings: WorkerBindings)=>reconcileAutomaticPrs(bindings),
+    (bindings: WorkerBindings) => workerSlackFindingActions(bindings).reconcile(), emitOperationalHealth]) {
     try { await task(requestBindings); } catch (error) { errors.push(error); }
   }
   if (errors.length === 1) throw errors[0];
