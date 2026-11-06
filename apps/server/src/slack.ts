@@ -4,7 +4,7 @@ import { urlWithSearchParams } from "./utils.js";
 
 export const DEFAULT_SLACK_API_URL = "https://slack.com/api";
 const SLACK_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize";
-const SLACK_SCOPES = "channels:read,groups:read,chat:write,files:write";
+const SLACK_SCOPES = "channels:read,groups:read,chat:write,files:write,users:read,users:read.email";
 
 export type SlackAppConfig = {
   clientId: string;
@@ -106,7 +106,8 @@ export async function postFindingToSlack(
     reproSummary?: string | null;
     body: () => BodyInit | Promise<BodyInit>;
   },
-  notificationKind: SlackFindingNotificationKind = "new"
+  notificationKind: SlackFindingNotificationKind = "new",
+  actions?: { blocks: unknown[]; remember: (messageTs: string) => Promise<void> }
 ) {
   const reproSummary = video?.reproSummary?.trim();
   const text = [
@@ -120,17 +121,17 @@ export async function postFindingToSlack(
     finding.url ? `Reported at: ${escapeSlack(finding.url)}` : null,
     reproSummary ? `Repro summary: ${escapeSlack(reproSummary)}` : null
   ].filter(Boolean).join("\n");
-  const postText = () =>
-    slackFetch(apiUrl, "/chat.postMessage", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({ channel: channelId, text, unfurl_links: false, unfurl_media: false })
-    });
+  const postText = () => slackCall<{ ts?: string }>(apiUrl, accessToken, "chat.postMessage", {
+    channel: channelId, text, ...(actions ? { blocks: actions.blocks } : {}), unfurl_links: false, unfurl_media: false
+  });
+  // Interactive cards need a stable parent message; attach video inside that card's thread.
+  const parent = actions ? await postText() : null;
+  if (actions) {
+    if (!parent?.ts) throw new SlackApiError("Slack did not return the finding message identity.");
+    await actions.remember(parent.ts);
+  }
   if (!video) {
-    await postText();
+    if (!actions) await postText();
     return;
   }
 
@@ -161,27 +162,20 @@ export async function postFindingToSlack(
   } catch (error) {
     console.warn("Could not attach the finding video in Slack; posting the text notification instead.",
       error instanceof Error ? error.message : error);
-    await postText();
+    if (!actions) await postText();
     return;
   }
-  await slackFetch(apiUrl, "/files.completeUploadExternal", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      files: [{ id: upload.file_id }],
-      channel_id: channelId,
-      initial_comment: text
-    })
+  await slackCall(apiUrl, accessToken, "files.completeUploadExternal", {
+    files: [{ id: upload.file_id }],
+    channel_id: channelId,
+    ...(parent?.ts ? { thread_ts: parent.ts } : { initial_comment: text })
   });
 }
 
 async function slackFetch<T = Record<string, unknown>>(apiUrl: string, pathname: string, init: RequestInit) {
   const response = await fetch(`${apiUrl.replace(/\/$/, "")}${pathname}`, {
     ...init,
-    signal: AbortSignal.timeout(10_000)
+    signal: init.signal || AbortSignal.timeout(10_000)
   });
   const body = await response.json().catch(() => null) as (T & { ok?: boolean; error?: string }) | null;
   if (!response.ok || body?.ok === false) {
@@ -191,8 +185,16 @@ async function slackFetch<T = Record<string, unknown>>(apiUrl: string, pathname:
   return body;
 }
 
-function escapeSlack(value: string) {
+export function escapeSlack(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+/** Calls a fixed Slack Web API method without following caller-supplied response URLs. */
+export async function slackCall<T = Record<string, unknown>>(apiUrl: string, accessToken: string, method: string, body: Record<string, unknown>) {
+  return slackFetch<T>(apiUrl, `/${method}`, { method: "POST", redirect: "error",
+    // Modal triggers and interaction acknowledgements expire after three seconds.
+    signal: AbortSignal.timeout(method === "views.open" ? 1500 : 10_000),
+    headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
 class SlackApiError extends Error {

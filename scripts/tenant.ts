@@ -57,6 +57,10 @@ const manifestSchema = z.object({
     passwordAuth: z.boolean()
   }).strict(),
   acceptLegacyRunnerCallbacks: z.boolean().default(false),
+  fixAgent: z.object({ provider: z.literal("cursor"), repository: z.string().url().refine(value => {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && url.pathname !== "/";
+  }, "repository must be an HTTPS repository URL without credentials"), baseBranch: z.string().trim().min(1).max(255).default("main") }).strict().optional(),
   suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional(), automaticPrEnabled: z.boolean().default(false), hostedAiEnabled: z.boolean().default(false) }).strict().optional(),
   integrationBroker: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("direct") }).strict(),
@@ -516,6 +520,8 @@ function renderConfig(manifest: TenantManifest) {
       BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
       BUGSPRAY_HUMAN_AUTH_MODE: manifest.humanAccess.mode,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
+      ...(manifest.fixAgent ? { BUGSPRAY_FIX_AGENT: manifest.fixAgent.provider,
+        BUGSPRAY_FIX_REPOSITORY: manifest.fixAgent.repository, BUGSPRAY_FIX_BASE_BRANCH: manifest.fixAgent.baseBranch } : {}),
       ...(manifest.suiteInventory ? { BUGSPRAY_SUITE_PRODUCT_ID: manifest.suiteInventory.productId, BUGSPRAY_SUITE_MANIFEST_PATH: manifest.suiteInventory.manifestPath } : {}),
       ...(manifest.suiteInventory?.planningPolicy ? { BUGSPRAY_SUITE_PLANNING_POLICY: JSON.stringify(manifest.suiteInventory.planningPolicy) } : {}),
       ...(manifest.suiteInventory?.automaticPrEnabled ? { BUGSPRAY_AUTOMATIC_PR_ENABLED: "1" } : {}),

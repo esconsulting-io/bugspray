@@ -79,7 +79,11 @@ export function parseFindingFieldUpdates(body: Record<string, unknown>, finding:
     updates.push("tags = ?");
     values.push(JSON.stringify(tags));
   }
-  return { updates, values, authUpdate, statusChange, severityUpdate, severityChange };
+  const requestedStatus = body.status as FindingStatus | undefined;
+  const priorityRequested = severityUpdate !== null;
+  return { updates, values, authUpdate, statusChange, severityUpdate, severityChange,
+    requestedStatus, priorityRequested, assignmentRequested: body.assigneeEmail !== undefined,
+    githubUpdateRequested: priorityRequested || requestedStatus !== undefined };
 }
 
 export function parseFindingAuthUpdate(body: Record<string, unknown>, finding: Finding) {

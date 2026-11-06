@@ -6,7 +6,7 @@ import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/type
 export const RUNNER_CAPACITY_RETRY_DELAY_SECONDS = 15;
 export const RUNNER_CLAIM_TTL_SECONDS = 2 * 60;
 
-export type BugsprayBindings = {
+export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   AI?: Ai;
   BUGSPRAY_AUTOMATIC_PR_ENABLED?: string;
   BUGSPRAY_SUITE_HOSTED_AI_ENABLED?: string;
@@ -47,13 +47,15 @@ export type BugsprayBindings = {
   LINEAR_OAUTH_URL?: string;
   BUGSPRAY_SLACK_CLIENT_ID?: string;
   BUGSPRAY_SLACK_CLIENT_SECRET?: string;
+  BUGSPRAY_SLACK_SIGNING_SECRET?: string;
   SLACK_API_URL?: string;
   QA_SUITE_PUBLIC_URL: string;
   QA_SUITE_TOKEN: string;
 };
 
 export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; jobId?: never; token?: never };
-export type ReproQueueMessage = RunnerQueueMessage | AutomaticPrQueueMessage;
+export type SlackActionQueueMessage = { kind: "slack-action"; tenantId: string; actionId: string; jobId?: never; token?: never };
+export type ReproQueueMessage = RunnerQueueMessage | AutomaticPrQueueMessage | SlackActionQueueMessage;
 export type RunnerQueueMessage = {
   kind?: "runner";
   jobId: string;
