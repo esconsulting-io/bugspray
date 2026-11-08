@@ -7,6 +7,7 @@ import path from "node:path";
 import { exportJWK, generateKeyPair } from "jose";
 import { z } from "zod";
 import { encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
+import { brokerPromptedSecretNames, brokerSigningSecretName, parseExternallyManagedSecrets } from "./broker-secrets.js";
 import { cleanSensitiveEnvironment as cleanBrokerEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -48,7 +49,7 @@ try {
       console.log(renderConfig(readManifest(true)));
       break;
     case "secrets":
-      configureSecrets();
+      configureSecrets(commandArgs);
       break;
     case "access":
       if (!argument) throw new Error("The broker Cloudflare Access service-token id is required.");
@@ -135,22 +136,20 @@ function provision() {
   console.log("Provisioned the broker D1 database. No existing resource was deleted.");
 }
 
-function configureSecrets() {
+function configureSecrets(args: string[]) {
+  const externallyManaged = parseExternallyManagedSecrets(args);
   const config = renderConfig(readManifest(true));
-  const privateJwk = readFileSync(privateKeyFile, "utf8").trim();
-  secretPut(config, "BUGSPRAY_BROKER_SIGNING_JWK", privateJwk);
-  for (const name of [
-    "BUGSPRAY_SLACK_CLIENT_ID",
-    "BUGSPRAY_SLACK_CLIENT_SECRET",
-    "BUGSPRAY_SLACK_SIGNING_SECRET",
-    "BUGSPRAY_GITHUB_APP_ID",
-    "BUGSPRAY_GITHUB_APP_SLUG",
-    "BUGSPRAY_GITHUB_APP_PRIVATE_KEY",
-    "BUGSPRAY_LINEAR_CLIENT_ID",
-    "BUGSPRAY_LINEAR_CLIENT_SECRET",
-    "CF_ACCESS_CLIENT_ID",
-    "CF_ACCESS_CLIENT_SECRET"
-  ]) {
+  if (externallyManaged.has(brokerSigningSecretName)) {
+    console.log(`Skipping externally managed ${brokerSigningSecretName}.`);
+  } else {
+    const privateJwk = readFileSync(privateKeyFile, "utf8").trim();
+    secretPut(config, brokerSigningSecretName, privateJwk);
+  }
+  for (const name of brokerPromptedSecretNames) {
+    if (externallyManaged.has(name)) {
+      console.log(`Skipping externally managed ${name}.`);
+      continue;
+    }
     console.log(`Enter ${name} in Wrangler's secure prompt.`);
     wrangler(["secret", "put", name, "--config", config]);
   }
