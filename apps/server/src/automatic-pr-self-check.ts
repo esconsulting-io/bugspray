@@ -8,6 +8,7 @@ import type { GitHubWebhookEvent } from "./github-webhook.js";
 import { standingExecutionPolicyV1Schema, standingExecutionPolicyV2Schema, standingAuthorizationSchema } from "../../shared/automatic-pr.js";
 import { planningDigest } from "./suite-planning.js";
 import type { SuiteCiRequest } from "../../shared/suite-ci.js";
+import type { AutomaticPrCheckDetail } from "./automatic-pr-evidence.js";
 
 async function fixture(version2=false) {
   const db = new DatabaseSync(":memory:");
@@ -15,7 +16,7 @@ async function fixture(version2=false) {
   const store = createSqliteSuiteRegistryStore(db), f = await recordsPilotFixture();
   let time = f.time, planned = 0, dispatched = 0, available = false, failDispatch = false, failPlan = false, partial = false;
   const calls: boolean[] = [], checks: string[] = [];
-  const published: {pr:number;state:string;reason?:string}[]=[];
+  const published: {pr:number;state:string;reason?:string;detail?:AutomaticPrCheckDetail}[]=[];
   let environment = f.request.environment, deliveryPolicy = f.control.policy;
   const legacyPolicy = standingExecutionPolicyV1Schema.parse({ ...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.v1.json", import.meta.url), "utf8")), enabled: true,
     expiresAt: new Date(time+3600000).toISOString(), allowedApiPrs: [5600,5601], defaultApiPr: 5600, dispatcher: { id: 123, login: "synthetic[bot]", type: "Bot" } });
@@ -29,7 +30,7 @@ async function fixture(version2=false) {
     preview: async () => { if (!previewReady) return null; return { environment, policy: deliveryPolicy,
       authorization: standingAuthorizationSchema.parse({ kind: "standing-policy", schemaVersion: policy.schemaVersion, policyId: policy.policyId, policyDigest: await planningDigest(policy), declaration: { ...f.control.declaration, approvalReference: `standing-policy:${policy.policyId}:${await planningDigest(policy)}` } }) }; },
     attest: async request => ({ observedAt: new Date(time).toISOString(), expiresAt: new Date(time+60000).toISOString(), ready: true, environment: request.environment }),
-    publish: async (pr,_sha,_digest,state,_request,reason) => { checks.push(state); published.push({pr,state,reason}); },
+    publish: async (pr,_sha,_digest,state,_request,reason,detail) => { checks.push(state); published.push({pr,state,reason,detail}); },
     transport: { dispatch: async request => { dispatched++; dispatchedRequest=request; if (failDispatch) throw new Error("synthetic ambiguous dispatch"); }, readResult: async request => available ? JSON.stringify({ schemaVersion: 1, requestId: request.requestId, attempt: 1,
       runId: "123", runAttempt: 1, artifactUrl: "https://github.com/synclyus/snc-spa/actions/runs/123", before: request.environment, after: request.environment,
       outcomes: request.suiteIds.slice(0,partial?1:3).map(suiteId=>({ suiteId,status:"passed",tests:1,skipped:0,durationMs:1,detail:"Synthetic offline evidence" })) }) : null }
@@ -117,7 +118,8 @@ for (const mutate of [(x:Awaited<ReturnType<typeof fixture>>)=>{x.snapshot.draft
   }finally{x.db.close();}
 }
 for(const failed of [true,false]) {
-  const x=await fixture();try{x.preview();x.providers.executionState=async()=>({state:"completed",failed});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"failed","Completed workflow without valid result must finish non-green, including cancellation/failure");assert.equal(x.checks.at(-1),"failed");}finally{x.db.close();}
+  const x=await fixture();try{x.preview();x.providers.executionState=async()=>({state:"completed",failed});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"failed","Completed workflow without valid result must finish non-green, including cancellation/failure");assert.equal(x.checks.at(-1),"failed");
+    const last=x.published.at(-1)!;assert.equal(last.reason,"ci_failed_or_missing_evidence");assert.equal(last.detail?.cause,failed?"ci_run_failed_or_untrusted":"ci_result_not_readable_after_run_completed","A red check names why it is red");assert.deepEqual(last.detail?.suites?.map(s=>s.suiteId).sort(),[...x.f.request.suiteIds].sort(),"A red check lists every registered suite");}finally{x.db.close();}
 }
 {
   const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.providers.executionState=async()=>({state:"pending",failed:false});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.expire();await x.flow.reconcile();assert.equal(x.state(),"failed","Ambiguous/no-result request must reach bounded non-green evidence deadline");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
