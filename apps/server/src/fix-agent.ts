@@ -28,7 +28,7 @@ export function readFixAgentConfig(env: FixAgentEnvironment): FixAgentConfig | n
 
 async function cursorRequest(config: FixAgentConfig, path: string, body?: unknown) {
   const request = new Request(config.apiUrl + path, {
-    method: body === undefined ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(20_000),
+    method: body === undefined ? "GET" : "POST", redirect: "manual", signal: AbortSignal.timeout(20_000),
     headers: { Authorization: `Basic ${btoa(`${config.apiKey}:`)}`, "Content-Type": "application/json" },
     ...(body ? { body: JSON.stringify(body) } : {})
   });
