@@ -1,16 +1,13 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { automaticCheckCategoryLabels, explainAutomaticCheckCode, type AutomaticCheckExplanation } from "@shared/automatic-check-explanations";
+import { recordsRunUrl, type AutomaticCheck, type AutomaticCheckRequest } from "@shared/automatic-check";
 import { api, errorMessage } from "./api";
 import { Badge, Card, CardContent, CardHeader, CardTitle, EmptyState, Metric, Skeleton } from "./components/ui";
 import { formatDateTime } from "./format";
 import { SuiteOutcome } from "./pr-suite-report";
 
-export type AutomaticCheck = {
-  pullRequestNumber: number; candidate: string; repository: string; state: string; reason: string | null; createdAt: string; updatedAt: string; requestId: string | null;
-  attempt: { status: string; blockers: string[]; suites: { suiteId: string; status: string }[]; runUrl: string | null; deliveryStatus: string } | null;
-  attemptError: string | null;
-};
+export type { AutomaticCheck };
 
 const progress: Record<string, string> = {
   waiting_plan: "Choosing which registered suites to run for this commit.",
@@ -25,6 +22,8 @@ const verdicts: Record<string, { label: string; tone: string }> = {
   superseded: { label: "Replaced", tone: "border-slate-200 bg-slate-50 text-slate-700" }
 };
 
+const running = { label: "Running", tone: "border-amber-200 bg-amber-50 text-amber-800" };
+
 /** What the page leads with: the verdict in plain language, never a bare code. */
 export function automaticCheckHeadline(check: AutomaticCheck): AutomaticCheckExplanation | { code: null; title: string; happened: string; next: string; category: null } {
   if (check.state === "passed") return { code: null, category: null, title: "All registered suites passed", happened: "Every registered suite ran against this exact commit's preview and passed with nothing skipped.", next: "Nothing to do." };
@@ -34,9 +33,10 @@ export function automaticCheckHeadline(check: AutomaticCheck): AutomaticCheckExp
 }
 
 export function AutomaticCheckReport({ check }: { check: AutomaticCheck }) {
-  const headline = automaticCheckHeadline(check), verdict = verdicts[check.state] ?? { label: "Running", tone: "border-amber-200 bg-amber-50 text-amber-800" };
+  const headline = automaticCheckHeadline(check), verdict = verdicts[check.state] ?? running;
   const prUrl = `https://github.com/${check.repository}/pull/${check.pullRequestNumber}`;
   const blockers = [...new Set(check.attempt?.blockers ?? [])];
+  const runUrl = recordsRunUrl(check.attempt?.runUrl ?? check.history?.requests.find(r => r.requestId === check.requestId)?.run?.url);
   return <div className="space-y-4" data-testid="automatic-check">
     <Card>
       <CardHeader className="flex flex-wrap items-center justify-between gap-2">
@@ -59,7 +59,7 @@ export function AutomaticCheckReport({ check }: { check: AutomaticCheck }) {
         <div className="flex flex-wrap gap-3">
           <a className="text-blue-700 hover:underline" href={prUrl} target="_blank" rel="noreferrer">Pull request</a>
           <a className="text-blue-700 hover:underline" href={`${prUrl}/checks`} target="_blank" rel="noreferrer">GitHub checks</a>
-          {check.attempt?.runUrl && <a className="text-blue-700 hover:underline" href={check.attempt.runUrl} target="_blank" rel="noreferrer">Suite run logs</a>}
+          {runUrl && <a className="text-blue-700 hover:underline" href={runUrl} target="_blank" rel="noreferrer">Suite run logs</a>}
         </div>
       </CardContent>
     </Card>
@@ -74,6 +74,7 @@ export function AutomaticCheckReport({ check }: { check: AutomaticCheck }) {
         <p className="font-medium text-slate-900">{b.title}</p><p className="text-slate-700">{b.happened}</p><p className="font-mono text-xs text-slate-500">{code}</p>
       </li>; })}</ul></CardContent>
     </Card>}
+    {check.history && <CheckHistory check={check} history={check.history} />}
     <details className="rounded-md border border-slate-200 p-3 text-sm"><summary className="cursor-pointer font-medium text-slate-700">Technical details</summary>
       <dl className="mt-3 grid gap-x-4 gap-y-1 break-all sm:grid-cols-[10rem_1fr]">
         <dt className="text-slate-500">State</dt><dd className="font-mono">{check.state}</dd>
@@ -84,6 +85,49 @@ export function AutomaticCheckReport({ check }: { check: AutomaticCheck }) {
       </dl>
     </details>
   </div>;
+}
+
+function RequestRow({ request, history }: { request: AutomaticCheckRequest; history: NonNullable<AutomaticCheck["history"]> }) {
+  const url = recordsRunUrl(request.run?.url);
+  return <li className="space-y-1 py-3" data-testid="automatic-check-request">
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="font-medium">{formatDateTime(request.createdAt)}</span>
+      {request.status && <SuiteOutcome status={request.status} />}
+      <span className="font-mono text-xs text-slate-500">commit {request.candidate.slice(0, 7)} · request {request.requestId.slice(0, 12)}</span>
+    </div>
+    <p className="text-xs">{request.run && url
+      ? <a className="text-blue-700 hover:underline" href={url} target="_blank" rel="noreferrer">Run {request.run.runId} · {(request.run.conclusion ?? request.run.status).replaceAll("_", " ")}</a>
+      : <>No run found yet. Look for <code className="break-all">{request.runTitle}</code> in <a className="text-blue-700 hover:underline" href={history.workflowUrl} target="_blank" rel="noreferrer">{history.workflowName}</a>.</>}</p>
+    {request.suites.length > 0 && <p className="flex flex-wrap gap-2 text-xs">{request.suites.map(s => <span key={s.suiteId} className="inline-flex items-center gap-1"><span className="font-mono">{s.suiteId}</span><SuiteOutcome status={s.status} /></span>)}</p>}
+    {request.blockers.length > 0 && <p className="font-mono text-xs text-slate-500">{request.blockers.join(", ")}</p>}
+  </li>;
+}
+
+/** Every suite run Bugspray asked for on this PR and the other commits it evaluated. */
+function CheckHistory({ check, history }: { check: AutomaticCheck; history: NonNullable<AutomaticCheck["history"]> }) {
+  const current = history.requests.filter(r => r.candidate === check.candidate), earlier = history.requests.filter(r => r.candidate !== check.candidate);
+  return <>
+    <Card>
+      <CardHeader><CardTitle>Suite runs for this commit</CardTitle></CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        <p className="text-xs text-slate-500">Each run is a <a className="text-blue-700 hover:underline" href={history.workflowUrl} target="_blank" rel="noreferrer">{history.workflowName}</a> dispatch with profile <code>records-bugspray</code>.</p>
+        {history.unavailable.length > 0 && <p className="text-xs text-amber-800" role="status">Some live details could not be read ({history.unavailable.join(", ")}). The result above is still current.</p>}
+        {current.length ? <ul className="divide-y divide-slate-100">{current.map(r => <RequestRow key={r.requestId} request={r} history={history} />)}</ul> : <p>No suite run was requested for this commit yet.</p>}
+      </CardContent>
+    </Card>
+    {(history.commits.length > 0 || earlier.length > 0) && <Card>
+      <CardHeader><CardTitle>Other commits on this PR</CardTitle></CardHeader>
+      <CardContent className="space-y-2 text-sm">
+        <ul className="space-y-1">{history.commits.map(c => <li key={c.candidate} className="flex flex-wrap items-center gap-2">
+          <Link className="font-mono text-blue-700 hover:underline" to={`/automatic-checks/${check.pullRequestNumber}/${c.candidate}`}>{c.candidate.slice(0, 7)}</Link>
+          <Badge className={(verdicts[c.state] ?? running).tone}>{(verdicts[c.state] ?? running).label}</Badge>
+          {c.reason && <span className="text-slate-600">{explainAutomaticCheckCode(c.reason).title}</span>}
+          <span className="text-xs text-slate-500">{formatDateTime(c.updatedAt)}</span>
+        </li>)}</ul>
+        {earlier.length > 0 && <ul className="divide-y divide-slate-100">{earlier.map(r => <RequestRow key={r.requestId} request={r} history={history} />)}</ul>}
+      </CardContent>
+    </Card>}
+  </>;
 }
 
 export function AutomaticCheckPage() {

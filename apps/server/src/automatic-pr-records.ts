@@ -10,6 +10,7 @@ import { planningDigest } from "./suite-planning.js";
 import { boundedBytes } from "./github-actions-artifact.js";
 import type { RecordsActions } from "./records-github-actions.js";
 import { suiteCiRequestId } from "./suite-ci.js";
+import { recordsRunTitle, type AutomaticCheckRequest } from "../../shared/automatic-check.js";
 
 const positive = z.number().int().positive();
 const runSchema = z.object({ id: positive, path: z.string(), event: z.string(), created_at: z.iso.datetime(), head_sha: z.string(), head_branch: z.string(), display_title: z.string(),
@@ -153,7 +154,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     current, preview, selection, readSelection: selection,
     listOpenPrs: async (page: number) => z.array(automaticPrSnapshotSchema).max(25).parse(await actions({ kind: "open-prs", page }, signal())),
     executionState: async (request: SuiteCiRequest) => {
-      const matches = (await runs()).filter(r=>r.display_title === `Records request ${request.requestId}`);
+      const matches = (await runs()).filter(r=>r.display_title === recordsRunTitle(request.requestId));
       if (!matches.length) return { state: "pending" as const, failed: false };
       if (matches.length !== 1) return { state: "completed" as const, failed: true };
       const r=matches[0],p=await policy();
@@ -177,13 +178,23 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       const linked = detail || reportUrl ? { ...detail, ...(reportUrl ? { reportUrl } : {}) } : undefined;
       await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(linked ? { detail: linked } : {}), ...(request ? { request } : {}) }, operationSignal({kind:"suite-check",state}));
     },
+    /** Display links only: the newest snc-spa run per dispatch title. Trust checks stay in readResult. */
+    async recordsRuns(requestIds: string[]) {
+      const wanted = new Map(requestIds.map(id => [recordsRunTitle(id), id])), found = new Map<string, NonNullable<AutomaticCheckRequest["run"]>>();
+      for (const r of await runs()) {
+        const id = wanted.get(r.display_title);
+        if (!id || found.has(id) || r.path !== RECORDS_WORKFLOW || r.repository.full_name.toLowerCase() !== RECORDS_REPOSITORY) continue;
+        found.set(id, { runId: r.id, status: r.status, conclusion: r.conclusion, url: `https://github.com/SynclyUS/snc-spa/actions/runs/${r.id}` });
+      }
+      return found;
+    },
     async readPolicy() { return { policy: await loadPolicy(), runnerCommit: await main() }; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),
     async attest(request: SuiteCiRequest) { await verify(request); return { observedAt: new Date(now()).toISOString(), expiresAt: new Date(now()+60000).toISOString(), ready: true, environment: request.environment }; },
     transport: {
       dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { const value = await verify(request, true); callerSignal.throwIfAborted(); await actions({ kind: "dispatch-standing", request, authorization: value.authorization }, AbortSignal.any([callerSignal, operationSignal({kind:"dispatch-standing"})])); },
       readResult: async (request: SuiteCiRequest) => {
-        const matches = (await runs()).filter(r=>r.display_title === `Records request ${request.requestId}`);
+        const matches = (await runs()).filter(r=>r.display_title === recordsRunTitle(request.requestId));
         if (!matches.length) return null;
         if (matches.length !== 1) throw new Error("standing_duplicate_remote_runs");
         const r = matches[0], p = await policy();
