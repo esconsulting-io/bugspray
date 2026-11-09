@@ -176,21 +176,6 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     }
   }
   const flow = {
-    /** One PR commit's gate state for the report page: ledger row plus its suite attempt. */
-    async check(pr: number, candidate: string) {
-      const p = await policy(); if (!p) return null;
-      const row = await read(p, pr, candidate); if (!row) return null;
-      let attempt = null, attemptError: string | null = null;
-      if (row.request_id) {
-        try {
-          const found = (await flow.report(pr))?.attempts.find(a => a.request.requestId === row.request_id);
-          if (found) attempt = { status: found.status, blockers: found.blockers, suites: found.suites.map(s => ({ suiteId: s.suiteId, status: s.status })),
-            runUrl: found.receipt?.artifactUrl ?? null, deliveryStatus: found.deliveryStatus };
-        } catch (error) { attemptError = failureCode(error); }
-      }
-      return { pullRequestNumber: pr, candidate, repository: p.policy.scope.repository, state: String(row.state), reason: row.reason == null ? null : String(row.reason),
-        createdAt: String(row.created_at), updatedAt: String(row.updated_at), requestId: row.request_id == null ? null : String(row.request_id), attempt, attemptError };
-    },
     async report(pr: number) {
       const p = await policy(); if (!p) throw new Error("standing_policy_disabled");
       const scope = p.policy.scope;
