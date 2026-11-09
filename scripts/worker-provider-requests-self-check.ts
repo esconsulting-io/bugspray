@@ -19,7 +19,7 @@ const bundle = await build({
   stdin: {
     resolveDir: root, sourcefile: "worker-provider-check.ts", loader: "ts",
     contents: `
-      import { postFindingToSlack } from "./apps/server/src/slack.ts";
+      import { postFindingToSlack, slackCall } from "./apps/server/src/slack.ts";
       import { launchCursorFix, getCursorFix } from "./apps/server/src/fix-agent.ts";
       import broker from "./cloudflare/integration-broker.ts";
       const config = { apiKey: "test-cursor-key", apiUrl: "https://cursor.test", repository: "https://github.com/example/product", branch: "main" };
@@ -39,6 +39,7 @@ const bundle = await build({
           }
           if (route === "/cursor") return Response.json(await launchCursorFix(config, finding, "https://abc-corp.bugspray.io/findings/1"));
           if (route === "/cursor-status") return Response.json(await getCursorFix(config, "agent-1", "run-1"));
+          if (route === "/slack-user") return Response.json(await slackCall("https://slack.test/api", "test-slack-token", "users.info", new URLSearchParams({ user: "UALEX" })));
           return new Response(null, { status: 404 });
         } catch (error) { return Response.json({ error: error.message }, { status: error.status || 500 }); }
       } };`
@@ -70,7 +71,15 @@ const runtime = new Miniflare({
     let body: unknown;
     if (url.hostname === "slack.test") {
       assert.equal(request.headers.get("authorization"), "Bearer test-slack-token");
-      body = { ok: true, ts: "123.456" };
+      if (url.pathname === "/api/users.info") {
+        assert.equal(request.headers.get("content-type"), "application/x-www-form-urlencoded");
+        assert.equal(new URLSearchParams(await request.text()).get("user"), "UALEX");
+        body = { ok: true, user: { profile: { email: "alex@example.com" } } };
+      } else {
+        assert.equal(request.headers.get("content-type"), "application/json");
+        assert.ok(Array.isArray((await request.json() as { blocks: unknown }).blocks), "Message blocks remain JSON encoded");
+        body = { ok: true, ts: "123.456" };
+      }
     } else if (url.hostname === "cursor.test") {
       assert.equal(request.headers.get("authorization"), `Basic ${btoa("test-cursor-key:")}`);
       body = request.method === "POST" ? { agent: { id: "agent-1" }, run: { id: "run-1" } }
@@ -93,7 +102,7 @@ const runtime = new Miniflare({
   }
 });
 
-const routes = ["/slack", "/cursor", "/cursor-status", "/api/integrations/slack/actions"];
+const routes = ["/slack", "/cursor", "/cursor-status", "/api/integrations/slack/actions", "/slack-user"];
 const dispatch = async (route: string) => {
   if (route !== routes[3]) return runtime.dispatchFetch(`https://integrations.bugspray.io${route}`);
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -122,6 +131,7 @@ try {
     if (route === "/slack") assert.deepEqual(body, { remembered: "123.456" });
     if (route === "/cursor") assert.equal(body.agentId, "agent-1");
     if (route === "/cursor-status") assert.equal(body.status, "ready");
+    if (route === "/slack-user") assert.equal(body.user.profile.email, "alex@example.com");
     if (route === routes[3]) assert.deepEqual(body, { acknowledged: true });
   }
   for (providerStatus of [301, 302, 303, 307, 308]) {

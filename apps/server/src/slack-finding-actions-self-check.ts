@@ -77,7 +77,11 @@ for (const adapter of ["sqlite", "d1"] as const) {
       const guard = setTimeout(() => reject(new Error("Modal request exceeded Slack's acknowledgement deadline")), 3000);
       init!.signal!.addEventListener("abort", () => { clearTimeout(guard); reject(init!.signal!.reason); }, { once: true });
     });
-    if (method === "users.info") return Response.json({ ok: true, user: { profile: { email: slackUserEmail } } });
+    if (method === "users.info") {
+      assert.equal(new Headers(init?.headers).get("content-type"), "application/x-www-form-urlencoded", "Slack ignores JSON arguments for users.info");
+      assert.equal(body.user, slackUserEmail === "sam@example.com" ? "USAM" : "UALEX", "Look up the actor from the Slack interaction");
+      return Response.json({ ok: true, user: { profile: { email: slackUserEmail } } });
+    }
     if (method === "files.getUploadURLExternal") return Response.json({ ok: true, upload_url: "https://slack.test/upload", file_id: "video-1" });
     return Response.json({ ok: true, ts: "123.456" });
   };

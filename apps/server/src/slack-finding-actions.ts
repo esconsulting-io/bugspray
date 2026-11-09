@@ -31,7 +31,7 @@ export type SlackActionDependencies = {
 export function createSlackFindingActions(deps: SlackActionDependencies) {
   const rows = (sql: string, values: CatalogValue[] = []) => deps.store.all(sql, values);
   const execute = (sql: string, values: CatalogValue[] = []) => deps.store.batch([{ sql, values }]);
-  const call = async <T = Record<string, unknown>>(method: string, body: Record<string, unknown>) =>
+  const call = async <T = Record<string, unknown>>(method: string, body: Record<string, unknown> | URLSearchParams) =>
     slackCall<T>(deps.apiUrl, await deps.token(), method, body);
   const findingUrl = (finding: Finding) => deps.publicUrl + findingPath(finding.publicNumber);
 
@@ -46,7 +46,7 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
   }
 
   async function actor(userId: string) {
-    const result = await call<{ user?: { deleted?: boolean; is_bot?: boolean; profile?: { email?: string } } }>("users.info", { user: userId });
+    const result = await call<{ user?: { deleted?: boolean; is_bot?: boolean; profile?: { email?: string } } }>("users.info", new URLSearchParams({ user: userId }));
     const email = result.user?.profile?.email?.trim().toLowerCase();
     const [member] = email ? await rows("SELECT email, role FROM tenant_memberships WHERE email=? COLLATE NOCASE", [email]) : [];
     if (!member || result.user?.deleted || result.user?.is_bot || !["owner", "admin", "reviewer"].includes(String(member.role))) {
