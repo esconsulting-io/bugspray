@@ -22,18 +22,21 @@ async function fixture(version2=false) {
     expiresAt: new Date(time+3600000).toISOString(), allowedApiPrs: [5600,5601], defaultApiPr: 5600, dispatcher: { id: 123, login: "synthetic[bot]", type: "Bot" } });
   let policy: ReturnType<typeof standingExecutionPolicyV1Schema.parse> | ReturnType<typeof standingExecutionPolicyV2Schema.parse> = version2 ? standingExecutionPolicyV2Schema.parse({...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.devnext.v2.json",import.meta.url),"utf8")),enabled:true,expiresAt:new Date(time+3600000).toISOString(),dispatcher:legacyPolicy.dispatcher}) : legacyPolicy;
   const snapshot = { number: f.control.declaration.pr, state: "open", draft: false, base: { ref: "main", repo: { id: 341532874 } }, head: { sha: f.input.candidate.headCommit, repo: { id: 341532874 } } };
-  let previewReady = false, dispatchedRequest: SuiteCiRequest | null = null;
+  let previewReady = false, dispatchedRequest: SuiteCiRequest | null = null, main = f.control.runnerCommit;
+  // Simulated merges to the runner's main, landing at the next matching provider read.
+  const merges: { on: "preview" | "readResult"; to: string }[] = [];
+  const merge = (on: "preview" | "readResult") => { const i = merges.findIndex(m => m.on === on); if (i >= 0) main = merges.splice(i, 1)[0].to; };
   const providers: AutomaticPrProviders = { installationId: 1,
-    readPolicy: async () => ({ policy, runnerCommit: f.control.runnerCommit }), readPr: async () => snapshot,
+    readPolicy: async () => ({ policy, runnerCommit: main }), readPr: async () => snapshot,
     plan: async (_pr,_candidate,allowModel) => { planned++; calls.push(allowModel); if (failPlan) { failPlan=false; throw new Error("synthetic interruption"); } return f.plan; },
     isCurrent: async () => true, readInventory: async () => f.inventory,
-    preview: async () => { if (!previewReady) return null; return { environment, policy: deliveryPolicy,
+    preview: async (_pr,_candidate,revision) => { merge("preview"); if (revision !== main) throw new Error("standing_runner_main_changed"); if (!previewReady) return null; return { environment, policy: { ...deliveryPolicy, revision },
       authorization: standingAuthorizationSchema.parse({ kind: "standing-policy", schemaVersion: policy.schemaVersion, policyId: policy.policyId, policyDigest: await planningDigest(policy), declaration: { ...f.control.declaration, approvalReference: `standing-policy:${policy.policyId}:${await planningDigest(policy)}` } }) }; },
     attest: async request => ({ observedAt: new Date(time).toISOString(), expiresAt: new Date(time+60000).toISOString(), ready: true, environment: request.environment }),
     publish: async (pr,_sha,_digest,state,_request,reason,detail) => { checks.push(state); published.push({pr,state,reason,detail}); },
-    transport: { dispatch: async request => { dispatched++; dispatchedRequest=request; if (failDispatch) throw new Error("synthetic ambiguous dispatch"); }, readResult: async request => available ? JSON.stringify({ schemaVersion: 1, requestId: request.requestId, attempt: 1,
+    transport: { dispatch: async request => { dispatched++; dispatchedRequest=request; if (failDispatch) throw new Error("synthetic ambiguous dispatch"); }, readResult: async request => { merge("readResult"); if (request.trustedAdapterRevision !== main) throw new Error("standing_runner_main_changed"); return available ? JSON.stringify({ schemaVersion: 1, requestId: request.requestId, attempt: 1,
       runId: "123", runAttempt: 1, artifactUrl: "https://github.com/synclyus/snc-spa/actions/runs/123", before: request.environment, after: request.environment,
-      outcomes: request.suiteIds.slice(0,partial?1:3).map(suiteId=>({ suiteId,status:"passed",tests:1,skipped:0,durationMs:1,detail:"Synthetic offline evidence" })) }) : null }
+      outcomes: request.suiteIds.slice(0,partial?1:3).map(suiteId=>({ suiteId,status:"passed",tests:1,skipped:0,durationMs:1,detail:"Synthetic offline evidence" })) }) : null; } }
   };
   const flow = createAutomaticPrFlow(store, providers, ()=>time);
   const event: GitHubWebhookEvent = { action: "opened", installationId: 1, repositoryId: 341532874, repository: f.scope.repository, pullRequestNumber: snapshot.number,
@@ -43,7 +46,7 @@ async function fixture(version2=false) {
     metrics: ()=>({ planned,dispatched,dispatchedRequest }), preview: ()=>{previewReady=true;}, pendingSelection: ()=>{previewReady=false;}, pair: ()=>{
       environment={...environment,deploymentId:"paired-api-publication",services:environment.services.map(v=>v.service==="api"?{...v,revision:`sha256:${"e".repeat(64)}`,servedCommit:"f".repeat(40)}:v)};
       deliveryPolicy={...deliveryPolicy,compatibility:[{service:"api",revision:`sha256:${"e".repeat(64)}`,evidenceDigest:"f".repeat(64)}]};previewReady=true;
-    }, result: ()=>{available=true;}, partial: ()=>{partial=true;}, failDispatch: ()=>{failDispatch=true;}, failPlan: ()=>{failPlan=true;}, disable: ()=>{policy={...policy,enabled:false};}, expire: ()=>{time+=3600001;}, advance: ()=>{time+=1000;} };
+    }, mergeMain: (on?: "preview" | "readResult", to = "c".repeat(40)) => { if (on) merges.push({ on, to }); else main = to; return to; }, result: ()=>{available=true;}, partial: ()=>{partial=true;}, failDispatch: ()=>{failDispatch=true;}, failPlan: ()=>{failPlan=true;}, disable: ()=>{policy={...policy,enabled:false};}, expire: ()=>{time+=3600001;}, advance: ()=>{time+=1000;} };
 }
 {
   const x = await fixture();
@@ -149,4 +152,22 @@ for(const failed of [true,false]) {
     await x.flow.reconcile(x.snapshot.number);await x.flow.onWorkflow(wake);await x.flow.reconcile(x.snapshot.number);assert.equal(x.metrics().planned,1);
   }finally{x.db.close();}
 }
-console.log("Automatic PR orchestration: durable per-environment dedupe, same-SHA selection transition, resumable open-PR discovery, bounded terminal failures, restart fallback, readiness join, scope/eligibility, expiry, supersession, ambiguous delivery, full-three result collection passed; synthetic providers, no model or live executions");
+for (const on of [undefined, "preview", "readResult"] as const) {
+  // snc-spa #3735 merged to main 13s before PR 3731's check went red: a moved runner main is stale work, never a PR failure.
+  // Standing-request/v2 admission is what allows a second request for the same plan.
+  const x=await fixture(true);try{
+    const passed: SuiteCiRequest[]=[];const publish=x.providers.publish;
+    x.providers.publish=async(pr,sha,digest,state,request,reason,detail)=>{if(state==="passed")passed.push(request!);await publish(pr,sha,digest,state,request,reason,detail);};
+    x.preview();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"collecting");
+    const original=x.metrics().dispatchedRequest!;x.result();
+    const moved=x.mergeMain(on);await x.flow.reconcile();
+    assert.ok(!x.checks.includes("failed"),`A main merge during ${on ?? "collection"} keeps the check pending`);
+    if (on) { assert.equal(x.state(),"waiting_preview");assert.equal(x.checks.at(-1),"pending");assert.equal(x.metrics().dispatched,1); await x.flow.reconcile(); }
+    assert.equal(x.metrics().dispatched,2,"The next wake re-dispatches against the new main");
+    assert.equal(x.metrics().dispatchedRequest!.trustedAdapterRevision,moved);assert.notEqual(x.metrics().dispatchedRequest!.requestId,original.requestId);
+    assert.equal(x.state(),"passed");assert.deepEqual(passed.map(r=>r.trustedAdapterRevision),[moved],"Old-runner evidence never publishes success");
+    await x.flow.reconcile();assert.equal(x.metrics().dispatched,2,"A settled re-plan does not dispatch again");
+    assert.equal((await x.flow.report(x.snapshot.number))!.attempts.find(a=>a.request.requestId===original.requestId)!.status,"superseded");
+  }finally{x.db.close();}
+}
+console.log("Automatic PR orchestration: durable per-environment dedupe, same-SHA selection transition, resumable open-PR discovery, bounded terminal failures, restart fallback, readiness join, scope/eligibility, expiry, supersession, ambiguous delivery, full-three result collection, runner-main moves re-plan instead of failing passed; synthetic providers, no model or live executions");

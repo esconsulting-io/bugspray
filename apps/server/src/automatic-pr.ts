@@ -30,6 +30,7 @@ export type AutomaticPrProviders = {
 };
 export const AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS = 60 * 60 * 1000;
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: StandingExecutionPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId;
+const RUNNER_MOVED = "standing_runner_main_changed";
 const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
 
 /** Durable join only: existing immutable plan store and CI ledger remain authoritative. */
@@ -58,7 +59,8 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
   }
   async function active(p: Policy, request: SuiteCiRequest) {
     const fresh = await policy();
-    if (!fresh || fresh.digest !== p.digest || fresh.runnerCommit !== request.trustedAdapterRevision) return { status: "blocked" as const, blockers: ["standing_policy_disabled_expired_or_changed"] };
+    if (!fresh || fresh.digest !== p.digest) return { status: "blocked" as const, blockers: ["standing_policy_disabled_expired_or_changed"] };
+    if (fresh.runnerCommit !== request.trustedAdapterRevision) return { status: "superseded" as const, reason: RUNNER_MOVED };
     if (!await current(p, request.pullRequestNumber, request.identity.candidate.headCommit)) return { status: "superseded" as const, reason: "candidate_or_eligibility_changed" };
     const selected = await read(p, request.pullRequestNumber, request.identity.candidate.headCommit);
     if (selected?.request_id !== request.requestId) return { status: "superseded" as const, reason: "selected_environment_changed" };
@@ -68,6 +70,16 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const value: SuiteCiCurrent = { requestId: request.requestId, planId: request.planId, identity: record.plan.identity, pullRequestNumber: request.pullRequestNumber,
       environment: request.environment, trustedAdapterRevision: p.runnerCommit, observationSuiteIds: p.policy.observationSuiteIds, requiredSuiteIds };
     return { status: "available" as const, current: value };
+  }
+  // A merge to the runner's main makes in-flight work stale, not failed. Its evidence can never pass
+  // (every pass re-verifies main), and the next wake plans a new request against the new main.
+  async function runnerMoved(p: Policy) {
+    const fresh = await policy().catch(() => null);
+    return !!fresh && fresh.digest === p.digest && fresh.runnerCommit !== p.runnerCommit;
+  }
+  async function replan(p: Policy, pr: number, candidate: string, token: string) {
+    await providers.publish(pr, candidate, p.digest, "pending").catch(() => console.warn("Automatic PR check publication unavailable", { kind: "provider_unavailable" }));
+    await update(p, pr, candidate, token, "waiting_preview", RUNNER_MOVED);
   }
   function delivery(p: Policy, request: SuiteCiRequest) {
     return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion===2 ? "standing-request/v2" : undefined, providerTiming: "composed-standing/v2", readCurrent: () => active(p, request), readInventory: providers.readInventory,
@@ -138,16 +150,20 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
         const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
         const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
+        if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
         const detail: AutomaticPrCheckDetail = { cause: execution?.failed ? "ci_run_failed_or_untrusted" : expired ? "ci_evidence_timeout" : collected.status === "pending" ? "ci_result_not_readable_after_run_completed" : `attempt_${status ?? "missing"}`,
           blockers: [...new Set([...(attempt?.blockers ?? []), ...(collected.status === "blocked" ? collected.blockers : [])])],
           suites: attempt?.suites.map(s => ({ suiteId: s.suiteId, status: s.status })), runUrl: attempt?.receipt?.artifactUrl };
         if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : undefined);
         await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
       } else {
+        if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
         if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request, "ci_failed_or_missing_evidence", { cause: `ci_dispatch_${dispatched.status}`, blockers: "blockers" in dispatched ? dispatched.blockers : undefined });
         await update(p, pr, candidate, token, dispatched.status === "superseded" ? "superseded" : "blocked", "ci_dispatch_blocked");
       }
     } catch (error) {
+      // Readiness, attestation and result reads all re-check main, so a merge mid-evaluation throws.
+      if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
       // Keep the thrown code: it is the only record of which re-verification step refused.
