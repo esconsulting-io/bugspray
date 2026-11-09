@@ -226,11 +226,12 @@ async function forwardSlackAction(request: Request, env: BrokerBindings) {
     .setProtectedHeader({ alg: "ES256", typ: "JWT" }).setIssuer(env.BUGSPRAY_BROKER_PUBLIC_URL)
     .setAudience(origin).setJti(crypto.randomUUID()).setIssuedAt().setExpirationTime("2m").sign(privateKey);
   const response = await fetch(`${origin}/api/integrations/broker/slack/actions`, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(2500),
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(2500),
     headers: { "Content-Type": "application/json", ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET ? {
       "CF-Access-Client-Id": env.CF_ACCESS_CLIENT_ID, "CF-Access-Client-Secret": env.CF_ACCESS_CLIENT_SECRET
     } : {}) }, body: JSON.stringify({ result })
   });
+  if (response.status >= 300 && response.status < 400) return json({ error: "Slack receiver redirects are not allowed." }, 502);
   if (!response.headers.get("content-type")?.startsWith("application/json")) return json({ error: "Invalid Slack receiver response." }, 502);
   return json(await response.json(), response.status);
 }
