@@ -9,6 +9,26 @@ import { RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot
 import { suiteCiRequestSchema } from "../../shared/suite-ci.js";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const code = z.string().regex(/^[a-z0-9_:.-]{1,120}$/);
+// Only codes and the exact Records run URL: this text is public on the pull request.
+const checkDetailSchema = z.object({ cause: code.optional(), blockers: z.array(code).max(20).optional(),
+  suites: z.array(z.object({ suiteId: code, status: code }).strict()).max(10).optional(),
+  runUrl: z.string().regex(/^https:\/\/github\.com\/SynclyUS\/snc-spa\/actions\/runs\/[0-9]+(?:\/attempts\/[0-9]+)?$/i).optional() }).strict();
+const SUMMARY = {
+  candidate_inventory_missing_or_invalid: "Candidate .bugspray/suites.json is missing or invalid. Update this branch from current main, retain the registered manifest, and pass the current-head baseline. No tests were skipped as a pass.",
+  baseline_missing_or_failed: "Current-head baseline (PR Build Check) is missing or failed. Fix that workflow for this commit; registered suites do not run until it passes.",
+  current_evidence_unavailable_or_invalid: "Bugspray could not verify the current plan, preview or registered evidence for this commit. This is an evaluation failure, not a suite failure; the cause is below.",
+  ci_failed_or_missing_evidence: "Registered suite CI did not produce passing evidence for this commit. Suite results and blockers are below. Browser exploration is advisory."
+} as const;
+function checkText(detail: z.infer<typeof checkDetailSchema> | undefined) {
+  if (!detail) return undefined;
+  const lines: string[] = [];
+  if (detail.cause) lines.push(`**Cause:** \`${detail.cause}\``);
+  if (detail.blockers?.length) lines.push(`**Blockers:** ${detail.blockers.map(b => `\`${b}\``).join(", ")}`);
+  if (detail.suites?.length) lines.push("", "| Suite | Result |", "| --- | --- |", ...detail.suites.map(s => `| \`${s.suiteId}\` | ${s.status} |`));
+  if (detail.runUrl) lines.push("", `**Suite run:** ${detail.runUrl}`);
+  return lines.length ? lines.join("\n") : undefined;
+}
 export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("main") }).strict(),
   z.object({ kind: z.literal("pr"), pr: id }).strict(),
@@ -17,7 +37,7 @@ export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("preview-runs") }).strict(),
   z.object({ kind: z.literal("standing-policy") }).strict(),
   z.object({ kind: z.literal("suite-check"), pr: id, candidate: z.string().regex(/^[a-f0-9]{40}$/), policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
-    state: z.enum(["pending","passed","failed"]), reason: z.enum(["candidate_inventory_missing_or_invalid","baseline_missing_or_failed","current_evidence_unavailable_or_invalid","ci_failed_or_missing_evidence"]).optional(), request: suiteCiRequestSchema.optional() }).strict(),
+    state: z.enum(["pending","passed","failed"]), reason: z.enum(["candidate_inventory_missing_or_invalid","baseline_missing_or_failed","current_evidence_unavailable_or_invalid","ci_failed_or_missing_evidence"]).optional(), detail: checkDetailSchema.optional(), request: suiteCiRequestSchema.optional() }).strict(),
   z.object({ kind: z.literal("dispatch-standing"), request: suiteCiRequestSchema, authorization: standingAuthorizationSchema }).strict(),
   z.object({ kind: z.literal("runs") }).strict(),
   z.object({ kind: z.literal("baseline"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
@@ -100,7 +120,9 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
         const completed = operation.state !== "pending";
         const body = JSON.stringify({ name: AUTOMATIC_PR_CHECK, head_sha: operation.candidate, external_id: boundExternalId,
           status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: operation.state === "passed" ? "success" : "failure" } : {}),
-          output: { title: "Registered suite validation", summary: operation.reason === "candidate_inventory_missing_or_invalid" ? "Candidate .bugspray/suites.json is missing or invalid. Update this branch from current main, retain the registered manifest, and pass the current-head baseline. No tests were skipped as a pass." : operation.reason === "baseline_missing_or_failed" ? "Current-head baseline is missing or failed. Update this branch from current main and pass its baseline before registered-suite validation." : operation.state === "passed" ? "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory." : operation.state === "failed" ? "Registered suite evidence failed, is incomplete, or no longer matches the candidate. Browser exploration is advisory." : "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory." } });
+          ...(completed && operation.detail?.runUrl ? { details_url: operation.detail.runUrl } : {}),
+          output: { title: "Registered suite validation", summary: operation.state === "passed" ? "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory." : operation.state === "failed" ? SUMMARY[operation.reason ?? "ci_failed_or_missing_evidence"] : operation.reason ? SUMMARY[operation.reason] : "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory.",
+            ...(completed && checkText(operation.detail) ? { text: checkText(operation.detail) } : {}) } });
         let observed;
         try {
           const response = await read(create ? "/check-runs" : `/check-runs/${latest!.id}`, { method: create ? "POST" : "PATCH", headers: { "Content-Type": "application/json" }, body });

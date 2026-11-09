@@ -1,4 +1,4 @@
-import { AutomaticPrEvidenceError, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
+import { AutomaticPrEvidenceError, failureCode, type AutomaticPrCheckDetail, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
 import { automaticPrActions, automaticPrSnapshotSchema, standingExecutionPolicySchema, standingPolicyReady, type StandingAuthorization, type StandingExecutionPolicy } from "../../shared/automatic-pr.js";
 import type { SuiteCiEnvironment, SuiteCiRequest } from "../../shared/suite-ci.js";
 import type { SuiteCiDeliveryPolicy } from "../../shared/suite-ci-delivery.js";
@@ -18,7 +18,7 @@ export type AutomaticPrProviders = {
   planningBlockers?(pr: number, candidate: string): string[];
   listOpenPrs?(page: number): Promise<unknown[]>;
   executionState?(request: SuiteCiRequest): Promise<{ state: "pending" | "completed"; failed: boolean }>;
-  publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure): Promise<void>;
+  publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail): Promise<void>;
   readPolicy(): Promise<{ policy: unknown; runnerCommit: string }>;
   readPr(pr: number): Promise<unknown>;
   plan(pr: number, candidate: string, allowModel: boolean): Promise<SuitePlan | null>;
@@ -129,7 +129,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const service = delivery(p, request);
       const dispatched = await service.dispatch(JSON.stringify(request));
       if (["delivered", "delivery_unknown", "duplicate"].includes(dispatched.status)) {
-        await service.collect(request.requestId);
+        const collected = await service.collect(request.requestId);
         const report = await service.report(pr);
         const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
         const status = attempt?.status;
@@ -138,17 +138,23 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
         const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
         const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
-        if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined);
-        await update(p, pr, candidate, token, state);
+        const detail: AutomaticPrCheckDetail = { cause: execution?.failed ? "ci_run_failed_or_untrusted" : expired ? "ci_evidence_timeout" : collected.status === "pending" ? "ci_result_not_readable_after_run_completed" : `attempt_${status ?? "missing"}`,
+          blockers: [...new Set([...(attempt?.blockers ?? []), ...(collected.status === "blocked" ? collected.blockers : [])])],
+          suites: attempt?.suites.map(s => ({ suiteId: s.suiteId, status: s.status })), runUrl: attempt?.receipt?.artifactUrl };
+        if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : undefined);
+        await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
       } else {
-        if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request);
+        if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request, "ci_failed_or_missing_evidence", { cause: `ci_dispatch_${dispatched.status}`, blockers: "blockers" in dispatched ? dispatched.blockers : undefined });
         await update(p, pr, candidate, token, dispatched.status === "superseded" ? "superseded" : "blocked", "ci_dispatch_blocked");
       }
     } catch (error) {
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
-      await providers.publish(pr,candidate,p.digest,pending ? "pending" : "failed",undefined,pending ? undefined : reason).catch(()=>console.warn("Automatic PR check publication unavailable",{kind:"provider_unavailable"}));
-      await update(p, pr, candidate, token, pending ? "waiting_preview" : "blocked", pending ? "selection_pending" : reason);
+      // Keep the thrown code: it is the only record of which re-verification step refused.
+      const cause = reason === "current_evidence_unavailable_or_invalid" ? failureCode(error) : undefined;
+      if (cause) console.warn("Automatic PR evaluation failed", { pr, candidate, cause });
+      await providers.publish(pr,candidate,p.digest,pending ? "pending" : "failed",undefined,pending ? undefined : reason,cause ? { cause } : undefined).catch(()=>console.warn("Automatic PR check publication unavailable",{kind:"provider_unavailable"}));
+      await update(p, pr, candidate, token, pending ? "waiting_preview" : "blocked", pending ? "selection_pending" : cause ? `${reason}:${cause}` : reason);
     } finally {
       await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_expires_at=NULL,lease_token=NULL WHERE ${where} AND lease_token=?`, values: [...key(p, pr, candidate), token] }]);
     }

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { directRecordsActions } from "./records-github-actions.js";
+import { directRecordsActions, recordsActionsOperationSchema } from "./records-github-actions.js";
 import { recordsPilotFixture } from "./records-pilot-fixture.js";
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
 const f=await recordsPilotFixture(), {privateKey}=generateKeyPairSync("rsa",{modulusLength:2048});
 const actions=directRecordsActions({appId:"123",slug:"synthetic",privateKey:privateKey.export({type:"pkcs8",format:"pem"}).toString(),apiUrl:"https://synthetic-checks.invalid",webhookSecret:""},1,{id:341532874,fullName:"SynclyUS/snc-spa"});
 const base={kind:"suite-check" as const,pr:f.request.pullRequestNumber,candidate:f.input.candidate.headCommit,policyDigest:"a".repeat(64)};
 const externalId=`automatic-pr:v1:${base.pr}:${base.candidate}:${base.policyDigest}`;
-type Check={id:number;name:string;external_id:string;status:string;conclusion:string|null;app:{id:number};output?:unknown};
+type Check={id:number;name:string;external_id:string;status:string;conclusion:string|null;app:{id:number};output?:{summary:string;text?:string};details_url?:string};
 let nextId=10, posts=0, patches=0, losePost=false, hidePost=false, retainBadCreate=false;
 let checks:Check[]=[];
 const seed=(conclusion:string)=>{checks=[{id:nextId++,name:AUTOMATIC_PR_CHECK,external_id:externalId,status:"completed",conclusion,app:{id:123}}];};
@@ -55,6 +55,14 @@ try{
  const nextRequest={...f.request,requestId:"b".repeat(64)};
  await publish("pending",nextRequest);await assert.rejects(publish("passed",f.request),/superseded/);
  await publish("failed",nextRequest);assert.equal(checks.at(-1)!.conclusion,"failure");
+ // A red check must say which step refused, not only that something did.
+ const runUrl=`https://github.com/SynclyUS/snc-spa/actions/runs/42623011231/attempts/1`;
+ await actions({...base,state:"failed",reason:"current_evidence_unavailable_or_invalid",detail:{cause:"standing_binding_changed",blockers:["ci_readiness_unavailable"],suites:[{suiteId:"syncly-smoke",status:"passed"}],runUrl},request:nextRequest},new AbortController().signal);
+ const explained=checks.at(-1)!;assert.match(explained.output!.summary,/evaluation failure, not a suite failure/);
+ assert.match(explained.output!.text!,/`standing_binding_changed`/);assert.match(explained.output!.text!,/`ci_readiness_unavailable`/);assert.match(explained.output!.text!,/\| `syncly-smoke` \| passed \|/);
+ assert.equal(explained.details_url,runUrl,"Details link opens the exact suite run, not the Bugspray homepage");
+ assert.throws(()=>recordsActionsOperationSchema.parse({...base,state:"failed",detail:{cause:"Bearer ghs_secret https://evil.example"}}),"Free text never reaches a public check");
+ assert.throws(()=>recordsActionsOperationSchema.parse({...base,state:"failed",detail:{runUrl:"https://evil.example/actions/runs/1"}}),"Only the Records run URL is linked");
  seed("success");losePost=true;const beforeLost=posts;await publish("pending");assert.equal(posts,beforeLost+1,"lost POST response is recovered by readback without another POST");
  seed("success");losePost=true;hidePost=true;const beforeUnknown=posts;
  await assert.rejects(publish("pending"),/create_unknown/);assert.equal(posts,beforeUnknown+1,"unknown creation does not repeat POST in the same operation");hidePost=false;

@@ -1,5 +1,5 @@
 import { recordsBrokerOperationMs } from "./records-ci-timing.js";
-import { AutomaticPrEvidenceError, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
+import { AutomaticPrEvidenceError, type AutomaticPrCheckDetail, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
 import { defaultPublicationSchema, devNextDeploymentSchema, DEV_NEXT_ORIGIN, selectedBackendSchema, sharedFixtureEnvelopeSchema } from "../../shared/devnext-default.js";
 import { requireReadonlySharedFixtureCleanup } from "./shared-fixture-evidence.js";
 import { z } from "zod";
@@ -160,7 +160,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       const invalid = r.path!==RECORDS_WORKFLOW || r.event!=="workflow_dispatch" || r.head_sha!==request.trustedAdapterRevision || r.head_branch!=="main" || r.repository.id!==p.repositoryId || r.run_attempt!==1 || [r.actor,r.triggering_actor].some(a=>a.id!==p.dispatcher!.id || a.login!==p.dispatcher!.login || a.type!==p.dispatcher!.type);
       return { state: invalid || r.status==="completed" ? "completed" as const : "pending" as const, failed: invalid || (r.status==="completed" && r.conclusion!=="success") };
     },
-    async publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure) {
+    async publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail) {
       await current(pr, candidate);
       if (await planningDigest(await policy()) !== policyDigest) throw new Error("standing_policy_changed");
       if (state === "passed") {
@@ -172,7 +172,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         await equal(result.before, request.environment); await equal(result.after, request.environment);
         if (result.outcomes.length !== RECORDS_SUITES.length || RECORDS_SUITES.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0))) throw new Error("standing_full_pass_required");
       }
-      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(request ? { request } : {}) }, operationSignal({kind:"suite-check",state}));
+      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(detail ? { detail } : {}), ...(request ? { request } : {}) }, operationSignal({kind:"suite-check",state}));
     },
     async readPolicy() { return { policy: await loadPolicy(), runnerCommit: await main() }; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),
