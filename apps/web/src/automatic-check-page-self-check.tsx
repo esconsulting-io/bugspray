@@ -37,7 +37,7 @@ assert.match(html, /Suite run logs/, "the headline links the run found by dispat
 assert.ok(html.includes(`Records request ${r1}`), "a request without a run names the title to look for");
 assert.doesNotMatch(html, /javascript:/, "an unsafe run URL is never rendered");
 assert.match(html, /records-bugspray/); assert.match(html, /ci_report:standing_policy_disabled/);
-assert.match(html, /Other commits on this PR/); assert.ok(html.includes(`/automatic-checks/3731/${older}`)); assert.match(html, /Replaced/);
+assert.match(html, /Other commits on this PR/); assert.match(html, /A newer commit replaced this one/); assert.doesNotMatch(html, /Unrecognised Bugspray result/, "replaced commits are not explained as failures"); assert.ok(html.includes(`/automatic-checks/3731/${older}`)); assert.match(html, /Replaced/);
 html = render({ ...base, attempt: { status: "failed", deliveryStatus: "delivered", runUrl: "https://evil.example/actions/runs/1", blockers: [], suites: [] } });
 assert.doesNotMatch(html, /evil\.example/, "only snc-spa run links are rendered");
 console.log("automatic check page renders plain-language verdicts, suite run history and safe run links");
