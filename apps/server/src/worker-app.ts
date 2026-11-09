@@ -3278,6 +3278,15 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   const suitePlanRuntime = workerSuitePlanRuntime(env);
   registerPrSuiteReportRoute(app, { store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env), source: suitePlanReportSource(suitePlanRuntime) });
   registerSuitePlanningRoute(app, workerSuitePlanningCoordinator(env));
+  app.get("/api/automatic-checks/:pr/:candidate", asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const pr = Number(routeParam(req.params.pr)), candidate = routeParam(req.params.candidate);
+    if (!Number.isSafeInteger(pr) || pr < 1 || !/^[a-f0-9]{40}$/.test(candidate)) return res.status(400).json({ error: "Expected a PR number and full commit SHA." });
+    const { readAutomaticPrCheck } = await import("./automatic-pr-runtime.js");
+    const check = await readAutomaticPrCheck(env, pr, candidate);
+    if (!check) return res.status(404).json({ error: "Bugspray has no automatic check for this PR commit." });
+    res.json(check);
+  }));
   registerSuitePlanRoutes(app, suitePlanRuntime);
   registerSuiteDiscoveryRoutes(app, workerSuiteDiscovery(env), res => writeAuditEvent(env, responseActor(res), "UPDATE_SUITE_DISCOVERY", "/api/suite-discovery", 200));
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {

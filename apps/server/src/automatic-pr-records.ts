@@ -20,7 +20,7 @@ const publicationSchema=z.union([defaultPublicationSchema,z.object({schemaVersio
 const equal = async (a: unknown, b: unknown) => { if (await planningDigest(a) !== await planningDigest(b)) throw new Error("standing_binding_changed"); };
 
 // Tenant and broker independently read reviewed main policy, source state and preview before dispatch.
-export function createAutomaticRecordsProvider(options: { actions: RecordsActions; now?: () => number; fetch?: typeof fetch; signal?: AbortSignal }) {
+export function createAutomaticRecordsProvider(options: { actions: RecordsActions; now?: () => number; fetch?: typeof fetch; signal?: AbortSignal; reportUrl?: (pr: number, candidate: string) => string | undefined }) {
   const actions = options.actions, now = options.now ?? Date.now, fetcher = options.fetch ?? fetch;
   const signal = () => AbortSignal.any([AbortSignal.timeout(15000), ...(options.signal ? [options.signal] : [])]);
   const operationSignal = (operation: {kind:string;state?:string}) => AbortSignal.any([AbortSignal.timeout(recordsBrokerOperationMs(operation)), ...(options.signal ? [options.signal] : [])]);
@@ -172,7 +172,10 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         await equal(result.before, request.environment); await equal(result.after, request.environment);
         if (result.outcomes.length !== RECORDS_SUITES.length || RECORDS_SUITES.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0))) throw new Error("standing_full_pass_required");
       }
-      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(detail ? { detail } : {}), ...(request ? { request } : {}) }, operationSignal({kind:"suite-check",state}));
+      // The tenant links its own report page; the broker re-publishes the detail it is given.
+      const reportUrl = detail?.reportUrl ?? options.reportUrl?.(pr, candidate);
+      const linked = detail || reportUrl ? { ...detail, ...(reportUrl ? { reportUrl } : {}) } : undefined;
+      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(linked ? { detail: linked } : {}), ...(request ? { request } : {}) }, operationSignal({kind:"suite-check",state}));
     },
     async readPolicy() { return { policy: await loadPolicy(), runnerCommit: await main() }; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),

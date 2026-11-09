@@ -32,7 +32,9 @@ async function runtime(env: BugsprayBindings) {
   if (config.repositoryId !== undefined && (config.repositoryId !== connection.repository.id || config.installationId !== connection.installationId || config.repository?.toLowerCase() !== connection.repository.fullName.toLowerCase())) return null;
   const scope = registryScopeSchema.parse({ workspaceId: config.workspaceId, repository: connection.repository.fullName, productId: config.productId });
   const actions = await workerRecordsActions(env, scope, connection); if (!actions) return null;
-  const provider = createAutomaticRecordsProvider({ actions });
+  // Only a tenant on bugspray.io gets a Details link; the broker rejects any other origin.
+  const origin = /^https:\/\/[a-z0-9-]{1,63}\.bugspray\.io$/.test(env.QA_SUITE_PUBLIC_URL ?? "") ? env.QA_SUITE_PUBLIC_URL : undefined;
+  const provider = createAutomaticRecordsProvider({ actions, reportUrl: origin ? (pr, candidate) => `${origin}/automatic-checks/${pr}/${candidate}` : undefined });
   const coordinator = workerSuitePlanningCoordinator(env), registry = createSuiteRegistry(store, { scope, canImport: false });
   const readInventory: typeof registry.read = async binding => standingRecordsInventory(await registry.read(binding));
   const prepare = (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, standingRecordsInventory);
@@ -85,6 +87,10 @@ export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWe
 }
 export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: number) {
   const flow = await runtime(env); await flow?.reconcile(targetPr);
+}
+
+export async function readAutomaticPrCheck(env: BugsprayBindings, pr: number, candidate: string) {
+  const flow = await runtime(env); return flow ? flow.check(pr, candidate) : null;
 }
 
 export async function readAutomaticPrCi(env: BugsprayBindings, pr: number) {

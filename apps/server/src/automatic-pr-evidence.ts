@@ -4,7 +4,7 @@ export class AutomaticPrEvidenceError extends Error {
 }
 
 /** What the published check shows a PR author. Codes only: never messages, URLs or tokens. */
-export type AutomaticPrCheckDetail = { cause?: string; blockers?: string[]; suites?: { suiteId: string; status: string }[]; runUrl?: string };
+export type AutomaticPrCheckDetail = { cause?: string; blockers?: string[]; suites?: { suiteId: string; status: string }[]; runUrl?: string; reportUrl?: string };
 
 const CODE = /^[a-z0-9_:.-]{1,120}$/;
 export const isFailureCode = (value: string) => CODE.test(value);
