@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { createAutomaticPrFlow } from "./automatic-pr.js";
+import { readAutomaticCheck } from "./automatic-check-read.js";
 import { createAutomaticRecordsProvider } from "./automatic-pr-records.js";
 import { workerRecordsActions } from "./records-pilot-provider.js";
 import { githubRepositoryTarget } from "./github-app.js";
@@ -24,7 +25,8 @@ export function standingRecordsInventory(inventory: SuiteInventory): SuiteInvent
     suite.runner.suite !== suite.id) } };
 }
 
-async function runtime(env: BugsprayBindings) {
+async function runtime(env: BugsprayBindings) { return (await runtimeContext(env))?.flow ?? null; }
+async function runtimeContext(env: BugsprayBindings) {
   if (env.BUGSPRAY_AUTOMATIC_PR_ENABLED !== "1") return null;
   const store = createD1SuiteRegistryStore(env.DB), config = await workerSuiteDiscovery(env).configuration();
   const connection = githubRepositoryTarget((await store.all("SELECT github_installation_id,github_repository_id,github_repository FROM settings WHERE id=1", []))[0] ?? {});
@@ -39,7 +41,7 @@ async function runtime(env: BugsprayBindings) {
   const readInventory: typeof registry.read = async binding => standingRecordsInventory(await registry.read(binding));
   const prepare = (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, standingRecordsInventory);
   const planningBlockers = new Map<string,string[]>();
-  return createAutomaticPrFlow(store, { ...provider, installationId: connection.installationId, readInventory,
+  const flow = createAutomaticPrFlow(store, { ...provider, installationId: connection.installationId, readInventory,
     workflowPr: async runId => {
       const reference=await provider.workflowReference(runId);if(!reference)return null;
       if (reference.pullRequestNumber) return reference.pullRequestNumber;
@@ -75,6 +77,7 @@ async function runtime(env: BugsprayBindings) {
       return value.status === "ready" && await planningDigest(await suitePlanningIdentity(value.input, value.policy)) === await planningDigest(plan.identity);
     }
   });
+  return { store, scope, provider, flow };
 }
 export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWebhookEvent, eventName: string) {
   if (!(eventName === "issue_comment" && event.previewSelectionRequested) && (eventName !== "pull_request" || !automaticPrActions.some(action=>action===event.action))) return { status: "not_triggered" };
@@ -89,8 +92,10 @@ export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: nu
   const flow = await runtime(env); await flow?.reconcile(targetPr);
 }
 
+/** Scope comes from tenant settings, never the request. */
 export async function readAutomaticPrCheck(env: BugsprayBindings, pr: number, candidate: string) {
-  const flow = await runtime(env); return flow ? flow.check(pr, candidate) : null;
+  const context = await runtimeContext(env); if (!context) return null;
+  return readAutomaticCheck({ store: context.store, scope: context.scope, pr, candidate, report: () => context.flow.report(pr), runs: context.provider.recordsRuns });
 }
 
 export async function readAutomaticPrCi(env: BugsprayBindings, pr: number) {
