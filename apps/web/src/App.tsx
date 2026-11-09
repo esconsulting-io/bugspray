@@ -1,4 +1,5 @@
 import { PrSuiteValidation } from "./pr-suite-report";
+import { AutomaticCheckPage } from "./automatic-check-page";
 import { SuiteInventoryPage } from "./suite-inventory";
 import { AFTable, AFModal } from "@useagentflow/ui/react/primitives";
 import type {
@@ -296,6 +297,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <Route path="/findings" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
+          <Route path="/automatic-checks/:pr/:candidate" element={<AutomaticCheckPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
           <Route path="/oauth/consent" element={<OAuthConsentPage />} />
           <Route path="/settings" element={<SettingsPage session={session} />} />

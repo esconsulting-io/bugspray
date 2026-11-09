@@ -7,27 +7,29 @@ import { boundedBytes, readActionsJsonZip } from "./github-actions-artifact.js";
 import { RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
 
 import { suiteCiRequestSchema } from "../../shared/suite-ci.js";
+import { automaticCheckCategoryLabels, explainAutomaticCheckCode } from "../../shared/automatic-check-explanations.js";
+import type { AutomaticPrFailure } from "./automatic-pr-evidence.js";
 
 const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const code = z.string().regex(/^[a-z0-9_:.-]{1,120}$/);
-// Only codes and the exact Records run URL: this text is public on the pull request.
+// Only codes, the exact Records run URL and a tenant report page: this text is public on the pull request.
 const checkDetailSchema = z.object({ cause: code.optional(), blockers: z.array(code).max(20).optional(),
   suites: z.array(z.object({ suiteId: code, status: code }).strict()).max(10).optional(),
-  runUrl: z.string().regex(/^https:\/\/github\.com\/SynclyUS\/snc-spa\/actions\/runs\/[0-9]+(?:\/attempts\/[0-9]+)?$/i).optional() }).strict();
-const SUMMARY = {
-  candidate_inventory_missing_or_invalid: "Candidate .bugspray/suites.json is missing or invalid. Update this branch from current main, retain the registered manifest, and pass the current-head baseline. No tests were skipped as a pass.",
-  baseline_missing_or_failed: "Current-head baseline (PR Build Check) is missing or failed. Fix that workflow for this commit; registered suites do not run until it passes.",
-  current_evidence_unavailable_or_invalid: "Bugspray could not verify the current plan, preview or registered evidence for this commit. This is an evaluation failure, not a suite failure; the cause is below.",
-  ci_failed_or_missing_evidence: "Registered suite CI did not produce passing evidence for this commit. Suite results and blockers are below. Browser exploration is advisory."
-} as const;
-function checkText(detail: z.infer<typeof checkDetailSchema> | undefined) {
-  if (!detail) return undefined;
-  const lines: string[] = [];
-  if (detail.cause) lines.push(`**Cause:** \`${detail.cause}\``);
-  if (detail.blockers?.length) lines.push(`**Blockers:** ${detail.blockers.map(b => `\`${b}\``).join(", ")}`);
-  if (detail.suites?.length) lines.push("", "| Suite | Result |", "| --- | --- |", ...detail.suites.map(s => `| \`${s.suiteId}\` | ${s.status} |`));
-  if (detail.runUrl) lines.push("", `**Suite run:** ${detail.runUrl}`);
-  return lines.length ? lines.join("\n") : undefined;
+  runUrl: z.string().regex(/^https:\/\/github\.com\/SynclyUS\/snc-spa\/actions\/runs\/[0-9]+(?:\/attempts\/[0-9]+)?$/i).optional(),
+  reportUrl: z.string().regex(/^https:\/\/[a-z0-9-]{1,63}\.bugspray\.io\/automatic-checks\/[0-9]{1,10}\/[a-f0-9]{40}$/).optional() }).strict();
+type CheckDetail = z.infer<typeof checkDetailSchema>;
+const PENDING = "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory.";
+const PASSED = "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory.";
+// GitHub shows the title and summary first: lead with what happened and whose problem it is.
+function failedOutput(reason: AutomaticPrFailure | undefined, detail: CheckDetail | undefined) {
+  const primary = explainAutomaticCheckCode(detail?.cause ?? reason ?? "ci_failed_or_missing_evidence");
+  const summary = [`**${automaticCheckCategoryLabels[primary.category]}.** ${primary.happened}`, "", `**What to do:** ${primary.next}`,
+    ...(detail?.reportUrl ? ["", `[Full explanation, timeline and suite results on Bugspray](${detail.reportUrl})`] : [])].join("\n");
+  const lines = [`**Cause code:** \`${primary.code}\`${reason && reason !== primary.code ? ` (${reason})` : ""}`];
+  if (detail?.blockers?.length) lines.push("", "**Blockers:**", ...detail.blockers.map(b => `- \`${b}\`: ${explainAutomaticCheckCode(b).title}`));
+  if (detail?.suites?.length) lines.push("", "| Suite | Result |", "| --- | --- |", ...detail.suites.map(s => `| \`${s.suiteId}\` | ${s.status.replaceAll("_", " ")} |`));
+  if (detail?.runUrl) lines.push("", `**Suite run:** ${detail.runUrl}`);
+  return { title: primary.title, summary, text: lines.join("\n") };
 }
 export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("main") }).strict(),
@@ -120,9 +122,9 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
         const completed = operation.state !== "pending";
         const body = JSON.stringify({ name: AUTOMATIC_PR_CHECK, head_sha: operation.candidate, external_id: boundExternalId,
           status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: operation.state === "passed" ? "success" : "failure" } : {}),
-          ...(completed && operation.detail?.runUrl ? { details_url: operation.detail.runUrl } : {}),
-          output: { title: "Registered suite validation", summary: operation.state === "passed" ? "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory." : operation.state === "failed" ? SUMMARY[operation.reason ?? "ci_failed_or_missing_evidence"] : operation.reason ? SUMMARY[operation.reason] : "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory.",
-            ...(completed && checkText(operation.detail) ? { text: checkText(operation.detail) } : {}) } });
+          ...(operation.detail?.reportUrl || (completed && operation.detail?.runUrl) ? { details_url: operation.detail?.reportUrl ?? operation.detail?.runUrl } : {}),
+          output: operation.state === "failed" ? failedOutput(operation.reason, operation.detail)
+            : { title: "Registered suite validation", summary: operation.state === "passed" ? PASSED : PENDING } });
         let observed;
         try {
           const response = await read(create ? "/check-runs" : `/check-runs/${latest!.id}`, { method: create ? "POST" : "PATCH", headers: { "Content-Type": "application/json" }, body });
