@@ -1,6 +1,7 @@
 import { readStoredSuiteImpact } from "./suite-planning-impact.js";
 import { preparedPlanningSchema, planningCandidateSchema, type PreparedPlanning } from "../../shared/suite-planning-coordinator.js";
 import { suitePlanningPolicySchema } from "../../shared/suite-planning.js";
+import type { SuiteInventory } from "../../shared/suite-registry.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import type { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { githubRepositoryTarget } from "./github-app.js";
@@ -14,7 +15,7 @@ export function createSuitePlanningCoordinator(context: {
   store: SuiteRegistryStore; imports: ReturnType<typeof createCandidateInventoryImports>; catalog: PlanningCatalogReader;
   readPolicy(): string | undefined; provider(installationId: number): Promise<SuiteEvidenceProvider | null>;
 }) {
-  return { async prepare(raw: unknown): Promise<PreparedPlanning> {
+  return { async prepare(raw: unknown, scopeInventory: (inventory: SuiteInventory) => SuiteInventory = inventory => inventory): Promise<PreparedPlanning> {
     const parsed = planningCandidateSchema.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, "Supply a full candidate SHA, positive PR number and selected repository.");
     const request = parsed.data;
@@ -28,7 +29,7 @@ export function createSuitePlanningCoordinator(context: {
     // Scope comes from deployment discovery and selected connection, never request product IDs.
     const view = await context.imports.read(request.candidate, request.pr, request.repository);
     if (!view.inventory || view.status !== "ready" || !view.scope) return blocked(`inventory_${view.status}`);
-    const inventory = view.inventory;
+    const inventory = scopeInventory(view.inventory);
     if (inventory.candidateCommit !== request.candidate || inventory.repository !== request.repository) return blocked("inventory_scope_mismatch");
     const scope = { workspaceId: inventory.workspaceId, repository: inventory.repository, productId: inventory.productId };
     if (await planningDigest(policy.scope) !== await planningDigest(scope)) return blocked("trusted_planning_policy_scope_mismatch");
