@@ -121,7 +121,7 @@ function CheckHistory({ check, history }: { check: AutomaticCheck; history: NonN
         <ul className="space-y-1">{history.commits.map(c => <li key={c.candidate} className="flex flex-wrap items-center gap-2">
           <Link className="font-mono text-blue-700 hover:underline" to={`/automatic-checks/${check.pullRequestNumber}/${c.candidate}`}>{c.candidate.slice(0, 7)}</Link>
           <Badge className={(verdicts[c.state] ?? running).tone}>{(verdicts[c.state] ?? running).label}</Badge>
-          {c.reason && <span className="text-slate-600">{explainAutomaticCheckCode(c.reason).title}</span>}
+          <span className="text-slate-600">{automaticCheckHeadline({ ...check, ...c, attempt: null }).title}</span>
           <span className="text-xs text-slate-500">{formatDateTime(c.updatedAt)}</span>
         </li>)}</ul>
         {earlier.length > 0 && <ul className="divide-y divide-slate-100">{earlier.map(r => <RequestRow key={r.requestId} request={r} history={history} />)}</ul>}
