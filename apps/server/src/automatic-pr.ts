@@ -31,6 +31,8 @@ export type AutomaticPrProviders = {
 export const AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS = 60 * 60 * 1000;
 // A plan or qualified preview that never arrives must not leave the check in progress forever.
 export const AUTOMATIC_WAIT_TIMEOUT_MS = 60 * 60 * 1000;
+// Provider failures that a later pass can clear on its own.
+const TRANSIENT_CAUSE = /^(?:records_github_rate_limited|records_github_http_(?:403|429|5\d\d)|provider_timeout)$/;
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: StandingExecutionPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId;
 const RUNNER_MOVED = "standing_runner_main_changed";
 const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
@@ -182,6 +184,13 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
       if (pending && waitedOut(row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
+      // A transient GitHub failure must not replace what the check shows: a wait stays pending under its
+      // deadline, and an already-failed check keeps its reason. The next pass retries.
+      const transient = !(error instanceof AutomaticPrEvidenceError) && TRANSIENT_CAUSE.test(failureCode(error));
+      if (transient && ["waiting_plan", "waiting_preview", "blocked"].includes(String(row.state))) {
+        if (row.state !== "blocked" && waitedOut(row)) { await timedOut(p, pr, candidate, token, row.state === "waiting_plan" ? "plan" : "preview"); return; }
+        console.warn("Automatic PR evaluation deferred", { pr, candidate, cause: failureCode(error) }); return;
+      }
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
       // Keep the thrown code: it is the only record of which re-verification step refused.
       const cause = reason === "current_evidence_unavailable_or_invalid" ? failureCode(error) : undefined;

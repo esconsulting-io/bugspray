@@ -57,6 +57,9 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname.endsWith("/zip")) return new Response(null, { status: 302, headers: { Location: mode === "redirect" ? "https://foreign.example/token-should-never-arrive" : "https://synthetic.blob.core.windows.net/signed?not-a-real-secret" } });
   if (url.pathname.endsWith("/artifacts/31")) return Response.json({ workflow_run: { id: mode === "wrong-run" ? 999 : 30 }, expired: mode === "expired", size_in_bytes: archive.length });
   if(mode==="oversize-non-list")return new Response(" ".repeat(1024*1024+1));
+  if(mode==="rate-limited")return new Response("{}",{status:403,headers:{"x-ratelimit-remaining":"0"}});
+  if(mode==="secondary-limit")return new Response("{}",{status:429,headers:{"retry-after":"60"}});
+  if(mode==="forbidden")return new Response("{}",{status:403});
   return Response.json({ object: { sha: f.control.runnerCommit } });
 };
 try {
@@ -69,6 +72,9 @@ try {
   await actions({ kind: "standing-policy" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
   mode="oversize-non-list";
   await assert.rejects(actions({kind:"standing-policy"},signal),/Response exceeds the read limit/,"Ordinary JSON reads keep their existing 1 MiB limit");mode="normal";
+  for (const [next, code] of [["rate-limited","records_github_rate_limited"],["secondary-limit","records_github_rate_limited"],["forbidden","records_github_http_403"]]) {
+    mode=next;await assert.rejects(actions({kind:"main"},signal),new RegExp(`^Error: ${code}$`),"Rate limits are told apart from a refused permission");mode="normal";
+  }
   for (const operation of [{kind:"preview-runs"} as const,{kind:"runs"} as const,{kind:"baseline",candidate:f.control.runnerCommit} as const]) {
     assert.deepEqual(await actions(operation,signal),fullRunPage,"All 100 metadata records survive transport; provider still owns trust checks");
     assert.equal(permission,JSON.stringify({actions:"read"}));
