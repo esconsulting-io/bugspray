@@ -17,6 +17,11 @@ const manifestFile = brokerManifestPath();
 const generatedConfig = path.join(root, ".wrangler", "broker.json");
 const privateKeyFile = brokerPrivateKeyPath();
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const githubWebhookSchema = z.object({
+  tenantId: z.string().regex(/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/),
+  installationId: z.number().int().positive().safe(),
+  serviceName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/)
+}).strict();
 const manifestSchema = z.object({
   accountId: z.string().regex(/^[a-f0-9]{32}$/),
   workerName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
@@ -24,16 +29,23 @@ const manifestSchema = z.object({
   mcpPublicUrl: z.string().url(),
   portalPublicUrl: z.string().url(),
   managePortalDomains: z.boolean().default(true),
-  githubWebhook: z.object({
-    tenantId: z.string().regex(/^[a-z][a-z0-9-]{1,38}[a-z0-9]$/),
-    installationId: z.number().int().positive().safe(),
-    serviceName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/)
-  }).strict().optional(),
+  githubWebhook: githubWebhookSchema.optional(),
+  githubWebhooks: z.array(githubWebhookSchema).min(1).max(32).optional(),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),
   publicJwk: z.string(),
   accessServiceTokenId: z.string().regex(/^[a-z0-9-]{1,64}$/i).nullable()
-}).strict();
+}).strict().superRefine((manifest, context) => {
+  if (manifest.githubWebhook && manifest.githubWebhooks) {
+    context.addIssue({ code: "custom", path: ["githubWebhooks"], message: "Declare either githubWebhook or githubWebhooks, not both." });
+  }
+  const routes = manifest.githubWebhooks || [];
+  for (const key of ["tenantId", "installationId", "serviceName"] as const) {
+    if (new Set(routes.map((route) => route[key])).size !== routes.length) {
+      context.addIssue({ code: "custom", path: ["githubWebhooks"], message: `githubWebhooks entries need distinct ${key} values.` });
+    }
+  }
+});
 type BrokerManifest = z.infer<typeof manifestSchema>;
 
 const [command, ...rawArgs] = process.argv.slice(2);
@@ -309,10 +321,18 @@ function renderConfig(manifest: BrokerManifest) {
     }],
     triggers: { crons: ["0 * * * *"] },
     ...(manifest.githubWebhook ? { services: [{ binding: "GITHUB_WEBHOOK_TENANT", service: manifest.githubWebhook.serviceName }] } : {}),
+    ...(manifest.githubWebhooks ? { services: manifest.githubWebhooks.map((route) => ({
+      binding: githubWebhookBinding(route.tenantId), service: route.serviceName
+    })) } : {}),
     vars: {
       ...(manifest.githubWebhook ? {
         BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID: manifest.githubWebhook.tenantId,
         BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID: String(manifest.githubWebhook.installationId)
+      } : {}),
+      ...(manifest.githubWebhooks ? {
+        BUGSPRAY_GITHUB_WEBHOOK_ROUTES: JSON.stringify(manifest.githubWebhooks.map((route) => ({
+          tenantId: route.tenantId, installationId: String(route.installationId), binding: githubWebhookBinding(route.tenantId)
+        })))
       } : {}),
       BUGSPRAY_BROKER_PUBLIC_JWK: manifest.publicJwk,
       BUGSPRAY_BROKER_PUBLIC_URL: manifest.publicUrl,
@@ -322,6 +342,10 @@ function renderConfig(manifest: BrokerManifest) {
     }
   });
   return generatedConfig;
+}
+
+function githubWebhookBinding(tenantId: string) {
+  return `GITHUB_WEBHOOK_TENANT_${tenantId.toUpperCase().replaceAll("-", "_")}`;
 }
 
 function bootstrapConfig(manifest: BrokerManifest) {

@@ -51,7 +51,7 @@ import {
 } from "./mcp-gateway.js";
 import { importBrokerSigningKeys } from "./broker-signing.js";
 import { handleWorkspacePortalRequest, isWorkspacePortalRequest } from "./workspace-portal.js";
-import { brokerGitHubWebhookPath, forwardGitHubWebhook } from "./github-webhook-ingress.js";
+import { brokerGitHubWebhookPath, forwardGitHubWebhook, type GitHubWebhookRoute } from "./github-webhook-ingress.js";
 
 type BrokerBindings = McpGatewayBindings & {
   BUGSPRAY_PORTAL_PUBLIC_URL: string;
@@ -59,6 +59,8 @@ type BrokerBindings = McpGatewayBindings & {
   GITHUB_WEBHOOK_TENANT?: Fetcher;
   BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID?: string;
   BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID?: string;
+  // JSON [{ tenantId, installationId, binding }] for several installations; each binding is a GITHUB_WEBHOOK_TENANT_* service.
+  BUGSPRAY_GITHUB_WEBHOOK_ROUTES?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
   BUGSPRAY_GITHUB_APP_SLUG?: string;
@@ -79,6 +81,30 @@ type BrokerTenant = {
   id: string;
   public_origin: string;
 };
+
+export function githubWebhookRoutes(env: BrokerBindings): GitHubWebhookRoute[] {
+  if (!env.BUGSPRAY_GITHUB_WEBHOOK_ROUTES) {
+    return env.GITHUB_WEBHOOK_TENANT || env.BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID ? [{
+      tenantId: env.BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID,
+      installationId: env.BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID,
+      fetcher: env.GITHUB_WEBHOOK_TENANT
+    }] : [];
+  }
+  let routes: unknown;
+  try { routes = JSON.parse(env.BUGSPRAY_GITHUB_WEBHOOK_ROUTES); } catch { return []; }
+  if (!Array.isArray(routes)) return [];
+  const bindings = env as unknown as Record<string, unknown>;
+  // An invalid entry keeps its slot without a fetcher, so routing fails closed instead of dropping it.
+  return routes.map((route: { tenantId?: unknown; installationId?: unknown; binding?: unknown }) => {
+    const binding = typeof route?.binding === "string" && /^GITHUB_WEBHOOK_TENANT_[A-Z0-9_]{1,64}$/.test(route.binding) ? route.binding : "";
+    const fetcher = binding ? bindings[binding] as Fetcher | undefined : undefined;
+    return {
+      tenantId: typeof route?.tenantId === "string" ? route.tenantId : undefined,
+      installationId: typeof route?.installationId === "string" ? route.installationId : undefined,
+      fetcher: typeof fetcher?.fetch === "function" ? fetcher : undefined
+    };
+  });
+}
 
 const TRANSACTION_TTL_SECONDS = 10 * 60;
 const CHECK_RUN_NAME_LIMIT = 255;
@@ -112,9 +138,7 @@ export default {
       }
       if (url.pathname === brokerGitHubWebhookPath) {
         return await forwardGitHubWebhook(request, {
-          tenantId: env.BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID,
-          installationId: env.BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID,
-          fetcher: env.GITHUB_WEBHOOK_TENANT,
+          routes: githubWebhookRoutes(env),
           tenant: (installationId, tenantId) => first(env.CONTROL_DB,
             "SELECT t.id, t.public_origin FROM broker_tenants t JOIN broker_github_installations i ON i.tenant_id=t.id WHERE i.installation_id=? AND t.id=? AND t.active=1",
             [installationId, tenantId])
