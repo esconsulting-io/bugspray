@@ -86,8 +86,11 @@ async function eventually(check: () => Promise<boolean>, message: string) {
 }
 try {
   const db = await runtime.getD1Database("DB");
-  for (const file of (await readdir(path.join(root, "migrations"))).filter(f => f.endsWith(".sql")).sort()) {
-    await db.batch(unstable_splitSqlQuery(await readFile(path.join(root, "migrations", file), "utf8")).map(sql => db.prepare(sql)));
+  const migrationDirectory = path.join(root, "migrations");
+  const migrationFiles = (await readdir(migrationDirectory)).filter(name => name.endsWith(".sql")).sort();
+  const schemas = await Promise.all(migrationFiles.map(file => readFile(path.join(migrationDirectory, file), "utf8")));
+  for (const schema of schemas) {
+    await db.batch(unstable_splitSqlQuery(schema).map(sql => db.prepare(sql)));
   }
   const now = new Date().toISOString();
   await db.prepare("CREATE TABLE check_maintenance(id TEXT PRIMARY KEY, failures TEXT)").run();
