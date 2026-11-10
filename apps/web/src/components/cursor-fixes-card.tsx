@@ -59,7 +59,6 @@ export function CursorFixesCard() {
 
   async function cancel(run: CursorFixRun) {
     await performAction(run.id, async () => {
-      runRequest.current?.abort();
       await api(`${endpoint}/runs/${encodeURIComponent(run.id)}/cancel`, { method: "POST" });
       setNotice("Run cancelled. The finding is still available for review.");
       await refreshRuns();
