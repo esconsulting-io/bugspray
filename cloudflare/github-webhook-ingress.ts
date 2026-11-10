@@ -2,15 +2,16 @@ import { readBoundedRequestBody } from "../apps/shared/http-body.js";
 
 export const brokerGitHubWebhookPath = "/api/integrations/github/webhook";
 type WebhookTenant = { id: string; public_origin: string };
+export type GitHubWebhookRoute = { tenantId?: string; installationId?: string; fetcher?: Pick<Fetcher, "fetch"> };
 export async function forwardGitHubWebhook(request: Request, configuration: {
-  tenantId?: string;
-  installationId?: string;
-  fetcher?: Pick<Fetcher, "fetch">;
+  routes: GitHubWebhookRoute[];
   tenant(installationId: number, tenantId: string): Promise<WebhookTenant | null>;
 }): Promise<Response> {
   const reject = (status: number, error: string) => Response.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
   if (request.method !== "POST") return reject(405, "GitHub webhook requires POST.");
-  if (!configuration.fetcher || !configuration.tenantId || !/^[1-9][0-9]*$/.test(configuration.installationId || "")) {
+  const { routes } = configuration;
+  if (!routes.length || routes.some((route) => !route.fetcher || !route.tenantId || !/^[1-9][0-9]*$/.test(route.installationId || "")) ||
+    new Set(routes.map((route) => route.installationId)).size !== routes.length) {
     return reject(503, "GitHub webhook routing is not configured.");
   }
   const event = request.headers.get("x-github-event") || "";
@@ -31,14 +32,15 @@ export async function forwardGitHubWebhook(request: Request, configuration: {
     installationId = payload?.installation?.id;
     if (!Number.isSafeInteger(installationId) || installationId <= 0) throw new Error("installation");
   } catch { return reject(400, "GitHub webhook requires an installation identity."); }
-  if (String(installationId) !== configuration.installationId) return reject(404, "GitHub installation is not routed.");
-  const tenant = await configuration.tenant(installationId, configuration.tenantId);
-  if (!tenant || tenant.id !== configuration.tenantId) return reject(404, "GitHub installation is not routed.");
+  const route = routes.find((candidate) => candidate.installationId === String(installationId));
+  if (!route?.fetcher || !route.tenantId) return reject(404, "GitHub installation is not routed.");
+  const tenant = await configuration.tenant(installationId, route.tenantId);
+  if (!tenant || tenant.id !== route.tenantId) return reject(404, "GitHub installation is not routed.");
   const origin = new URL(tenant.public_origin);
   if (origin.protocol !== "https:" || origin.origin !== tenant.public_origin) return reject(503, "Invalid webhook tenant origin.");
   // Service bindings reach the existing receiver without weakening the workspace Access policy.
   // The receiver still authenticates GitHub's signature against these exact, unchanged bytes.
-  const response = await configuration.fetcher.fetch(new Request(origin.origin + brokerGitHubWebhookPath, {
+  const response = await route.fetcher.fetch(new Request(origin.origin + brokerGitHubWebhookPath, {
     method: "POST", body, redirect: "manual", signal: AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
     headers: { "Content-Type": "application/json", "X-GitHub-Event": event,
       "X-GitHub-Delivery": delivery, "X-Hub-Signature-256": signature }

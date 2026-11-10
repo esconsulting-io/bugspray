@@ -4,7 +4,7 @@ import { generateKeyPairSync, createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
-import broker from "./integration-broker.js";
+import broker, { githubWebhookRoutes } from "./integration-broker.js";
 import { hashToken } from "../apps/server/src/cloudflare-storage.js";
 import { createSqliteD1 } from "../apps/server/src/sqlite-d1-self-check.js";
 
@@ -716,4 +716,28 @@ try {
 } finally { globalThis.fetch = originalFetch; }
 
 database.close();
+
+// Webhook routes: the legacy single-tenant vars keep their exact route; the list form binds only GITHUB_WEBHOOK_TENANT_* services.
+const webhookFetcher = { fetch: async () => new Response(null) } as unknown as Fetcher;
+const routesFor = (bindings: Record<string, unknown>) => githubWebhookRoutes(bindings as never);
+assert.deepEqual(routesFor({}), []);
+assert.deepEqual(routesFor({ GITHUB_WEBHOOK_TENANT: webhookFetcher, BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID: "syncly", BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID: "146993279" }),
+  [{ tenantId: "syncly", installationId: "146993279", fetcher: webhookFetcher }]);
+assert.deepEqual(routesFor({
+  GITHUB_WEBHOOK_TENANT_SYNCLY: webhookFetcher, GITHUB_WEBHOOK_TENANT_ES_CONSULTING: webhookFetcher,
+  BUGSPRAY_GITHUB_WEBHOOK_ROUTES: JSON.stringify([
+    { tenantId: "syncly", installationId: "1", binding: "GITHUB_WEBHOOK_TENANT_SYNCLY" },
+    { tenantId: "es-consulting", installationId: "2", binding: "GITHUB_WEBHOOK_TENANT_ES_CONSULTING" }
+  ])
+}), [
+  { tenantId: "syncly", installationId: "1", fetcher: webhookFetcher },
+  { tenantId: "es-consulting", installationId: "2", fetcher: webhookFetcher }
+]);
+assert.deepEqual(routesFor({ BUGSPRAY_GITHUB_WEBHOOK_ROUTES: "not json" }), []);
+const foreignBinding = routesFor({ CONTROL_DB: webhookFetcher, GITHUB_WEBHOOK_TENANT_MISSING: undefined,
+  BUGSPRAY_GITHUB_WEBHOOK_ROUTES: JSON.stringify([
+    { tenantId: "syncly", installationId: "1", binding: "CONTROL_DB" },
+    { tenantId: "other", installationId: "2", binding: "GITHUB_WEBHOOK_TENANT_MISSING" }
+  ]) });
+assert.deepEqual(foreignBinding.map((route) => route.fetcher), [undefined, undefined], "Routes never reach non-webhook or absent bindings");
 console.log("integration broker worker self-check passed");

@@ -176,6 +176,32 @@ try {
   assert.deepEqual(webhookConfig.services, [{ binding: "GITHUB_WEBHOOK_TENANT", service: "private-tenant" }]);
   assert.equal(webhookConfig.vars.BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID, "123");
   assert.equal(webhookConfig.vars.BUGSPRAY_GITHUB_WEBHOOK_TENANT_ID, "example");
+  assert.equal(webhookConfig.vars.BUGSPRAY_GITHUB_WEBHOOK_ROUTES, undefined, "The single-route form renders unchanged");
+  const githubWebhooks = [
+    { tenantId: "example", installationId: 123, serviceName: "private-tenant" },
+    { tenantId: "second-tenant", installationId: 456, serviceName: "second-worker" }
+  ];
+  writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, githubWebhooks }));
+  assert.equal(run("broker", ["config"]).status, 0);
+  const routesConfig = JSON.parse(readFileSync(path.join(repositoryRoot, ".wrangler", "broker.json"), "utf8"));
+  assert.deepEqual(routesConfig.services, [
+    { binding: "GITHUB_WEBHOOK_TENANT_EXAMPLE", service: "private-tenant" },
+    { binding: "GITHUB_WEBHOOK_TENANT_SECOND_TENANT", service: "second-worker" }
+  ]);
+  assert.deepEqual(JSON.parse(routesConfig.vars.BUGSPRAY_GITHUB_WEBHOOK_ROUTES), [
+    { tenantId: "example", installationId: "123", binding: "GITHUB_WEBHOOK_TENANT_EXAMPLE" },
+    { tenantId: "second-tenant", installationId: "456", binding: "GITHUB_WEBHOOK_TENANT_SECOND_TENANT" }
+  ]);
+  assert.equal(routesConfig.vars.BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID, undefined);
+  for (const invalid of [
+    { githubWebhook: githubWebhooks[0], githubWebhooks },
+    { githubWebhooks: [githubWebhooks[0], { ...githubWebhooks[1], installationId: 123 }] },
+    { githubWebhooks: [githubWebhooks[0], { ...githubWebhooks[1], tenantId: "example" }] },
+    { githubWebhooks: [] }
+  ]) {
+    writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, ...invalid }));
+    assert.notEqual(run("broker", ["config"]).status, 0, "Ambiguous or empty webhook routing is rejected");
+  }
   writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
   // Selecting a private store must never resurrect a tracked tenant absent from that store.
   const missing = run("tenant", ["config", "syncly"]);
