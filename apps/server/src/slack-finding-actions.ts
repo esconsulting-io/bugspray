@@ -69,7 +69,7 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
     const canAct = !terminal.has(finding.status) && !finding.archivedAt;
     const button = (label: string, actionId: string) => ({ type: "button", text: { type: "plain_text", text: label },
       action_id: actionId, value: finding.id });
-    const elements: unknown[] = [{ type: "button", text: { type: "plain_text", text: "Open finding" }, url: findingUrl(finding) }];
+    const elements: unknown[] = [];
     if (canAct) {
       elements.push(run?.agent_url && ["running", "ready"].includes(String(run.status))
         ? { type: "button", text: { type: "plain_text", text: "View fix run" }, url: run.agent_url }
@@ -78,10 +78,11 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
     }
     return [
       { type: "section", text: { type: "mrkdwn", text: `:beetle: *${escapeSlack(finding.title).slice(0, 2000)}*` } },
-      { type: "section", text: { type: "mrkdwn", text: `Severity: *${finding.severity.toFixed(1)}/10* · Status: *${escapeSlack(finding.status)}*\nOwner: ${escapeSlack(finding.assigneeEmail || "Unassigned")}${run ? `\nCursor Cloud: ${escapeSlack(String(run.status))}${run.pr_url ? ` · <${escapeSlack(String(run.pr_url))}|Open PR>` : ""}` : ""}` } },
+      { type: "section", text: { type: "mrkdwn", text: `Severity: *${finding.severity.toFixed(1)}/10* · Status: *${escapeSlack(finding.status)}*${run ? `\nCursor Cloud: ${escapeSlack(String(run.status))}${run.pr_url ? ` · <${escapeSlack(String(run.pr_url))}|Open PR>` : ""}` : ""}` } },
+      { type: "section", text: { type: "mrkdwn", text: `<${escapeSlack(findingUrl(finding))}|Open finding>` } },
       ...(finding.url ? [{ type: "section", text: { type: "mrkdwn", text: `Reported at: ${escapeSlack(finding.url).slice(0, 2500)}` } }] : []),
       ...(finding.linearIssueUrl ? [{ type: "section", text: { type: "mrkdwn", text: `<${escapeSlack(finding.linearIssueUrl)}|Open Linear issue>` } }] : []),
-      { type: "actions", elements }
+      ...(elements.length ? [{ type: "actions", elements }] : [])
     ];
   }
 
