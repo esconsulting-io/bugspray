@@ -33,7 +33,7 @@ const externalId = `cli-external-${suffix}`;
 const generated = (id: string) => path.join(root, ".wrangler", "tenants", `${id}.json`);
 const manifestPath = (id: string) => path.join(operations, "tenants", `${id}.json`);
 const run = (...args: string[]) => spawnSync("pnpm", ["exec", "tsx", "scripts/tenant.ts", ...args], {
-  cwd: root, encoding: "utf8", env: { ...process.env, BUGSPRAY_OPERATIONS_DIR: operations }
+  cwd: root, encoding: "utf8", env: { ...process.env, BUGSPRAY_OPERATIONS_DIR: operations, BUGSPRAY_CONTAINER_IMAGE: undefined }
 });
 const save = <T extends { id: string }>(manifest: T) => writeFileSync(manifestPath(manifest.id), `${JSON.stringify(manifest, null, 2)}\n`);
 try {

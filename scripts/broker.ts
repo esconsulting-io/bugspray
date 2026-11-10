@@ -1,5 +1,7 @@
 import { brokerManifestPath, tenantManifestPath, brokerPrivateKeyPath } from "./operations-paths.js";
 import { reportCommandFailure } from "./command-line.js";
+import { assertReleaseCheckout, currentReleaseSha } from "./release-checkout.js";
+import { putWranglerSecret } from "./wrangler-secret.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -66,7 +68,7 @@ try {
     }
     case "deploy": {
       if (!argument) throw new Error("A backup directory outside the repository is required.");
-      validateReleaseCheckout();
+      assertReleaseCheckout("Broker releases");
       const config = renderConfig(readManifest(true));
       pnpm(["build"]);
       wrangler(["deploy", "--dry-run", "--config", config]);
@@ -143,7 +145,7 @@ function configureSecrets(args: string[]) {
     console.log(`Skipping externally managed ${brokerSigningSecretName}.`);
   } else {
     const privateJwk = readFileSync(privateKeyFile, "utf8").trim();
-    secretPut(config, brokerSigningSecretName, privateJwk);
+    putWranglerSecret(root, childEnvironment(), config, brokerSigningSecretName, privateJwk);
   }
   for (const name of brokerPromptedSecretNames) {
     if (externallyManaged.has(name)) {
@@ -185,7 +187,7 @@ function registerTenant(id: string) {
   if (tenantConfigResult.status !== 0) throw new Error(tenantConfigResult.stderr || "Could not render tenant config.");
   const tenantConfig = tenantConfigResult.stdout.trim().split("\n").at(-1) || "";
   const token = `broker_${id}_${crypto.randomUUID().replaceAll("-", "")}${crypto.randomUUID().replaceAll("-", "")}`;
-  secretPut(tenantConfig, "BUGSPRAY_BROKER_TOKEN", token);
+  putWranglerSecret(root, childEnvironment(), tenantConfig, "BUGSPRAY_BROKER_TOKEN", token);
   const tokenHash = createHash("sha256").update(token).digest("base64url");
   const now = new Date().toISOString();
   const sql = `INSERT INTO broker_tenants (id, public_origin, token_hash, active, created_at, updated_at) VALUES (${sqlLiteral(id)}, ${sqlLiteral(tenantOrigin.origin)}, ${sqlLiteral(tokenHash)}, 1, ${sqlLiteral(now)}, ${sqlLiteral(now)}) ON CONFLICT(id) DO UPDATE SET public_origin = excluded.public_origin, token_hash = excluded.token_hash, active = 1, updated_at = excluded.updated_at`;
@@ -337,44 +339,6 @@ function readManifest(ready: boolean) {
   const parsed = manifestSchema.parse(JSON.parse(readFileSync(manifestFile, "utf8")));
   if (ready && (!parsed.databaseId || !parsed.publicJwk)) throw new Error("Provision the broker and run broker:keygen first.");
   return parsed;
-}
-
-function validateReleaseCheckout() {
-  if (git(["branch", "--show-current"]) !== "main") throw new Error("Broker releases must run from main.");
-  if (git(["status", "--porcelain"])) throw new Error("Broker releases require a clean worktree.");
-  runCommand("git", ["fetch", "--quiet", "origin", "main"]);
-  if (git(["rev-parse", "origin/main"]) !== currentReleaseSha()) {
-    throw new Error("Broker releases require HEAD to match the fetched origin/main.");
-  }
-}
-
-function currentReleaseSha() {
-  const sha = git(["rev-parse", "HEAD"]);
-  if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Could not determine the current Git release SHA.");
-  return sha;
-}
-
-function git(args: string[]) {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: childEnvironment() });
-  if (result.status !== 0) throw new Error(result.stderr || `git ${args.join(" ")} failed.`);
-  return result.stdout.trim();
-}
-
-function runCommand(command: string, args: string[]) {
-  const result = spawnSync(command, args, { cwd: root, env: childEnvironment(), stdio: "inherit" });
-  if (result.status !== 0) throw new Error(`${command} ${args.join(" ")} failed.`);
-}
-
-function secretPut(config: string, name: string, value: string) {
-  const result = spawnSync("pnpm", ["exec", "wrangler", "secret", "put", name, "--config", config], {
-    cwd: root,
-    encoding: "utf8",
-    env: childEnvironment(),
-    input: `${value}\n`
-  });
-  if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
-  if (result.status !== 0) throw new Error(`Could not set ${name}.`);
 }
 
 function wrangler(args: string[]) {

@@ -1,4 +1,5 @@
 import { runCommandLine } from "./command-line.js";
+import { wranglerWithInput } from "./wrangler-secret.js";
 import { brokerManifestPath, tenantManifestPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -599,19 +600,7 @@ function listSecrets(config: string): Set<string> | null {
 }
 
 function bulkSecrets(config: string, secrets: Record<string, string>) {
-  const result = spawnSync(
-    "pnpm",
-    ["exec", "wrangler", "secret", "bulk", "--config", config],
-    {
-      cwd: root,
-      encoding: "utf8",
-      env: childEnvironment(),
-      input: JSON.stringify(secrets)
-    }
-  );
-  if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
-  if (result.status !== 0) throw new Error("Could not configure the tenant Worker secrets.");
+  wranglerWithInput(root, childEnvironment(), ["secret", "bulk", "--config", config], JSON.stringify(secrets), "Could not configure the tenant Worker secrets.");
 }
 
 function capture(command: string, args: string[]) {

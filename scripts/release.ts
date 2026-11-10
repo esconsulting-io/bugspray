@@ -1,4 +1,5 @@
 import { reportCommandFailure } from "./command-line.js";
+import { assertReleaseCheckout } from "./release-checkout.js";
 import { assertTenantReleaseEligible, runTenantReleaseMutations } from "./tenant-policy.js";
 import { tenantManifestPath } from "./operations-paths.js";
 import { spawnSync } from "node:child_process";
@@ -41,7 +42,7 @@ const record = {
 
 try {
   validateArguments();
-  if (deploy) validateReleaseCheckout();
+  if (deploy) assertReleaseCheckout("Production tenant releases");
   console.log(`Building release ${releaseSha} once for tenant order: ${tenantIds.join(" -> ")}.`);
   run("pnpm", ["build"]);
 
@@ -129,15 +130,6 @@ function validateArguments() {
     if (!canaryId) throw new Error("Production tenant releases require --canary with a previously deployed and observed canary.");
     if (tenantIds.includes(canaryId)) throw new Error("Deploy and observe the canary in a separate release before production tenants.");
     if (tenantTier(canaryId) !== "canary") throw new Error(`${canaryId} is not declared as a canary tenant.`);
-  }
-}
-
-function validateReleaseCheckout() {
-  if (git(["branch", "--show-current"]) !== "main") throw new Error("Production tenant releases must run from main.");
-  if (git(["status", "--porcelain"])) throw new Error("Production tenant releases require a clean worktree.");
-  run("git", ["fetch", "--quiet", "origin", "main"]);
-  if (git(["rev-parse", "origin/main"]) !== releaseSha) {
-    throw new Error("Production tenant releases require HEAD to match the fetched origin/main.");
   }
 }
 
