@@ -4,7 +4,7 @@ import { generateKeyPairSync, createHmac } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { exportJWK, generateKeyPair, importJWK, jwtVerify } from "jose";
-import broker, { githubWebhookRoutes } from "./integration-broker.js";
+import broker, { brokerErrorMessage, githubWebhookRoutes } from "./integration-broker.js";
 import { hashToken } from "../apps/server/src/cloudflare-storage.js";
 import { createSqliteD1 } from "../apps/server/src/sqlite-d1-self-check.js";
 
@@ -740,4 +740,8 @@ const foreignBinding = routesFor({ CONTROL_DB: webhookFetcher, GITHUB_WEBHOOK_TE
     { tenantId: "other", installationId: "2", binding: "GITHUB_WEBHOOK_TENANT_MISSING" }
   ]) });
 assert.deepEqual(foreignBinding.map((route) => route.fetcher), [undefined, undefined], "Routes never reach non-webhook or absent bindings");
+// The tenant needs the failing step's code; free-text 5xx details stay inside the broker.
+assert.equal(brokerErrorMessage(500, "records_github_http_403"), "records_github_http_403");
+assert.equal(brokerErrorMessage(500, "GitHub said: https://api.github.com/x?token=secret"), "The integration broker could not complete the request.");
+assert.equal(brokerErrorMessage(400, "Records pilot is not enabled for this tenant."), "Records pilot is not enabled for this tenant.");
 console.log("integration broker worker self-check passed");

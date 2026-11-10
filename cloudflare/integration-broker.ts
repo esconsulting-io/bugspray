@@ -116,6 +116,12 @@ const CHECK_RUN_CONCLUSIONS: GitHubCheckRunConclusion[] =
   ["success", "failure", "neutral", "cancelled", "timed_out", "action_required"];
 let signingKeys: Promise<{ privateKey: CryptoKey; publicKey: CryptoKey }> | null = null;
 
+// Internal errors are stable snake_case codes without URLs, tokens or bodies. Passing one on lets the
+// tenant show which step failed instead of collapsing it to unexpected_error; other 5xx text stays hidden.
+export function brokerErrorMessage(status: number, message: string) {
+  return status < 500 || /^[a-z0-9_:.-]{1,120}$/.test(message) ? message : "The integration broker could not complete the request.";
+}
+
 export default {
   async fetch(request, env, context) {
     try {
@@ -219,7 +225,7 @@ export default {
       const status = Number((error as { status?: unknown }).status) || 500;
       const message = error instanceof Error ? error.message : String(error);
       if (status >= 500) console.error(message);
-      return json({ error: status >= 500 ? "The integration broker could not complete the request." : message }, status);
+      return json({ error: brokerErrorMessage(status, message) }, status);
     }
   },
 

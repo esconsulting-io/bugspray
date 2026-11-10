@@ -113,6 +113,7 @@ const exact: Record<string, Entry> = {
 
 const families: [RegExp, Entry][] = [
   [/^ci_[a-z_]+_unavailable$/, e("environment", "Bugspray could not read the current state", "A GitHub, preview or policy read failed while checking the result.", RERUN)],
+  [/^records_github_rate_limited$/, e("environment", "GitHub rate limited Bugspray", "GitHub asked Bugspray to slow down, so an API call was refused.", RERUN)],
   [/^records_github_http_(?:5\d\d|429|403)$/, e("environment", "GitHub was unavailable or rate limited", "A GitHub API call failed with a server or rate-limit error.", RERUN)],
   [/^records_github_http_\d+$/, e("bugspray_error", "A GitHub request was refused", "GitHub refused a request Bugspray made (for example a missing permission or a resource that no longer exists).", ESCALATE)],
   [/^(?:records_artifact_|actions_archive_|actions_body_missing|standing_artifact_missing)/, e("environment", "The suite result artifact could not be downloaded", "The result artifact was missing, expired, too large or malformed.", `${RERUN} ${ESCALATE}`)],

@@ -64,7 +64,12 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
       const response = await fetch(`${config.apiUrl}${prefix}${path}`, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(RECORDS_CI_LEAF_MS)]), redirect: "manual", headers: {
         Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Bugspray-Records-CI", Authorization: `Bearer ${token}`, ...init?.headers
       } });
-      if (!response.ok && response.status !== 302) { await response.body?.cancel(); throw new Error(`records_github_http_${response.status}`); }
+      if (!response.ok && response.status !== 302) {
+        await response.body?.cancel();
+        // GitHub signals primary and secondary rate limits with 403/429 plus these headers.
+        const limited = [403, 429].includes(response.status) && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"));
+        throw new Error(limited ? "records_github_rate_limited" : `records_github_http_${response.status}`);
+      }
       return response;
     }
     // A 100-run GitHub page repeats full repository metadata and can exceed 1 MiB.
