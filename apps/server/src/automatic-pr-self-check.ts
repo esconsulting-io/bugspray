@@ -139,6 +139,18 @@ for(const failed of [true,false]) {
   }finally{x.db.close();}
 }
 {
+  // A transient GitHub failure keeps what the check shows instead of replacing it with an unexpected error.
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+    const preview=x.providers.preview;let cause="records_github_rate_limited";x.providers.preview=async()=>{throw new Error(cause);};
+    x.advance();await x.flow.reconcile();assert.equal(x.state(),"waiting_preview","A transient failure keeps waiting");assert.equal(x.checks.at(-1),"pending");
+    x.expire();await x.flow.reconcile();assert.equal(x.state(),"blocked","The wait deadline still applies");assert.equal(x.published.at(-1)!.detail?.cause,"automatic_wait_timeout");
+    for(cause of ["records_github_http_403","provider_timeout"]){x.advance();await x.flow.reconcile();assert.equal(x.state(),"blocked");assert.equal(x.published.at(-1)!.detail?.cause,"automatic_wait_timeout",`${cause} does not replace the failure`);}
+    cause="synthetic interruption";x.advance();await x.flow.reconcile();assert.equal(x.published.at(-1)!.detail?.cause,"unexpected_error","Uncoded errors still surface");
+    x.providers.preview=preview;x.preview();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"The suites run once GitHub recovers");
+  }finally{x.db.close();}
+}
+{
   // A runner merge starts a fresh wait instead of inheriting an old one.
   const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.result();
     await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"passed");
