@@ -66,8 +66,8 @@ try {
   const fixture = (id: string) => ({
     ...clean, id, name: `Synthetic ${id}`, accountId: "b".repeat(32), publicUrl: `https://${id}.example.invalid`,
     workerName: id, databaseName: id, databaseId: "77777777-7777-4777-8777-777777777777",
-    artifactsBucket: `${id}-artifacts`, reproQueue: `${id}-repro`, deploymentTier: "production",
-    resourceClaims: { artifactsBucket: true, reproQueue: true },
+    artifactsBucket: `${id}-artifacts`, reproQueue: `${id}-repro`, slackQueue: `${id}-slack`, deploymentTier: "production",
+    resourceClaims: { artifactsBucket: true, reproQueue: true, slackQueue: true },
     integrationBroker: { mode: "broker", serviceName: "fixture-integrations", publicUrl: "https://broker.example.invalid", publicJwk },
     humanAccess: {
       mode: "cloudflare-access", teamDomain: "https://fixture-team.cloudflareaccess.com", audience: "fixture-policy-audience",

@@ -36,7 +36,7 @@ For a GitHub App whose registered installation belongs to one configured tenant,
 
 The broker manifest may set `managePortalDomains: false` when the portal hostname and its `www` alias remain externally managed. This keeps the portal origin binding but publishes only the broker and MCP custom domains, so a broker code release does not take over the website's DNS. The default remains `true`. Review the live domain changeset before changing this field: disabling it after a portal custom domain was published removes that Worker route. It does not change keys, authentication or database bindings.
 
-Each tenant needs a distinct Worker hostname, D1 database, private R2 bucket, Queue, Container namespace, encryption key, credentials and Access application. The broker runs separately with its own D1, signing key and provider-app credentials. Tenant Workers use a same-account service binding to that broker. See the [architecture](tenant-isolation-plan.md) and [observability runbook](observability.md).
+Each tenant needs a distinct Worker hostname, D1 database, private R2 bucket, runner/PR queue, Slack-action queue, Container namespace, encryption key, credentials and Access application. The broker runs separately with its own D1, signing key and provider-app credentials. Tenant Workers use a same-account service binding to that broker. See the [architecture](tenant-isolation-plan.md) and [observability runbook](observability.md).
 
 For Syncly-operated installations, the team-owned configuration belongs in the private [Syncly infrastructure repository](https://github.com/SynclyUS/infrastructure/tree/dev/bugspray). Clone it separately and set `BUGSPRAY_OPERATIONS_DIR` to that checkout's `bugspray/` directory. Configuration changes are reviewed there; its Bugspray workflow selects the application version and calls this repository's existing release tools. Ordinary application contributors do not need infrastructure access. Credentials and recovery bundles remain in managed secret storage, outside both Git repositories. Release CI can use minimal tenant-bound Access verification credentials through `BUGSPRAY_ACCESS_VERIFICATION_DIR`; it does not need customer data keys or full onboarding recovery bundles. An explicitly configured verification directory fails closed on missing, mismatched or insecure files. A tenant may declare a separate `humanAccess.releaseVerification` service token/policy pair for CI. The release checker verifies the exact live application, audience, token-only policy, client identity and expiry without refreshing existing runner credentials. Existing operators can continue to use their recovery store when that new variable is unset. See that private repository's operating guide for initial environment setup and the Cloudflare Builds transition.
 
@@ -68,6 +68,16 @@ Confirm the intended Cloudflare account and permissions before any mutation. Pro
 Use secure secret prompts/storage for provider credentials, per-tenant data keys, runner service tokens and backup keys. Preserve encrypted recovery bundles with restrictive permissions outside the source tree. A general account token is never an end-user MCP token.
 
 ## Configuration, checks and release order
+
+### Slack-action queue cutover
+
+Slack actions use `SLACK_ACTION_QUEUE`, independently of runner/automatic-PR traffic on `REPRO_QUEUE`. Its consumer receives one Slack action per batch with a one-second batching timeout. Scheduled Slack recovery also starts independently of cleanup and PR reconciliation. These settings remove shared scheduling delays; production latency must still be verified after rollout.
+
+Before upgrading an existing tenant, add a distinct `slackQueue` name and `resourceClaims.slackQueue: false` to its private manifest. New tenants use `bugspray-<tenant-id>-slack`. Keep all existing resource names and claims. Under the normal operator approval rules, run `pnpm tenant:provision -- <tenant-id>` from this revision: it creates the new queue, records ownership, and preserves existing resources. An existing unclaimed queue or a missing claimed queue fails closed and requires an ownership investigation.
+
+Commit the verified manifest through the operator's configuration review before building or releasing this revision. Configuration rendering rejects a missing, unclaimed, or shared Slack queue. Provision the queue first, then release the canary, verify assignment/dismissal with PR work present, and release production. Older application revisions do not accept the new manifest fields; retain the previous manifest revision for code rollback. The broker needs no change.
+
+Pending actions remain in D1. The existing message-kind handler continues accepting wakeups already on the runner queue, while all new Slack wakeups use the new queue. Independent scheduled recovery can claim durable pending actions even before their old wakeups arrive; claim deduplication prevents reapplying completed actions. Do not delete either queue or replay actions to perform this cutover.
 
 Once an operator has reviewed a complete private tenant manifest, configuration rendering is local:
 

@@ -414,14 +414,15 @@ export default {
 
   scheduled(_event, requestBindings, context) {
     if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") return;
+    // Recover interactive actions without waiting for cleanup or provider-heavy PR checks.
+    context.waitUntil(Promise.resolve().then(() => workerSlackFindingActions(requestBindings).reconcile()));
     context.waitUntil(runScheduledMaintenance(requestBindings));
   }
 } satisfies ExportedHandler<WorkerBindings, ReproQueueMessage>;
 
 async function runScheduledMaintenance(requestBindings: WorkerBindings) {
   const errors: unknown[] = [];
-  for (const task of [runScheduledCleanup, (bindings: WorkerBindings)=>reconcileAutomaticPrs(bindings),
-    (bindings: WorkerBindings) => workerSlackFindingActions(bindings).reconcile(), emitOperationalHealth]) {
+  for (const task of [runScheduledCleanup, (bindings: WorkerBindings)=>reconcileAutomaticPrs(bindings), emitOperationalHealth]) {
     try { await task(requestBindings); } catch (error) { errors.push(error); }
   }
   if (errors.length === 1) throw errors[0];

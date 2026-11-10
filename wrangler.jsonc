@@ -69,6 +69,10 @@
       {
         "binding": "REPRO_QUEUE",
         "queue": "bugspray-local-repro"
+      },
+      {
+        "binding": "SLACK_ACTION_QUEUE",
+        "queue": "bugspray-local-slack"
       }
     ],
     "consumers": [
@@ -76,6 +80,13 @@
         "queue": "bugspray-local-repro",
         "max_batch_size": 5,
         "max_batch_timeout": 5,
+        "max_retries": 2,
+        "max_concurrency": 4
+      },
+      {
+        "queue": "bugspray-local-slack",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
         "max_retries": 2,
         "max_concurrency": 4
       }

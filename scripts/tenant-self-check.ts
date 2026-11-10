@@ -15,7 +15,7 @@ interface RenderedConfig {
   preview_urls: boolean;
   observability: unknown;
   containers: Array<{ instance_type: unknown; max_instances: number; rollout_active_grace_period: number }>;
-  queues: { consumers: Array<{ max_concurrency: number }>; producers: Array<{ queue: string }> };
+  queues: { consumers: Array<{ queue: string; max_concurrency: number; max_batch_size: number; max_batch_timeout: number }>; producers: Array<{ binding: string; queue: string }> };
   vars: Record<string, unknown>;
   d1_databases: Array<{ database_id: string }>;
   routes: Array<{ pattern: string }>;
@@ -62,7 +62,48 @@ try {
     assert.equal(rendered.containers[0]?.max_instances, RUNNER_ACTIVE_LIMIT + 1);
     assert.equal(rendered.containers[0]?.rollout_active_grace_period, RUNNER_TOKEN_TTL_SECONDS);
     assert.equal(rendered.queues.consumers[0]?.max_concurrency, RUNNER_ACTIVE_LIMIT);
+    const slack = rendered.queues.producers.find(producer => producer.binding === "SLACK_ACTION_QUEUE");
+    assert.ok(slack);
+    assert.notEqual(slack.queue, rendered.queues.producers[0]?.queue, "Slack must not share runner/PR capacity");
+    assert.equal(rendered.queues.consumers.find(consumer => consumer.queue === slack.queue)?.max_batch_size, 1);
+    assert.equal(rendered.queues.consumers.find(consumer => consumer.queue === slack.queue)?.max_batch_timeout, 1);
   }
+  save({ ...primary, resourceClaims: { ...primary.resourceClaims, slackQueue: false } });
+  assert.match(run("config", primaryId).stderr, /Provision and claim every isolated resource/);
+  save({ ...primary, slackQueue: primary.reproQueue });
+  assert.match(run("config", primaryId).stderr, /Slack.*distinct/);
+  save(primary);
+  const bin = path.join(operations, "bin");
+  const providerState = path.join(operations, "provider-state.json");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "pnpm"), `#!/usr/bin/env node
+const fs = require("node:fs");
+const state = JSON.parse(fs.readFileSync(process.env.QUEUE_FIXTURE_STATE, "utf8"));
+const args = process.argv.slice(2);
+if (args[2] === "d1") console.log(JSON.stringify({uuid: state.databaseId}));
+else if (args[2] === "queues" && args[4] === state.slackQueue) {
+  if (args[3] === "info") process.exit(state.exists ? 0 : 1);
+  if (args[3] === "create") { state.exists = true; state.creates++; fs.writeFileSync(process.env.QUEUE_FIXTURE_STATE, JSON.stringify(state)); }
+}
+`, { mode: 0o700 });
+  const provision = () => spawnSync(process.execPath, ["--import", "tsx", "scripts/tenant.ts", "provision", primaryId], {
+    cwd: root, encoding: "utf8", env: { ...process.env, BUGSPRAY_OPERATIONS_DIR: operations,
+      QUEUE_FIXTURE_STATE: providerState, PATH: `${bin}${path.delimiter}${process.env.PATH}` }
+  });
+  const provider = (exists: boolean) => writeFileSync(providerState, JSON.stringify({ databaseId: primary.databaseId, slackQueue: primary.slackQueue, exists, creates: 0 }));
+  save({ ...primary, resourceClaims: { ...primary.resourceClaims, slackQueue: false } });
+  provider(false);
+  const createdQueue = provision();
+  assert.equal(createdQueue.status, 0, createdQueue.stderr);
+  assert.equal(JSON.parse(readFileSync(manifestPath(primaryId), "utf8")).resourceClaims.slackQueue, true);
+  assert.equal(provision().status, 0, "Reprovisioning must preserve the claimed queue");
+  assert.equal(JSON.parse(readFileSync(providerState, "utf8")).creates, 1);
+  save({ ...primary, resourceClaims: { ...primary.resourceClaims, slackQueue: false } });
+  provider(true);
+  assert.match(provision().stderr, /already exists but is not claimed/);
+  save(primary);
+  provider(false);
+  assert.match(provision().stderr, /Claimed Queue.*could not be found/);
   assert.deepEqual(config.vars, {
     BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1", BUGSPRAY_ACCESS_AUD: primary.humanAccess.audience,
     BUGSPRAY_ACCESS_TEAM_DOMAIN: primary.humanAccess.teamDomain, BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
@@ -116,6 +157,7 @@ try {
   assert.notEqual(external.d1_databases[0]?.database_id, config.d1_databases[0]?.database_id);
   assert.notEqual(external.r2_buckets[0]?.bucket_name, config.r2_buckets[0]?.bucket_name);
   assert.notEqual(external.queues.producers[0]?.queue, config.queues.producers[0]?.queue);
+  assert.notEqual(external.queues.producers[1]?.queue, config.queues.producers[1]?.queue, "Slack queues remain tenant isolated");
   const accessUpdate = run("access", "--", externalId, "https://new-fixture-team.cloudflareaccess.com", "new-fixture-audience", "", "", "", "", "{}");
   assert.equal(accessUpdate.status, 0, accessUpdate.stderr);
   const updated = JSON.parse(readFileSync(manifestPath(externalId), "utf8")) as typeof manifest;

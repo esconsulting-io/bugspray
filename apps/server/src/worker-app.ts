@@ -4475,7 +4475,7 @@ export function workerSlackFindingActions(env: BugsprayBindings) {
       const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id=1");
       return settings?.slack_access_token ? decryptJson<string>(env.BUGSPRAY_DATA_KEY, String(settings.slack_access_token)) : "";
     },
-    enqueue: async id => { await env.REPRO_QUEUE.send({ kind: "slack-action", tenantId: env.BUGSPRAY_TENANT_ID, actionId: id }); }
+    enqueue: async id => { await env.SLACK_ACTION_QUEUE.send({ kind: "slack-action", tenantId: env.BUGSPRAY_TENANT_ID, actionId: id }); }
   });
 }
 
