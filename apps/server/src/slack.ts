@@ -124,7 +124,7 @@ export async function postFindingToSlack(
   const postText = () => slackCall<{ ts?: string }>(apiUrl, accessToken, "chat.postMessage", {
     channel: channelId, text, ...(actions ? { blocks: actions.blocks } : {}), unfurl_links: false, unfurl_media: false
   });
-  // Interactive cards need a stable parent message; attach video inside that card's thread.
+  // Keep the recorded message identity when attaching the video to the interactive card.
   const parent = actions ? await postText() : null;
   if (actions) {
     if (!parent?.ts) throw new SlackApiError("Slack did not return the finding message identity.");
@@ -167,9 +167,13 @@ export async function postFindingToSlack(
   }
   await slackCall(apiUrl, accessToken, "files.completeUploadExternal", {
     files: [{ id: upload.file_id }],
-    channel_id: channelId,
-    ...(parent?.ts ? { thread_ts: parent.ts } : { initial_comment: text })
+    ...(!parent ? { channel_id: channelId, initial_comment: text } : {})
   });
+  if (parent?.ts) {
+    await slackCall(apiUrl, accessToken, "chat.update", {
+      channel: channelId, ts: parent.ts, file_ids: [upload.file_id]
+    });
+  }
 }
 
 async function slackFetch<T = Record<string, unknown>>(apiUrl: string, pathname: string, init: RequestInit) {

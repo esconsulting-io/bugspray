@@ -28,10 +28,12 @@ const bundle = await build({
         const route = new URL(request.url).pathname;
         if (route === "/api/integrations/slack/actions") return broker.fetch(request, env, context);
         try {
-          if (route === "/slack") {
+          if (route === "/slack" || route === "/slack-video") {
             let remembered;
             await postFindingToSlack("https://slack.test/api", "test-slack-token", "CCHAN", finding,
-              "https://abc-corp.bugspray.io/findings/1", undefined, "new", {
+              "https://abc-corp.bugspray.io/findings/1", route === "/slack-video" ? {
+                filename: "repro.mp4", sizeBytes: 2, mimeType: "video/mp4", body: () => new Uint8Array([1, 2])
+              } : undefined, "new", {
                 blocks: [{ type: "section", text: { type: "mrkdwn", text: finding.title } }],
                 remember: async ts => { remembered = ts; }
               });
@@ -75,11 +77,25 @@ const runtime = new Miniflare({
         assert.equal(request.headers.get("content-type"), "application/x-www-form-urlencoded");
         assert.equal(new URLSearchParams(await request.text()).get("user"), "UALEX");
         body = { ok: true, user: { profile: { email: "alex@example.com" } } };
+      } else if (url.pathname === "/api/files.getUploadURLExternal") {
+        assert.equal(request.headers.get("content-type"), "application/x-www-form-urlencoded");
+        assert.equal(new URLSearchParams(await request.text()).get("filename"), "repro.mp4");
+        body = { ok: true, upload_url: "https://upload.slack.test/video", file_id: "FVIDEO" };
+      } else if (url.pathname === "/api/files.completeUploadExternal") {
+        assert.deepEqual(await request.json(), { files: [{ id: "FVIDEO" }] });
+        body = { ok: true, files: [{ id: "FVIDEO" }] };
+      } else if (url.pathname === "/api/chat.update") {
+        assert.deepEqual(await request.json(), { channel: "CCHAN", ts: "123.456", file_ids: ["FVIDEO"] });
+        body = { ok: true, ts: "123.456" };
       } else {
         assert.equal(request.headers.get("content-type"), "application/json");
         assert.ok(Array.isArray((await request.json() as { blocks: unknown }).blocks), "Message blocks remain JSON encoded");
         body = { ok: true, ts: "123.456" };
       }
+    } else if (url.hostname === "upload.slack.test") {
+      assert.equal(request.headers.get("authorization"), null);
+      assert.deepEqual(new Uint8Array(await request.arrayBuffer()), new Uint8Array([1, 2]));
+      return new ProviderResponse("ok");
     } else if (url.hostname === "cursor.test") {
       assert.equal(request.headers.get("authorization"), `Basic ${btoa("test-cursor-key:")}`);
       body = request.method === "POST" ? { agent: { id: "agent-1" }, run: { id: "run-1" } }
@@ -102,7 +118,7 @@ const runtime = new Miniflare({
   }
 });
 
-const routes = ["/slack", "/cursor", "/cursor-status", "/api/integrations/slack/actions", "/slack-user"];
+const routes = ["/slack", "/cursor", "/cursor-status", "/api/integrations/slack/actions", "/slack-user", "/slack-video"];
 const dispatch = async (route: string) => {
   if (route !== routes[3]) return runtime.dispatchFetch(`https://integrations.bugspray.io${route}`);
   const timestamp = String(Math.floor(Date.now() / 1000));
@@ -127,8 +143,8 @@ try {
     const response = await dispatch(route);
     const body = await response.json();
     assert.equal(response.status, 200, `${route} must work in Workers: ${JSON.stringify(body)}`);
-    assert.equal(calls.length, before + 1);
-    if (route === "/slack") assert.deepEqual(body, { remembered: "123.456" });
+    assert.equal(calls.length, before + (route === "/slack-video" ? 5 : 1));
+    if (route === "/slack" || route === "/slack-video") assert.deepEqual(body, { remembered: "123.456" });
     if (route === "/cursor") assert.equal(body.agentId, "agent-1");
     if (route === "/cursor-status") assert.equal(body.status, "ready");
     if (route === "/slack-user") assert.equal(body.user.profile.email, "alex@example.com");

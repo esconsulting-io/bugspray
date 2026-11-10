@@ -101,13 +101,20 @@ for (const adapter of ["sqlite", "d1"] as const) {
   });
   try {
     const finding = getFinding("finding-test")!;
-    await postFindingToSlack("https://slack.test", "test-token", "CCHAN", finding, "https://tenant.example.com/1",
-      { filename: "repro.webm", sizeBytes: 2, mimeType: "video/webm", body: () => new Uint8Array([1, 2]) }, "new", {
-      blocks: await actions.blocks(finding), remember: ts => actions.remember(finding, "CCHAN", ts)
+    let releaseVideo!: (body: BodyInit) => void;
+    const videoBody = new Promise<BodyInit>(resolve => { releaseVideo = resolve; });
+    let parentRemembered!: () => void;
+    const remembered = new Promise<void>(resolve => { parentRemembered = resolve; });
+    const notification = postFindingToSlack("https://slack.test", "test-token", "CCHAN", finding, "https://tenant.example.com/1",
+      { filename: "repro.webm", sizeBytes: 2, mimeType: "video/webm", body: () => videoBody }, "new", {
+      blocks: await actions.blocks(finding), remember: async ts => { await actions.remember(finding, "CCHAN", ts); parentRemembered(); }
     });
+    await remembered;
     assert.equal(db.prepare("SELECT COUNT(*) AS count FROM slack_finding_messages").get()?.count, 1);
-    assert.equal(calls.find(call => call.method === "files.completeUploadExternal")?.body.thread_ts, "123.456");
-    assert.equal(calls.filter(call => call.method === "chat.postMessage").length, 1, "Video is attached to the single interactive parent");
+    const card = calls.find(call => call.method === "chat.postMessage")!.body.blocks;
+    assert.deepEqual(card.find((block: any) => block.type === "actions").elements.map((element: any) => element.text.text),
+      ["Fix", "False positive", "Assign to me"]);
+    assert(card.some((block: any) => block.text?.text === `<https://tenant.example.com/findings/${finding.publicNumber}|Open finding>`));
     const click = (actionId: string, nonce = "1", changes = {}) => ({ type: "block_actions", team: { id: "TTEAM" }, user: { id: "UALEX" },
       channel: { id: "CCHAN" }, message: { ts: "123.456" }, trigger_id: "trigger", actions: [{ action_id: actionId, value: finding.id, action_ts: nonce }], ...changes });
     await assert.rejects(actions.accept(click("bugspray_assign", "1", { team: { id: "TOTHER" } })), /not connected/);
@@ -117,7 +124,18 @@ for (const adapter of ["sqlite", "d1"] as const) {
     await Promise.all(queue.splice(0).map(id => actions.process(id)));
     assert.equal(updates.length, 1, "Slack redelivery performs one update");
     assert.equal(getFinding(finding.id)?.assigneeEmail, "alex@example.com");
+    const refreshed = calls.filter(call => call.method === "chat.update").at(-1)!.body;
+    assert.equal(refreshed.ts, "123.456");
+    assert.equal(refreshed.file_ids, undefined, "Refreshing controls must not replace the attached video");
     assert.equal(updates[0]?.actor, "alex@example.com");
+    releaseVideo(new Uint8Array([1, 2]));
+    await notification;
+    const completion = calls.find(call => call.method === "files.completeUploadExternal")!;
+    assert.deepEqual(completion.body, { files: [{ id: "video-1" }] }, "Finalize privately before attaching to the recorded parent");
+    assert.deepEqual(calls.filter(call => call.method === "chat.update").at(-1)?.body,
+      { channel: "CCHAN", ts: "123.456", file_ids: ["video-1"] }, "A late video upload must not overwrite a teammate's refreshed controls");
+    assert.equal(calls.filter(call => call.method === "chat.postMessage").length, 1, "Video is attached to the single interactive parent");
+    assert.equal(getFinding(finding.id)?.assigneeEmail, "alex@example.com");
     slackUserEmail = "sam@example.com";
     await actions.accept(click("bugspray_assign", "2", { user: { id: "USAM" } }));
     await actions.process(queue.pop()!);
@@ -134,6 +152,8 @@ for (const adapter of ["sqlite", "d1"] as const) {
     assert.equal((await actions.accept(submit("  "))).response_action, "errors");
     await actions.accept(submit("The filter is intentionally cleared when leaving this view.")); await actions.process(queue.pop()!);
     assert.equal(getFinding(finding.id)?.status, "dismissed");
+    const dismissedCard = calls.filter(call => call.method === "chat.update").at(-1)!.body.blocks;
+    assert(!dismissedCard.some((block: any) => block.type === "actions"), "Closed findings keep their link without an empty actions block");
     assert.match(getFinding(finding.id)!.falsePositiveFeedback!, /intentionally cleared/);
     db.prepare("UPDATE findings SET status='open'").run();
     await actions.accept(click("bugspray_fix", "4"));
