@@ -114,8 +114,8 @@ try {
     id, name: "Private test", accountId: "11111111111111111111111111111111",
     workerName: "bugspray-private-test", publicUrl: "https://private.example.com",
     databaseName: "bugspray-private-test", databaseId: "12345678-1234-4234-8234-123456789abc",
-    artifactsBucket: "private-test-artifacts", reproQueue: "private-test-repro", deploymentTier: "canary",
-    resourceClaims: { artifactsBucket: true, reproQueue: true },
+    artifactsBucket: "private-test-artifacts", reproQueue: "private-test-repro", slackQueue: "private-test-slack", deploymentTier: "canary",
+    resourceClaims: { artifactsBucket: true, reproQueue: true, slackQueue: true },
     migrationExceptions: { directIntegrations: false, passwordAuth: false }, acceptLegacyRunnerCallbacks: false,
     humanAccess: {
       mode: "cloudflare-access", teamDomain: "https://example.cloudflareaccess.com", audience: "private-audience",

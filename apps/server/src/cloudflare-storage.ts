@@ -14,6 +14,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   ARTIFACTS: R2Bucket;
   DB: D1Database;
   REPRO_QUEUE: Queue<ReproQueueMessage>;
+  SLACK_ACTION_QUEUE: Queue<SlackActionQueueMessage>;
   REPRO_CONTAINER: DurableObjectNamespace;
   INTEGRATION_BROKER?: Fetcher;
   BUGSPRAY_ADMIN_PASSWORD?: string;

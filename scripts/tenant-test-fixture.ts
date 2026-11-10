@@ -1,8 +1,8 @@
 export function syntheticTenantManifest(id: string, publicJwk: string, databaseId: string) {
   return {
     id, name: `Synthetic ${id}`, accountId: "a".repeat(32), publicUrl: `https://${id}.example.invalid`,
-    workerName: id, databaseName: id, databaseId, artifactsBucket: `${id}-artifacts`, reproQueue: `${id}-repro`,
-    deploymentTier: "canary", resourceClaims: { artifactsBucket: true, reproQueue: true },
+    workerName: id, databaseName: id, databaseId, artifactsBucket: `${id}-artifacts`, reproQueue: `${id}-repro`, slackQueue: `${id}-slack`,
+    deploymentTier: "canary", resourceClaims: { artifactsBucket: true, reproQueue: true, slackQueue: true },
     migrationExceptions: { directIntegrations: false, passwordAuth: false }, acceptLegacyRunnerCallbacks: false,
     integrationBroker: { mode: "broker", serviceName: "fixture-integrations", publicUrl: "https://broker.example.invalid", publicJwk },
     humanAccess: {

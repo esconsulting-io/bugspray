@@ -48,10 +48,12 @@ const manifestSchema = z.object({
   databaseId: z.string().regex(uuidPattern).nullable(),
   artifactsBucket: z.string().regex(resourcePattern),
   reproQueue: z.string().regex(resourcePattern),
+  slackQueue: z.string().regex(resourcePattern),
   deploymentTier: z.enum(["canary", "production"]),
   resourceClaims: z.object({
     artifactsBucket: z.boolean(),
-    reproQueue: z.boolean()
+    reproQueue: z.boolean(),
+    slackQueue: z.boolean()
   }).strict(),
   releasePolicy: releasePolicySchema.optional(),
   migrationReviews: migrationReviewsSchema.optional(),
@@ -213,8 +215,9 @@ function createTenant(values: string[]) {
       databaseId: null,
       artifactsBucket: `bugspray-${id}-artifacts`,
       reproQueue: `bugspray-${id}-repro`,
+      slackQueue: `bugspray-${id}-slack`,
       deploymentTier,
-      resourceClaims: { artifactsBucket: false, reproQueue: false },
+      resourceClaims: { artifactsBucket: false, reproQueue: false, slackQueue: false },
       migrationExceptions: { directIntegrations: false, passwordAuth: false },
       acceptLegacyRunnerCallbacks: false,
       integrationBroker: {
@@ -328,17 +331,20 @@ function provisionTenant(id: string) {
     manifest.resourceClaims.artifactsBucket = true;
     writeJson(manifestPath(id), manifest);
   }
-  const queueExists = wranglerOk(["queues", "info", manifest.reproQueue, "--config", bootstrapConfig]);
-  if (queueExists && !manifest.resourceClaims.reproQueue) {
-    throw new Error(`Queue ${manifest.reproQueue} already exists but is not claimed by this tenant manifest.`);
-  }
-  if (!queueExists && manifest.resourceClaims.reproQueue) {
-    throw new Error(`Claimed Queue ${manifest.reproQueue} could not be found; refusing to create a replacement.`);
-  }
-  if (!queueExists) {
-    wrangler(["queues", "create", manifest.reproQueue, "--config", bootstrapConfig]);
-    manifest.resourceClaims.reproQueue = true;
-    writeJson(manifestPath(id), manifest);
+  for (const resource of ["reproQueue", "slackQueue"] as const) {
+    const queue = manifest[resource];
+    const queueExists = wranglerOk(["queues", "info", queue, "--config", bootstrapConfig]);
+    if (queueExists && !manifest.resourceClaims[resource]) {
+      throw new Error(`Queue ${queue} already exists but is not claimed by this tenant manifest.`);
+    }
+    if (!queueExists && manifest.resourceClaims[resource]) {
+      throw new Error(`Claimed Queue ${queue} could not be found; refusing to create a replacement.`);
+    }
+    if (!queueExists) {
+      wrangler(["queues", "create", queue, "--config", bootstrapConfig]);
+      manifest.resourceClaims[resource] = true;
+      writeJson(manifestPath(id), manifest);
+    }
   }
 
   writeJson(manifestPath(id), manifest);
@@ -506,7 +512,7 @@ function renderConfig(manifest: TenantManifest) {
     r2_buckets: [{ binding: "ARTIFACTS", bucket_name: manifest.artifactsBucket }],
     ...(manifest.suiteInventory?.hostedAiEnabled ? { ai: { binding: "AI" } } : {}),
     queues: {
-      producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }],
+      producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }, { binding: "SLACK_ACTION_QUEUE", queue: manifest.slackQueue }],
       consumers: [{
         queue: manifest.reproQueue,
         max_batch_size: 5,
@@ -516,6 +522,12 @@ function renderConfig(manifest: TenantManifest) {
         // rather than to max_instances: the extra instance is rollout headroom, not a work slot,
         // and an invocation beyond the admission limit could only ever defer its batch.
         max_concurrency: RUNNER_ACTIVE_LIMIT
+      }, {
+        queue: manifest.slackQueue,
+        max_batch_size: 1,
+        max_batch_timeout: 1,
+        max_retries: 2,
+        max_concurrency: 4
       }]
     },
     triggers: { crons: ["*/5 * * * *"] },
@@ -571,11 +583,12 @@ function parseManifest(value: unknown, deployable: boolean) {
     throw new Error(parsed.error.issues.map((issue) => `${issue.path.join(".") || "manifest"}: ${issue.message}`).join("\n"));
   }
   const planning = parsed.data.suiteInventory?.planningPolicy;
+  if (parsed.data.slackQueue === parsed.data.reproQueue) throw new Error("Slack actions require a distinct queue from runner and PR work.");
   if (planning && (planning.scope.workspaceId !== parsed.data.id || planning.scope.productId !== parsed.data.suiteInventory!.productId || Buffer.byteLength(JSON.stringify(planning)) > 16 * 1024)) {
     throw new Error("Planning policy must match this tenant/product and fit the 16 KiB planning-policy budget.");
   }
   if (deployable && !parsed.data.databaseId) throw new Error(`Provision ${parsed.data.id} before deploying it.`);
-  if (deployable && (!parsed.data.resourceClaims.artifactsBucket || !parsed.data.resourceClaims.reproQueue)) {
+  if (deployable && (!parsed.data.resourceClaims.artifactsBucket || !parsed.data.resourceClaims.reproQueue || !parsed.data.resourceClaims.slackQueue)) {
     throw new Error(`Provision and claim every isolated resource for ${parsed.data.id} before deploying it.`);
   }
   if (deployable && !accessReady(parsed.data)) {
