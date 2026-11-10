@@ -2,6 +2,7 @@ import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackActionRoute } from "./slack-action-route.js";
 import { readFixAgentConfig } from "./fix-agent.js";
+import { registerCursorFixRoutes } from "./cursor-fix-routes.js";
 import { directRecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -704,6 +705,9 @@ ensureColumn("settings", "slack_channel_name", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "slack_setup_state_hash", "TEXT");
 ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0051_slack_finding_actions.sql"), "utf8"));
+if (!db.prepare("PRAGMA table_info(finding_fix_runs)").all().some(row => row.name === "cancelled_at")) {
+  inTransaction(db, () => db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0053_cursor_fix_settings.sql"), "utf8")));
+}
 db.prepare(`UPDATE repro_runs
   SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
   WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();
@@ -1804,11 +1808,12 @@ app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
 });
 
 registerLocalInventoryWebhook(app, candidateInventoryImports, process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+const cursorProvider = readFixAgentConfig({ BUGSPRAY_FIX_AGENT: process.env.BUGSPRAY_FIX_AGENT,
+  BUGSPRAY_CURSOR_API_KEY: process.env.BUGSPRAY_CURSOR_API_KEY, BUGSPRAY_FIX_REPOSITORY: process.env.BUGSPRAY_FIX_REPOSITORY,
+  BUGSPRAY_FIX_BASE_BRANCH: process.env.BUGSPRAY_FIX_BASE_BRANCH, CURSOR_API_URL: process.env.CURSOR_API_URL });
 const slackActions = createSlackFindingActions({
   store: createSqliteCatalogStore(db), apiUrl: SLACK_API_URL, publicUrl: PUBLIC_URL || `http://localhost:${PORT}`,
-  fixAgent: readFixAgentConfig({ BUGSPRAY_FIX_AGENT: process.env.BUGSPRAY_FIX_AGENT,
-    BUGSPRAY_CURSOR_API_KEY: process.env.BUGSPRAY_CURSOR_API_KEY, BUGSPRAY_FIX_REPOSITORY: process.env.BUGSPRAY_FIX_REPOSITORY,
-    BUGSPRAY_FIX_BASE_BRANCH: process.env.BUGSPRAY_FIX_BASE_BRANCH, CURSOR_API_URL: process.env.CURSOR_API_URL }),
+  fixAgent: cursorProvider,
   getFinding, updateFinding: updateLocalFinding,
   token: async () => String(db.prepare("SELECT slack_access_token FROM settings WHERE id=1").get()?.slack_access_token || ""),
   enqueue: async (id) => { setImmediate(() => void slackActions.process(id).catch(error => console.error("Slack action processing failed", error))); }
@@ -1993,6 +1998,7 @@ const suitePlanRuntime = createSuitePlanRuntime({ store: createSqliteSuiteRegist
 registerSuitePlanRoutes(app, suitePlanRuntime);
 registerPrSuiteReportRoute(app, { store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports, source: suitePlanReportSource(suitePlanRuntime) });
 const catalogStore = createSqliteCatalogStore(db);
+registerCursorFixRoutes(app, catalogStore, cursorProvider);
 const catalogStorage = localCatalogVideoStorage(DATA_DIR);
 registerCatalogRoutes(app, catalogStore, PUBLIC_URL, { videoStorage: catalogStorage, downloadKey: API_TOKEN || crypto.randomUUID() });
 const cleanCatalogVideos = () => cleanupCatalogVideos(catalogStore, catalogStorage).catch(error => console.error("Catalog upload cleanup failed", error));

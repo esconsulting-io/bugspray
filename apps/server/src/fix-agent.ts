@@ -1,6 +1,7 @@
 import type { Finding } from "../../shared/types.js";
 import { HttpError } from "./validation.js";
 import { z } from "zod";
+import { cursorModels, type CursorModelSelection } from "../../shared/cursor-fixes.js";
 
 export type FixAgentConfig = { apiKey: string; repository: string; branch: string; apiUrl: string };
 export type FixAgentEnvironment = {
@@ -10,6 +11,10 @@ export type FixAgentEnvironment = {
   BUGSPRAY_FIX_BASE_BRANCH?: string;
   CURSOR_API_URL?: string;
 };
+
+export const DEFAULT_CURSOR_MODEL: CursorModelSelection = { id: "grok-4.7", params: [
+  { id: "context", value: "256k" }, { id: "reasoning_effort", value: "medium" }, { id: "fast", value: "false" }
+] };
 
 /** Each deployment owns its provider credentials and repository selection. */
 export function readFixAgentConfig(env: FixAgentEnvironment): FixAgentConfig | null {
@@ -39,12 +44,10 @@ async function cursorRequest(config: FixAgentConfig, path: string, body?: unknow
 }
 
 /** Launches a branch-and-PR run; a successful launch is never evidence that the bug is fixed. */
-export async function launchCursorFix(config: FixAgentConfig, finding: Finding, findingUrl: string) {
+export async function launchCursorFix(config: FixAgentConfig, finding: Finding, findingUrl: string, model = DEFAULT_CURSOR_MODEL) {
   const response = await cursorRequest(config, "/v1/agents", {
     name: `Fix: ${finding.title}`.slice(0, 100),
-    model: { id: "grok-4.7", params: [
-      { id: "context", value: "256k" }, { id: "reasoning_effort", value: "medium" }, { id: "fast", value: "false" }
-    ] },
+    model,
     repos: [{ url: config.repository, startingRef: config.branch }],
     autoCreatePR: true, skipReviewerRequest: true, workOnCurrentBranch: false,
     prompt: { text: [
@@ -72,5 +75,15 @@ export async function getCursorFix(config: FixAgentConfig, agentId: string, runI
   const prUrl = result.git?.branches?.find((branch: { prUrl?: string; repoUrl?: string }) =>
     branch.repoUrl === config.repository.replace(/^https:\/\//, "") && branch.prUrl)?.prUrl;
   return { status: ["ERROR", "CANCELLED", "EXPIRED"].includes(status) ? "failed"
-    : status === "FINISHED" ? prUrl ? "ready" : "finished" : "running", prUrl: prUrl || null };
+    : status === "FINISHED" ? prUrl ? "ready" : "finished" : "running", prUrl: prUrl || null, cancelled: status === "CANCELLED" };
+}
+
+/** Model metadata belongs to Cursor; never infer parameter IDs or accepted values from labels. */
+export async function listCursorModels(config: FixAgentConfig) {
+  return cursorModels.parse(await cursorRequest(config, "/v1/models")).items;
+}
+
+/** A successful cancellation is terminal. A provider rejection must leave the local run unchanged. */
+export async function cancelCursorFix(config: FixAgentConfig, agentId: string, runId: string) {
+  await cursorRequest(config, `/v1/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}/cancel`, {});
 }

@@ -6,6 +6,7 @@ import type { CatalogStore, CatalogValue } from "./catalog-store.js";
 import { getCursorFix, launchCursorFix, type FixAgentConfig } from "./fix-agent.js";
 import { escapeSlack, slackCall } from "./slack.js";
 import { HttpError } from "./validation.js";
+import { createCursorFixes } from "./cursor-fixes.js";
 
 const id = z.string().min(1).max(200);
 const reference = z.object({ teamId: id, channelId: id, messageTs: id, findingId: id });
@@ -13,7 +14,7 @@ const action = reference.extend({ id, userId: id, kind: z.enum(["fix", "assign",
 type SlackAction = z.infer<typeof action>;
 type MessageReference = z.infer<typeof reference>;
 const terminal = new Set(["fixed", "dismissed", "duplicate"]);
-const fixStateSql = `COALESCE((SELECT r.id || ':' || r.status || ':' || COALESCE(r.pr_url, '')
+const fixStateSql = `COALESCE((SELECT r.id || ':' || r.status || ':' || COALESCE(r.pr_url, '') || ':' || COALESCE(r.cancelled_at, '')
   FROM finding_fix_runs r WHERE r.finding_id=f.id ORDER BY r.created_at DESC LIMIT 1), '')`;
 
 export type SlackActionDependencies = {
@@ -29,6 +30,7 @@ export type SlackActionDependencies = {
 
 /** Slack identifies the actor; the tenant's membership table remains authoritative for permissions. */
 export function createSlackFindingActions(deps: SlackActionDependencies) {
+  const cursor = createCursorFixes(deps.store, deps.fixAgent);
   const rows = (sql: string, values: CatalogValue[] = []) => deps.store.all(sql, values);
   const execute = (sql: string, values: CatalogValue[] = []) => deps.store.batch([{ sql, values }]);
   const call = async <T = Record<string, unknown>>(method: string, body: Record<string, unknown> | URLSearchParams) =>
@@ -78,7 +80,7 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
     }
     return [
       { type: "section", text: { type: "mrkdwn", text: `:beetle: *${escapeSlack(finding.title).slice(0, 2000)}*` } },
-      { type: "section", text: { type: "mrkdwn", text: `Severity: *${finding.severity.toFixed(1)}/10* · Status: *${escapeSlack(finding.status)}*${run ? `\nCursor Cloud: ${escapeSlack(String(run.status))}${run.pr_url ? ` · <${escapeSlack(String(run.pr_url))}|Open PR>` : ""}` : ""}` } },
+      { type: "section", text: { type: "mrkdwn", text: `Severity: *${finding.severity.toFixed(1)}/10* · Status: *${escapeSlack(finding.status)}*${run ? `\nCursor Cloud: ${escapeSlack(run.cancelled_at ? "cancelled" : String(run.status))}${run.pr_url ? ` · <${escapeSlack(String(run.pr_url))}|Open PR>` : ""}` : ""}` } },
       { type: "section", text: { type: "mrkdwn", text: `<${escapeSlack(findingUrl(finding))}|Open finding>` } },
       ...(finding.url ? [{ type: "section", text: { type: "mrkdwn", text: `Reported at: ${escapeSlack(finding.url).slice(0, 2500)}` } }] : []),
       ...(finding.linearIssueUrl ? [{ type: "section", text: { type: "mrkdwn", text: `<${escapeSlack(finding.linearIssueUrl)}|Open Linear issue>` } }] : []),
@@ -148,16 +150,21 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
 
   async function startFix(job: SlackAction, finding: Finding, user: FindingActivityActor) {
     if (!deps.fixAgent) throw new HttpError(409, "A workspace admin must configure the fix agent and repository before using Fix.");
-    const inserted = await rows(`INSERT OR IGNORE INTO finding_fix_runs (id, finding_id, requested_by, status, created_at)
-      SELECT ?, id, ?, 'starting', ? FROM findings WHERE id=? AND archived_at IS NULL
-      AND status IN ('open','needs_review','in_progress') RETURNING id`, [job.id, user.id, new Date().toISOString(), finding.id]);
+    const settings = await cursor.settings();
+    if (!settings.enabled) throw new HttpError(409, "Cursor fixes are paused. A workspace admin can enable them in Settings.");
+    const configuration = { repository: settings.repository, branch: settings.branch, model: settings.model };
+    const inserted = await rows(`INSERT OR IGNORE INTO finding_fix_runs (id, finding_id, requested_by, status, created_at, configuration_json)
+      SELECT ?, id, ?, 'starting', ?, ? FROM findings WHERE id=? AND archived_at IS NULL
+      AND status IN ('open','needs_review','in_progress')
+      AND EXISTS (SELECT 1 FROM cursor_fix_settings WHERE id=1 AND enabled=1 AND version=?) RETURNING id`,
+      [job.id, user.id, new Date().toISOString(), JSON.stringify(configuration), finding.id, settings.version]);
     if (!inserted.length) {
-      await ephemeral(job, "A fix has already been requested. Check the finding card for its run or PR. If launch status is unknown, check Cursor before retrying.");
+      await ephemeral(job, "A fix has already been requested or its settings changed. Check the finding and Cursor settings before retrying.");
       return;
     }
     let launched;
     try {
-      launched = await launchCursorFix(deps.fixAgent, finding, findingUrl(finding));
+      launched = await launchCursorFix({ ...deps.fixAgent, ...configuration }, finding, findingUrl(finding), settings.model);
     } catch (error) {
       // A timeout may have launched a real agent. Keep that finding locked against duplicate launches.
       await execute("UPDATE finding_fix_runs SET status=? WHERE id=?", [error instanceof HttpError && error.status === 422 ? "failed" : "unknown", job.id]);
@@ -211,15 +218,19 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
       for (const run of await rows("SELECT * FROM finding_fix_runs WHERE status='running' OR (status IN ('ready','finished','failed') AND announced_status IS NOT status) LIMIT 20")) {
         await attempt(async () => {
           if (run.status === "running") {
-            const state = await getCursorFix(fixAgent, String(run.agent_id), String(run.run_id));
-            await execute("UPDATE finding_fix_runs SET status=?, pr_url=? WHERE id=?", [state.status, state.prUrl, String(run.id)]);
-            Object.assign(run, { status: state.status, pr_url: state.prUrl });
+            const configuration = run.configuration_json ? JSON.parse(String(run.configuration_json)) : fixAgent;
+            const state = await getCursorFix({ ...fixAgent, repository: configuration.repository }, String(run.agent_id), String(run.run_id));
+            const [updated] = await rows(`UPDATE finding_fix_runs SET status=?, pr_url=?, cancelled_at=?
+              WHERE id=? AND status='running' AND cancelled_at IS NULL RETURNING *`,
+              [state.status, state.prUrl, state.cancelled ? new Date().toISOString() : null, String(run.id)]);
+            if (!updated) return;
+            Object.assign(run, updated);
           }
           if (run.status !== "running" && run.announced_status !== run.status) {
             const [message] = await rows("SELECT * FROM slack_finding_messages WHERE finding_id=? LIMIT 1", [String(run.finding_id)]);
             if (message) await call("chat.postMessage", { channel: message.channel_id, thread_ts: message.message_ts,
               text: run.pr_url ? `Cursor Cloud prepared a fix: <${escapeSlack(String(run.pr_url))}|Open PR>. Fix verification is still pending.`
-                : `Cursor Cloud run ${run.status}. <${escapeSlack(String(run.agent_url))}|Review the run>.`, unfurl_links: false });
+                : `Cursor Cloud run ${run.cancelled_at ? "cancelled" : run.status}. <${escapeSlack(String(run.agent_url))}|Review the run>.`, unfurl_links: false });
             await execute("UPDATE finding_fix_runs SET announced_status=status WHERE id=?", [String(run.id)]);
           }
         });

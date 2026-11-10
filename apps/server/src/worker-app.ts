@@ -1,5 +1,6 @@
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
+import { registerCursorFixRoutes } from "./cursor-fix-routes.js";
 import { registerSlackActionRoute } from "./slack-action-route.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
@@ -877,6 +878,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   registerPublicSlackRoutes(app, env);
   registerPublicLinearRoutes(app, env);
   app.use("/api", accessControl.requireApiAccess);
+  registerCursorFixRoutes(app, createD1CatalogStore(env.DB), readFixAgentConfig(env));
   registerCatalogRoutes(app, createD1CatalogStore(env.DB), env.QA_SUITE_PUBLIC_URL, { videoStorage: r2CatalogVideoStorage(env), downloadKey: env.QA_SUITE_TOKEN });
 
   registerApplicationRoutes(app, env, upload, {
