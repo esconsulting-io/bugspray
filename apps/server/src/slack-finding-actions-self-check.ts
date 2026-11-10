@@ -44,6 +44,7 @@ for (const adapter of ["sqlite", "d1"] as const) {
   const calls: Array<{ method: string; body: Record<string, any> }> = [];
   const updates: Array<{ body: Record<string, unknown>; actor: string }> = [];
   let launches = 0;
+  let cursorFindingNumber = getFinding("finding-test")!.publicNumber;
   let cursorFails = false;
   let releaseLaunch: (() => void) | undefined;
   let runStatus = "RUNNING";
@@ -65,6 +66,7 @@ for (const adapter of ["sqlite", "d1"] as const) {
         assert.equal(body.workOnCurrentBranch, false);
         assert.deepEqual(body.repos, [{ url: "https://github.com/example/product", startingRef: "main" }]);
         assert.match(body.prompt.text, /Account filter resets/);
+        assert.ok(body.prompt.text.split("\n\n").includes(`Include this source link in the pull request description's Summary section: [Bugspray finding](https://tenant.example.com/findings/${cursorFindingNumber}).`));
         if (cursorFails) throw new Error("Simulated lost launch response");
         if (releaseLaunch) await new Promise<void>(resolve => { releaseLaunch = resolve; });
         return Response.json({ agent: { id: "agent-1" }, run: { id: "run-1" } });
@@ -184,6 +186,7 @@ for (const adapter of ["sqlite", "d1"] as const) {
     db.prepare(`INSERT INTO findings (id, title, description, severity, status, repro_steps, created_at, updated_at)
       VALUES ('finding-race', 'Account filter resets after navigation', 'Same workflow in another finding', 6, 'open', '[]', ?, ?)`).run(now, now);
     await actions.remember(getFinding("finding-race")!, "CCHAN", "456.789");
+    cursorFindingNumber = getFinding("finding-race")!.publicNumber;
     cursorFails = false; releaseLaunch = () => {};
     await actions.accept(click("bugspray_fix", "race", { message: { ts: "456.789" },
       actions: [{ action_id: "bugspray_fix", value: "finding-race", action_ts: "race" }] }));
