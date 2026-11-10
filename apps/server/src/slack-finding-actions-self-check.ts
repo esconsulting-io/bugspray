@@ -57,6 +57,9 @@ for (const adapter of ["sqlite", "d1"] as const) {
       if (init?.method === "POST") {
         launches++;
         const body = JSON.parse(String(init.body));
+        assert.deepEqual(body.model, { id: "grok-4.7", params: [
+          { id: "context", value: "256k" }, { id: "reasoning_effort", value: "medium" }, { id: "fast", value: "false" }
+        ] });
         assert.equal(body.autoCreatePR, true);
         assert.equal(body.skipReviewerRequest, true);
         assert.equal(body.workOnCurrentBranch, false);
