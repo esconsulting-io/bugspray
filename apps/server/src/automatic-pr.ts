@@ -29,6 +29,8 @@ export type AutomaticPrProviders = {
   transport: SuiteCiTransport;
 };
 export const AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS = 60 * 60 * 1000;
+// A plan or qualified preview that never arrives must not leave the check in progress forever.
+export const AUTOMATIC_WAIT_TIMEOUT_MS = 60 * 60 * 1000;
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: StandingExecutionPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId;
 const RUNNER_MOVED = "standing_runner_main_changed";
 const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
@@ -46,12 +48,17 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
   const key = (p: Policy, pr: number, candidate: string) => [p.policy.scope.workspaceId, p.policy.scope.repository, p.policy.scope.productId, pr, candidate, p.digest];
   const where = "workspace_id=? AND repository=? AND product_id=? AND pull_request_number=? AND candidate_commit=? AND policy_digest=?";
   async function read(p: Policy, pr: number, candidate: string) { return (await store.all(`SELECT * FROM automatic_pr_work WHERE ${where}`, key(p, pr, candidate)))[0]; }
-  async function update(p: Policy, pr: number, candidate: string, token: string, state: string, reason: string | null = null) {
-    await store.batch([{ sql: `UPDATE automatic_pr_work SET state=?,reason=?,updated_at=? WHERE ${where} AND lease_token=?`, values: [state, reason, new Date(now()).toISOString(), ...key(p, pr, candidate), token] }]);
+  // waiting_since starts with a wait and survives later passes; blocked keeps it so a still-missing
+  // plan/preview stays timed out, any other state clears it, and restart begins a fresh wait.
+  async function update(p: Policy, pr: number, candidate: string, token: string, state: string, reason: string | null = null, restart = false) {
+    const time = new Date(now()).toISOString();
+    await store.batch([{ sql: `UPDATE automatic_pr_work SET state=?,reason=?,updated_at=?,waiting_since=CASE WHEN ?=1 THEN ? WHEN ? IN ('waiting_plan','waiting_preview') THEN COALESCE(waiting_since,?) WHEN ?='blocked' THEN waiting_since ELSE NULL END WHERE ${where} AND lease_token=?`,
+      values: [state, reason, time, restart ? 1 : 0, time, state, time, state, ...key(p, pr, candidate), token] }]);
   }
+  const waitedOut = (row: Record<string, unknown>) => typeof row.waiting_since === "string" && now() - Date.parse(row.waiting_since) >= AUTOMATIC_WAIT_TIMEOUT_MS;
   async function enqueue(p: Policy, pr: number, candidate: string, pending = false) {
     const time = new Date(now()).toISOString();
-    await store.batch([{sql:`INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET state=CASE WHEN ?=1 THEN 'waiting_preview' ELSE 'waiting_plan' END,updated_at=excluded.updated_at WHERE ?=1 OR automatic_pr_work.state='superseded'`,values:[...key(p,pr,candidate),time,time,pending?1:0,pending?1:0]}]);
+    await store.batch([{sql:`INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,created_at,updated_at,waiting_since) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET state=CASE WHEN ?=1 THEN 'waiting_preview' ELSE 'waiting_plan' END,updated_at=excluded.updated_at,waiting_since=excluded.waiting_since WHERE ?=1 OR automatic_pr_work.state='superseded'`,values:[...key(p,pr,candidate),time,time,time,pending?1:0,pending?1:0]}]);
   }
   async function current(p: Policy, pr: number, candidate: string) {
     const latest = automaticPrSnapshotSchema.parse(await providers.readPr(pr));
@@ -79,7 +86,13 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
   }
   async function replan(p: Policy, pr: number, candidate: string, token: string) {
     await providers.publish(pr, candidate, p.digest, "pending").catch(() => console.warn("Automatic PR check publication unavailable", { kind: "provider_unavailable" }));
-    await update(p, pr, candidate, token, "waiting_preview", RUNNER_MOVED);
+    await update(p, pr, candidate, token, "waiting_preview", RUNNER_MOVED, true);
+  }
+  async function timedOut(p: Policy, pr: number, candidate: string, token: string, missing: "plan" | "preview" | "selection") {
+    const cause = "automatic_wait_timeout";
+    console.warn("Automatic PR wait timed out", { pr, candidate, missing });
+    await providers.publish(pr, candidate, p.digest, "failed", undefined, "current_evidence_unavailable_or_invalid", { cause, blockers: [`waiting_for_${missing}`] }).catch(() => console.warn("Automatic PR check publication unavailable", { kind: "provider_unavailable" }));
+    await update(p, pr, candidate, token, "blocked", `current_evidence_unavailable_or_invalid:${cause}`);
   }
   function delivery(p: Policy, request: SuiteCiRequest) {
     return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion===2 ? "standing-request/v2" : undefined, providerTiming: "composed-standing/v2", readCurrent: () => active(p, request), readInventory: providers.readInventory,
@@ -119,7 +132,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       if (!plan && providers.planningBlockers?.(pr,candidate).some(b=>/^inventory_(missing|invalid|not_imported)$/.test(b))) throw new AutomaticPrEvidenceError("candidate_inventory_missing_or_invalid");
       const rejected=results.find(r=>r.status==="rejected");
       if (rejected?.status==="rejected") throw rejected.reason;
-      if (!plan || !preview) { await update(p, pr, candidate, token, plan ? "waiting_preview" : "waiting_plan", "current_plan_and_preview_required"); return; }
+      if (!plan || !preview) {
+        if (waitedOut(row)) { await timedOut(p, pr, candidate, token, plan ? "preview" : "plan"); return; }
+        await update(p, pr, candidate, token, plan ? "waiting_preview" : "waiting_plan", "current_plan_and_preview_required"); return;
+      }
       if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded"); return; }
       const authorization = preview.authorization;
       if (authorization.policyDigest !== p.digest || authorization.policyId !== p.policy.policyId) throw new Error("standing_authorization_changed");
@@ -136,7 +152,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       await providers.publish(pr,candidate,p.digest,"pending",request);
       // New authenticated publication/backend/source => new immutable request; identical wakeups
       // reuse the same request ID and CI claim. Historical requests remain linked and immutable.
-      await store.batch([{ sql: `UPDATE automatic_pr_work SET request_id=?,state='dispatching' WHERE ${where} AND lease_token=?`, values: [request.requestId, ...key(p, pr, candidate), token] },
+      await store.batch([{ sql: `UPDATE automatic_pr_work SET request_id=?,state='dispatching',waiting_since=NULL WHERE ${where} AND lease_token=?`, values: [request.requestId, ...key(p, pr, candidate), token] },
         { sql: "INSERT INTO automatic_pr_requests (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,request_id,created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", values: [...key(p, pr, candidate),request.requestId,time] }]);
       const service = delivery(p, request);
       const dispatched = await service.dispatch(JSON.stringify(request));
@@ -165,6 +181,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       // Readiness, attestation and result reads all re-check main, so a merge mid-evaluation throws.
       if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
+      if (pending && waitedOut(row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
       // Keep the thrown code: it is the only record of which re-verification step refused.
       const cause = reason === "current_evidence_unavailable_or_invalid" ? failureCode(error) : undefined;

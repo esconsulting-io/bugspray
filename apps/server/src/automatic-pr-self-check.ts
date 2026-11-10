@@ -125,6 +125,28 @@ for(const failed of [true,false]) {
     const last=x.published.at(-1)!;assert.equal(last.reason,"ci_failed_or_missing_evidence");assert.equal(last.detail?.cause,failed?"ci_run_failed_or_untrusted":"ci_result_not_readable_after_run_completed","A red check names why it is red");assert.deepEqual(last.detail?.suites?.map(s=>s.suiteId).sort(),[...x.f.request.suiteIds].sort(),"A red check lists every registered suite");}finally{x.db.close();}
 }
 {
+  // A preview that never qualifies must reach a bounded non-green result, not stay in progress forever.
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+    for(let i=0;i<5;i++){x.advance();await x.flow.reconcile();}
+    assert.equal(x.state(),"waiting_preview","Repeated passes do not restart or end the wait early");assert.equal(x.checks.at(-1),"pending");
+    x.expire();await x.flow.reconcile();
+    assert.equal(x.state(),"blocked");assert.deepEqual(x.published.at(-1),{pr:x.snapshot.number,state:"failed",reason:"current_evidence_unavailable_or_invalid",detail:{cause:"automatic_wait_timeout",blockers:["waiting_for_preview"]}});
+    x.advance();await x.flow.reconcile();assert.equal(x.state(),"blocked","A still-missing preview stays timed out");assert.notEqual(x.checks.at(-1),"pending","No new in-progress check while still missing");
+    assert.equal(x.metrics().dispatched,0);
+    x.preview();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"A preview that arrives later still runs the suites");assert.equal(x.state(),"collecting");
+    assert.equal(x.db.prepare("SELECT waiting_since FROM automatic_pr_work").get()!.waiting_since,null,"Dispatch ends the wait");
+  }finally{x.db.close();}
+}
+{
+  // A runner merge starts a fresh wait instead of inheriting an old one.
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.result();
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"passed");
+    x.expire();x.pendingSelection();x.mergeMain("preview");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+    x.advance();await x.flow.reconcile();assert.equal(x.state(),"waiting_preview","Re-plan after a runner merge gets its own deadline");
+  }finally{x.db.close();}
+}
+{
   const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.providers.executionState=async()=>({state:"pending",failed:false});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.expire();await x.flow.reconcile();assert.equal(x.state(),"failed","Ambiguous/no-result request must reach bounded non-green evidence deadline");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
 }
 {
