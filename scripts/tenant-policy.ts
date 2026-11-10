@@ -33,6 +33,19 @@ const policyManifestSchema = z.object({
   integrationBroker: z.object({ mode: z.string() })
 });
 
+export type MigrationException = keyof z.infer<typeof migrationReviewsSchema>;
+
+// A runtime mode that still needs compatibility counts as active even when its flag was cleared.
+export function activeMigrationExceptions(value: unknown): MigrationException[] {
+  const manifest = policyManifestSchema.parse(value);
+  const active = {
+    passwordAuth: manifest.migrationExceptions.passwordAuth || manifest.humanAccess.mode === "password",
+    directIntegrations: manifest.migrationExceptions.directIntegrations || manifest.integrationBroker.mode === "direct",
+    legacyRunnerCallbacks: manifest.acceptLegacyRunnerCallbacks === true
+  };
+  return Object.entries(active).filter(([, enabled]) => enabled).map(([key]) => key as MigrationException);
+}
+
 // Policy accepts an object so private operations manifests use the same checks as tracked ones.
 export function assertTenantReleaseEligible(value: unknown, migrationOnly = false, now = new Date()) {
   const manifest = policyManifestSchema.parse(value);
@@ -40,12 +53,7 @@ export function assertTenantReleaseEligible(value: unknown, migrationOnly = fals
   if (policy?.status === "held") {
     throw new Error(`${manifest.id} is held from release: ${policy.reason}.`);
   }
-  const active = {
-    passwordAuth: manifest.migrationExceptions.passwordAuth || manifest.humanAccess.mode === "password",
-    directIntegrations: manifest.migrationExceptions.directIntegrations || manifest.integrationBroker.mode === "direct",
-    legacyRunnerCallbacks: manifest.acceptLegacyRunnerCallbacks === true
-  };
-  const exceptions = Object.entries(active).filter(([, enabled]) => enabled).map(([key]) => key as keyof typeof active);
+  const exceptions = activeMigrationExceptions(manifest);
   if (!migrationOnly && ((policy && policy.status !== "ready") || exceptions.length)) {
     throw new Error(`${manifest.id} is excluded from ordinary release batches; migration compatibility requires a separate --migration-only release.`);
   }
