@@ -85,7 +85,18 @@ For an explicitly approved migration-only target, use `release-check <tenant-id>
 
 A migration-only release requires exactly one target, an explicit `migration-only` policy and a current entry in `migrationReviews` for each active `passwordAuth`, `directIntegrations` or `legacyRunnerCallbacks` exception. Each review records `owner`, `reason`, UTC ISO `reviewedAt`, `expiresAt` and `exitCriteria`; it must expire within 30 days of review and still be valid at each mutation. A held tenant cannot use this bypass. Review metadata represents an actual operator decision; do not generate placeholder approvals to make a check pass.
 
-After approval, `pnpm release:tenants -- <tenant-id>` plans an ordinary release; adding `--migration-only` selects the single-target exception path. Planning builds and dry-runs without deploying; a deployment additionally uses `--deploy --backup-dir <absolute-private-directory>` and, for production, `--canary <observed-canary-id>`. Deploy requires clean `main` matching fetched `origin/main`, an encrypted backup key and authorized provider access. A canary must already be deployed and observed on the exact release commit. No deployment command is a routine contributor check.
+After approval, `pnpm release:tenants -- <tenant-id>` plans an ordinary release; adding `--migration-only` selects the single-target exception path. Planning builds and dry-runs without deploying; a deployment additionally uses `--deploy --backup-dir <absolute-private-directory>` and, for production, `--canary <observed-canary-id>`. Deploy (and `broker:deploy`) requires a clean worktree whose `HEAD` is reachable from the freshly fetched `origin/main` (`git merge-base --is-ancestor`; a detached `HEAD` at a reviewed main commit is fine, so later merges to `main` between canary and production do not invalidate the release), an encrypted backup key and authorized provider access. The ancestry check needs enough history to reach `HEAD` from `origin/main`; an unverifiable shallow checkout fails closed. A canary must already be deployed and observed on the exact release commit. No deployment command is a routine contributor check.
+
+### Prebuilt runner image
+
+By default every tenant deploy rebuilds `Dockerfile.repro`. To build it once per release commit, run (with `BUGSPRAY_OPERATIONS_DIR` set, Docker running and registry-capable Cloudflare credentials):
+
+```sh
+BUGSPRAY_CONTAINER_IMAGE="$(pnpm release:image -- <tenant-id> | tail -n 1)"
+export BUGSPRAY_CONTAINER_IMAGE
+```
+
+The script applies the same clean/reachable-from-`origin/main` checkout rule, reads the tenant's `accountId`, and prints `registry.cloudflare.com/<account-id>/bugspray-repro:<full HEAD SHA>` as the last stdout line (progress goes to stderr). It lists the account registry read-only and only builds (`docker build`, `linux/amd64`, repository-root context, as `wrangler deploy` does) and pushes (`wrangler containers push`) when that tag is missing, so reruns and later tenants on the same account reuse it. When `BUGSPRAY_CONTAINER_IMAGE` is set, every tenant config render (`tenant:config`, `release:tenants`, migrate/check/backup) uses it as `containers[0].image` and fails closed unless it exactly matches that tenant's account and the current `HEAD`; an empty value is an error, not "unset". A batch spanning several Cloudflare accounts therefore needs one image (and one release invocation) per account. Unset keeps the Dockerfile build. Tags are immutable by convention only: never push a different image under a release SHA.
 
 Configuration rendering does not establish resource ownership, live Access enforcement, current policy, migration completion, or launch eligibility. `tenant:check` and release planning also invoke build/Wrangler dry-run and may require Docker or authenticated provider reads; they are not substitutes for canary execution.
 

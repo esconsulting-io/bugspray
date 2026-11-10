@@ -12,6 +12,9 @@ import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../apps/shared/ty
 import { decryptBackupBytes, encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
 import type { TenantAccessResources } from "./cloudflare-access.js";
 import { cleanSensitiveEnvironment as cleanTenantEnvironment } from "./sensitive-environment.js";
+import { renderedContainerImage } from "./release-image.js";
+import { putWranglerSecret } from "./wrangler-secret.js";
+import { currentReleaseSha } from "./release-checkout.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
@@ -444,7 +447,7 @@ function setTenantSuspension(id: string, suspended: boolean) {
   const manifest = readManifest(id, true);
   const config = renderConfig(manifest);
   if (!suspended && manifest.integrationBroker.mode === "broker") setBrokerTenantActive(id, true);
-  secretPut(config, "BUGSPRAY_SUSPENDED", suspended ? "1" : "0");
+  putWranglerSecret(rootDir, childEnvironment(), config, "BUGSPRAY_SUSPENDED", suspended ? "1" : "0");
   if (suspended && manifest.integrationBroker.mode === "broker") setBrokerTenantActive(id, false);
   console.log(`${id} is ${suspended ? "suspended" : "active"}. No tenant data or encryption key was deleted.`);
 }
@@ -484,7 +487,8 @@ function renderConfig(manifest: TenantManifest) {
     },
     containers: [{
       class_name: "BugsprayContainer",
-      image: "../../Dockerfile.repro",
+      // BUGSPRAY_CONTAINER_IMAGE selects a prebuilt per-SHA registry image (scripts/release-image.ts).
+      image: renderedContainerImage(manifest.accountId, currentReleaseSha()),
       instance_type: { vcpu: 2, memory_mib: 6144, disk_mb: 12_000 },
       rollout_active_grace_period: RUNNER_TOKEN_TTL_SECONDS,
       max_instances: RUNNER_ACTIVE_LIMIT + 1
@@ -651,31 +655,12 @@ function parseMcpPublicAccess(value: string | undefined) {
   }
 }
 
-function currentReleaseSha() {
-  const result = run("git", ["rev-parse", "HEAD"], false, true);
-  const sha = result.stdout.trim();
-  if (!/^[a-f0-9]{40}$/.test(sha)) throw new Error("Could not determine the current Git release SHA.");
-  return sha;
-}
-
 function readBackupKey() {
   return parseBackupKey(process.env.BUGSPRAY_BACKUP_KEY?.trim() || "");
 }
 
 function wrangler(args: string[]) {
   run("pnpm", ["exec", "wrangler", ...args]);
-}
-
-function secretPut(config: string, name: string, value: string) {
-  const result = spawnSync("pnpm", ["exec", "wrangler", "secret", "put", name, "--config", config], {
-    cwd: rootDir,
-    encoding: "utf8",
-    env: childEnvironment(),
-    input: `${value}\n`
-  });
-  if (result.stdout) process.stdout.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
-  if (result.status !== 0) throw new Error(`Could not set ${name}.`);
 }
 
 function wranglerOk(args: string[]) {
