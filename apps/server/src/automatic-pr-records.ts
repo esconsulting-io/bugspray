@@ -66,14 +66,18 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     if (await main() !== revision) throw new Error("standing_runner_main_changed");
     const publications = z.object({ workflow_runs: z.array(z.object({ id: positive, display_title: z.string(), path: z.string(), event: z.string(), created_at: z.iso.datetime(), head_sha: z.string().regex(/^[a-f0-9]{40}$/), head_branch: z.string(), status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, repository: z.object({ id: positive, full_name: z.string() }) })).max(100) }).parse(await actions({ kind: "preview-runs" }, signal())).workflow_runs;
     const intent=p.schemaVersion===2?await selection(pr):null;
-    let published: typeof publications[number] | undefined, marker: z.infer<typeof publicationSchema> | undefined;
+    let published: typeof publications[number] | undefined, marker: z.infer<typeof publicationSchema> | undefined, newerInFlight = false;
     for (const run of publications.filter(r=>[`SPA preview automatic PR ${pr}`,`SPA preview request PR ${pr}`,`SPA preview refresh PR ${pr}`].includes(r.display_title)&&r.path===".github/workflows/pr-preview-deploy.yml").sort((a,b)=>b.id-a.id)) {
       const automatic=run.display_title===`SPA preview automatic PR ${pr}`;
       if (automatic ? run.event!=="pull_request_target" : !(run.event==="pull_request_target" || (["issue_comment","workflow_dispatch"].includes(run.event)&&run.head_branch==="main"&&run.head_sha===revision))) throw new Error("standing_publication_event");
       if (run.repository.id!==p.repositoryId || run.repository.full_name.toLowerCase()!==RECORDS_REPOSITORY) throw new Error("standing_publication_repository");
       if (intent?.createdAt && Date.parse(run.created_at)<Date.parse(intent.createdAt)) continue;
-      if (run.status!=="completed" || run.conclusion!=="success") continue;
+      if (run.status!=="completed") { newerInFlight=true; continue; }
+      if (run.conclusion!=="success") continue;
       const raw=await artifact(run.id,"bugspray-preview-publication","bugspray-preview.json",true);
+      // The automatic publisher always uploads its marker, so a successful run without one means GitHub's
+      // artifact retention removed it. Nothing will bring it back: fail with a code instead of waiting forever.
+      if (!raw && automatic && !newerInFlight) throw new Error("standing_preview_publication_expired");
       if (!raw) continue; // ignored/unprivileged comments may create workflow runs, never controller evidence
       const value=publicationSchema.parse(raw);
       if (value.candidate!==candidate || value.pullRequestNumber!==pr || value.previewRunId!==run.id) continue;
