@@ -42,6 +42,9 @@ async function cursorRequest(config: FixAgentConfig, path: string, body?: unknow
 export async function launchCursorFix(config: FixAgentConfig, finding: Finding, findingUrl: string) {
   const response = await cursorRequest(config, "/v1/agents", {
     name: `Fix: ${finding.title}`.slice(0, 100),
+    model: { id: "grok-4.7", params: [
+      { id: "context", value: "256k" }, { id: "reasoning_effort", value: "medium" }, { id: "fast", value: "false" }
+    ] },
     repos: [{ url: config.repository, startingRef: config.branch }],
     autoCreatePR: true, skipReviewerRequest: true, workOnCurrentBranch: false,
     prompt: { text: [

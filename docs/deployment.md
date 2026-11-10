@@ -69,6 +69,10 @@ Use secure secret prompts/storage for provider credentials, per-tenant data keys
 
 ## Configuration, checks and release order
 
+### Cursor fix model
+
+New Cursor fixes use Grok 4.7 with medium reasoning effort, Fast off and standard 256k context. The shared launcher pins this selection through the [Cursor API's `model` contract](https://cursor.com/docs/cloud-agent/api/endpoints), for both Node and Workers deployments, rather than inheriting Cursor account defaults. This applies to new fix runs; existing agents retain their original model.
+
 ### Slack-action queue cutover
 
 Slack actions use `SLACK_ACTION_QUEUE`, independently of runner/automatic-PR traffic on `REPRO_QUEUE`. Its consumer receives one Slack action per batch with a one-second batching timeout. Scheduled Slack recovery also starts independently of cleanup and PR reconciliation. These settings remove shared scheduling delays; production latency must still be verified after rollout.

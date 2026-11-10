@@ -98,6 +98,11 @@ const runtime = new Miniflare({
       return new ProviderResponse("ok");
     } else if (url.hostname === "cursor.test") {
       assert.equal(request.headers.get("authorization"), `Basic ${btoa("test-cursor-key:")}`);
+      if (request.method === "POST") assert.deepEqual((await request.json() as { model: unknown }).model, {
+        id: "grok-4.7", params: [
+          { id: "context", value: "256k" }, { id: "reasoning_effort", value: "medium" }, { id: "fast", value: "false" }
+        ]
+      });
       body = request.method === "POST" ? { agent: { id: "agent-1" }, run: { id: "run-1" } }
         : { status: "FINISHED", git: { branches: [{ repoUrl: "github.com/example/product", prUrl: "https://github.com/example/product/pull/42" }] } };
     } else {
