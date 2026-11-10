@@ -28,13 +28,13 @@ The paths must be real inspected evidence. Do not upload synthetic metadata as a
 
 | Area | Actual entry points | Maintained contract |
 | --- | --- | --- |
-| Findings and ingestion | `/api/findings`, `/api/findings/schema`, `/api/ingestion-stats` | [API and repro reference](https://github.com/SynclyUS/bugspray/blob/main/docs/api.md) |
-| Products and areas | `/api/products`, `/api/products/:productId/areas`, `/api/product-areas/:areaId` | [Shared catalog schemas](https://github.com/SynclyUS/bugspray/blob/main/apps/shared/catalog.ts) |
-| Workflow search/history | `/api/product-workflows`, `/api/product-workflows/:workflowId` | [Search OpenAPI](https://github.com/SynclyUS/bugspray/blob/main/docs/catalog-search.openapi.json), [catalog retrieval](https://github.com/SynclyUS/bugspray/blob/main/apps/shared/catalog-retrieval.ts) |
-| Reference videos | Workflow-scoped video/transfer routes | [Video history](https://github.com/SynclyUS/bugspray/blob/main/docs/catalog-video-history.md) |
-| Candidate inventory | `/api/suite-inventories`, `/api/suite-inventories/:candidate` | [Registry](https://github.com/SynclyUS/bugspray/blob/main/docs/suite-registry.md) |
-| Planning and saved plans | `/api/suite-planning/:candidate`, `/api/suite-plans` | [Plan bridge](https://github.com/SynclyUS/bugspray/blob/main/docs/suite-plan-ci-bridge.md) |
-| PR suite report | `/api/pr-runs/:id/suite-validation` | [Report projection](https://github.com/SynclyUS/bugspray/blob/main/docs/pr-suite-reporting.md) |
+| Findings and ingestion | `/api/findings`, `/api/findings/schema`, `/api/ingestion-stats` | [API and repro reference](https://github.com/esconsulting-io/bugspray/blob/main/docs/api.md) |
+| Products and areas | `/api/products`, `/api/products/:productId/areas`, `/api/product-areas/:areaId` | [Shared catalog schemas](https://github.com/esconsulting-io/bugspray/blob/main/apps/shared/catalog.ts) |
+| Workflow search/history | `/api/product-workflows`, `/api/product-workflows/:workflowId` | [Search OpenAPI](https://github.com/esconsulting-io/bugspray/blob/main/docs/catalog-search.openapi.json), [catalog retrieval](https://github.com/esconsulting-io/bugspray/blob/main/apps/shared/catalog-retrieval.ts) |
+| Reference videos | Workflow-scoped video/transfer routes | [Video history](https://github.com/esconsulting-io/bugspray/blob/main/docs/catalog-video-history.md) |
+| Candidate inventory | `/api/suite-inventories`, `/api/suite-inventories/:candidate` | [Registry](https://github.com/esconsulting-io/bugspray/blob/main/docs/suite-registry.md) |
+| Planning and saved plans | `/api/suite-planning/:candidate`, `/api/suite-plans` | [Plan bridge](https://github.com/esconsulting-io/bugspray/blob/main/docs/suite-plan-ci-bridge.md) |
+| PR suite report | `/api/pr-runs/:id/suite-validation` | [Report projection](https://github.com/esconsulting-io/bugspray/blob/main/docs/pr-suite-reporting.md) |
 
 These links stay in the repository alongside implementation; the site does not duplicate a speculative full OpenAPI document. Older increment prose may describe a pre-bridge state. Executable routes/shared validation and live discovery take precedence.
 
@@ -46,4 +46,4 @@ Use stable workflow IDs for current lookup and exact workflow/definition pairs f
 
 ## Helper CLI
 
-`pnpm qa-submit` reads `QA_SUITE_URL` as a full findings endpoint and `QA_SUITE_TOKEN` for protected REST calls. Its description/analysis/steps arguments read files; tags and steps are JSON string arrays. It stages remote files before completing submission. Current flags do not select an auth profile; use API/MCP for protected findings. See the [maintained CLI example](https://github.com/SynclyUS/bugspray/blob/main/docs/api.md#helper-cli) for exact flags.
+`pnpm qa-submit` reads `QA_SUITE_URL` as a full findings endpoint and `QA_SUITE_TOKEN` for protected REST calls. Its description/analysis/steps arguments read files; tags and steps are JSON string arrays. It stages remote files before completing submission. Current flags do not select an auth profile; use API/MCP for protected findings. See the [maintained CLI example](https://github.com/esconsulting-io/bugspray/blob/main/docs/api.md#helper-cli) for exact flags.

@@ -32,7 +32,7 @@ Use `.bugspray/suites.json`. This synthetic example uses illustrative UUIDs: rep
 }
 ```
 
-The strict v1 contract rejects unknown fields, duplicate IDs, traversal paths and oversized input. Limit JSON to 256 KiB and 100 suites. `fixtures` and `environment` are explicit requirements, not observed readiness. No credentials belong in a manifest. The complete contract lives in [`apps/shared/suite-registry.ts`](https://github.com/SynclyUS/bugspray/blob/main/apps/shared/suite-registry.ts).
+The strict v1 contract rejects unknown fields, duplicate IDs, traversal paths and oversized input. Limit JSON to 256 KiB and 100 suites. `fixtures` and `environment` are explicit requirements, not observed readiness. No credentials belong in a manifest. The complete contract lives in [`apps/shared/suite-registry.ts`](https://github.com/esconsulting-io/bugspray/blob/main/apps/shared/suite-registry.ts).
 
 ## Import locally without a provider
 
@@ -77,4 +77,4 @@ Configure signed GitHub App deliveries to `/api/integrations/github/webhook` wit
 
 Enabling discovery does not backfill old PRs. Redeliver a relevant event or wait for the next update. Import creates no test execution, replay or check run. Refresh in Test suites reads status/freshness; it does not force an import. Hosted delivery reachability must be verified independently of App connection. A configured broker can forward signed deliveries for its explicitly bound installation/tenant over a service binding; the tenant still verifies the original signature. This is bounded routing, not general multi-tenant fan-out.
 
-See the [registry operating contract](https://github.com/SynclyUS/bugspray/blob/main/docs/suite-registry.md) for bounds, retries and exact binding errors.
+See the [registry operating contract](https://github.com/esconsulting-io/bugspray/blob/main/docs/suite-registry.md) for bounds, retries and exact binding errors.

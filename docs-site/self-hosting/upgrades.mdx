@@ -18,7 +18,7 @@ Record the exact installed source commit, package lockfile, runtime, configurati
 
 Back up database records **and** private objects, tenant/broker configuration, signing material and encryption/recovery keys. A database export cannot recover missing video or lost profile keys. Review all migrations between installed and candidate commits and the required code/schema ordering. Restore into isolated resources and verify authorized artifact access.
 
-Older checkouts may contain operator manifests. Preserve them through the [deployment preservation procedure](https://github.com/SynclyUS/bugspray/blob/main/docs/deployment.md) before upgrading to a manifest-free source tree. A metadata export is not a D1/R2 backup or proof of managed key recovery.
+Older checkouts may contain operator manifests. Preserve them through the [deployment preservation procedure](https://github.com/esconsulting-io/bugspray/blob/main/docs/deployment.md) before upgrading to a manifest-free source tree. A metadata export is not a D1/R2 backup or proof of managed key recovery.
 
 Use the reviewed release path, with the exact candidate canary, release eligibility and current migration-exception reviews. Build success or a Worker dry-run does not establish live launch readiness.
 
@@ -26,4 +26,4 @@ Use the reviewed release path, with the exact candidate canary, release eligibil
 
 Keep prior code/image identities available. Confirm old code can read the new schema before rolling it back; prefer schema-compatible rollback or reviewed forward repair. Do not automatically reverse DDL or delete additive tables. Backup restoration may discard later writes, requiring an operator decision about reconciliation.
 
-The maintained [upgrade runbook](https://github.com/SynclyUS/bugspray/blob/main/docs/upgrading.md) and [observability guide](https://github.com/SynclyUS/bugspray/blob/main/docs/observability.md) cover operational details. Retention periods and backup ownership are deployment policy, not implied by the UI.
+The maintained [upgrade runbook](https://github.com/esconsulting-io/bugspray/blob/main/docs/upgrading.md) and [observability guide](https://github.com/esconsulting-io/bugspray/blob/main/docs/observability.md) cover operational details. Retention periods and backup ownership are deployment policy, not implied by the UI.

@@ -39,8 +39,8 @@ for route, page in pages.items():
         if target.startswith('/'):
             local = unquote(parsed.path).lstrip('/')
             assert local in pages or (site / local).is_file(), f'{route}: missing {target}'
-        elif parsed.netloc == 'github.com' and parsed.path.startswith('/SynclyUS/bugspray/blob/main/'):
-            local = unquote(parsed.path.removeprefix('/SynclyUS/bugspray/blob/main/'))
+        elif parsed.netloc == 'github.com' and parsed.path.startswith('/esconsulting-io/bugspray/blob/main/'):
+            local = unquote(parsed.path.removeprefix('/esconsulting-io/bugspray/blob/main/'))
             assert (repo / local).is_file(), f'{route}: missing source {local}'
         links += 1
 for asset in [config['favicon'], *config['logo'].values()]:

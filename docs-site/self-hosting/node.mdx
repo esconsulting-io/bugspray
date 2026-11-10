@@ -40,10 +40,10 @@ The bootstrap REST token is for internal/legacy bridging. Administrator mutation
 
 ## Add only required capabilities
 
-Leave provider variables unset until you deliberately configure [integrations](/guides/integrations). Install Chromium and recording dependencies before browser use. Enable repro execution only after accepting the [trust model](https://github.com/SynclyUS/bugspray/blob/main/docs/trust-model.md).
+Leave provider variables unset until you deliberately configure [integrations](/guides/integrations). Install Chromium and recording dependencies before browser use. Enable repro execution only after accepting the [trust model](https://github.com/esconsulting-io/bugspray/blob/main/docs/trust-model.md).
 
 ## Compose is not ready as a copy-and-run path
 
 The current Dockerfile dependency-install layer omits required `vendor/*.tgz` inputs. Fix and validate that packaging before building an image. Then use the existing `.env.production.example`, a private populated environment file and the repository's Compose definition behind your HTTPS proxy. Preserve its data volume; `down -v` destroys persistent data and is not an upgrade procedure.
 
-Read the [existing deployment runbook](https://github.com/SynclyUS/bugspray/blob/main/docs/deployment.md) for container commands once that prerequisite is resolved. This guide does not certify a Linux container build or publish an image.
+Read the [existing deployment runbook](https://github.com/esconsulting-io/bugspray/blob/main/docs/deployment.md) for container commands once that prerequisite is resolved. This guide does not certify a Linux container build or publish an image.

@@ -30,7 +30,7 @@ Learn about the [catalog](docs-site/concepts/catalog.mdx), [workflows](docs-site
 Run the UI, API and MCP server with **Node.js 22.19.0** and **pnpm 11.1.2**, the versions verified for this guide on macOS. The package declares Node `>=22.12`; other versions and native Windows development have not been validated here.
 
 ```sh
-git clone https://github.com/SynclyUS/bugspray.git
+git clone https://github.com/esconsulting-io/bugspray.git
 cd bugspray
 pnpm install --frozen-lockfile
 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 pnpm dev

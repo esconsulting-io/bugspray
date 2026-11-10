@@ -82,13 +82,13 @@
     "links": [
       {
         "label": "Repository",
-        "href": "https://github.com/SynclyUS/bugspray"
+        "href": "https://github.com/esconsulting-io/bugspray"
       }
     ]
   },
   "footer": {
     "socials": {
-      "github": "https://github.com/SynclyUS/bugspray"
+      "github": "https://github.com/esconsulting-io/bugspray"
     }
   }
 }

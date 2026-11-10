@@ -40,7 +40,7 @@ Provisioning commands such as `tenant:create`, `tenant:provision`, `tenant:onboa
 
 ## Release an exact candidate
 
-Use the [deployment runbook](https://github.com/SynclyUS/bugspray/blob/main/docs/deployment.md) for operator preparation, manifest preservation, release policy, migration-only exceptions and candidate uploads. The reviewed release path requires exact commit identity, encrypted backups, canary observation and bounded tenant rollout. A production deploy requires a clean checkout of a commit reachable from fetched origin/main and an observed canary on that commit.
+Use the [deployment runbook](https://github.com/esconsulting-io/bugspray/blob/main/docs/deployment.md) for operator preparation, manifest preservation, release policy, migration-only exceptions and candidate uploads. The reviewed release path requires exact commit identity, encrypted backups, canary observation and bounded tenant rollout. A production deploy requires a clean checkout of a commit reachable from fetched origin/main and an observed canary on that commit.
 
 Do not substitute low-level migrations or a dashboard upload for a reviewed upgrade. A versions upload does not promote traffic, migrate data, update Containers or change Access policy. Held deployments remain held until their actual exit evidence is reviewed.
 
@@ -48,4 +48,4 @@ Do not substitute low-level migrations or a dashboard upload for a reviewed upgr
 
 Exercise human identity, membership/roles, token expiry/revocation, finding/artifact access, browser profile isolation and runner health. Verify served source/image identities, alerts and restore. Test webhook reachability separately. The broker supports an explicit `githubWebhook` manifest binding for one registered installation/tenant and forwards unchanged signed bytes through a service binding to the tenant verifier. Use that reviewed path when browser Access would intercept provider delivery; do not weaken the tenant browser policy. See the deployment runbook for configuration and verify live deliveries after release.
 
-The [configuration reference](/reference/configuration), [upgrade guide](/self-hosting/upgrades) and existing [tenant architecture](https://github.com/SynclyUS/bugspray/blob/main/docs/tenant-isolation-plan.md) remain companion references. No infrastructure is provisioned by these docs.
+The [configuration reference](/reference/configuration), [upgrade guide](/self-hosting/upgrades) and existing [tenant architecture](https://github.com/esconsulting-io/bugspray/blob/main/docs/tenant-isolation-plan.md) remain companion references. No infrastructure is provisioned by these docs.

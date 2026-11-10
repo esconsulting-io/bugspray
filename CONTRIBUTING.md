@@ -1,6 +1,6 @@
 # Contributing
 
-Read [AGENTS.md](AGENTS.md) for repository workflow and [CONCEPTS.md](CONCEPTS.md) for terminology. Discuss substantial changes with the repository maintainers through an existing private project channel or the [organization contact](https://github.com/SynclyUS). GitHub Issues are currently disabled. Do not send credentials or customer evidence with a proposal. Bugspray's feedback MCP is for consumers, not work on this repository.
+Read [AGENTS.md](AGENTS.md) for repository workflow and [CONCEPTS.md](CONCEPTS.md) for terminology. Discuss substantial changes with the repository maintainers through an existing private project channel or the [organization contact](https://github.com/esconsulting-io). GitHub Issues are currently disabled. Do not send credentials or customer evidence with a proposal. Bugspray's feedback MCP is for consumers, not work on this repository.
 
 Use a task branch in a separate worktree and preserve unrelated work. Before editing, run:
 
