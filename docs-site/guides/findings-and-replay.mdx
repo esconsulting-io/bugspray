@@ -24,7 +24,7 @@ Issue links and notifications are optional. A Slack delivery failure is logged w
 
 Keep `BUGSPRAY_ENABLE_REPRO_EXECUTION=0` for evaluation. To run reviewed scripts, use a dedicated environment, install Chromium and required recording tools, and explicitly set `BUGSPRAY_ENABLE_REPRO_EXECUTION=1` before startup.
 
-Local repros spawn processes on the host. Hosted repros use Containers. Neither is a hostile-code sandbox. Use low-privilege test accounts and keep production secrets and unrelated volumes out of the runner. Read the repository [trust model](https://github.com/SynclyUS/bugspray/blob/main/docs/trust-model.md).
+Local repros spawn processes on the host. Hosted repros use Containers. Neither is a hostile-code sandbox. Use low-privilege test accounts and keep production secrets and unrelated volumes out of the runner. Read the repository [trust model](https://github.com/esconsulting-io/bugspray/blob/main/docs/trust-model.md).
 
 A script attachment alone does not execute it. The MCP validated-submission path requires execution-enabled validation and fails explicitly when that capability is disabled.
 
@@ -45,4 +45,4 @@ A **hypothetical replay** tests the same script against a candidate build. PR re
 
 An advisory AI browser sweep looks for additional problems and produces observations. It is not a deterministic suite result. A green replay, empty replay set or advisory check does not establish that registered test suites passed. Read the suite section of a [PR report](/guides/pr-validation) independently.
 
-For script environment variables, result JSON and sequential `test.step("Repro 1", ...)` markers, use the maintained [repro contract](https://github.com/SynclyUS/bugspray/blob/main/docs/api.md#repro-script-contract). Scripts contain product actions; managed auth profiles supply login state.
+For script environment variables, result JSON and sequential `test.step("Repro 1", ...)` markers, use the maintained [repro contract](https://github.com/esconsulting-io/bugspray/blob/main/docs/api.md#repro-script-contract). Scripts contain product actions; managed auth profiles supply login state.
