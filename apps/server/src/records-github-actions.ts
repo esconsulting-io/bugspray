@@ -36,7 +36,7 @@ export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("pr"), pr: id }).strict(),
   z.object({ kind: z.literal("open-prs"), page: id }).strict(),
   z.object({ kind: z.literal("selection"), pr: id }).strict(),
-  z.object({ kind: z.literal("preview-runs") }).strict(),
+  z.object({ kind: z.literal("preview-runs"), headSha: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   z.object({ kind: z.literal("standing-policy") }).strict(),
   z.object({ kind: z.literal("suite-check"), pr: id, candidate: z.string().regex(/^[a-f0-9]{40}$/), policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
     state: z.enum(["pending","passed","failed"]), reason: z.enum(["candidate_inventory_missing_or_invalid","baseline_missing_or_failed","current_evidence_unavailable_or_invalid","ci_failed_or_missing_evidence"]).optional(), detail: checkDetailSchema.optional(), request: suiteCiRequestSchema.optional() }).strict(),
@@ -110,7 +110,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
         }
         throw new Error("selection_history_budget_exhausted");
       }
-      case "preview-runs": return json("/actions/workflows/pr-preview-deploy.yml/runs?per_page=100", runListLimit);
+      case "preview-runs": return json(`/actions/workflows/pr-preview-deploy.yml/runs?head_sha=${operation.headSha}&per_page=100`, runListLimit);
       case "suite-check": {
         const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
         const listChecks = async () => z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable(), status: z.enum(["queued","in_progress","completed"]), conclusion: z.string().nullable(), app: z.object({ id }) })).max(100) }).parse(await json(`/commits/${operation.candidate}/check-runs?check_name=${encodeURIComponent(AUTOMATIC_PR_CHECK)}&app_id=${encodeURIComponent(config.appId)}&filter=latest&per_page=100`)).check_runs.filter(r=>r.name === AUTOMATIC_PR_CHECK && r.app.id === Number(config.appId) && (r.external_id === externalId || /^:request:[a-f0-9]{64}$/.test(r.external_id?.slice(externalId.length) ?? "") && r.external_id?.startsWith(externalId))).sort((a,b)=>b.id-a.id);
