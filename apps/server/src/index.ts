@@ -972,45 +972,62 @@ async function tryNotifySlackFinding(
 ) {
   if (finding.notifySlack === false) return;
   try {
-    const row = db.prepare(
-      "SELECT slack_access_token, slack_channel_id FROM settings WHERE id = 1"
-    ).get() as Record<string, unknown>;
-    const accessToken = String(row.slack_access_token || "");
-    const channelId = String(row.slack_channel_id || "");
-    if (!accessToken || !channelId) return;
-    const videoRow = db.prepare(
-      `SELECT a.*, r.summary AS repro_summary FROM artifacts a
-       LEFT JOIN repro_runs r ON r.id = a.repro_run_id
-       WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
-       ORDER BY a.created_at DESC LIMIT 1`
-    ).get(findingId, findingId) as Record<string, unknown> | undefined;
-    const video = videoRow ? asArtifact(videoRow) : null;
-    const current = getFinding(findingId);
-    await postFindingToSlack(
-      SLACK_API_URL,
-      accessToken,
-      channelId,
-      current || finding,
-      bugsprayUrl,
-      video
-        ? {
-            filename: video.filename,
-            sizeBytes: video.sizeBytes,
-            mimeType: video.mimeType,
-            reproSummary: String(videoRow?.repro_summary || ""),
-            body: () =>
-              Readable.toWeb(fs.createReadStream(resolveStoragePath(video.storagePath))) as unknown as BodyInit
-          }
-        : undefined,
-      notificationKind,
-      current && process.env.BUGSPRAY_SLACK_SIGNING_SECRET ? {
-        blocks: await slackActions.blocks(current), remember: ts => slackActions.remember(current, channelId, ts)
-      } : undefined
-    );
+    await notifySlackFinding(findingId, finding, bugsprayUrl, notificationKind);
   } catch (error) {
     const message = error instanceof Error ? error.message : error;
     console.error(`Could not notify Slack for finding ${findingId}:`, message);
   }
+}
+
+/** Reposts an existing finding on request; an explicit send overrides the agent's notifySlack opt-out. */
+async function sendFindingToSlack(id: string, publicUrl: (publicNumber: number) => string) {
+  const finding = getFinding(id);
+  if (!finding || finding.archivedAt) throw new HttpError(404, "Finding not found.");
+  await notifySlackFinding(finding.id, finding, publicUrl(finding.publicNumber));
+}
+
+/** Posts the finding card to the configured channel and throws when Slack is unavailable or rejects it. */
+async function notifySlackFinding(
+  findingId: string,
+  finding: Pick<Finding, "title" | "severity" | "agentName" | "url">,
+  bugsprayUrl: string,
+  notificationKind: SlackFindingNotificationKind = "new"
+) {
+  const row = db.prepare(
+    "SELECT slack_access_token, slack_channel_id FROM settings WHERE id = 1"
+  ).get() as Record<string, unknown>;
+  const accessToken = String(row.slack_access_token || "");
+  const channelId = String(row.slack_channel_id || "");
+  if (!accessToken || !channelId) throw new HttpError(409, "Connect Slack and choose a channel in Settings first.");
+  const videoRow = db.prepare(
+    `SELECT a.*, r.summary AS repro_summary FROM artifacts a
+     LEFT JOIN repro_runs r ON r.id = a.repro_run_id
+     WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
+     ORDER BY a.created_at DESC LIMIT 1`
+  ).get(findingId, findingId) as Record<string, unknown> | undefined;
+  const video = videoRow ? asArtifact(videoRow) : null;
+  const current = getFinding(findingId);
+  await postFindingToSlack(
+    SLACK_API_URL,
+    accessToken,
+    channelId,
+    current || finding,
+    bugsprayUrl,
+    video
+      ? {
+          filename: video.filename,
+          sizeBytes: video.sizeBytes,
+          mimeType: video.mimeType,
+          reproSummary: String(videoRow?.repro_summary || ""),
+          body: () =>
+            Readable.toWeb(fs.createReadStream(resolveStoragePath(video.storagePath))) as unknown as BodyInit
+        }
+      : undefined,
+    notificationKind,
+    current && process.env.BUGSPRAY_SLACK_SIGNING_SECRET ? {
+      blocks: await slackActions.blocks(current), remember: ts => slackActions.remember(current, channelId, ts)
+    } : undefined
+  );
 }
 
 function parseLinearTokens(value: string): LinearOAuthTokens {
@@ -2925,6 +2942,12 @@ app.post("/api/findings/:id/comments", (req, res) => {
     db.prepare("UPDATE findings SET updated_at = ? WHERE id = ?").run(timestamp, finding.id);
   });
   res.status(201).json(getFindingActivity(finding.id)[0]);
+});
+
+// Express 5 forwards a rejected handler promise to the error middleware.
+app.post("/api/findings/:id/slack", async (req, res) => {
+  await sendFindingToSlack(req.params.id, (publicNumber) => findingPublicUrl(req, publicNumber));
+  res.status(201).json({ sent: true });
 });
 
 app.delete("/api/findings/:id", (req, res, next) => {

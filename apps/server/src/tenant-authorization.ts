@@ -50,7 +50,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
     (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(routePath)) ||
     (method === "POST" && /^\/api\/uploads\/[^/]+\/complete$/.test(routePath)) ||
     (["PATCH", "DELETE"].includes(method) && /^\/api\/findings\/[^/]+$/.test(routePath)) ||
-    (method === "POST" && /^\/api\/findings\/[^/]+\/(?:linear|github)$/.test(routePath))
+    (method === "POST" && /^\/api\/findings\/[^/]+\/(?:linear|github|slack)$/.test(routePath))
   ) return "reviewer";
   return "owner";
 }

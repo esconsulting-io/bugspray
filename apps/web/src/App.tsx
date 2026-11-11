@@ -57,6 +57,7 @@ import {
   Play,
   Plus,
   Search,
+  Send,
   Settings as SettingsIcon,
   ShieldCheck,
   Square,
@@ -1014,6 +1015,9 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   const assigneeUpdateInFlightRef = useRef(false);
   const [linearBusy, setLinearBusy] = useState(false);
   const [githubBusy, setGithubBusy] = useState(false);
+  const slackSendInFlightRef = useRef(false);
+  const [slackBusy, setSlackBusy] = useState(false);
+  const [slackSentFindingId, setSlackSentFindingId] = useState("");
   const [assigneeBusy, setAssigneeBusy] = useState(false);
   const [assigneeError, setAssigneeError] = useState("");
   const [integrationSettings, setIntegrationSettings] = useState<Settings | null>(null);
@@ -1217,6 +1221,11 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     integrationSettings.githubRepository
   );
   const linearIssueActionLabel = linearUnavailable ? "Create Linear issue unavailable: Connect Linear in Settings" : linearBusy ? "Creating Linear issue" : detail.linearIssueUrl ? "Go to Linear issue" : "Create Linear issue";
+  const slackUnavailable = !(integrationSettings?.slackConnected && integrationSettings.slackChannelId);
+  const slackSent = slackSentFindingId === detail.id;
+  const slackActionLabel = slackUnavailable
+    ? "Send to Slack unavailable: Connect Slack and choose a channel in Settings"
+    : slackBusy ? "Sending to Slack" : slackSent ? `Sent to #${integrationSettings?.slackChannelName || "Slack"}` : `Send to #${integrationSettings?.slackChannelName || "Slack"}`;
   const githubIssueActionLabel = githubUnavailable ? "Create GitHub issue unavailable: Connect GitHub in Settings" : githubBusy ? "Creating GitHub issue" : detail.githubIssueUrl ? "Go to GitHub issue" : "Create GitHub issue";
   const authUnavailableReason = reproUnavailableReason(detail, authProfiles, integrationSettings);
   const authenticationValue = !detail.requiresAuth
@@ -1351,6 +1360,22 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     }
   }
 
+  async function sendToSlack() {
+    if (!detail) return;
+    await runFormSubmissionOnce(slackSendInFlightRef, async () => {
+      setSlackBusy(true);
+      setActionError("");
+      try {
+        await api(`/api/findings/${detail.id}/slack`, { method: "POST" });
+        setSlackSentFindingId(detail.id);
+      } catch (err) {
+        setActionError(errorMessage(err));
+      } finally {
+        setSlackBusy(false);
+      }
+    });
+  }
+
   function toggleTheaterMode() {
     const panel = document.getElementById("finding-video-panel");
     if (!panel || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1480,6 +1505,18 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                     <path d="M41.4395 69.3848C28.8066 67.8535 19.9062 58.7617 19.9062 46.9902C19.9062 42.2051 21.6289 37.0371 24.5 33.5918C23.2559 30.4336 23.4473 23.7344 24.8828 20.959C28.7109 20.4805 33.8789 22.4902 36.9414 25.2656C40.5781 24.1172 44.4062 23.543 49.0957 23.543C53.7852 23.543 57.6133 24.1172 61.0586 25.1699C64.0254 22.4902 69.2891 20.4805 73.1172 20.959C74.457 23.543 74.6484 30.2422 73.4043 33.4961C76.4668 37.1328 78.0937 42.0137 78.0937 46.9902C78.0937 58.7617 69.1934 67.6621 56.3691 69.2891C59.623 71.3945 61.8242 75.9883 61.8242 81.252V91.2051C61.8242 94.0762 64.2168 95.7031 67.0879 94.5547C84.4102 87.9512 98 70.6289 98 49.1914C98 22.1074 75.9883 0 48.9043 0C21.8203 0 0 22.1074 0 49.1914C0 70.4375 13.4941 88.0469 31.6777 94.6504C34.2617 95.6074 36.75 93.8848 36.75 91.3008V83.6445C35.4102 84.2188 33.6875 84.6016 32.1562 84.6016C25.8398 84.6016 22.1074 81.1563 19.4277 74.7441C18.375 72.1602 17.2266 70.6289 15.0254 70.3418C13.877 70.2461 13.4941 69.7676 13.4941 69.1934C13.4941 68.0449 15.4082 67.1836 17.3223 67.1836C20.0977 67.1836 22.4902 68.9063 24.9785 72.4473C26.8926 75.2227 28.9023 76.4668 31.2949 76.4668C33.6875 76.4668 35.2187 75.6055 37.4199 73.4043C39.0469 71.7773 40.291 70.3418 41.4395 69.3848Z" />
                   </svg>
                   {githubBusy ? <LoaderCircle className="h-3.5 w-3.5 animate-spin text-slate-500" aria-hidden="true" /> : detail.githubIssueUrl ? <ExternalLink className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" /> : <Plus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />}
+                </Button>
+              </span>
+              <span title={slackActionLabel}>
+                <Button
+                  variant="secondary"
+                  className="w-9 shrink-0 px-0"
+                  data-testid="send-finding-to-slack-btn"
+                  disabled={!canContribute || slackBusy || slackUnavailable}
+                  aria-label={slackActionLabel}
+                  onClick={() => void sendToSlack()}
+                >
+                  {slackBusy ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" /> : slackSent ? <Check className="h-4 w-4 text-emerald-600" aria-hidden="true" /> : <Send className="h-4 w-4" aria-hidden="true" />}
                 </Button>
               </span>
               <Button

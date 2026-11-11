@@ -32,6 +32,8 @@ assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_
 assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/findings/finding_1/repro-script"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "DELETE", "/api/findings/finding_1/validation-draft"), true);
 assert.equal(tenantRoleAllowsRequest("read_only", "DELETE", "/api/findings/finding_1/validation-draft"), false);
+assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/slack"), true);
+assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/findings/finding_1/slack"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/repro"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/findings/finding_1/fix-verifications"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/findings/finding_1/fix-verifications"), true);
