@@ -158,22 +158,20 @@ for(const failed of [true,false]) {
     x.advance();await x.flow.reconcile();assert.equal(x.state(),"waiting_preview","Re-plan after a runner merge gets its own deadline");
   }finally{x.db.close();}
 }
-{
-  // snc-spa PRs 3635-3640 got a new hour-long pending check after every main merge although their checks had already failed.
-  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();
-    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.expire();await x.flow.reconcile();
-    assert.equal(x.state(),"blocked");assert.equal(x.checks.at(-1),"failed");const before=x.checks.length;
-    x.mergeMain("preview");await x.flow.reconcile();
-    assert.equal(x.state(),"blocked");assert.ok(!x.checks.slice(before).includes("pending"),"A runner merge does not reopen a failed check");
-    x.preview();x.result();x.advance();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"A failed check still runs once its preview is ready");
-  }finally{x.db.close();}
-}
-{
+// snc-spa PRs 3635-3640 got a new hour-long pending check after every main merge although their checks had already failed.
+for (const failed of [true, false]) {
   const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();
     await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
-    x.later(1800000);x.mergeMain("preview");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
-    x.later(1800001);await x.flow.reconcile();assert.equal(x.state(),"blocked","A runner merge does not extend a wait's deadline");
-    assert.equal(x.published.at(-1)?.detail?.cause,"automatic_wait_timeout");
+    if (failed) {
+      x.expire();await x.flow.reconcile();assert.equal(x.checks.at(-1),"failed");const before=x.checks.length;
+      x.mergeMain("preview");await x.flow.reconcile();
+      assert.equal(x.state(),"blocked");assert.ok(!x.checks.slice(before).includes("pending"),"A runner merge does not reopen a failed check");
+      x.preview();x.result();x.advance();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"A failed check still runs once its preview is ready");
+    } else {
+      x.later(1800000);x.mergeMain("preview");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+      x.later(1800001);await x.flow.reconcile();assert.equal(x.state(),"blocked","A runner merge does not extend a wait's deadline");
+      assert.equal(x.published.at(-1)?.detail?.cause,"automatic_wait_timeout");
+    }
   }finally{x.db.close();}
 }
 {
