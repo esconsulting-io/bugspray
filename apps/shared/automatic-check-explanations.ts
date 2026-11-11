@@ -72,6 +72,8 @@ const exact: Record<string, Entry> = {
   standing_preview_publication_expired: e("environment", "The PR preview has expired",
     "GitHub deleted this commit's preview deployment record after its retention period, so Bugspray can no longer prove what the preview serves.",
     `Redeploy the preview. ${RERUN}`),
+  standing_preview_failed: e("environment", "The PR preview deployment failed",
+    "The SPA preview deployment for this commit did not succeed, so there is no preview to test.", `Check the preview deployment run on the PR. ${RERUN}`),
   standing_publication_artifact_missing: e("environment", "The preview publication record is missing",
     "The preview deployment did not leave the artifact Bugspray uses to prove what it published.", `Redeploy the preview. ${RERUN}`),
   automatic_wait_timeout: e("environment", "The suite plan or PR preview never became ready",

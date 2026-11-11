@@ -64,7 +64,10 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
   async function preview(pr: number, candidate: string, revision: string, requireRemaining = false) {
     const p = await policy(); await current(pr, candidate);
     if (await main() !== revision) throw new Error("standing_runner_main_changed");
-    const publications = z.object({ workflow_runs: z.array(z.object({ id: positive, display_title: z.string(), path: z.string(), event: z.string(), created_at: z.iso.datetime(), head_sha: z.string().regex(/^[a-f0-9]{40}$/), head_branch: z.string(), status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, repository: z.object({ id: positive, full_name: z.string() }) })).max(100) }).parse(await actions({ kind: "preview-runs" }, signal())).workflow_runs;
+    // Only runs on the candidate (automatic) or on the current main (comment requests) can qualify. Asking for
+    // exactly those keeps old previews visible however many other PRs deployed since, and keeps stale runs out.
+    const previewRuns = async (headSha: string) => z.object({ workflow_runs: z.array(z.object({ id: positive, display_title: z.string(), path: z.string(), event: z.string(), created_at: z.iso.datetime(), head_sha: z.string().regex(/^[a-f0-9]{40}$/), head_branch: z.string(), status: z.string(), conclusion: z.string().nullable(), run_attempt: positive, repository: z.object({ id: positive, full_name: z.string() }) })).max(100) }).parse(await actions({ kind: "preview-runs", headSha }, signal())).workflow_runs;
+    const publications = [...new Map([...await previewRuns(candidate), ...await previewRuns(revision)].map(r=>[r.id, r])).values()];
     const intent=p.schemaVersion===2?await selection(pr):null;
     let published: typeof publications[number] | undefined, marker: z.infer<typeof publicationSchema> | undefined, newerInFlight = false;
     for (const run of publications.filter(r=>[`SPA preview automatic PR ${pr}`,`SPA preview request PR ${pr}`,`SPA preview refresh PR ${pr}`].includes(r.display_title)&&r.path===".github/workflows/pr-preview-deploy.yml").sort((a,b)=>b.id-a.id)) {
@@ -73,6 +76,8 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       if (run.repository.id!==p.repositoryId || run.repository.full_name.toLowerCase()!==RECORDS_REPOSITORY) throw new Error("standing_publication_repository");
       if (intent?.createdAt && Date.parse(run.created_at)<Date.parse(intent.createdAt)) continue;
       if (run.status!=="completed") { newerInFlight=true; continue; }
+      // A failed automatic deployment of this commit will not be retried by itself: say so now, not after the wait.
+      if (["failure","timed_out","cancelled","startup_failure"].includes(String(run.conclusion)) && automatic && run.head_sha===candidate && !newerInFlight) throw new Error("standing_preview_failed");
       if (run.conclusion!=="success") continue;
       const raw=await artifact(run.id,"bugspray-preview-publication","bugspray-preview.json",true);
       // The automatic publisher always uploads its marker, so a successful run without one means GitHub's

@@ -41,6 +41,7 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname.includes("/collaborators/")) return Response.json({permission:url.pathname.includes("triage-user")?"triage":"write"});
   if (/\/actions\/(?:workflows\/[^/]+\/)?runs$/.test(url.pathname)) {
     assert.equal(url.searchParams.get("per_page"),"100","Keep the full existing search window");
+    if (url.pathname.includes("pr-preview-deploy")) assert.equal(url.searchParams.get("head_sha"),f.control.runnerCommit,"Preview runs are looked up by commit, never by recency across all PRs");
     return mode === "oversize-run-list" ? new Response(" ".repeat(4*1024*1024+1)) : Response.json(fullRunPage);
   }
   if (url.pathname.endsWith("/dispatches")) {
@@ -75,7 +76,7 @@ try {
   for (const [next, code] of [["rate-limited","records_github_rate_limited"],["secondary-limit","records_github_rate_limited"],["forbidden","records_github_http_403"]]) {
     mode=next;await assert.rejects(actions({kind:"main"},signal),new RegExp(`^Error: ${code}$`),"Rate limits are told apart from a refused permission");mode="normal";
   }
-  for (const operation of [{kind:"preview-runs"} as const,{kind:"runs"} as const,{kind:"baseline",candidate:f.control.runnerCommit} as const]) {
+  for (const operation of [{kind:"preview-runs",headSha:f.control.runnerCommit} as const,{kind:"runs"} as const,{kind:"baseline",candidate:f.control.runnerCommit} as const]) {
     assert.deepEqual(await actions(operation,signal),fullRunPage,"All 100 metadata records survive transport; provider still owns trust checks");
     assert.equal(permission,JSON.stringify({actions:"read"}));
     mode="oversize-run-list";await assert.rejects(actions(operation,signal),/Response exceeds the read limit/);mode="normal";

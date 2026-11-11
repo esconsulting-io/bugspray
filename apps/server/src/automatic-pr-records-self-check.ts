@@ -12,7 +12,7 @@ const f = await recordsPilotFixture();
 let explicitPair = false, pairedExpiry = f.control.preview.api.expiresAt, proofReads = 0;
 let defaultMode = false, proofUnavailable = false, proofChanged = false, proofStale = false, fixturesMissing = false;
 let enabled = true, stale = false, wrongActor = false, duplicate = false, outcome: "passed" | "failed" = "passed", markerSha = f.input.candidate.headCommit;
-let publicationEvent: string | undefined = "pull_request_target", publicationArtifactReads = 0, publicationExpired = false, refreshInFlight = false;
+let publicationEvent: string | undefined = "pull_request_target", publicationArtifactReads = 0, publicationExpired = false, refreshInFlight = false, previewConclusion = "success";
 let dispatched = 0, checks = 0, request: SuiteCiRequest;
 let authorization: unknown, fixtureOverride: unknown;
 let p = { ...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.v1.json", import.meta.url), "utf8")), enabled: true, expiresAt: new Date(f.time+3600000).toISOString(), allowedApiPrs: [5600], defaultApiPr: 5600, dispatcher: { id: 123, login: "synthetic[bot]", type: "Bot" } };
@@ -25,7 +25,9 @@ const actions: RecordsActions = async operation => {
     case "run": return operation.runId===10?{...run,id:10,path:".github/workflows/pr-preview-deploy.yml",event:"pull_request_target",display_title:`SPA preview automatic PR ${f.control.declaration.pr}`}:{...run,id:operation.runId,path:operation.runId===999?".github/workflows/unrelated.yml":run.path,display_title:`Records request ${request.requestId}`};
     case "selection": return {commentId:1,backend:(defaultMode&&!explicitPair)?{kind:"dev-next",origin:"https://api.next.syncly-dev.net"}:{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}};
     case "pr": return {number:f.control.declaration.pr,state:"open",draft:false,base:{ref:"main",repo:{id:341532874}},head:{sha:stale?"f".repeat(40):f.input.candidate.headCommit,repo:{id:341532874}}};
-    case "preview-runs": return {workflow_runs:[...(refreshInFlight?[{...run,id:20,event:"pull_request_target",status:"in_progress",conclusion:null,path:".github/workflows/pr-preview-deploy.yml",display_title:`SPA preview refresh PR ${f.control.declaration.pr}`}]:[]),{...run,event:publicationEvent,id:10,path:".github/workflows/pr-preview-deploy.yml",display_title:`SPA preview automatic PR ${f.control.declaration.pr}`} ]};
+    case "preview-runs": return {workflow_runs:[...(refreshInFlight?[{...run,id:20,event:"pull_request_target",head_sha:f.input.candidate.headCommit,status:"in_progress",conclusion:null,path:".github/workflows/pr-preview-deploy.yml",display_title:`SPA preview refresh PR ${f.control.declaration.pr}`}]:[]),{...run,event:publicationEvent,id:10,head_sha:f.input.candidate.headCommit,conclusion:previewConclusion,path:".github/workflows/pr-preview-deploy.yml",display_title:`SPA preview automatic PR ${f.control.declaration.pr}`},
+      // A skipped comment request from an older main: GitHub returns it only when asked for that older commit.
+      {...run,id:40,event:"issue_comment",head_sha:"e".repeat(40),conclusion:"skipped",path:".github/workflows/pr-preview-deploy.yml",display_title:`SPA preview request PR ${f.control.declaration.pr}`}].filter(r=>r.head_sha===operation.headSha)};
     case "baseline": return {workflow_runs:[{...run,path:".github/workflows/pr-build-main.yml",head_sha:f.input.candidate.headCommit}]};
     case "artifacts": return {artifacts: operation.runId===10 ? publicationExpired ? [] : [{id:11,name:`spa-preview-${f.control.declaration.pr}-10`,expired:false,size_in_bytes:123},{id:12,name:"bugspray-preview-publication",expired:false,size_in_bytes:123}] : [{id:31,name:`records-ci-${request.requestId}`,expired:false,size_in_bytes:1000}]};
     case "artifact": if (operation.runId===10) publicationArtifactReads++; return {text:JSON.stringify(operation.file==="bugspray-preview.json"? {schemaVersion:defaultMode?2:1,candidate:markerSha,pullRequestNumber:f.control.declaration.pr,previewRunId:10,...(defaultMode?{backend:explicitPair?{kind:"api-pr",apiPr:5600,origin:"https://api-pr-5600.syncly-dev.net"}:{kind:"dev-next",origin:"https://api.next.syncly-dev.net"}}:{apiPr:5600})} : {schemaVersion:1,authorization,request,...(defaultMode&&!fixturesMissing?{fixtures:fixtureOverride??fixtures}:{}),result:{schemaVersion:1,requestId:request.requestId,attempt:1,runId:"30",runAttempt:1,artifactUrl:"https://github.com/SynclyUS/snc-spa/actions/runs/30/attempts/1",before:request.environment,after:request.environment,outcomes:request.suiteIds.map(suiteId=>({suiteId,status:outcome,tests:1,skipped:0,durationMs:1,detail:"Synthetic provider result"}))}})};
@@ -76,12 +78,15 @@ for (const event of ["pull_request", "workflow_dispatch", undefined]) {
   assert.equal(checks,1,"Untrusted publication must not publish success");
 }
 publicationEvent="pull_request_target";
-// GitHub deletes the publication artifacts after their retention: fail with a code, never wait forever.
-publicationExpired=true;
-await assert.rejects(provider.preview(request.pullRequestNumber,f.input.candidate.headCommit,f.control.runnerCommit),/^Error: standing_preview_publication_expired$/);
-refreshInFlight=true;
-assert.equal(await provider.preview(request.pullRequestNumber,f.input.candidate.headCommit,f.control.runnerCommit),null,"A newer refresh still running is waited for");
-publicationExpired=false;refreshInFlight=false;
+// Expired publication artifacts and a failed deployment of this commit both fail with a code, never wait an hour;
+// a newer refresh still running is waited for instead.
+for (const [expired, conclusion, code] of [[true, "success", "standing_preview_publication_expired"], [false, "failure", "standing_preview_failed"]] as const) {
+  publicationExpired=expired;previewConclusion=conclusion;
+  await assert.rejects(provider.preview(request.pullRequestNumber,f.input.candidate.headCommit,f.control.runnerCommit),new RegExp(`^Error: ${code}$`));
+  refreshInFlight=true;
+  assert.equal(await provider.preview(request.pullRequestNumber,f.input.candidate.headCommit,f.control.runnerCommit),null,"A newer refresh still running is waited for");
+  publicationExpired=false;refreshInFlight=false;previewConclusion="success";
+}
 outcome="failed";await assert.rejects(provider.publish(request.pullRequestNumber,f.input.candidate.headCommit,value.authorization.policyDigest,"passed",request));assert.equal(checks,1);outcome="passed";
 wrongActor=true;await assert.rejects(provider.transport.readResult(request));wrongActor=false;
 duplicate=true;await assert.rejects(provider.transport.readResult(request));duplicate=false;
