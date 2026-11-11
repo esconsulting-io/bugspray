@@ -979,6 +979,13 @@ async function tryNotifySlackFinding(
   }
 }
 
+/** Reposts an existing finding on request; an explicit send overrides the agent's notifySlack opt-out. */
+async function sendFindingToSlack(id: string, publicUrl: (publicNumber: number) => string) {
+  const finding = getFinding(id);
+  if (!finding || finding.archivedAt) throw new HttpError(404, "Finding not found.");
+  await notifySlackFinding(finding.id, finding, publicUrl(finding.publicNumber));
+}
+
 /** Posts the finding card to the configured channel and throws when Slack is unavailable or rejects it. */
 async function notifySlackFinding(
   findingId: string,
@@ -2937,6 +2944,12 @@ app.post("/api/findings/:id/comments", (req, res) => {
   res.status(201).json(getFindingActivity(finding.id)[0]);
 });
 
+// Express 5 forwards a rejected handler promise to the error middleware.
+app.post("/api/findings/:id/slack", async (req, res) => {
+  await sendFindingToSlack(req.params.id, (publicNumber) => findingPublicUrl(req, publicNumber));
+  res.status(201).json({ sent: true });
+});
+
 app.delete("/api/findings/:id", (req, res, next) => {
   try {
     const finding = getFinding(req.params.id);
@@ -2986,18 +2999,6 @@ app.post("/api/findings/:id/linear", async (req, res, next) => {
       responseAttribution(res)
     );
     res.status(201).json({ created: true, issue });
-  } catch (error) {
-    next(error);
-  }
-});
-
-app.post("/api/findings/:id/slack", async (req, res, next) => {
-  try {
-    const finding = getFinding(req.params.id);
-    if (!finding || finding.archivedAt) return res.status(404).json({ error: "Finding not found." });
-    // An explicit send overrides the submitting agent's notifySlack opt-out.
-    await notifySlackFinding(finding.id, finding, findingPublicUrl(req, finding.publicNumber));
-    res.status(201).json({ sent: true });
   } catch (error) {
     next(error);
   }

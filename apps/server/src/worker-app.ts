@@ -4116,6 +4116,14 @@ async function tryNotifyWorkerSlackFinding(
   }
 }
 
+/** Reposts an existing finding on request; an explicit send overrides the agent's notifySlack opt-out. */
+async function sendWorkerFindingToSlack(env: BugsprayBindings, id: string) {
+  const finding = await getWorkerFinding(env, id);
+  if (!finding || finding.archivedAt) throw new HttpError(404, "Finding not found.");
+  await notifyWorkerSlackFinding(env, finding.id, finding);
+  return finding.id;
+}
+
 /** Posts the finding card to the configured channel and throws when Slack is unavailable or rejects it. */
 async function notifyWorkerSlackFinding(
   env: BugsprayBindings,
@@ -4568,15 +4576,6 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     res.status(201).json({ created: true, issue: created });
   }));
 
-  app.post("/api/findings/:id/slack", asyncRoute(async (req, res) => {
-    const finding = await getFinding(routeParam(req.params.id));
-    if (!finding || finding.archivedAt) return res.status(404).json({ error: "Finding not found." });
-    // An explicit send overrides the submitting agent's notifySlack opt-out.
-    await notifyWorkerSlackFinding(env, finding.id, finding);
-    await writeAuditEvent(env, responseActor(res), "SEND_SLACK_FINDING", finding.id, 201);
-    res.status(201).json({ sent: true });
-  }));
-
   app.post("/api/findings/:id/github", asyncRoute(async (req, res) => {
     const finding = await getFinding(routeParam(req.params.id));
     if (!finding) return res.status(404).json({ error: "Finding not found." });
@@ -4594,6 +4593,12 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
 
   app.post("/api/findings/:id/repro", asyncRoute(async (req, res) => {
     res.status(202).json(await startWorkerFindingRepro(env, routeParam(req.params.id)));
+  }));
+
+  app.post("/api/findings/:id/slack", asyncRoute(async (req, res) => {
+    const findingId = await sendWorkerFindingToSlack(env, routeParam(req.params.id));
+    await writeAuditEvent(env, responseActor(res), "SEND_SLACK_FINDING", findingId, 201);
+    res.status(201).json({ sent: true });
   }));
 
   app.post("/api/findings/:id/fix-verifications", asyncRoute(async (req, res) => {
