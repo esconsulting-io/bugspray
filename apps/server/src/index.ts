@@ -2,6 +2,8 @@ import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackActionRoute } from "./slack-action-route.js";
 import { readFixAgentConfig } from "./fix-agent.js";
+import { createSlackFixSettings } from "./slack-fix-settings.js";
+import { registerSlackFixSettingsRoutes, registerSlackFixHandoffRoute } from "./slack-fix-routes.js";
 import { directRecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -704,6 +706,13 @@ ensureColumn("settings", "slack_channel_name", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "slack_setup_state_hash", "TEXT");
 ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0051_slack_finding_actions.sql"), "utf8"));
+if (!db.prepare("PRAGMA table_info(finding_fix_runs)").all().some(row => row.name === "fix_provider")) {
+  inTransaction(db, () => db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0054_slack_fix_settings.sql"), "utf8")));
+}
+const fixKeyPath = path.join(DATA_DIR, "slack-fix-key");
+if (!fs.existsSync(fixKeyPath)) fs.writeFileSync(fixKeyPath, crypto.randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
+fs.chmodSync(fixKeyPath, 0o600);
+const fixDataKey = fs.readFileSync(fixKeyPath, "utf8").trim();
 db.prepare(`UPDATE repro_runs
   SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
   WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();
@@ -1821,11 +1830,13 @@ app.all("/mcp", accessControl.requireServiceToken, (_req, res) => {
 });
 
 registerLocalInventoryWebhook(app, candidateInventoryImports, process.env.BUGSPRAY_GITHUB_WEBHOOK_SECRET);
+const cursorProvider = readFixAgentConfig({ BUGSPRAY_FIX_AGENT: process.env.BUGSPRAY_FIX_AGENT,
+  BUGSPRAY_CURSOR_API_KEY: process.env.BUGSPRAY_CURSOR_API_KEY, BUGSPRAY_FIX_REPOSITORY: process.env.BUGSPRAY_FIX_REPOSITORY,
+  BUGSPRAY_FIX_BASE_BRANCH: process.env.BUGSPRAY_FIX_BASE_BRANCH, CURSOR_API_URL: process.env.CURSOR_API_URL });
+const slackFixSettings = createSlackFixSettings(createSqliteCatalogStore(db), cursorProvider, fixDataKey);
 const slackActions = createSlackFindingActions({
   store: createSqliteCatalogStore(db), apiUrl: SLACK_API_URL, publicUrl: PUBLIC_URL || `http://localhost:${PORT}`,
-  fixAgent: readFixAgentConfig({ BUGSPRAY_FIX_AGENT: process.env.BUGSPRAY_FIX_AGENT,
-    BUGSPRAY_CURSOR_API_KEY: process.env.BUGSPRAY_CURSOR_API_KEY, BUGSPRAY_FIX_REPOSITORY: process.env.BUGSPRAY_FIX_REPOSITORY,
-    BUGSPRAY_FIX_BASE_BRANCH: process.env.BUGSPRAY_FIX_BASE_BRANCH, CURSOR_API_URL: process.env.CURSOR_API_URL }),
+  fixAgent: cursorProvider, fixDataKey,
   getFinding, updateFinding: updateLocalFinding,
   token: async () => String(db.prepare("SELECT slack_access_token FROM settings WHERE id=1").get()?.slack_access_token || ""),
   enqueue: async (id) => { setImmediate(() => void slackActions.process(id).catch(error => console.error("Slack action processing failed", error))); }
@@ -1995,6 +2006,8 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
 app.use("/api", accessControl.requireApiAccess);
 
 registerInventoryReadRoute(app, candidateInventoryImports);
+registerSlackFixSettingsRoutes(app, slackFixSettings);
+registerSlackFixHandoffRoute(app, slackFixSettings, getFinding, PUBLIC_URL);
 const suitePlanningCoordinator = createSuitePlanningCoordinator({
   store: createSqliteSuiteRegistryStore(db), imports: candidateInventoryImports,
   catalog: createCatalog(createSqliteCatalogStore(db), { principal: "suite-planner", canWrite: false, baseUrl: PUBLIC_URL || `http://127.0.0.1:${PORT}` }),

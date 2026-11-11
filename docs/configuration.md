@@ -42,7 +42,7 @@ Enable Interactivity in the Slack app and set its Request URL to `https://<broke
 
 New finding cards have `Fix`, `False positive`, and `Assign to me` actions. The clicking person's Slack email must match an existing Bug Spray owner, admin, or reviewer membership. Membership is checked again when queued work executes; a Slack installation alone does not grant product access. A mismatch is reported privately and requires the owner to correct membership or the person's account email. False positives require a reason. Existing historical Slack posts are not rewritten to add buttons.
 
-Configure the fix provider per tenant deployment. Cursor Cloud is the first supported provider:
+Owners and admins choose the workspace-wide action in **Settings → Slack Fix button**. Reviewers can use the configured action but cannot change it or its connections. Existing interactive cards read the current saved choice when their queued click is processed. Until the first save, Cursor uses these deployment defaults:
 
 | Setting | Value |
 | --- | --- |
@@ -51,7 +51,13 @@ Configure the fix provider per tenant deployment. Cursor Cloud is the first supp
 | `BUGSPRAY_FIX_BASE_BRANCH` | Base branch; defaults to `main` |
 | `BUGSPRAY_CURSOR_API_KEY` | Secret API key for that tenant's Cursor account |
 
-For managed tenants, set the non-secret manifest field `fixAgent` to `{ "provider": "cursor", "repository": "https://github.com/example/product", "baseBranch": "main" }`. The tenant configuration generator emits the three non-secret runtime settings. Provision `BUGSPRAY_CURSOR_API_KEY` separately as a tenant Worker secret; never place it in the manifest, repository, or broker. Omitting `fixAgent` leaves fixes unconfigured and the bot explains the missing setup when someone clicks `Fix`.
+For managed tenants, set the non-secret manifest field `fixAgent` to `{ "provider": "cursor", "repository": "https://github.com/example/product", "baseBranch": "main" }`. The tenant configuration generator emits the three non-secret runtime settings. Provision `BUGSPRAY_CURSOR_API_KEY` separately as a tenant Worker secret; never place it in the manifest, repository, or broker. Alternatively, an admin can connect Cursor in Settings. Model and parameter choices come from that account's [Cursor model catalog](https://cursor.com/docs/cloud-agent/api/endpoints). Saved settings override deployment defaults; existing runs retain their launch connection, repository and branch.
+
+The action can also fire a [Claude Code routine API trigger](https://platform.claude.com/docs/en/api/claude-code/routines-fire). Save its official `api.anthropic.com` fire URL and per-routine token. Repository, environment and model belong to the Claude routine; runs use its owner's subscription. The experimental trigger returns a session link and provides no session-status permission or idempotency key. Bugspray labels it `Session created`, does not poll it, and blocks another cloud launch for that finding until it is closed. An uncertain response stays locked for operator investigation.
+
+`Open in Codex`, `Open in Cursor`, `Open in Claude Code`, and `Copy prompt` send the clicking person a private link to the existing finding handoff. The page requires normal Bugspray access; opening a local app or copying the prompt requires a user click there. Additional workspace instructions apply to all actions. Codex Cloud is not offered without an authenticated runner integration.
+
+Provider credentials entered in Settings are write-only and encrypted in the tenant store with `BUGSPRAY_DATA_KEY`. Local servers keep their encryption key in `data/slack-fix-key` (owner-only); retain this file with SQLite backups. Apply migration `0054_slack_fix_settings.sql` before deploying hosted code. Settings saves use a version check so concurrent edits cannot silently overwrite each other.
 
 The [Cursor v1 agent API](https://cursor.com/docs/cloud-agent/api/endpoints) starts a new branch, opens a PR, and skips automatic reviewer requests. Ownership stays with the assigned human. Queued actions and active runs are durable; concurrent clicks reuse the existing run. If a launch response is lost, the run stays `unknown` and blocks another launch until an operator has checked Cursor and reconciled the saved run. Do not clear an unknown run merely to retry: a paid agent may already be running.
 

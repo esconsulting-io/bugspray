@@ -30,6 +30,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
     routePath === "/api/service-tokens" || routePath.startsWith("/api/service-tokens/")
   ) return "owner";
   if (routePath.startsWith("/api/integrations/")) return "admin";
+  if (["/api/slack-fix/settings", "/api/slack-fix/models"].includes(routePath)) return "admin";
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return "read_only";
   if (
     routePath === "/api/settings" ||

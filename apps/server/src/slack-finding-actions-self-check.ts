@@ -91,7 +91,7 @@ for (const adapter of ["sqlite", "d1"] as const) {
     return Response.json({ ok: true, ts: "123.456" });
   };
   const actions = createSlackFindingActions({ store: adapter === "sqlite" ? createSqliteCatalogStore(db) : createD1CatalogStore(createSqliteD1(db) as unknown as D1Database),
-    apiUrl: "https://slack.test", publicUrl: "https://tenant.example.com", getFinding,
+    apiUrl: "https://slack.test", publicUrl: "https://tenant.example.com", getFinding, fixDataKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     fixAgent: readFixAgentConfig({ BUGSPRAY_FIX_AGENT: "cursor", BUGSPRAY_CURSOR_API_KEY: "test-cursor-key",
       BUGSPRAY_FIX_REPOSITORY: "https://github.com/example/product", CURSOR_API_URL: "https://cursor.test" }),
     token: async () => "test-token", enqueue: async id => { queue.push(id); },

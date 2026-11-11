@@ -1,5 +1,7 @@
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
+import { createSlackFixSettings } from "./slack-fix-settings.js";
+import { registerSlackFixSettingsRoutes, registerSlackFixHandoffRoute } from "./slack-fix-routes.js";
 import { registerSlackActionRoute } from "./slack-action-route.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
@@ -877,6 +879,9 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   registerPublicSlackRoutes(app, env);
   registerPublicLinearRoutes(app, env);
   app.use("/api", accessControl.requireApiAccess);
+  const slackFixSettings = createSlackFixSettings(createD1CatalogStore(env.DB), readFixAgentConfig(env), env.BUGSPRAY_DATA_KEY);
+  registerSlackFixSettingsRoutes(app, slackFixSettings);
+  registerSlackFixHandoffRoute(app, slackFixSettings, getFinding, env.QA_SUITE_PUBLIC_URL);
   registerCatalogRoutes(app, createD1CatalogStore(env.DB), env.QA_SUITE_PUBLIC_URL, { videoStorage: r2CatalogVideoStorage(env), downloadKey: env.QA_SUITE_TOKEN });
 
   registerApplicationRoutes(app, env, upload, {
@@ -4487,7 +4492,7 @@ export async function cancelWorkerRepro(
 export function workerSlackFindingActions(env: BugsprayBindings) {
   return createSlackFindingActions({
     store: createD1CatalogStore(env.DB), apiUrl: slackApiUrl(env), publicUrl: env.QA_SUITE_PUBLIC_URL,
-    fixAgent: readFixAgentConfig(env), getFinding: id => getWorkerFinding(env, id),
+    fixAgent: readFixAgentConfig(env), fixDataKey: env.BUGSPRAY_DATA_KEY, getFinding: id => getWorkerFinding(env, id),
     updateFinding: (id, body, actor, expectedStatus) => updateWorkerFinding(env, id, body, actor, expectedStatus),
     token: async () => {
       const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id=1");
