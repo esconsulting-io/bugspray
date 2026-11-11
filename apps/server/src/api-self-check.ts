@@ -1416,6 +1416,14 @@ test("wait for cancellation", async () => {
   );
   assert.equal((await json<FindingDetail>(`${baseUrl}/api/findings/${mutedFinding.id}`)).notifySlack, false);
   assert.equal(slackRequests.filter(({ pathname }) => pathname === "/chat.postMessage").length, slackPostCount);
+  assert.deepEqual(
+    await json(`${baseUrl}/api/findings/${mutedFinding.id}/slack`, { method: "POST" }, 201),
+    { sent: true },
+    "an explicit send posts a finding that its agent muted"
+  );
+  assert.ok(slackRequests.some(({ pathname, body }) =>
+    pathname === "/chat.postMessage" && String(body.text || "").includes("Muted Slack finding")));
+  await json(`${baseUrl}/api/findings/finding_missing/slack`, { method: "POST" }, 404);
   const mutedCleanupDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
   mutedCleanupDb.prepare("DELETE FROM findings WHERE id = ?").run(mutedFinding.id);
   mutedCleanupDb.prepare("DELETE FROM ingestion_events WHERE finding_id = ?").run(mutedFinding.id);

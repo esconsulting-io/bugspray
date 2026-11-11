@@ -4110,52 +4110,62 @@ async function tryNotifyWorkerSlackFinding(
 ) {
   if (finding.notifySlack === false) return;
   try {
-    const settings = await first(
-      env.DB,
-      "SELECT slack_access_token, slack_channel_id FROM settings WHERE id = 1"
-    );
-    const encryptedToken = String(settings?.slack_access_token || "");
-    const channelId = String(settings?.slack_channel_id || "");
-    if (!encryptedToken || !channelId) return;
-    const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
-    const videoRow = await first(
-      env.DB,
-      `SELECT a.*, r.summary AS repro_summary FROM artifacts a
-       LEFT JOIN repro_runs r ON r.id = a.repro_run_id
-       WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
-       ORDER BY a.created_at DESC LIMIT 1`,
-      [findingId, findingId]
-    );
-    const video = videoRow?.object_key
-      ? {
-          filename: String(videoRow.filename),
-          sizeBytes: Number(videoRow.size_bytes),
-          mimeType: videoRow.mime_type ? String(videoRow.mime_type) : null,
-          reproSummary: String(videoRow.repro_summary || ""),
-          body: async () => {
-            const videoObject = await env.ARTIFACTS.get(String(videoRow.object_key));
-            if (!videoObject) throw new Error("The finding video is missing from artifact storage.");
-            return videoObject.body as unknown as BodyInit;
-          }
-        }
-      : undefined;
-    const current = await getWorkerFinding(env, findingId);
-    const actions = workerSlackFindingActions(env);
-    await postFindingToSlack(
-      slackApiUrl(env),
-      accessToken,
-      channelId,
-      current || finding,
-      `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
-      video,
-      notificationKind,
-      current && (env.BUGSPRAY_SLACK_SIGNING_SECRET || env.INTEGRATION_BROKER) ? {
-        blocks: await actions.blocks(current), remember: ts => actions.remember(current, channelId, ts)
-      } : undefined
-    );
+    await notifyWorkerSlackFinding(env, findingId, finding, notificationKind);
   } catch (error) {
     console.error(`Could not notify Slack for finding ${findingId}:`, error instanceof Error ? error.message : error);
   }
+}
+
+/** Posts the finding card to the configured channel and throws when Slack is unavailable or rejects it. */
+async function notifyWorkerSlackFinding(
+  env: BugsprayBindings,
+  findingId: string,
+  finding: Pick<Finding, "publicNumber" | "title" | "severity" | "agentName" | "url">,
+  notificationKind: WorkerSlackFindingNotificationKind = "new"
+) {
+  const settings = await first(
+    env.DB,
+    "SELECT slack_access_token, slack_channel_id FROM settings WHERE id = 1"
+  );
+  const encryptedToken = String(settings?.slack_access_token || "");
+  const channelId = String(settings?.slack_channel_id || "");
+  if (!encryptedToken || !channelId) throw new HttpError(409, "Connect Slack and choose a channel in Settings first.");
+  const accessToken = await decryptJson<string>(env.BUGSPRAY_DATA_KEY, encryptedToken);
+  const videoRow = await first(
+    env.DB,
+    `SELECT a.*, r.summary AS repro_summary FROM artifacts a
+     LEFT JOIN repro_runs r ON r.id = a.repro_run_id
+     WHERE a.kind = 'video' AND a.size_bytes > 0 AND (a.finding_id = ? OR r.finding_id = ?)
+     ORDER BY a.created_at DESC LIMIT 1`,
+    [findingId, findingId]
+  );
+  const video = videoRow?.object_key
+    ? {
+        filename: String(videoRow.filename),
+        sizeBytes: Number(videoRow.size_bytes),
+        mimeType: videoRow.mime_type ? String(videoRow.mime_type) : null,
+        reproSummary: String(videoRow.repro_summary || ""),
+        body: async () => {
+          const videoObject = await env.ARTIFACTS.get(String(videoRow.object_key));
+          if (!videoObject) throw new Error("The finding video is missing from artifact storage.");
+          return videoObject.body as unknown as BodyInit;
+        }
+      }
+    : undefined;
+  const current = await getWorkerFinding(env, findingId);
+  const actions = workerSlackFindingActions(env);
+  await postFindingToSlack(
+    slackApiUrl(env),
+    accessToken,
+    channelId,
+    current || finding,
+    `${env.QA_SUITE_PUBLIC_URL}${findingPath(finding.publicNumber)}`,
+    video,
+    notificationKind,
+    current && (env.BUGSPRAY_SLACK_SIGNING_SECRET || env.INTEGRATION_BROKER) ? {
+      blocks: await actions.blocks(current), remember: ts => actions.remember(current, channelId, ts)
+    } : undefined
+  );
 }
 
 async function logIngestionEvent(
@@ -4556,6 +4566,15 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     );
     await writeAuditEvent(env, actor, "CREATE_LINEAR_ISSUE", `${finding.id}:${created.identifier}`, 201);
     res.status(201).json({ created: true, issue: created });
+  }));
+
+  app.post("/api/findings/:id/slack", asyncRoute(async (req, res) => {
+    const finding = await getFinding(routeParam(req.params.id));
+    if (!finding || finding.archivedAt) return res.status(404).json({ error: "Finding not found." });
+    // An explicit send overrides the submitting agent's notifySlack opt-out.
+    await notifyWorkerSlackFinding(env, finding.id, finding);
+    await writeAuditEvent(env, responseActor(res), "SEND_SLACK_FINDING", finding.id, 201);
+    res.status(201).json({ sent: true });
   }));
 
   app.post("/api/findings/:id/github", asyncRoute(async (req, res) => {
