@@ -86,7 +86,12 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const fresh = await policy().catch(() => null);
     return !!fresh && fresh.digest === p.digest && fresh.runnerCommit !== p.runnerCommit;
   }
+  // Only in-flight work restarts on a runner merge. A failed check stays failed (the next pass still
+  // dispatches once a preview is ready), and a wait keeps its deadline, so merges cannot extend it.
   async function replan(p: Policy, pr: number, candidate: string, token: string) {
+    const state = String((await read(p, pr, candidate))?.state);
+    if (state === "blocked") return;
+    if (state === "waiting_plan" || state === "waiting_preview") { await update(p, pr, candidate, token, state, RUNNER_MOVED); return; }
     await providers.publish(pr, candidate, p.digest, "pending").catch(() => console.warn("Automatic PR check publication unavailable", { kind: "provider_unavailable" }));
     await update(p, pr, candidate, token, "waiting_preview", RUNNER_MOVED, true);
   }

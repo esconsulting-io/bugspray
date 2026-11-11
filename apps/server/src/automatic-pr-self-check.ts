@@ -46,7 +46,7 @@ async function fixture(version2=false) {
     metrics: ()=>({ planned,dispatched,dispatchedRequest }), preview: ()=>{previewReady=true;}, pendingSelection: ()=>{previewReady=false;}, pair: ()=>{
       environment={...environment,deploymentId:"paired-api-publication",services:environment.services.map(v=>v.service==="api"?{...v,revision:`sha256:${"e".repeat(64)}`,servedCommit:"f".repeat(40)}:v)};
       deliveryPolicy={...deliveryPolicy,compatibility:[{service:"api",revision:`sha256:${"e".repeat(64)}`,evidenceDigest:"f".repeat(64)}]};previewReady=true;
-    }, mergeMain: (on?: "preview" | "readResult", to = "c".repeat(40)) => { if (on) merges.push({ on, to }); else main = to; return to; }, result: ()=>{available=true;}, partial: ()=>{partial=true;}, failDispatch: ()=>{failDispatch=true;}, failPlan: ()=>{failPlan=true;}, disable: ()=>{policy={...policy,enabled:false};}, expire: ()=>{time+=3600001;}, advance: ()=>{time+=1000;} };
+    }, mergeMain: (on?: "preview" | "readResult", to = "c".repeat(40)) => { if (on) merges.push({ on, to }); else main = to; return to; }, result: ()=>{available=true;}, partial: ()=>{partial=true;}, failDispatch: ()=>{failDispatch=true;}, failPlan: ()=>{failPlan=true;}, disable: ()=>{policy={...policy,enabled:false};}, expire: ()=>{time+=3600001;}, advance: ()=>{time+=1000;}, later: (ms: number)=>{time+=ms;} };
 }
 {
   const x = await fixture();
@@ -158,6 +158,22 @@ for(const failed of [true,false]) {
     x.advance();await x.flow.reconcile();assert.equal(x.state(),"waiting_preview","Re-plan after a runner merge gets its own deadline");
   }finally{x.db.close();}
 }
+// snc-spa PRs 3635-3640 got a new hour-long pending check after every main merge although their checks had already failed.
+for (const failed of [true, false]) {
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+    if (failed) {
+      x.expire();await x.flow.reconcile();assert.equal(x.checks.at(-1),"failed");const before=x.checks.length;
+      x.mergeMain("preview");await x.flow.reconcile();
+      assert.equal(x.state(),"blocked");assert.ok(!x.checks.slice(before).includes("pending"),"A runner merge does not reopen a failed check");
+      x.preview();x.result();x.advance();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"A failed check still runs once its preview is ready");
+    } else {
+      x.later(1800000);x.mergeMain("preview");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+      x.later(1800001);await x.flow.reconcile();assert.equal(x.state(),"blocked","A runner merge does not extend a wait's deadline");
+      assert.equal(x.published.at(-1)?.detail?.cause,"automatic_wait_timeout");
+    }
+  }finally{x.db.close();}
+}
 {
   const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.providers.executionState=async()=>({state:"pending",failed:false});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.expire();await x.flow.reconcile();assert.equal(x.state(),"failed","Ambiguous/no-result request must reach bounded non-green evidence deadline");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
 }
@@ -204,4 +220,4 @@ for (const on of [undefined, "preview", "readResult"] as const) {
     assert.equal((await x.flow.report(x.snapshot.number))!.attempts.find(a=>a.request.requestId===original.requestId)!.status,"superseded");
   }finally{x.db.close();}
 }
-console.log("Automatic PR orchestration: durable per-environment dedupe, same-SHA selection transition, resumable open-PR discovery, bounded terminal failures, restart fallback, readiness join, scope/eligibility, expiry, supersession, ambiguous delivery, full-three result collection, runner-main moves re-plan instead of failing passed; synthetic providers, no model or live executions");
+console.log("Automatic PR orchestration: durable per-environment dedupe, same-SHA selection transition, resumable open-PR discovery, bounded terminal failures, restart fallback, readiness join, scope/eligibility, expiry, supersession, ambiguous delivery, full-three result collection, runner-main moves re-plan instead of failing passed without reopening failed checks or extending waits; synthetic providers, no model or live executions");
