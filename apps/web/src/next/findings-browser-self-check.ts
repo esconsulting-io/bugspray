@@ -125,6 +125,10 @@ await withCatalogServer(async (base, directory) => {
     await expect(page.getByRole("definition").filter({ hasText: "Synthetic timing fixture only" })).toBeVisible();
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(2);
     await player.hover();
+    await page.locator('[data-repro-step-marker="2"]').hover();
+    const tooltip = page.locator('[data-repro-step-tooltip="2"]');
+    await expect(tooltip).toHaveCSS("opacity", "1");
+    assert.notEqual(await tooltip.evaluate((element) => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)", "Step labels need a solid contrasting background");
     await page.locator('[data-repro-step-marker="2"]').click();
     await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).currentTime)).toBeGreaterThanOrEqual(1.49);
     await page.getByRole("button", { name: "Reported video", exact: true }).click();

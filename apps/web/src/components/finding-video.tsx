@@ -38,10 +38,10 @@ export function FindingVideo({ artifact, downloadArtifact, theaterMode, onToggle
                 <span
                   data-repro-step-tooltip={timing.index}
                   className={cn(
-                  "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md border border-white/15 bg-slate-950/95 px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-lg transition duration-150 group-hover/marker:-translate-y-0.5 group-hover/marker:opacity-100 group-focus-visible/marker:-translate-y-0.5 group-focus-visible/marker:opacity-100",
+                  "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md border border-white/15 bg-[#171717] px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-lg transition duration-150 group-hover/marker:-translate-y-0.5 group-hover/marker:opacity-100 group-focus-visible/marker:-translate-y-0.5 group-focus-visible/marker:opacity-100",
                   percent < 8 ? "left-0" : percent > 92 ? "right-0" : "left-1/2 -translate-x-1/2"
                 )} aria-hidden="true">
-                  Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
+                  Step {timing.index} <span className="ml-1 font-mono text-[#d4d4d4]">{formatVideoTime(time)}</span>
                 </span>
                 <span className={cn(
                   "inline-flex h-1 rounded-[1px] shadow-[0_0_0_1px_rgba(0,0,0,0.4)] transition-all group-hover:h-2",
