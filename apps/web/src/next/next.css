@@ -1,5 +1,6 @@
 /* Bugspray's new view: Acorn's neutral theme defaults with the host font and shell geometry from the Paper redesign. */
 .bugspray-next {
+  position: relative;
   --bugspray-next-sidebar-width: 240px;
   --bugspray-next-header-height: 57px;
   --bugspray-next-subtle: #f4f4f5;
@@ -11,6 +12,7 @@
   --acorn-textarea-focus-color: var(--bugspray-next-focus);
   --acorn-select-focus-color: var(--bugspray-next-focus);
   block-size: 100vh;
+  overflow: clip;
   background: #ffffff;
   color: #171717;
   font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -73,6 +75,10 @@
 }
 
 /* Pages show their own range summary beside Pagination; keep Acorn's page summary for assistive technology only. */
+.bugspray-next acorn-pagination {
+  position: relative;
+}
+
 .bugspray-next acorn-pagination [data-acorn-pagination-summary] {
   position: absolute;
   inline-size: 1px;
@@ -88,6 +94,7 @@
   flex-direction: column;
   min-block-size: 0;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .bugspray-next-mono {

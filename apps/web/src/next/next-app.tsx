@@ -1,6 +1,6 @@
 import "./acorn";
 import type { FindingListResponse, TenantRole } from "@shared/types";
-import { Bug, ChevronsUpDown, MessageSquare, Package, Settings, SquareCheckBig, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
+import { Bug, ChevronsUpDown, MessageSquare, Package, Settings, ShieldCheck, SquareCheckBig, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -45,7 +45,7 @@ function roleLabel(role: TenantRole | undefined) {
   return role === "read_only" ? "Read only" : role.charAt(0).toUpperCase() + role.slice(1);
 }
 
-function ApplicationNavigation({ pathname, user, findingsTotal }: { pathname: string; user: NextUser; findingsTotal: number | null }) {
+function ApplicationNavigation({ pathname, user, findingsTotal, showAdmin }: { pathname: string; user: NextUser; findingsTotal: number | null; showAdmin: boolean }) {
   const { search } = useLocation();
   const workspace: Destination[] = [
     { label: "Findings", to: "/next", icon: TriangleAlert, count: findingsTotal, current: (path) => path === "/next" || path.startsWith("/next/findings") },
@@ -59,6 +59,7 @@ function ApplicationNavigation({ pathname, user, findingsTotal }: { pathname: st
     { label: "Settings", to: "/next/settings", icon: Settings, current: (path) => path.startsWith("/next/settings") },
     { label: "Classic view", to: classicPathFor(pathname) + search, icon: Undo2, current: () => false }
   ];
+  if (showAdmin) bottom.unshift({ label: "Admin dashboard", to: "/admin", icon: ShieldCheck, current: () => false });
 
   return (
     <acorn-navigation slot="application-navigation" class="bugspray-next-navigation">
@@ -100,6 +101,8 @@ const shortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctr
 /** Searches findings from any new-view page; ⌘K / Ctrl+K focuses it. */
 function HeaderSearch() {
   const navigate = useNavigate();
+  const pathname = useLocation().pathname.replace(/\/$/, "");
+  const localSearch = pathname === "/next" || pathname.startsWith("/next/findings/");
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
@@ -111,6 +114,7 @@ function HeaderSearch() {
     return () => window.removeEventListener("keydown", focusSearch);
   }, []);
 
+  if (localSearch) return null;
   return (
     <form
       role="search"
@@ -134,7 +138,7 @@ function HeaderSearch() {
   );
 }
 
-export default function NextApp({ user }: { user: NextUser }) {
+export default function NextApp({ user, showAdmin }: { user: NextUser; showAdmin: boolean }) {
   const pathname = useLocation().pathname;
   const [breadcrumbs, setBreadcrumbs] = useState<HTMLElement | null>(null);
   const [actions, setActions] = useState<HTMLElement | null>(null);
@@ -150,7 +154,7 @@ export default function NextApp({ user }: { user: NextUser }) {
   return (
     <div className="bugspray-next">
       <acorn-app-layout>
-        <ApplicationNavigation pathname={pathname} user={user} findingsTotal={findingsTotal} />
+        <ApplicationNavigation pathname={pathname} user={user} findingsTotal={findingsTotal} showAdmin={showAdmin} />
         <div className="bugspray-next-workspace">
           <acorn-surface-header breadcrumbs>
             <acorn-breadcrumb slot="breadcrumbs">
@@ -164,7 +168,7 @@ export default function NextApp({ user }: { user: NextUser }) {
           <ShellHeaderContext.Provider value={{ breadcrumbs, actions }}>
             <main className="bugspray-next-content">
               <Routes>
-                <Route path="/next" element={<FindingsHomePage />} />
+                <Route path="/next" element={<FindingsHomePage canContribute={canAuthor} />} />
                 <Route path="/next/findings/:id" element={<FindingReviewPage canContribute={canAuthor} />} />
                 <Route path="/next/products" element={<ProductsPage canAuthor={canAuthor} />} />
                 <Route path="/next/settings" element={<SettingsPage />} />
@@ -172,7 +176,7 @@ export default function NextApp({ user }: { user: NextUser }) {
                 <Route path="/next/products/:productId/areas/:areaId" element={<ProductDetailPage canAuthor={canAuthor} />} />
                 <Route path="/next/products/:productId/workflows/:workflowId" element={<WorkflowPage canAuthor={canAuthor} />} />
                 <Route path="/next/test-suites" element={<TestSuitesPage />} />
-                <Route path="/next/*" element={<FindingsHomePage />} />
+                <Route path="/next/*" element={<FindingsHomePage canContribute={canAuthor} />} />
               </Routes>
             </main>
           </ShellHeaderContext.Provider>

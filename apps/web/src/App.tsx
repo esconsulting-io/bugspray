@@ -94,7 +94,8 @@ import {
 import { oauthReturnPath } from "./oauth-return";
 import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
 import { AdminPage } from "./admin-page";
-import { VideoPlayer } from "./components/video-player";
+import { FindingVideo } from "./components/finding-video";
+import { CommitSha, PullRequestLink, pullRequestLabel } from "./components/pull-request-link";
 import { CatalogWorkflowPage } from "./catalog-workflow-page";
 import { CatalogPage } from "./catalog-page";
 import { CatalogShell } from "./catalog-ui";
@@ -104,7 +105,7 @@ import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
-import { activeReproStepIndex, formatVideoTime } from "@shared/video";
+import { formatVideoTime } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
 import { nextPathFor } from "./next/paths";
@@ -115,6 +116,7 @@ import {
   lastReproFilterOptions,
   mergeFindingPages,
   nextFindingsSort,
+  writeFindingsSort,
   readFindingsQuery,
   reproStateLabel,
   sideFindingsParams,
@@ -214,7 +216,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
   if (pathname === "/next" || pathname.startsWith("/next/")) {
     return <Suspense fallback={<div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading the new view…</div>}>
       <RouteScrollManager />
-      <NextApp user={session.user} />
+      <NextApp user={session.user} showAdmin={showAdmin} />
     </Suspense>;
   }
 
@@ -671,10 +673,7 @@ function Dashboard() {
 
   function changeSort(field: FindingSortField) {
     const next = nextFindingsSort(field, sortField, sortDirection);
-    updateUrl((params) => {
-      params.set("sort", next.field);
-      params.set("direction", next.direction);
-    });
+    updateUrl((params) => writeFindingsSort(params, next));
   }
 
   async function openIssue(finding: Finding, provider: "github" | "linear") {
@@ -1734,55 +1733,6 @@ function FalsePositiveDialog({
   );
 }
 
-function FindingVideo({ artifact, downloadArtifact, theaterMode, onToggleTheater, videoRef, stepTimings, controlsRequest, onActiveStepChange }: {
-  artifact: Artifact; downloadArtifact: Artifact; theaterMode: boolean; onToggleTheater: () => void;
-  videoRef: { current: HTMLVideoElement | null }; stepTimings: ReproStepTiming[]; controlsRequest: number;
-  onActiveStepChange: (index: number | null) => void;
-}) {
-  const [currentTime, setCurrentTime] = useState(0);
-  const activeStepIndex = activeReproStepIndex(stepTimings, currentTime);
-  useEffect(() => { onActiveStepChange(activeStepIndex); }, [activeStepIndex, onActiveStepChange]);
-  return <VideoPlayer artifact={artifact} downloadUrl={`${downloadArtifact.url}?download=1`} theaterMode={theaterMode}
-    onToggleTheater={onToggleTheater} videoRef={videoRef} controlsRequest={controlsRequest} onTimeChange={setCurrentTime}
-    renderTimeline={({ duration: videoDuration, currentTime, seek }) => <>
-          {videoDuration > 0 && stepTimings.map((timing) => {
-            const time = timing.startMs / MILLISECONDS_PER_SECOND;
-            const percent = Math.min(100, Math.max(0, time / videoDuration * 100));
-            const reached = timing.startMs <= currentTime * MILLISECONDS_PER_SECOND;
-            return (
-              <button
-                key={timing.index}
-                type="button"
-                data-repro-step-marker={timing.index}
-                className="group/marker absolute top-1/2 z-10 flex h-7 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                style={{ left: `clamp(0.875rem, ${percent}%, calc(100% - 0.875rem))` }}
-                onClick={() => {
-                  seek(time);
-                }}
-                aria-label={`Jump to repro step ${timing.index} at ${formatVideoTime(time)}`}
-                aria-current={activeStepIndex === timing.index ? "step" : undefined}
-                title={`Repro step ${timing.index} · ${formatVideoTime(time)}`}
-              >
-                <span
-                  data-repro-step-tooltip={timing.index}
-                  className={cn(
-                  "pointer-events-none absolute bottom-full mb-1 whitespace-nowrap rounded-md border border-white/15 bg-slate-950/95 px-2 py-1 text-[10px] font-medium text-white opacity-0 shadow-lg transition duration-150 group-hover/marker:-translate-y-0.5 group-hover/marker:opacity-100 group-focus-visible/marker:-translate-y-0.5 group-focus-visible/marker:opacity-100",
-                  percent < 8 ? "left-0" : percent > 92 ? "right-0" : "left-1/2 -translate-x-1/2"
-                )} aria-hidden="true">
-                  Step {timing.index} <span className="ml-1 font-mono text-slate-300">{formatVideoTime(time)}</span>
-                </span>
-                <span className={cn(
-                  "inline-flex h-1 rounded-[1px] shadow-[0_0_0_1px_rgba(0,0,0,0.4)] transition-all group-hover:h-2",
-                  activeStepIndex === timing.index
-                    ? "w-1.5 bg-white ring-1 ring-red-500 group-hover:w-2"
-                    : reached ? "w-1.5 bg-white group-hover:w-2" : "w-1 bg-red-500"
-                )} aria-hidden="true" />
-              </button>
-            );
-          })}
-    </>} />;
-}
-
 function FindingsSideNav({
   findings,
   currentFinding,
@@ -1965,42 +1915,6 @@ export function evidenceGroupLabel(group: EvidenceGroup) {
 
 export function hasFixVerifications(runs: ReproRun[]) {
   return runs.some((run) => Boolean(run.verificationPullRequestUrl));
-}
-
-function pullRequestLabel(url: string) {
-  const number = new URL(url).pathname.match(/\/pull\/(\d+)(?:\/|$)/)?.[1];
-  return number ? `PR #${number}` : "PR";
-}
-
-function CommitSha({ sha }: { sha: string }) {
-  return <code className="mt-1 block text-xs" title={sha}>{sha.slice(0, 7)}</code>;
-}
-
-function PullRequestLink({ run, status, header = false }: { run: ReproRun; status: GitHubPullRequestStatus | null; header?: boolean }) {
-  const url = run.verificationPullRequestUrl!;
-  const color = status && {
-    draft: "border-slate-200 bg-slate-50 text-slate-700",
-    open: "border-emerald-200 bg-emerald-50 text-emerald-800",
-    closed: "border-red-200 bg-red-50 text-red-800",
-    merged: "border-violet-200 bg-violet-50 text-violet-800"
-  }[status];
-  return (
-    <>
-      <span className="inline-flex items-center gap-2 whitespace-nowrap">
-        <a
-          className="inline-flex items-center gap-1 font-medium text-slate-950 underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700"
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {header && "Linked "}{pullRequestLabel(url)}
-          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-        </a>
-        {status && <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
-      </span>
-      {!header && run.verificationCommitSha && <CommitSha sha={run.verificationCommitSha} />}
-    </>
-  );
 }
 
 function EvidenceDetail({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
