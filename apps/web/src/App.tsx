@@ -85,6 +85,8 @@ import { CatalogShell } from "./catalog-ui";
 import { dismissPopoversOnScroll } from "./popover-scroll";
 import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
+import { SlackFixSettingsCard } from "./components/slack-fix-settings-card";
+import { SlackFixHandoffPage } from "./slack-fix-handoff-page";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
@@ -297,6 +299,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
           <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
+          <Route path="/findings/:id/fix" element={<SlackFixHandoffPage />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/automatic-checks/:pr/:candidate" element={<AutomaticCheckPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
@@ -2555,6 +2558,7 @@ function SettingsPage({ session }: { session: Session }) {
             reportMissingFeatures={settings.reportMissingFeatures}
             onReportMissingFeaturesChange={(reportMissingFeatures) => setSettings({ ...settings, reportMissingFeatures })}
           />
+          {sessionCanViewAdmin(session) && <SlackFixSettingsCard />}
           {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
           {success && (
             <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
