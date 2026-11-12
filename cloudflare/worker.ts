@@ -226,8 +226,10 @@ export default {
       }
       if (message.body?.kind === "automatic-pr") {
         if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
-        try { await reconcileAutomaticPrs(requestBindings,message.body.pullRequestNumber); message.ack(); }
-        catch { message.retry({ delaySeconds: 60 }); }
+        // A wake whose PR is mid-evaluation elsewhere, or deferred by GitHub, comes back shortly instead
+        // of waiting for the next sweep: a lost wake used to cost minutes of an idle check.
+        try { if (await reconcileAutomaticPrs(requestBindings,message.body.pullRequestNumber) === "retry") message.retry({ delaySeconds: 15 }); else message.ack(); }
+        catch { message.retry({ delaySeconds: 15 }); }
         continue;
       }
       const jobId = message.body?.jobId;

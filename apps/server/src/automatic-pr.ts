@@ -13,7 +13,7 @@ import type { GitHubWebhookEvent } from "./github-webhook.js";
 
 export type AutomaticPrProviders = {
   installationId: number;
-  workflowPr?(runId: number): Promise<number | null>;
+  workflowPr?(runId: number, run?: unknown): Promise<number | null>;
   readSelection?(pr: number): Promise<{ commentId: number | null; backend: unknown }>;
   planningBlockers?(pr: number, candidate: string): string[];
   listOpenPrs?(page: number): Promise<unknown[]>;
@@ -31,6 +31,13 @@ export type AutomaticPrProviders = {
 export const AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS = 60 * 60 * 1000;
 // A plan or qualified preview that never arrives must not leave the check in progress forever.
 export const AUTOMATIC_WAIT_TIMEOUT_MS = 60 * 60 * 1000;
+// Settled checks (failed/blocked) are re-verified by the sweep only this often. Their recovery events
+// (a new preview, a selection, a run completion) wake them directly; re-verifying every settled row
+// on every tick spent the GitHub installation's rate limit and starved PRs that were ready to dispatch.
+export const AUTOMATIC_SETTLED_RETRY_MS = 30 * 60 * 1000;
+// Rows the sweep advances at once. Each advance is a chain of GitHub reads, so serial passes took minutes.
+const SWEEP_CONCURRENCY = 4;
+const IN_FLIGHT = ["waiting_plan", "waiting_preview", "dispatching", "collecting"];
 // Provider failures that a later pass can clear on its own.
 const TRANSIENT_CAUSE = /^(?:records_github_rate_limited|records_github_http_(?:403|429|5\d\d)|provider_timeout)$/;
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: StandingExecutionPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId;
@@ -110,7 +117,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const token = crypto.randomUUID(), time = new Date(now()).toISOString();
     await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_token=?,lease_expires_at=? WHERE ${where} AND state<>'superseded' AND (lease_expires_at IS NULL OR lease_expires_at<?)`, values: [token, new Date(now() + 600000).toISOString(), ...key(p, pr, candidate), time] }]);
     let row = await read(p, pr, candidate);
-    if (!row || row.lease_token !== token) return;
+    if (!row || row.lease_token !== token) return "busy" as const;
     try {
       if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded", "candidate_or_eligibility_changed"); return; }
       if (!row.request_id && !["passed","failed","blocked"].includes(String(row.state))) await providers.publish(pr, candidate, p.digest, "pending");
@@ -194,7 +201,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const transient = !(error instanceof AutomaticPrEvidenceError) && TRANSIENT_CAUSE.test(failureCode(error));
       if (transient && ["waiting_plan", "waiting_preview", "blocked"].includes(String(row.state))) {
         if (row.state !== "blocked" && waitedOut(row)) { await timedOut(p, pr, candidate, token, row.state === "waiting_plan" ? "plan" : "preview"); return; }
-        console.warn("Automatic PR evaluation deferred", { pr, candidate, cause: failureCode(error) }); return;
+        console.warn("Automatic PR evaluation deferred", { pr, candidate, cause: failureCode(error) }); return "deferred" as const;
       }
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
       // Keep the thrown code: it is the only record of which re-verification step refused.
@@ -205,6 +212,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     } finally {
       await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_expires_at=NULL,lease_token=NULL WHERE ${where} AND lease_token=?`, values: [...key(p, pr, candidate), token] }]);
     }
+    return "done" as const;
   }
   const flow = {
     async report(pr: number) {
@@ -229,13 +237,11 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       }
       return { ...report, attempts };
     },
-    async onWorkflow(event: { installationId: number; repositoryId: number; repository: string; runId: number }) {
-      const p = await policy(); if (!p) return {status:"disabled"};
-      if (event.installationId!==providers.installationId || event.repositoryId!==p.policy.repositoryId || event.repository.toLowerCase()!==p.policy.scope.repository) return {status:"ignored"};
-      const number = await providers.workflowPr?.(event.runId); if (!number) return {status:"ignored"};
-      const pr = automaticPrSnapshotSchema.parse(await providers.readPr(number));
-      if (pr.number!==number || !eligible(pr,p.policy)) return {status:"ineligible_or_superseded"};
-      await enqueue(p,number,pr.head.sha);
+    // Only maps the signed run to its PR: policy, eligibility and the work row are the targeted
+    // reconcile's job, which the queue retries. A GitHub read here could fail and drop the wake.
+    async onWorkflow(event: { installationId: number; repositoryId: number; repository: string; runId: number; run?: unknown }) {
+      if (event.installationId!==providers.installationId) return {status:"ignored"};
+      const number = await providers.workflowPr?.(event.runId, event.run); if (!number) return {status:"ignored"};
       return {status:"scheduled",pullRequestNumber:number};
     },
     async onEvent(event: GitHubWebhookEvent, eventName: string) {
@@ -257,12 +263,16 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       await enqueue(p,event.pullRequestNumber,event.headSha);
       return { status: "scheduled" };
     },
-    async reconcile(targetPr?: number) {
-      const p = await policy(); if (!p) return;
+    /** A targeted wake advances only its PR and says "retry" when the work is leased or deferred. */
+    async reconcile(targetPr?: number): Promise<"done" | "retry"> {
+      const p = await policy(); if (!p) return "done";
       if (targetPr !== undefined) {
         if (!Number.isSafeInteger(targetPr) || targetPr<1) throw new Error("invalid_automatic_target");
         const pr = automaticPrSnapshotSchema.parse(await providers.readPr(targetPr));
-        if (pr.number===targetPr && eligible(pr,p.policy)) await advance(p,targetPr,pr.head.sha);
+        if (pr.number!==targetPr || !eligible(pr,p.policy)) return "done";
+        await enqueue(p,targetPr,pr.head.sha);
+        const outcome = await advance(p,targetPr,pr.head.sha);
+        return outcome === "busy" || outcome === "deferred" ? "retry" : "done";
       }
       if (providers.listOpenPrs) {
         const scopeValues = [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,p.digest];
@@ -281,8 +291,11 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const s = p.policy.scope;
       // New policy revision invalidates old candidates; it never reuses their authorization.
       await store.batch([{ sql: "UPDATE automatic_pr_work SET state='superseded',reason='standing_policy_changed' WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest<>? AND state<>'superseded'", values: [s.workspaceId,s.repository,s.productId,p.digest] }]);
-      const rows = await store.all("SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND state<>'superseded' AND COALESCE(reason,'')<>'candidate_inventory_missing_or_invalid' ORDER BY updated_at LIMIT 10", [s.workspaceId,s.repository,s.productId,p.digest]);
-      for (const row of rows) await advance(p, Number(row.pull_request_number), String(row.candidate_commit));
+      // In-flight work first, then settled checks due a retry; a passed check is final for its commit.
+      const inFlight = IN_FLIGHT.map(() => "?").join(","), retryBefore = new Date(now() - AUTOMATIC_SETTLED_RETRY_MS).toISOString();
+      const rows = await store.all(`SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND (state IN (${inFlight}) OR (state IN ('failed','blocked') AND updated_at<?)) AND COALESCE(reason,'')<>'candidate_inventory_missing_or_invalid' ORDER BY CASE WHEN state IN (${inFlight}) THEN 0 ELSE 1 END, updated_at LIMIT 10`, [s.workspaceId,s.repository,s.productId,p.digest,...IN_FLIGHT,retryBefore,...IN_FLIGHT]);
+      for (let i = 0; i < rows.length; i += SWEEP_CONCURRENCY) await Promise.all(rows.slice(i, i + SWEEP_CONCURRENCY).map(row => advance(p, Number(row.pull_request_number), String(row.candidate_commit))));
+      return "done";
     }
   };
   return flow;

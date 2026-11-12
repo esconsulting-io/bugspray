@@ -42,8 +42,8 @@ async function runtimeContext(env: BugsprayBindings) {
   const prepare = (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, standingRecordsInventory);
   const planningBlockers = new Map<string,string[]>();
   const flow = createAutomaticPrFlow(store, { ...provider, installationId: connection.installationId, readInventory,
-    workflowPr: async runId => {
-      const reference=await provider.workflowReference(runId);if(!reference)return null;
+    workflowPr: async (runId, run) => {
+      const reference=await provider.workflowReference(runId,run);if(!reference)return null;
       if (reference.pullRequestNumber) return reference.pullRequestNumber;
       const row=(await store.all("SELECT pull_request_number FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?",[scope.workspaceId,scope.repository,scope.productId,reference.requestId!]))[0];
       return row?Number(row.pull_request_number):null;
@@ -89,7 +89,7 @@ export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWe
   return result;
 }
 export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: number) {
-  const flow = await runtime(env); await flow?.reconcile(targetPr);
+  const flow = await runtime(env); return flow ? flow.reconcile(targetPr) : "done";
 }
 
 /** Scope comes from tenant settings, never the request. */
@@ -103,10 +103,10 @@ export async function readAutomaticPrCi(env: BugsprayBindings, pr: number) {
 }
 
 export async function scheduleAutomaticWorkflow(env: BugsprayBindings, raw: unknown) {
-  const payload=z.object({action:z.string(),installation:z.object({id:z.number().int().positive()}),repository:z.object({id:z.number().int().positive(),full_name:z.string()}),workflow_run:z.object({id:z.number().int().positive()})}).parse(raw);
+  const payload=z.object({action:z.string(),installation:z.object({id:z.number().int().positive()}),repository:z.object({id:z.number().int().positive(),full_name:z.string()}),workflow_run:z.looseObject({id:z.number().int().positive()})}).parse(raw);
   if (payload.action!=="completed") return {status:"not_triggered"};
   const flow=await runtime(env);if(!flow)return {status:"disabled"};
-  const result=await flow.onWorkflow({installationId:payload.installation.id,repositoryId:payload.repository.id,repository:payload.repository.full_name,runId:payload.workflow_run.id});
+  const result=await flow.onWorkflow({installationId:payload.installation.id,repositoryId:payload.repository.id,repository:payload.repository.full_name,runId:payload.workflow_run.id,run:payload.workflow_run});
   if (result.status==="scheduled"&&"pullRequestNumber" in result) await env.REPRO_QUEUE.send({kind:"automatic-pr",tenantId:env.BUGSPRAY_TENANT_ID,pullRequestNumber:result.pullRequestNumber});
   return result;
 }
