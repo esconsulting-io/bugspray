@@ -171,29 +171,31 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const service = delivery(p, request);
       const dispatched = await service.dispatch(JSON.stringify(request));
       if (["delivered", "delivery_unknown", "duplicate"].includes(dispatched.status)) {
+        // Read the run's state before its result. GitHub can list a run as completed between the two
+        // reads; read the other way round, a result read a moment too early became a failed check.
+        const execution = providers.executionState ? await providers.executionState(request) : null;
         const collected = await service.collect(request.requestId);
         const report = await service.report(pr);
         const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
         const status = attempt?.status;
-        const execution = providers.executionState ? await providers.executionState(request) : null;
         const stored = (await store.all("SELECT created_at FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,request.requestId]))[0];
         const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
         const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
         const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
-        if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
+        if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
         const detail: AutomaticPrCheckDetail = { cause: execution?.failed ? "ci_run_failed_or_untrusted" : expired ? "ci_evidence_timeout" : collected.status === "pending" ? "ci_result_not_readable_after_run_completed" : `attempt_${status ?? "missing"}`,
           blockers: [...new Set([...(attempt?.blockers ?? []), ...(collected.status === "blocked" ? collected.blockers : [])])],
           suites: attempt?.suites.map(s => ({ suiteId: s.suiteId, status: s.status })), runUrl: attempt?.receipt?.artifactUrl };
         if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : undefined);
         await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
       } else {
-        if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
+        if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
         if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request, "ci_failed_or_missing_evidence", { cause: `ci_dispatch_${dispatched.status}`, blockers: "blockers" in dispatched ? dispatched.blockers : undefined });
         await update(p, pr, candidate, token, dispatched.status === "superseded" ? "superseded" : "blocked", "ci_dispatch_blocked");
       }
     } catch (error) {
       // Readiness, attestation and result reads all re-check main, so a merge mid-evaluation throws.
-      if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return; }
+      if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
       if (pending && waitedOut(row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
       // A transient GitHub failure must not replace what the check shows: a wait stays pending under its
