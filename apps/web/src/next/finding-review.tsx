@@ -401,6 +401,7 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
                 onToggleTheater={() => setTheaterMode((enabled) => !enabled)}
                 onTab={setTab}
                 onActionError={setActionError}
+                onFixStarted={() => { void loadDetail(); void loadFindings(); }}
                 onClose={() => navigate("/next")}
                 onRunRepro={() => void runReproAction(() => startReproRun(detail.id))}
                 onStopRepro={(run) => void runReproAction(() => cancelReproRun(run.id))}
@@ -488,6 +489,7 @@ type FindingPanelProps = {
   onToggleTheater: () => void;
   onTab: (tab: TabValue) => void;
   onActionError: (message: string) => void;
+  onFixStarted: () => void;
   onClose: () => void;
   onRunRepro: () => void;
   onStopRepro: (run: ReproRun) => void;
@@ -538,7 +540,7 @@ function FindingPanel(props: FindingPanelProps) {
         <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
       </acorn-heading>
       <div slot="actions" className="flex items-center gap-2">
-        <AgentHandoffMenu key={detail.id} finding={detail} repository={props.settings?.githubRepository} onError={props.onActionError} />
+        <AgentHandoffMenu key={detail.id} finding={detail} repository={props.settings?.githubRepository} canContribute={canContribute} onStarted={props.onFixStarted} onError={props.onActionError} />
         <acorn-button variant="primary" size="sm" loading={props.reproBusy}>
           <button
             type="button"

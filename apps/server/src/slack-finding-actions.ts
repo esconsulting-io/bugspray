@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Finding, FindingActivityActor, FindingStatus } from "../../shared/types.js";
+import type { Finding, FindingActivityActor } from "../../shared/types.js";
 import { findingPath } from "../../shared/findings.js";
-import type { CatalogStore, CatalogValue } from "./catalog-store.js";
-import { getCursorFix, launchCursorFix, type FixAgentConfig } from "./fix-agent.js";
+import type { CatalogValue } from "./catalog-store.js";
+import { getCursorFix } from "./fix-agent.js";
+import { createFindingFixes, type FindingFixDependencies } from "./finding-fixes.js";
 import { escapeSlack, slackCall } from "./slack.js";
 import { HttpError } from "./validation.js";
 
@@ -16,19 +17,15 @@ const terminal = new Set(["fixed", "dismissed", "duplicate"]);
 const fixStateSql = `COALESCE((SELECT r.id || ':' || r.status || ':' || COALESCE(r.pr_url, '')
   FROM finding_fix_runs r WHERE r.finding_id=f.id ORDER BY r.created_at DESC LIMIT 1), '')`;
 
-export type SlackActionDependencies = {
-  store: CatalogStore;
+export type SlackActionDependencies = FindingFixDependencies & {
   apiUrl: string;
-  publicUrl: string;
   token: () => Promise<string>;
-  fixAgent: FixAgentConfig | null;
-  getFinding: (id: string) => Finding | null | Promise<Finding | null>;
-  updateFinding: (id: string, body: Record<string, unknown>, actor: FindingActivityActor, expectedStatus?: FindingStatus) => Promise<Finding>;
   enqueue: (id: string) => Promise<void>;
 };
 
 /** Slack identifies the actor; the tenant's membership table remains authoritative for permissions. */
 export function createSlackFindingActions(deps: SlackActionDependencies) {
+  const fixes = createFindingFixes(deps);
   const rows = (sql: string, values: CatalogValue[] = []) => deps.store.all(sql, values);
   const execute = (sql: string, values: CatalogValue[] = []) => deps.store.batch([{ sql, values }]);
   const call = async <T = Record<string, unknown>>(method: string, body: Record<string, unknown> | URLSearchParams) =>
@@ -40,9 +37,7 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
       WHERE m.team_id=? AND m.channel_id=? AND m.message_ts=? AND m.finding_id=? AND s.slack_team_id=m.team_id
       AND s.slack_access_token IS NOT NULL`, [input.teamId, input.channelId, input.messageTs, input.findingId]);
     if (!message) throw new HttpError(403, "This message is not connected to this Bug Spray workspace.");
-    const finding = await deps.getFinding(input.findingId);
-    if (!finding || finding.archivedAt) throw new HttpError(404, "Finding unavailable.");
-    return finding;
+    return fixes.requireFinding(input.findingId);
   }
 
   async function actor(userId: string) {
@@ -147,32 +142,13 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
   }
 
   async function startFix(job: SlackAction, finding: Finding, user: FindingActivityActor) {
-    if (!deps.fixAgent) throw new HttpError(409, "A workspace admin must configure the fix agent and repository before using Fix.");
-    const inserted = await rows(`INSERT OR IGNORE INTO finding_fix_runs (id, finding_id, requested_by, status, created_at)
-      SELECT ?, id, ?, 'starting', ? FROM findings WHERE id=? AND archived_at IS NULL
-      AND status IN ('open','needs_review','in_progress') RETURNING id`, [job.id, user.id, new Date().toISOString(), finding.id]);
-    if (!inserted.length) {
+    const result = await fixes.start(finding.id, user, job.id);
+    if (!result.started) {
       await ephemeral(job, "A fix has already been requested. Check the finding card for its run or PR. If launch status is unknown, check Cursor before retrying.");
       return;
     }
-    let launched;
-    try {
-      launched = await launchCursorFix(deps.fixAgent, finding, findingUrl(finding));
-    } catch (error) {
-      // A timeout may have launched a real agent. Keep that finding locked against duplicate launches.
-      await execute("UPDATE finding_fix_runs SET status=? WHERE id=?", [error instanceof HttpError && error.status === 422 ? "failed" : "unknown", job.id]);
-      throw error;
-    }
-    await execute("UPDATE finding_fix_runs SET status='running', agent_id=?, run_id=?, agent_url=? WHERE id=?", [launched.agentId, launched.runId, launched.agentUrl, job.id]);
-    if (["open", "needs_review"].includes(finding.status)) {
-      try { await deps.updateFinding(finding.id, { status: "in_progress" }, user, finding.status); }
-      catch (error) {
-        // A teammate may close the finding while Cursor starts; preserve that newer decision.
-        if (!(error instanceof HttpError) || error.status !== 409) throw error;
-      }
-    }
     await call("chat.postMessage", { channel: job.channelId, thread_ts: job.messageTs,
-      text: `${escapeSlack(user.name)} requested a Cursor Cloud fix. <${launched.agentUrl}|View fix run>`, unfurl_links: false });
+      text: `${escapeSlack(user.name)} requested a Cursor Cloud fix. <${result.state.run!.agentUrl}|View fix run>`, unfurl_links: false });
   }
 
   /** Claims durable actions once; expired claims may safely resume after a worker restart. */
@@ -236,5 +212,5 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
       if (error instanceof z.ZodError || error instanceof SyntaxError) throw new HttpError(400, "Invalid Slack interaction.");
       throw error;
     }
-  }, process, reconcile, refresh, blocks, remember };
+  }, process, reconcile, refresh, blocks, remember, fixes };
 }

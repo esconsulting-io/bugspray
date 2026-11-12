@@ -1403,7 +1403,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               </div>
             </div>
             <div className="flex shrink-0 gap-2">
-              <AgentHandoffMenu key={detail.id} finding={detail} repository={integrationSettings?.githubRepository} onError={setActionError} />
+              <AgentHandoffMenu key={detail.id} finding={detail} repository={integrationSettings?.githubRepository} canContribute={canContribute} onStarted={() => { void load(); void loadFindings(); }} onError={setActionError} />
               <span title={linearIssueActionLabel}>
                 <Button
                   variant="secondary"

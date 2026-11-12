@@ -2,6 +2,7 @@ import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackActionRoute } from "./slack-action-route.js";
 import { readFixAgentConfig } from "./fix-agent.js";
+import { registerFindingFixRoutes } from "./finding-fixes.js";
 import { directRecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -1993,6 +1994,7 @@ app.get("/api/integrations/linear/callback", async (req, res, next) => {
   }
 });
 app.use("/api", accessControl.requireApiAccess);
+registerFindingFixRoutes(app, slackActions.fixes);
 
 registerInventoryReadRoute(app, candidateInventoryImports);
 const suitePlanningCoordinator = createSuitePlanningCoordinator({
