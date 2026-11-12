@@ -396,7 +396,7 @@ export function FindingsHomePage({ canContribute }: { canContribute: boolean }) 
   function sortHeader(field: SortField, label: string) {
     const active = sortOption.sort === field;
     return <th scope="col" aria-sort={active ? sortOption.direction === "asc" ? "ascending" : "descending" : undefined}>
-      <button type="button" className="flex w-full items-center gap-1 py-2 text-left" onClick={() => {
+      <button type="button" className={`flex w-full items-center gap-1 py-2 ${field === "updatedAt" ? "justify-end text-right" : "text-left"}`} onClick={() => {
         const next = nextFindingsSort(field, sortOption.sort, sortOption.direction);
         updateQuery((params) => writeFindingsSort(params, next));
       }}>{label}{active && <span aria-hidden="true">{sortOption.direction === "asc" ? "↑" : "↓"}</span>}</button>

@@ -1,7 +1,7 @@
 import { createIconScope } from "@esconsulting-io/acorn-ui-core";
 import searchInputIcons from "@esconsulting-io/acorn-ui-elements/search-input-icons.svg?url&no-inline";
 import type { FindingStatus, ReproOutcome } from "@shared/types";
-import { findingSeverityLevel, type FindingSeverityLevel } from "@shared/severity";
+import { findingSeverityLevel } from "@shared/severity";
 import { createContext, useContext, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -28,14 +28,6 @@ const statusTones: Record<FindingStatus, BadgeTone> = {
   duplicate: "neutral"
 };
 
-const severityTones: Record<FindingSeverityLevel, BadgeTone> = {
-  Negligible: "neutral",
-  Low: "neutral",
-  Medium: "neutral",
-  High: "warning",
-  Critical: "danger"
-};
-
 export function FindingStatusBadge({ status }: { status: FindingStatus }) {
   return (
     <acorn-badge variant="dot" tone={statusTones[status]}>
@@ -47,7 +39,7 @@ export function FindingStatusBadge({ status }: { status: FindingStatus }) {
 export function SeverityBadge({ severity }: { severity: number }) {
   const level = findingSeverityLevel(severity);
   return (
-    <acorn-badge tone={severityTones[level]}>
+    <acorn-badge tone="neutral">
       <span data-acorn-badge-label>{level}</span>
     </acorn-badge>
   );

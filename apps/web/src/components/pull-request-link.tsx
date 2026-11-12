@@ -1,5 +1,6 @@
 import type { GitHubPullRequestStatus, ReproRun } from "@shared/types";
 import { ExternalLink } from "lucide-react";
+import type { ReactNode } from "react";
 import { Badge } from "./ui";
 
 export function pullRequestLabel(url: string) {
@@ -11,7 +12,7 @@ export function CommitSha({ sha }: { sha: string }) {
   return <code className="mt-1 block text-xs" title={sha}>{sha.slice(0, 7)}</code>;
 }
 
-export function PullRequestLink({ run, status, header = false }: { run: ReproRun; status: GitHubPullRequestStatus | null; header?: boolean }) {
+export function PullRequestLink({ run, status, header = false, renderStatus }: { run: ReproRun; status: GitHubPullRequestStatus | null; header?: boolean; renderStatus?: (status: GitHubPullRequestStatus) => ReactNode }) {
   const url = run.verificationPullRequestUrl!;
   const color = status && {
     draft: "border-slate-200 bg-slate-50 text-slate-700",
@@ -31,7 +32,7 @@ export function PullRequestLink({ run, status, header = false }: { run: ReproRun
           {header && "Linked "}{pullRequestLabel(url)}
           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
         </a>
-        {status && <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
+        {status && (renderStatus ? renderStatus(status) : <Badge className={color || undefined}>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>)}
       </span>
       {!header && run.verificationCommitSha && <CommitSha sha={run.verificationCommitSha} />}
     </>

@@ -2,12 +2,12 @@ import type { Artifact, AuthProfile, Finding, FindingDetail, FindingListResponse
 import { FINDING_SEVERITY_BUCKETS, findingSeverityLevel, findingSeverityScoreLabel } from "@shared/severity";
 import { descriptionSectionLabel } from "@shared/descriptions";
 import { formatVideoTime } from "@shared/video";
-import { ChevronRight, ExternalLink, PanelLeft, Play, Square } from "lucide-react";
+import { ChevronRight, ExternalLink, Play, Square } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { FindingVideo } from "../components/finding-video";
-import { PullRequestLink, pullRequestLabel } from "../components/pull-request-link";
+import { PullRequestLink } from "../components/pull-request-link";
 import { findingActivityDescription, formatActivityTime } from "../components/finding-collaboration-card";
 import {
   addFindingComment,
@@ -73,7 +73,7 @@ function evidenceSources(detail: FindingDetail, attempts: Map<string, number>) {
     const outcome = run.outcome ? reproPresentation(run.outcome).label : pendingReproLabel(run.runnerStatus);
     latestRuns.set(JSON.stringify([run.verificationPullRequestUrl, run.outcome]), {
       id: `run:${run.id}`,
-      label: `${run.verificationPullRequestUrl ? `Fix verification · ${pullRequestLabel(run.verificationPullRequestUrl)}` : `Repro ${attempts.get(run.id)}`} · ${outcome}`,
+      label: `${run.verificationPullRequestUrl ? "Fix verification" : `Repro ${attempts.get(run.id)}`} · ${outcome}`,
       artifacts,
       run,
       timestamp: run.startedAt || run.queuedAt
@@ -89,7 +89,8 @@ function descriptionSections(description: string) {
   const sections = new Map<string, string[]>();
   let current: string[] | null = null;
   for (const line of description.split(/\r?\n/)) {
-    const heading = descriptionSectionLabel(line);
+    // Existing reports also use "Impact" before the standardized "User impact" heading.
+    const heading = descriptionSectionLabel(line) || (/^\s*Impact:/i.test(line) ? "Impact" : null);
     if (heading) {
       current = [];
       sections.set(heading.toLowerCase(), current);
@@ -175,6 +176,18 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
   const [primarySize, setPrimarySize] = useState(DEFAULT_PRIMARY_SIZE);
 
   useEffect(() => { localStorage.setItem("bugspray:theater-mode", String(theaterMode)); }, [theaterMode]);
+
+  useEffect(() => {
+    // The player owns T when present; findings without a video need the same shortcut.
+    function toggleWithoutVideo(event: KeyboardEvent) {
+      if (videoRef.current || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.key.toLowerCase() !== "t") return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
+      setTheaterMode((enabled) => !enabled);
+    }
+    window.addEventListener("keydown", toggleWithoutVideo);
+    return () => window.removeEventListener("keydown", toggleWithoutVideo);
+  }, []);
 
   async function loadDetail() {
     if (!id) return;
@@ -330,9 +343,7 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
 
   return (
     <>
-      <ShellHeader crumbs={[{ label: "Findings", to: "/next" }, { label: detail ? `#${detail.publicNumber}` : `#${id ?? ""}` }]} actions={
-        <acorn-button variant="ghost" size="sm"><button type="button" aria-pressed={!theaterMode} onClick={() => setTheaterMode(!theaterMode)}><span data-acorn-button-icon="start"><PanelLeft aria-hidden="true" className="h-4 w-4" /></span>{theaterMode ? "Show findings" : "Hide findings"}</button></acorn-button>
-      } />
+      <ShellHeader crumbs={[{ label: "Findings", to: "/next" }, { label: detail ? `#${detail.publicNumber}` : `#${id ?? ""}` }]} />
       <style>{reviewStyles}</style>
       <div className="bugspray-review flex min-h-0 flex-1 flex-col">
         <acorn-split-layout
@@ -346,6 +357,10 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
             if (event.target !== event.currentTarget) return;
             const resize = event as CustomEvent<{ phase: string; primarySize: number }>;
             if (resize.detail.phase === "update") setPrimarySize(resize.detail.primarySize);
+            if (resize.detail.phase === "end" && resize.detail.primarySize <= SPLIT_BOUNDS.primaryMin) {
+              setTheaterMode(true);
+              setPrimarySize(DEFAULT_PRIMARY_SIZE);
+            }
           }}
         >
           <div slot="primary" className="h-full min-h-0">{list}</div>
@@ -516,12 +531,10 @@ function FindingPanel(props: FindingPanelProps) {
         if (event.target === event.currentTarget) props.onClose();
       }}
     >
+      <acorn-heading slot="header" size="xl">
+        <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
+      </acorn-heading>
       <div slot="actions" className="flex items-center gap-2">
-        <acorn-button variant="secondary" size="sm">
-          <button type="button" disabled={!detail.nextOpenFinding} title={detail.nextOpenFinding ? `Next open finding: ${detail.nextOpenFinding.title}` : "No older open findings"} onClick={() => {
-            if (detail.nextOpenFinding) navigate(`/next/findings/${detail.nextOpenFinding.publicNumber}`);
-          }} aria-label="Next open finding"><ChevronRight aria-hidden="true" className="h-4 w-4" /></button>
-        </acorn-button>
         <acorn-button variant="primary" size="sm" loading={props.reproBusy}>
           <button
             type="button"
@@ -535,13 +548,15 @@ function FindingPanel(props: FindingPanelProps) {
             <span>{activeRun ? `Stop repro (${pendingReproLabel(activeRun.runnerStatus).toLowerCase()})` : "Run repro"}</span>
           </button>
         </acorn-button>
+        <acorn-button variant="secondary" size="sm">
+          <button type="button" disabled={!detail.nextOpenFinding} title={detail.nextOpenFinding ? `Next open finding: ${detail.nextOpenFinding.title}` : "No older open findings"} onClick={() => {
+            if (detail.nextOpenFinding) navigate(`/next/findings/${detail.nextOpenFinding.publicNumber}`);
+          }} aria-label="Next open finding"><ChevronRight aria-hidden="true" className="h-4 w-4" /></button>
+        </acorn-button>
       </div>
 
       <div className="flex flex-col">
         <div className="flex flex-col gap-3 px-8">
-          <acorn-heading size="xl">
-            <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
-          </acorn-heading>
           <div className="flex flex-wrap items-center gap-2">
             <acorn-select size="sm" fitContent controlled value={detail.status} onselect-change-request={(event: Event) => props.onStatus((event as SelectRequest).detail.value as FindingStatus)}>
               <label htmlFor="finding-review-status" className="sr-only">Status</label>
@@ -569,7 +584,11 @@ function FindingPanel(props: FindingPanelProps) {
                 <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
               </a>
             )}
-            {linkedRun && <PullRequestLink run={linkedRun} status={pullRequestStatus} header />}
+            {linkedRun && <PullRequestLink run={linkedRun} status={pullRequestStatus} header renderStatus={(status) => (
+              <acorn-badge tone={status === "merged" ? "success" : status === "open" ? "info" : "neutral"}>
+                <span data-acorn-badge-label>{status[0].toUpperCase()}{status.slice(1)}</span>
+              </acorn-badge>
+            )} />}
           </div>
           {props.actionError && (
             <acorn-inline-alert tone="critical" announcement="polite">
@@ -680,14 +699,8 @@ function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> 
 
   return (
     <div className="flex flex-col gap-4 px-8 py-6">
-      <acorn-information-list layout="list" separators="none" class="bugspray-review-behavior">
-        <dl aria-label="Finding summary">
-          <div><dt>Summary</dt><dd className="whitespace-pre-wrap">{evidenceSummary ? <InlineCodeText>{evidenceSummary}</InlineCodeText> : <FindingDescription description={detail.description} />}</dd></div>
-          {selected?.run?.error && <div><dt>Error</dt><dd className="whitespace-pre-wrap"><InlineCodeText>{selected.run.error}</InlineCodeText></dd></div>}
-        </dl>
-      </acorn-information-list>
       <LatestReproAlert detail={detail} reproError={props.reproError} onDismissError={props.onDismissReproError} />
-      <div className={`bugspray-review-evidence flex gap-8 ${props.theaterMode ? "flex-col" : "flex-col 2xl:flex-row"}`}>
+      <div className="bugspray-review-evidence">
         <div className="flex min-w-0 flex-1 flex-col gap-3">
           <div className="flex flex-col overflow-hidden rounded-lg border border-[#e5e5e5]">
             <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[#e5e5e5] bg-[var(--acorn-app-subtle-background,#fafafa)] px-2.5" aria-hidden={!pageUrl}>
@@ -714,6 +727,12 @@ function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> 
               <p className="flex h-[250px] items-center justify-center bg-white text-sm text-[#6b6b6b]">No video was recorded for this finding.</p>
             )}
           </div>
+          <section aria-label="Evidence summary" className="border-t border-[#e5e5e5] pt-3">
+            <dl className="flex flex-col gap-3 text-sm leading-[21px] text-[#404040]">
+              <div><dt className="text-[13px] font-medium text-[#171717]">Summary</dt><dd className="mt-1 whitespace-pre-wrap">{evidenceSummary ? <InlineCodeText>{evidenceSummary}</InlineCodeText> : <FindingDescription description={detail.description} />}</dd></div>
+              {selected?.run?.error && <div><dt className="text-[13px] font-medium text-[#171717]">Error</dt><dd className="mt-1 whitespace-pre-wrap"><InlineCodeText>{selected.run.error}</InlineCodeText></dd></div>}
+            </dl>
+          </section>
           {groups.length > 1 ? <acorn-button-group treatment="connected" size="sm" aria-label="Video source">
             {groups.map((group) => {
               const isSelected = group.id === selected?.id;
@@ -737,10 +756,10 @@ function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> 
                 </acorn-button>
               );
             })}
-          </acorn-button-group> : selected && <p className="text-xs text-[#6b6b6b]">Video: {selected.label} · {formatDateTime(selected.timestamp)}</p>}
+          </acorn-button-group> : null}
         </div>
 
-        <div className={`flex min-w-0 shrink-0 flex-col gap-5 ${props.theaterMode ? "" : "2xl:w-[280px]"}`}>
+        <div className="flex min-w-0 flex-col gap-5">
           <ReproductionSteps steps={detail.reproSteps} timings={timings} artifact={artifact} activeStep={props.activeStep} onSeek={props.onSeek} />
           <acorn-information-list layout="list" separators="none" class="bugspray-review-behavior">
             <dl aria-label="Reported behavior">
@@ -965,7 +984,9 @@ function ActivityTab({ detail, canContribute, now, onComment }: {
 // Screen-local styling for Acorn elements whose defaults differ from the Paper artboard.
 const reviewStyles = `
 .bugspray-review acorn-split-layout { block-size: 100%; --acorn-split-layout-border-color: #e5e5e5; }
-.bugspray-review-panel { --app-header-inset: 24px 32px 12px; --app-border-color: transparent; }
+.bugspray-review-panel { container-type: inline-size; --app-header-inset: 16px 32px 12px; --app-border-color: transparent; }
+.bugspray-review-evidence { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; }
+@container (max-width: 640px) { .bugspray-review-evidence { grid-template-columns: minmax(0, 1fr); } }
 .bugspray-review-tabs > [data-acorn-tabs-list] { gap: 20px; margin: 4px 32px 0; padding-block-end: 0; border-block-end: 1px solid #e5e5e5; }
 .bugspray-review-tabs > [data-acorn-tabs-list] > [data-acorn-tabs-tab] { min-block-size: 40px; padding: 0; gap: 6px; border-radius: 0; border-block-end: 2px solid transparent; color: #6b6b6b; font-size: 14px; line-height: 18px; font-weight: 400; background: transparent; }
 .bugspray-review-tabs > [data-acorn-tabs-list] > [aria-selected='true'] { color: #171717; font-weight: 500; border-block-end-color: #171717; background: transparent; }

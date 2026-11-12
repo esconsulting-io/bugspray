@@ -28,7 +28,7 @@ await withCatalogServer(async (base, directory) => {
       const date = new Date(Date.UTC(2026, 8, 7, 12, index)).toISOString();
       insert.run(`list-${index}`, `Account finding ${String(index).padStart(2, "0")}`, "What happened:\nA saved filter resets.\n\nExpected behavior:\nKeep the filter.\n\nActual behavior:\nAll records appear.", "https://example.test/accounts", 3 + index % 7, ["open", "in_progress", "fixed", "dismissed"][index % 4], '["Open Accounts","Choose Active"]', date, date);
     }
-    db.prepare("UPDATE findings SET created_at = ?, last_repro_run_id = ?, description = ?, status = 'fixed' WHERE id = ?").run("2026-11-01T12:00:00.000Z", `synthetic-timing-${videoId}`, "What happened:\nThe saved filter resets after returning to Accounts.\n\nThis requires repeating the selection.\n\nExpected behavior:\nKeep the saved filter.\n\nActual behavior:\nAll records appear.", videoId);
+    db.prepare("UPDATE findings SET created_at = ?, last_repro_run_id = ?, description = ?, status = 'fixed' WHERE id = ?").run("2026-11-01T12:00:00.000Z", `synthetic-timing-${videoId}`, "What happened:\nThe saved filter resets after returning to Accounts.\n\nThis requires repeating the selection.\n\nExpected behavior:\nKeep the saved filter.\n\nImpact:\nReviewers repeat the selection.\n\nActual behavior:\nAll records appear.", videoId);
     db.prepare("UPDATE repro_runs SET outcome = 'reproduced', verification_pull_request_url = ? WHERE finding_id = ?").run("https://github.com/example/customer-app/pull/42", videoId);
     db.prepare("INSERT INTO artifacts (id,finding_id,repro_run_id,kind,filename,mime_type,size_bytes,storage_path,created_at) SELECT id || '-original',finding_id,NULL,kind,filename,mime_type,size_bytes,storage_path,created_at FROM artifacts WHERE finding_id = ? AND kind = 'video'").run(videoId);
   } finally { db.close(); }
@@ -118,11 +118,12 @@ await withCatalogServer(async (base, directory) => {
     const player = page.locator("[data-video-player]");
     const video = player.locator("video").first();
     await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).duration)).toBeGreaterThan(0);
-    await expect(page.getByRole("button", { name: "Show findings", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^(Show|Hide) findings$/ })).toHaveCount(0);
     await expect(page.getByRole("searchbox")).toHaveCount(0);
     await expect(page.getByRole("link", { name: /Linked PR #42/ })).toHaveAttribute("href", "https://github.com/example/customer-app/pull/42");
     await expect(page.getByText("Merged", { exact: true })).toBeVisible();
-    await expect(page.getByRole("definition").filter({ hasText: "Synthetic timing fixture only" })).toBeVisible();
+    await expect(page.getByLabel("Reported behavior").getByText("Keep the saved filter.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Evidence summary" })).toContainText("Synthetic timing fixture only");
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(2);
     await player.hover();
     await page.locator('[data-repro-step-marker="2"]').hover();
@@ -133,14 +134,24 @@ await withCatalogServer(async (base, directory) => {
     await expect.poll(() => video.evaluate((element) => (element as HTMLVideoElement).currentTime)).toBeGreaterThanOrEqual(1.49);
     await page.getByRole("button", { name: "Reported video", exact: true }).click();
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(0);
-    await expect(page.getByRole("definition").filter({ hasText: "This requires repeating the selection." })).toBeVisible();
-    await page.getByRole("button", { name: /Fix verification · PR #42/ }).click();
+    await expect(page.getByRole("region", { name: "Evidence summary" })).toContainText("This requires repeating the selection.");
+    await page.getByRole("button", { name: /Fix verification · Still failing/ }).click();
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(2);
     await player.focus(); await page.keyboard.press("t");
-    await expect(page.getByRole("button", { name: "Hide findings", exact: true })).toBeVisible();
+    await expect(page.getByRole("searchbox")).toHaveCount(1);
+    const separator = page.getByRole("separator", { name: "Findings", exact: true });
+    const handle = (await separator.boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down(); await page.mouse.move(handle.x - 300, handle.y + handle.height / 2, { steps: 12 }); await page.mouse.up();
+    await expect(page.getByRole("searchbox")).toHaveCount(0);
+    await player.focus(); await page.keyboard.press("t");
     await expect(page.getByRole("searchbox")).toHaveCount(1);
     await page.keyboard.press("t");
-    await expect(page.getByRole("button", { name: "Show findings", exact: true })).toBeVisible();
+    await expect(page.getByRole("searchbox")).toHaveCount(0);
+    const videoBox = (await video.boundingBox())!;
+    const stepsBox = (await page.getByRole("heading", { name: "Reproduction", exact: true }).boundingBox())!;
+    assert.ok(stepsBox.x >= videoBox.x + videoBox.width, "Theater mode keeps reproduction steps beside the video");
+    await expect(page.locator('p').filter({ hasText: /^Video:.*PR/ })).toHaveCount(0);
     await checkScrollBounds(page);
     await page.screenshot({ path: path.join(screenshots, "finding-theater.png") });
     await page.getByRole("tab", { name: "Details", exact: true }).click();
@@ -150,6 +161,10 @@ await withCatalogServer(async (base, directory) => {
     await page.getByRole("button", { name: "Next open finding", exact: true }).click();
     await expect(page).toHaveURL(`${base}/next/findings/${currentDetail.nextOpenFinding!.publicNumber}`);
     await expect(page.getByRole("heading", { level: 1, name: currentDetail.nextOpenFinding!.title, exact: true })).toBeVisible();
+    await page.keyboard.press("t");
+    await expect(page.getByRole("searchbox")).toHaveCount(1);
+    await page.keyboard.press("t");
+    await expect(page.getByRole("searchbox")).toHaveCount(0);
     await page.setViewportSize({ width: 1024, height: 768 });
     await checkScrollBounds(page);
     await page.goto(`${base}/findings/${detail.publicNumber}`);
