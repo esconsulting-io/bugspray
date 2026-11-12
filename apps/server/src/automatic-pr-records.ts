@@ -148,8 +148,10 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     return value;
   }
   const provider = {
-    workflowReference: async (runId: number) => {
-      const r = runSchema.parse(await actions({kind:"run",runId},signal()));
+    // A signed workflow_run delivery already carries the run, so a wake needs no GitHub read
+    // (a rate-limited read used to drop the wake, leaving dispatch to the cron rotation).
+    workflowReference: async (runId: number, delivered?: unknown) => {
+      const r = runSchema.parse(delivered ?? await actions({kind:"run",runId},signal()));
       if (r.id!==runId || r.repository.id!==341532874 || r.repository.full_name.toLowerCase()!==RECORDS_REPOSITORY) return null;
       if (r.path===".github/workflows/pr-build-main.yml" && r.event==="pull_request" && r.pull_requests?.length===1) return {pullRequestNumber:r.pull_requests[0].number};
       if (r.path===RECORDS_WORKFLOW && r.event==="workflow_dispatch" && r.head_branch==="main") {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
-import { createAutomaticPrFlow, type AutomaticPrProviders } from "./automatic-pr.js";
+import { AUTOMATIC_SETTLED_RETRY_MS, createAutomaticPrFlow, type AutomaticPrProviders } from "./automatic-pr.js";
 import { recordsPilotFixture } from "./records-pilot-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
 import { standingExecutionPolicyV1Schema, standingExecutionPolicyV2Schema, standingAuthorizationSchema } from "../../shared/automatic-pr.js";
@@ -69,7 +69,7 @@ for (const mutate of [(x:Awaited<ReturnType<typeof fixture>>)=>{x.snapshot.draft
   const x=await fixture(); try {mutate(x);assert.equal((await x.flow.onEvent(x.event,"pull_request")).status,"ineligible_or_superseded");await x.flow.reconcile();assert.equal(x.metrics().dispatched,0);}finally{x.db.close();}
 }
 {
-  const x=await fixture();try{x.failPlan();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.preview();await x.flow.reconcile();assert.deepEqual(x.calls,[true,false],"interrupted planning cannot reserve a second model call");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
+  const x=await fixture();try{x.failPlan();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.preview();await x.flow.reconcile(x.snapshot.number);assert.deepEqual(x.calls,[true,false],"interrupted planning cannot reserve a second model call");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
 }
 {
   const x=await fixture();try{x.preview();x.failDispatch();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"ambiguous delivery must not be resent");assert.equal(x.state(),"collecting");assert.ok(!x.checks.includes("passed"));}finally{x.db.close();}
@@ -97,7 +97,7 @@ for (const mutate of [(x:Awaited<ReturnType<typeof fixture>>)=>{x.snapshot.draft
       assert.equal(x.metrics().dispatched,1,"Repeated selector events do not execute the immutable request again");
     }
     const count=x.checks.length;await x.flow.reconcile();
-    assert.deepEqual(x.checks.slice(count),["pending","passed"],"Routine reconciliation binds the same request without an unbound reset");
+    assert.deepEqual(x.checks.slice(count),[],"Routine reconciliation leaves a passed check alone instead of re-verifying it");
   } finally {x.db.close();}
 }
 {
@@ -134,7 +134,8 @@ for(const failed of [true,false]) {
     assert.equal(x.state(),"blocked");assert.deepEqual(x.published.at(-1),{pr:x.snapshot.number,state:"failed",reason:"current_evidence_unavailable_or_invalid",detail:{cause:"automatic_wait_timeout",blockers:["waiting_for_preview"]}});
     x.advance();await x.flow.reconcile();assert.equal(x.state(),"blocked","A still-missing preview stays timed out");assert.notEqual(x.checks.at(-1),"pending","No new in-progress check while still missing");
     assert.equal(x.metrics().dispatched,0);
-    x.preview();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"A preview that arrives later still runs the suites");assert.equal(x.state(),"collecting");
+    x.advance();await x.flow.reconcile();assert.equal(x.metrics().dispatched,0,"The sweep leaves a settled check until its retry is due");
+    x.preview();await x.flow.reconcile(x.snapshot.number);assert.equal(x.metrics().dispatched,1,"The preview's wake still runs the suites");assert.equal(x.state(),"collecting");
     assert.equal(x.db.prepare("SELECT waiting_since FROM automatic_pr_work").get()!.waiting_since,null,"Dispatch ends the wait");
   }finally{x.db.close();}
 }
@@ -146,14 +147,14 @@ for(const failed of [true,false]) {
     x.advance();await x.flow.reconcile();assert.equal(x.state(),"waiting_preview","A transient failure keeps waiting");assert.equal(x.checks.at(-1),"pending");
     x.expire();await x.flow.reconcile();assert.equal(x.state(),"blocked","The wait deadline still applies");assert.equal(x.published.at(-1)!.detail?.cause,"automatic_wait_timeout");
     for(cause of ["records_github_http_403","provider_timeout"]){x.advance();await x.flow.reconcile();assert.equal(x.state(),"blocked");assert.equal(x.published.at(-1)!.detail?.cause,"automatic_wait_timeout",`${cause} does not replace the failure`);}
-    cause="synthetic interruption";x.advance();await x.flow.reconcile();assert.equal(x.published.at(-1)!.detail?.cause,"unexpected_error","Uncoded errors still surface");
-    x.providers.preview=preview;x.preview();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"The suites run once GitHub recovers");
+    cause="synthetic interruption";x.later(AUTOMATIC_SETTLED_RETRY_MS+1);await x.flow.reconcile();assert.equal(x.published.at(-1)!.detail?.cause,"unexpected_error","Uncoded errors still surface");
+    x.providers.preview=preview;x.preview();x.later(AUTOMATIC_SETTLED_RETRY_MS+1);await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"The sweep's settled retry runs the suites once GitHub recovers, even without a wake");
   }finally{x.db.close();}
 }
 {
   // A runner merge starts a fresh wait instead of inheriting an old one.
-  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();x.result();
-    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"passed");
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"collecting");
     x.expire();x.pendingSelection();x.mergeMain("preview");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
     x.advance();await x.flow.reconcile();assert.equal(x.state(),"waiting_preview","Re-plan after a runner merge gets its own deadline");
   }finally{x.db.close();}
@@ -164,9 +165,9 @@ for (const failed of [true, false]) {
     await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
     if (failed) {
       x.expire();await x.flow.reconcile();assert.equal(x.checks.at(-1),"failed");const before=x.checks.length;
-      x.mergeMain("preview");await x.flow.reconcile();
+      x.mergeMain("preview");await x.flow.reconcile(x.snapshot.number);
       assert.equal(x.state(),"blocked");assert.ok(!x.checks.slice(before).includes("pending"),"A runner merge does not reopen a failed check");
-      x.preview();x.result();x.advance();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"A failed check still runs once its preview is ready");
+      x.preview();x.result();x.advance();await x.flow.reconcile(x.snapshot.number);assert.equal(x.metrics().dispatched,1,"A failed check still runs once its preview's wake arrives");
     } else {
       x.later(1800000);x.mergeMain("preview");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
       x.later(1800001);await x.flow.reconcile();assert.equal(x.state(),"blocked","A runner merge does not extend a wait's deadline");
@@ -200,6 +201,24 @@ for (const failed of [true, false]) {
     const wake={installationId:1,repositoryId:341532874,repository:x.f.scope.repository,runId:30};
     assert.equal((await x.flow.onWorkflow(wake)).status,"scheduled");assert.equal(x.metrics().planned,0,"Signed completion schedules durable work without sampling inline");
     await x.flow.reconcile(x.snapshot.number);await x.flow.onWorkflow(wake);await x.flow.reconcile(x.snapshot.number);assert.equal(x.metrics().planned,1);
+  }finally{x.db.close();}
+}
+{
+  // snc-spa PR 3822 sat 16 minutes with a ready preview: settled rows of other PRs filled the sweep and spent
+  // GitHub's rate limit re-verifying themselves, and the preview's wake was dropped on a rate-limited read.
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+    const old=new Date(x.f.time-86400000).toISOString();
+    for(let i=0;i<12;i++) x.db.prepare("INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,created_at,updated_at,state,reason) SELECT workspace_id,repository,product_id,?,candidate_commit,policy_digest,?,?,?,'synthetic' FROM automatic_pr_work WHERE pull_request_number=?").run(10+i,old,old,i%2?"failed":"passed",x.snapshot.number);
+    const reads:number[]=[];const readPr=x.providers.readPr;x.providers.readPr=async pr=>{reads.push(pr);return readPr(pr);};
+    x.preview();x.advance();await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"In-flight work is not starved by a backlog of settled checks");
+    assert.ok(!reads.some(pr=>pr>=10&&pr<22&&pr%2===0),"A passed check is final and never re-verified by the sweep");
+    reads.length=0;x.advance();await x.flow.reconcile();assert.ok(!reads.some(pr=>pr>=10&&pr<22),"Settled checks wait for their retry window");
+    x.db.prepare("UPDATE automatic_pr_work SET lease_token='other',lease_expires_at=? WHERE pull_request_number=?").run(new Date(x.f.time+86400000*2).toISOString(),x.snapshot.number);
+    assert.equal(await x.flow.reconcile(x.snapshot.number),"retry","A wake that finds its PR mid-evaluation asks the queue to come back");
+    const readPolicy=x.providers.readPolicy;x.providers.readPolicy=async()=>{throw new Error("records_github_rate_limited");};x.providers.workflowPr=async(_id,run)=>(run as {pr:number}).pr;
+    assert.deepEqual(await x.flow.onWorkflow({installationId:1,repositoryId:341532874,repository:x.f.scope.repository,runId:31,run:{pr:x.snapshot.number}}),{status:"scheduled",pullRequestNumber:x.snapshot.number},"A rate-limited GitHub cannot drop a workflow wake");
+    x.providers.readPolicy=readPolicy;
   }finally{x.db.close();}
 }
 for (const on of [undefined, "preview", "readResult"] as const) {
