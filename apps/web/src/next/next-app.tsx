@@ -6,8 +6,11 @@ import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import { api } from "../api";
 import { FindingReviewPage } from "./finding-review";
 import { FindingsHomePage } from "./findings-home";
+import { ProductDetailPage } from "./product-detail";
 import { ProductsPage } from "./products";
 import { SettingsPage } from "./settings";
+import { TestSuitesPage } from "./test-suites";
+import { WorkflowPage } from "./workflow";
 import { classicPathFor } from "./paths";
 import { SearchField, ShellHeaderContext } from "./shared";
 
@@ -43,17 +46,18 @@ function roleLabel(role: TenantRole | undefined) {
 }
 
 function ApplicationNavigation({ pathname, user, findingsTotal }: { pathname: string; user: NextUser; findingsTotal: number | null }) {
+  const { search } = useLocation();
   const workspace: Destination[] = [
     { label: "Findings", to: "/next", icon: TriangleAlert, count: findingsTotal, current: (path) => path === "/next" || path.startsWith("/next/findings") },
     { label: "Sessions", to: "/sessions", icon: MessageSquare, current: () => false }
   ];
   const catalog: Destination[] = [
     { label: "Products", to: "/next/products", icon: Package, current: (path) => path.startsWith("/next/products") },
-    { label: "Test suites", to: "/suite-inventory", icon: SquareCheckBig, current: () => false }
+    { label: "Test suites", to: "/next/test-suites", icon: SquareCheckBig, current: (path) => path.startsWith("/next/test-suites") }
   ];
   const bottom: Destination[] = [
     { label: "Settings", to: "/next/settings", icon: Settings, current: (path) => path.startsWith("/next/settings") },
-    { label: "Classic view", to: classicPathFor(pathname), icon: Undo2, current: () => false }
+    { label: "Classic view", to: classicPathFor(pathname) + search, icon: Undo2, current: () => false }
   ];
 
   return (
@@ -164,6 +168,10 @@ export default function NextApp({ user }: { user: NextUser }) {
                 <Route path="/next/findings/:id" element={<FindingReviewPage canContribute={canAuthor} />} />
                 <Route path="/next/products" element={<ProductsPage canAuthor={canAuthor} />} />
                 <Route path="/next/settings" element={<SettingsPage />} />
+                <Route path="/next/products/:productId" element={<ProductDetailPage canAuthor={canAuthor} />} />
+                <Route path="/next/products/:productId/areas/:areaId" element={<ProductDetailPage canAuthor={canAuthor} />} />
+                <Route path="/next/products/:productId/workflows/:workflowId" element={<WorkflowPage canAuthor={canAuthor} />} />
+                <Route path="/next/test-suites" element={<TestSuitesPage />} />
                 <Route path="/next/*" element={<FindingsHomePage />} />
               </Routes>
             </main>

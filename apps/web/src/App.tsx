@@ -192,7 +192,7 @@ function App() {
 }
 
 function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut: (() => void) | null }) {
-  const pathname = useLocation().pathname;
+  const { pathname, search } = useLocation();
   const fullWidthPage = pathname === "/" || pathname === "/findings" || pathname.startsWith("/findings/");
   const showAdmin = sessionCanViewAdmin(session);
 
@@ -249,7 +249,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
             bugspray.io
           </Link>
           <div className="flex items-center gap-2">
-            <Link viewTransition to={nextPathFor(pathname)} className="inline-flex h-9 items-center rounded-md border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950">New view</Link>
+            <Link viewTransition to={nextPathFor(pathname) + search} className="inline-flex h-9 items-center rounded-md border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950">New view</Link>
             <AppNavigation showAdmin={showAdmin} />
             {onSignOut && (
               <Button variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>

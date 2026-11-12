@@ -46,7 +46,7 @@ function matches(product: Product, query: string) {
 
 function ProductRow({ product }: { product: Product }) {
   const navigate = useNavigate();
-  const to = `/products/${encodeURIComponent(product.id)}`;
+  const to = `/next/products/${encodeURIComponent(product.id)}`;
   return (
     <tr className="cursor-pointer" onClick={() => navigate(to)}>
       <th scope="row">
@@ -119,7 +119,7 @@ function RecentWorkflows({ workflows }: { workflows: ProductWorkflow[] }) {
       <ul className="grid grid-cols-3 gap-3">
         {workflows.map((workflow) => (
           <li key={workflow.id}>
-            <Link to={`/products/${encodeURIComponent(workflow.productId)}/workflows/${encodeURIComponent(workflow.id)}`} className="flex h-full flex-col gap-2 rounded-lg border border-[#e5e5e5] p-4 hover:bg-[#fafafa]">
+            <Link to={`/next/products/${encodeURIComponent(workflow.productId)}/workflows/${encodeURIComponent(workflow.id)}`} className="flex h-full flex-col gap-2 rounded-lg border border-[#e5e5e5] p-4 hover:bg-[#fafafa]">
               <span className="text-xs leading-4 text-[#6b6b6b]">{workflow.productName} · {workflow.areaName}</span>
               <span className="text-sm font-medium leading-5">{workflow.name}</span>
               <span className="flex items-center gap-2">
@@ -213,7 +213,7 @@ export function ProductsPage({ canAuthor }: { canAuthor: boolean }) {
       {!error && recent.length > 0 && <RecentWorkflows workflows={recent} />}
 
       {creating && (
-        <ProductForm onClose={() => setCreating(false)} onSaved={(id) => { setCreating(false); navigate(`/products/${encodeURIComponent(id)}`); }} />
+        <ProductForm onClose={() => setCreating(false)} onSaved={(id) => { setCreating(false); navigate(`/next/products/${encodeURIComponent(id)}`); }} />
       )}
     </div>
   );

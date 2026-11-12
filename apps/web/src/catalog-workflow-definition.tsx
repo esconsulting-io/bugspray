@@ -1,17 +1,13 @@
 import { CatalogVideoPanel } from "./catalog-video-panel";
-import { useState } from "react";
+import { savedVersionUrl, useClipboardStatus } from "./catalog-workflow-state";
 import { ChevronRight, Link as LinkIcon } from "lucide-react";
 import type { WorkflowDetail, WorkflowDefinition } from "@shared/catalog";
 import { CatalogButton } from "./catalog-ui";
 
 export function WorkflowReferences({ workflow, definition }: { workflow: WorkflowDetail; definition: WorkflowDefinition }) {
-  const [copyStatus, setCopyStatus] = useState("");
-  // Keep the server's public workflow URL intact, including its exact historical selector.
-  const savedUrl = `${workflow.url}?definitionId=${encodeURIComponent(definition.id)}`;
-  async function copy(value: string, label: string) {
-    try { await navigator.clipboard.writeText(value); setCopyStatus(`${label} copied.`); }
-    catch { setCopyStatus("Could not use the clipboard. Select the ID or link below and copy it."); }
-  }
+  const { status: copyStatus, copy: copyValue } = useClipboardStatus();
+  const savedUrl = savedVersionUrl(workflow, definition);
+  const copy = (value: string, label: string) => copyValue(value, `${label} copied.`, "Could not use the clipboard. Select the ID or link below and copy it.");
   return <div className="workflow-references">
     <details><summary>References <ChevronRight size={12} aria-hidden="true" /></summary>
       <div className="workflow-reference-content">
