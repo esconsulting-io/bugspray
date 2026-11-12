@@ -1,49 +1,14 @@
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { AFConfirmDialog, AFField, AFFieldLabel } from "@useagentflow/ui/react/primitives";
 import type { WorkflowDetail } from "@shared/catalog";
-import { CATALOG_VIDEO_MAX_BYTES, type WorkflowVideo } from "@shared/catalog-videos";
-import { api, ApiError, errorMessage } from "./api";
-import { catalogApi } from "./catalog-api";
+import type { WorkflowVideo } from "@shared/catalog-videos";
+import { useVideoChange } from "./catalog-workflow-state";
 import { CatalogButton as Button, CatalogInput as Input, CatalogTextarea as TextArea } from "./catalog-ui";
 
-type Action = "metadata" | "replace" | "detach";
 export function CatalogVideoActions({ workflow, video, onSaved }: { workflow: WorkflowDetail; video: WorkflowVideo; onSaved?: () => void }) {
-  const uid = useId(), pending = useRef(false), request = useRef<{ key: string; file: File | null; id: string } | null>(null);
+  const uid = useId();
   const [host, setHost] = useState<HTMLDivElement | null>(null);
-  const [action, setAction] = useState<Action | null>(null), [confirm, setConfirm] = useState(false);
-  const [title, setTitle] = useState(video.title), [note, setNote] = useState(video.note ?? ""), [illustrated, setIllustrated] = useState(video.illustratedDefinitionId);
-  const [file, setFile] = useState<File | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [stale, setStale] = useState(false), [latest, setLatest] = useState<WorkflowDetail | null>(null);
-  const current = latest ?? workflow, targetExists = current.definition.videos.some(v => v.artifactId === video.artifactId);
-  function open(next: Action) { setAction(next); setConfirm(next === "detach"); setTitle(video.title); setNote(video.note ?? ""); setIllustrated(video.illustratedDefinitionId); setError(""); setStale(false); setLatest(null); setFile(null); request.current = null; }
-  async function save() {
-    if (pending.current || stale || !action || !targetExists) return;
-    pending.current = true; setBusy(true); setError("");
-    try {
-      let body: Record<string, unknown> = { expectedVersion: current.version };
-      if (action !== "detach") body = { ...body, title, note: note || null, ...(action === "metadata" ? { illustratedDefinitionId: illustrated } : {}) };
-      if (action === "replace") {
-        if (!file || file.size > CATALOG_VIDEO_MAX_BYTES || !/\.(mp4|webm)$/i.test(file.name)) throw new Error("Choose an MP4 or WebM file at most 25 MiB.");
-        const dataBase64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error("Could not read the replacement video.")); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.readAsDataURL(file); });
-        const key = JSON.stringify([action, body]);
-        if (request.current?.key !== key || request.current.file !== file) request.current = { key, file, id: crypto.randomUUID() };
-        body.video = { filename: file.name, mimeType: /\.mp4$/i.test(file.name) ? "video/mp4" : "video/webm", dataBase64 };
-      } else {
-        const key = JSON.stringify([action, body]);
-        if (request.current?.key !== key) request.current = { key, file: null, id: crypto.randomUUID() };
-      }
-      const route = `/api/product-workflows/${encodeURIComponent(workflow.id)}/videos/${encodeURIComponent(video.artifactId)}`;
-      await api(`${route}${action === "replace" ? "/replace" : ""}`, { method: action === "metadata" ? "PATCH" : action === "detach" ? "DELETE" : "POST", body: JSON.stringify({ ...body, requestId: request.current!.id }) });
-      setAction(null); setConfirm(false); request.current = null; onSaved?.();
-    } catch (e) { setConfirm(false); setError(`${errorMessage(e)} Your saved expectations, earlier recordings and draft are preserved.`); if (e instanceof ApiError && e.response.code === "version_conflict") setStale(true); }
-    finally { pending.current = false; setBusy(false); }
-  }
-  async function reconcile() {
-    setBusy(true);
-    const saved = await catalogApi.getWorkflow(workflow.id, workflow.productId).catch(failure => { setError(errorMessage(failure)); return null; });
-    setBusy(false);
-    if (saved) { request.current = null; setError(""); setStale(false); setLatest(saved); }
-  }
+  const { action, setAction, open, confirm, setConfirm, title, setTitle, note, setNote, illustrated, setIllustrated, setFile, busy, error, stale, latest, current, targetExists, save, reconcile } = useVideoChange(workflow, video, onSaved);
   return <div className="space-y-3 text-sm">
     <div className="flex flex-wrap gap-2"><Button variant="secondary" disabled={busy} onClick={() => open("metadata")}>Edit video details</Button><Button variant="secondary" disabled={busy} onClick={() => open("replace")}>Replace video</Button><Button variant="ghost" disabled={busy} onClick={() => open("detach")}>Detach video</Button></div>
     {error && <p role="alert" className="text-red-700">{error}</p>}

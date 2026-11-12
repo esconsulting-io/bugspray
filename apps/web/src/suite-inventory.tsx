@@ -2,13 +2,10 @@ import { SuiteWorkflowLinks } from "./catalog-suite-links";
 import { useEffect, useState } from "react";
 import type { CandidateInventoryView } from "@shared/suite-inventory-import";
 import { api, errorMessage } from "./api";
+import { inventoryLabels } from "./suite-state";
 import { Button, Card, CardContent, CardHeader, CardTitle, EmptyState } from "./components/ui";
 
-const labels: Record<string, string> = {
-  scope_mismatch: "Repository binding differs",
-  ready: "Inventory imported", missing: "Manifest missing", invalid: "Manifest rejected", provider_unavailable: "Repository provider unavailable",
-  superseded: "Candidate superseded", not_imported: "Pending inventory", disabled: "Automatic import disabled", configuration_error: "Inventory configuration needs attention"
-};
+const labels = inventoryLabels;
 export function InventoryStatus({ data }: { data: CandidateInventoryView }) {
   const inventory = data.inventory;
   const [openSuites, setOpenSuites] = useState<Set<string>>(new Set());

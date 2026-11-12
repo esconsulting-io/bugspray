@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import type { CurrentWorkflowBatch } from "@shared/catalog-retrieval";
-import type { WorkflowSuiteLinks } from "@shared/workflow-suite-links";
 import { catalogApi } from "./catalog-api";
-import { api, errorMessage } from "./api";
+import { errorMessage } from "./api";
+import { useWorkflowSuiteLinks } from "./catalog-workflow-state";
 import { CatalogButton as Button } from "./catalog-ui";
 
 export function SuiteWorkflowLinks({ productId, workflowIds }: { productId: string; workflowIds: string[] }) {
@@ -26,16 +26,10 @@ export function SuiteWorkflowLinks({ productId, workflowIds }: { productId: stri
 }
 
 export function WorkflowRegisteredSuites({ productId, workflowId }: { productId: string; workflowId: string }) {
-  const [data, setData] = useState<WorkflowSuiteLinks | null>(null), [error, setError] = useState("");
-  const [cursor, setCursor] = useState<string | null>(null), [retry, refresh] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController(); setData(null); setError("");
-    void api<WorkflowSuiteLinks>(`/api/suite-inventories/workflow-links?${new URLSearchParams({ productId, workflowId, ...(cursor ? { cursor } : {}) })}`, { signal: controller.signal }).then(setData).catch(e => { if (!controller.signal.aborted) setError(errorMessage(e)); });
-    return () => controller.abort();
-  }, [productId, workflowId, cursor, retry]);
+  const { data, error, cursor, setCursor, refresh } = useWorkflowSuiteLinks(productId, workflowId);
   return <section className="workflow-suite-declarations space-y-3 text-sm" aria-label="Registered suite declarations"><h2>Registered suite declarations</h2>
     <p>Read-only links derived from repository manifests. These declare intent for this stable workflow across saved versions; they do not prove exhaustive automation or a pass against any definition. Candidate snapshots below may be historical.</p>
     {error ? <p role="alert">Suite links unavailable: {error}</p> : !data ? <p role="status">Loading suite declarations…</p> : data.status === "unavailable" ? <p>Suite links unavailable for the configured repository/product.</p> : !data.items.length ? <p>No imported candidate inventory declares this workflow in the configured repository.</p> : <ul className="space-y-3">{data.items.map(item => <li key={`${item.inventoryId}:${item.pullRequestNumber}`}><Link className="underline" to={item.url}>{item.repository} · PR #{item.pullRequestNumber}</Link><p className="break-all">Candidate: <code>{item.candidateCommit}</code> · Inventory: <code>{item.inventoryId}</code></p><p className="break-all">{item.manifestPath} · SHA-256: {item.manifestDigest}</p><ul>{item.suites.map(s => <li key={s.id}>{s.name} · <code>{s.id}</code></li>)}</ul></li>)}</ul>}
-    <div className="flex gap-2"><Button variant="ghost" onClick={() => refresh(n => n + 1)}>Refresh suite links</Button>{cursor && <Button variant="secondary" onClick={() => setCursor(null)}>First inventories</Button>}{data?.nextCursor && <Button variant="secondary" onClick={() => setCursor(data.nextCursor)}>More inventories</Button>}</div>
+    <div className="flex gap-2"><Button variant="ghost" onClick={() => refresh()}>Refresh suite links</Button>{cursor && <Button variant="secondary" onClick={() => setCursor(null)}>First inventories</Button>}{data?.nextCursor && <Button variant="secondary" onClick={() => setCursor(data.nextCursor)}>More inventories</Button>}</div>
   </section>;
 }

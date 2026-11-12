@@ -1,63 +1,14 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId } from "react";
 import { AFField, AFFieldError, AFFieldLabel } from "@useagentflow/ui/react/primitives";
-import type { ProductArea, ProductWorkflow } from "@shared/catalog";
-import { catalogApi } from "./catalog-api";
-import { ApiError, errorMessage } from "./api";
+import type { ProductWorkflow } from "@shared/catalog";
+import { useWorkflowLifecycle } from "./catalog-workflow-state";
 import { MenuSelect } from "./components/ui";
 import { CatalogActionMenu, CatalogButton as Button, CatalogInput as Input, CatalogDialog as AFModal } from "./catalog-ui";
 
-type Action = "move" | "archive" | "restore";
 export function WorkflowActions({ workflow, onSaved }: { workflow: ProductWorkflow; onSaved: () => void }) {
-  const uid = useId(), pending = useRef(false), request = useRef<{ key: string; id: string } | null>(null);
-  const [action, setAction] = useState<Action | null>(null), [areaId, setAreaId] = useState(workflow.areaId), [name, setName] = useState(workflow.name);
-  const [areas, setAreas] = useState<ProductArea[]>([]), [loading, setLoading] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [nameError, setNameError] = useState("");
-  const [version, setVersion] = useState(workflow.version), [stale, setStale] = useState(false);
-  useEffect(() => {
-    if (action !== "move") return;
-    const controller = new AbortController(); setLoading(true);
-    void (async () => {
-      const all: ProductArea[] = []; let cursor: string | null = null;
-      do { const page = await catalogApi.listAreas(workflow.productId, cursor, controller.signal); all.push(...page.items); cursor = page.nextCursor; } while (cursor);
-      if (!controller.signal.aborted) setAreas(all);
-    })().then(() => { if (!controller.signal.aborted) setLoading(false); }, e => {
-      if (controller.signal.aborted) return;
-      setLoading(false); setError(errorMessage(e));
-    });
-    return () => controller.abort();
-  }, [action, workflow.productId]);
-  const options = [
-    ...(workflow.capabilities.canMoveWorkflow ? [{ value: "move", label: "Move workflow" }] : []),
-    ...(workflow.capabilities.canArchiveWorkflow ? [{ value: "archive", label: "Archive workflow" }] : []),
-    ...(workflow.capabilities.canRestoreWorkflow ? [{ value: "restore", label: "Restore workflow" }] : [])
-  ];
+  const uid = useId();
+  const { options, action, setAction, open, areaId, setAreaId, name, setName, areas, loading, busy, error, nameError, stale, reconcile, save } = useWorkflowLifecycle(workflow, onSaved, uid);
   if (!options.length) return null;
-  function open(value: string) { setAction(value as Action); setVersion(workflow.version); setAreaId(workflow.areaId); setName(workflow.name); setError(""); setNameError(""); setStale(false); request.current = null; }
-  async function reconcile() {
-    setBusy(true); setError("");
-    await catalogApi.getWorkflow(workflow.id, workflow.productId).then(current => {
-      request.current = null; setStale(false); setVersion(current.version);
-    }, e => setError(errorMessage(e)));
-    setBusy(false);
-  }
-
-  async function save() {
-    if (pending.current || stale || !action) return;
-    const body = { expectedVersion: version, ...(action === "move" ? { areaId } : action === "restore" ? { name } : {}) };
-    const key = JSON.stringify({ action, ...body });
-    if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
-    pending.current = true; setBusy(true); setError(""); setNameError("");
-    try { await catalogApi.lifecycle(workflow.id, action, { ...body, requestId: request.current.id }); setAction(null); onSaved(); }
-    catch (e) {
-      setError(errorMessage(e));
-      if (e instanceof ApiError) {
-        if (e.response.code === "version_conflict") setStale(true);
-        const messages = e.response.fieldErrors?.name;
-        if (messages?.length) { setNameError(messages.join(" ")); document.getElementById(`${uid}-name`)?.focus(); }
-      }
-    }
-    finally { pending.current = false; setBusy(false); }
-  }
   const feedback = <>{error && <p role="alert" className="text-sm text-red-700">{error}</p>}{stale && <div className="space-y-2"><p>Your input is preserved. Refresh the saved workflow before trying again.</p><Button variant="secondary" disabled={busy} onClick={() => void reconcile()}>Refresh saved workflow</Button></div>}</>;
   return <>
     <CatalogActionMenu portalContainer={() => document.querySelector(".catalog-shell")} aria-label={`Actions for ${workflow.name}`} triggerText="Workflow actions" value="" options={options} onValueChange={open} />
