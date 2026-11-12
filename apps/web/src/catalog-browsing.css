@@ -13,7 +13,7 @@
 .catalog-products-table .catalog-row-header > :first-child { color: var(--catalog-text); font-size: 14px; font-weight: 500; }
 .catalog-product-identity { display: flex; align-items: center; gap: 20px; padding-right: 24px; }
 .catalog-product-monogram { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; flex-shrink: 0; border: 1px solid var(--catalog-border); border-radius: 12px; background: #f4f4f5; color: var(--catalog-secondary); font-size: 22px; line-height: 28px; font-weight: 500; }
-.catalog-product-monogram-accent { background: var(--catalog-accent-soft); border-color: #dce2fc; color: var(--catalog-accent); }
+.catalog-product-monogram-accent { background: var(--catalog-accent-soft); border-color: var(--bugspray-rule); color: var(--catalog-accent); }
 .catalog-record-copy { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .catalog-record-copy p { color: var(--catalog-muted); font-size: 14px; line-height: 18px; overflow-wrap: anywhere; }
 .catalog-root .catalog-product-name { color: #000; font-size: 20px; line-height: 24px; font-weight: 500; letter-spacing: -.02em; overflow-wrap: anywhere; }
