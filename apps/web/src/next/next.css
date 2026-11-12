@@ -106,3 +106,48 @@
   flex-wrap: nowrap;
   white-space: nowrap;
 }
+
+/* Agent actions retain native links; Acorn MenuItem only accepts passive text. */
+.bugspray-next .agent-handoff-popover {
+  position: fixed;
+  margin: 0;
+  inline-size: 240px;
+  padding: var(--acorn-space-xs);
+  border: 1px solid var(--acorn-menu-border-color);
+  border-radius: var(--acorn-menu-radius);
+  background: var(--acorn-menu-background);
+  color: var(--acorn-menu-foreground);
+  font: inherit;
+  font-size: var(--acorn-form-control-md-font-size);
+  line-height: var(--acorn-form-control-md-line-height);
+  box-shadow: var(--acorn-shadow-md);
+}
+
+.bugspray-next .agent-handoff-popover [role="menuitem"] {
+  min-block-size: 32px;
+  block-size: auto;
+  margin: 0;
+  padding: var(--acorn-space-xs) var(--acorn-space-sm);
+  border-radius: var(--acorn-menu-radius);
+  color: inherit;
+  font-weight: var(--acorn-text-font-weight);
+  box-shadow: none;
+}
+
+.bugspray-next .agent-handoff-popover [role="menuitem"]:is(:hover, :focus-visible) {
+  background: var(--acorn-menu-active-background);
+  color: var(--acorn-menu-active-foreground);
+}
+
+.bugspray-next .agent-handoff-popover [role="menuitem"]:disabled {
+  background: transparent;
+  color: var(--acorn-menu-disabled-foreground);
+  opacity: 1;
+}
+
+@media (forced-colors: active) {
+  .bugspray-next .agent-handoff-popover [role="menuitem"]:focus-visible {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}

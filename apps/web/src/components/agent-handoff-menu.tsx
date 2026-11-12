@@ -1,4 +1,4 @@
-import { Bot, Check } from "lucide-react";
+import { Bot, Check, ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Finding, FindingFixState } from "@shared/types";
 import { buildAgentHandoff } from "../agent-handoff";
@@ -9,12 +9,14 @@ import { useNativePopover } from "../use-native-popover";
 export function AgentHandoffMenu({
   finding,
   repository,
+  appearance = "classic",
   canContribute,
   onStarted,
   onError
 }: {
   finding: Pick<Finding, "id" | "publicNumber" | "title" | "status">;
   repository?: string;
+  appearance?: "classic" | "acorn";
   canContribute: boolean;
   onStarted: () => void;
   onError: (message: string) => void;
@@ -95,8 +97,15 @@ export function AgentHandoffMenu({
   }
 
   const { triggerProps, contentProps, menuRef } = useNativePopover({
-    idPrefix: "agent-handoff", width: 240, height: actions.length * 40 + 10
+    idPrefix: "agent-handoff", width: 240, height: actions.length * (appearance === "acorn" ? 32 : 40) + 10
   });
+  const { variant, ...nativeTriggerProps } = triggerProps;
+  const buttonProps = {
+    ...nativeTriggerProps,
+    title: copied ? "Agent prompt copied" : "Fix with agent",
+    "aria-label": copied ? "Agent prompt copied" : "Fix this finding with an agent"
+  };
+  const triggerIcon = copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Bot className="h-4 w-4" aria-hidden="true" />;
 
   const actionClassName = "mb-1 flex h-9 w-full items-center rounded-md px-2.5 text-left text-sm font-medium text-slate-700 outline-none last:mb-0 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-300";
 
@@ -108,19 +117,25 @@ export function AgentHandoffMenu({
         menuRef.current.hidePopover();
       }
     }}>
-      <Button
-        {...triggerProps}
+      {appearance === "acorn" ? (
+        <acorn-button variant="secondary" size="sm">
+          <button {...buttonProps}>
+            <span data-acorn-button-icon="start" aria-hidden="true">{triggerIcon}</span>
+            <span data-acorn-button-icon="end" aria-hidden="true"><ChevronDown className="h-3 w-3" /></span>
+          </button>
+        </acorn-button>
+      ) : <Button
+        {...buttonProps}
+        variant={variant}
         className="menu-select-trigger !gap-1 !border-slate-200 !px-2 !text-slate-700 outline-none focus-visible:ring-2 focus-visible:ring-slate-200"
-        title={copied ? "Agent prompt copied" : "Fix with agent"}
-        aria-label={copied ? "Agent prompt copied" : "Fix this finding with an agent"}
       >
-        {copied ? <Check className="h-4 w-4" aria-hidden="true" /> : <Bot className="h-4 w-4" aria-hidden="true" />}
+        {triggerIcon}
         <MenuChevron className="h-4 w-4 opacity-60" />
-      </Button>
+      </Button>}
       <div
         {...contentProps}
         aria-label="Fix with agent"
-        className="menu-select-popover fixed m-0 w-60 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"
+        className={appearance === "acorn" ? "menu-select-popover agent-handoff-popover" : "menu-select-popover fixed m-0 w-60 rounded-md border border-slate-200 bg-white p-1.5 shadow-xl"}
       >
         {actions.map((action) => action.href ? (
           <a

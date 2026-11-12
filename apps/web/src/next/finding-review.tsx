@@ -540,7 +540,7 @@ function FindingPanel(props: FindingPanelProps) {
         <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
       </acorn-heading>
       <div slot="actions" className="flex items-center gap-2">
-        <AgentHandoffMenu key={detail.id} finding={detail} repository={props.settings?.githubRepository} canContribute={canContribute} onStarted={props.onFixStarted} onError={props.onActionError} />
+        <AgentHandoffMenu key={detail.id} appearance="acorn" finding={detail} repository={props.settings?.githubRepository} canContribute={canContribute} onStarted={props.onFixStarted} onError={props.onActionError} />
         <acorn-button variant="primary" size="sm" loading={props.reproBusy}>
           <button
             type="button"
