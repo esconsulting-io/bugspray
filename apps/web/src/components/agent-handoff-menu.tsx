@@ -1,16 +1,25 @@
 import { Bot, Check } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { buildAgentHandoff } from "../agent-handoff";
+import type { Finding } from "@shared/types";
+import { buildAgentHandoff } from "../agent-handoff";
 import { Button, MenuChevron } from "./ui";
 import { useNativePopover } from "../use-native-popover";
 
 export function AgentHandoffMenu({
-  handoff,
+  finding,
+  repository,
   onError
 }: {
-  handoff: ReturnType<typeof buildAgentHandoff>;
+  finding: Pick<Finding, "publicNumber" | "title">;
+  repository?: string;
   onError: (message: string) => void;
 }) {
+  const handoff = buildAgentHandoff({
+    findingNumber: finding.publicNumber,
+    findingTitle: finding.title,
+    bugsprayOrigin: window.location.origin,
+    repository
+  });
   const [copied, setCopied] = useState(false);
   const actions: Array<{ label: string; href?: string; onClick?: () => void }> = [
     { label: "Open in Codex", href: handoff.codexUrl },

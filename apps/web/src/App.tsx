@@ -65,7 +65,6 @@ import { api, errorMessage } from "./api";
 import { createIssueInPopup, openExistingIssue } from "./issue-popup";
 import { useNativePopover } from "./use-native-popover";
 import { formatDateTime as formatDate, formatRelativeDate } from "./format";
-import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form-shortcuts";
 import { loadLatest } from "./request-guards";
@@ -1189,12 +1188,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   ];
   const authenticationLabel = authenticationOptions.find(({ value }) => value === authenticationValue)?.label || authenticationValue;
   const assigneeChoices = assigneeOptions(members, detail.assigneeEmail, "");
-  const agentHandoff = buildAgentHandoff({
-    findingNumber: detail.publicNumber,
-    findingTitle: detail.title,
-    bugsprayOrigin: window.location.origin,
-    repository: integrationSettings?.githubRepository
-  });
 
   async function patch(update: Partial<Finding>) {
     if (!detail) return;
@@ -1410,7 +1403,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
               </div>
             </div>
             <div className="flex shrink-0 gap-2">
-              <AgentHandoffMenu key={detail.id} handoff={agentHandoff} onError={setActionError} />
+              <AgentHandoffMenu key={detail.id} finding={detail} repository={integrationSettings?.githubRepository} onError={setActionError} />
               <span title={linearIssueActionLabel}>
                 <Button
                   variant="secondary"

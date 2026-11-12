@@ -6,6 +6,7 @@ import { ChevronRight, ExternalLink, Play, Square } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
+import { AgentHandoffMenu } from "../components/agent-handoff-menu";
 import { FindingVideo } from "../components/finding-video";
 import { PullRequestLink } from "../components/pull-request-link";
 import { findingActivityDescription, formatActivityTime } from "../components/finding-collaboration-card";
@@ -399,6 +400,7 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
                 theaterMode={theaterMode}
                 onToggleTheater={() => setTheaterMode((enabled) => !enabled)}
                 onTab={setTab}
+                onActionError={setActionError}
                 onClose={() => navigate("/next")}
                 onRunRepro={() => void runReproAction(() => startReproRun(detail.id))}
                 onStopRepro={(run) => void runReproAction(() => cancelReproRun(run.id))}
@@ -485,6 +487,7 @@ type FindingPanelProps = {
   theaterMode: boolean;
   onToggleTheater: () => void;
   onTab: (tab: TabValue) => void;
+  onActionError: (message: string) => void;
   onClose: () => void;
   onRunRepro: () => void;
   onStopRepro: (run: ReproRun) => void;
@@ -535,6 +538,7 @@ function FindingPanel(props: FindingPanelProps) {
         <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
       </acorn-heading>
       <div slot="actions" className="flex items-center gap-2">
+        <AgentHandoffMenu key={detail.id} finding={detail} repository={props.settings?.githubRepository} onError={props.onActionError} />
         <acorn-button variant="primary" size="sm" loading={props.reproBusy}>
           <button
             type="button"

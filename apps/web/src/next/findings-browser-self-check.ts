@@ -11,6 +11,32 @@ import type { Finding, FindingDetail } from "../../../shared/types.js";
 const screenshots = path.join(tmpdir(), "bugspray-new-view-qa");
 await mkdir(screenshots, { recursive: true });
 
+async function checkAgentMenu(page: Page, base: string, finding: { publicNumber: number; title: string }) {
+  await page.getByRole("button", { name: "Fix this finding with an agent", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Fix with agent", exact: true });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Open in Codex", exact: true })).toHaveAttribute("href", /originUrl=/);
+  const links = [
+    ["Open in Codex", "codex:", "prompt"],
+    ["Open in Cursor", "cursor:", "text"],
+    ["Open in Claude Code", "claude:", "q"]
+  ];
+  let prompt = "";
+  for (const [label, protocol, parameter] of links) {
+    const url = new URL((await menu.getByRole("menuitem", { name: label, exact: true }).getAttribute("href"))!);
+    assert.equal(url.protocol, protocol);
+    const text = url.searchParams.get(parameter)!;
+    assert.ok(text.includes(`${base}/findings/${finding.publicNumber}`));
+    assert.ok(text.includes(JSON.stringify(finding.title)));
+    if (prompt) assert.equal(text, prompt); else prompt = text;
+    if (protocol === "codex:") assert.equal(url.searchParams.get("originUrl"), "https://github.com/example/customer-app.git");
+  }
+  await menu.getByRole("menuitem", { name: "Copy prompt", exact: true }).click();
+  await expect(menu).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "Agent prompt copied", exact: true })).toBeVisible();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prompt);
+}
+
 async function checkScrollBounds(page: Page) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
@@ -36,6 +62,11 @@ await withCatalogServer(async (base, directory) => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.route("**/api/settings", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), githubRepository: "example/customer-app" } });
+    });
     await page.goto(`${base}/next`);
     const table = page.getByRole("table", { name: "Findings", exact: true });
     await expect(table.getByRole("row")).toHaveCount(51);
@@ -63,7 +94,7 @@ await withCatalogServer(async (base, directory) => {
     const oldResponse = page.waitForResponse((response) => new URL(response.url()).searchParams.get("sort") === "title");
     release(); await oldResponse;
     await expect(table.locator("tbody th")).toHaveText(titles);
-    await page.unrouteAll({ behavior: "wait" });
+    await page.unroute("**/api/findings?*");
     await table.getByRole("button", { name: /Severity/ }).click();
     await expect(table.getByRole("columnheader", { name: /Severity/ })).toHaveAttribute("aria-sort", "ascending");
     await page.reload();
@@ -122,6 +153,13 @@ await withCatalogServer(async (base, directory) => {
     await expect(page.getByRole("searchbox")).toHaveCount(0);
     await expect(page.getByRole("link", { name: /Linked PR #42/ })).toHaveAttribute("href", "https://github.com/example/customer-app/pull/42");
     await expect(page.getByText("Merged", { exact: true })).toBeVisible();
+    await checkAgentMenu(page, base, detail);
+    await page.reload();
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new DOMException("Clipboard denied", "NotAllowedError"); }; });
+    await page.getByRole("button", { name: "Fix this finding with an agent", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Copy prompt", exact: true }).click();
+    await expect(page.getByText("Could not copy the agent prompt. Check browser clipboard permissions and try again.", { exact: true })).toBeVisible();
+    await page.reload();
     await expect(page.getByLabel("Reported behavior").getByText("Keep the saved filter.", { exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "Evidence summary" })).toContainText("Synthetic timing fixture only");
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(2);
@@ -161,6 +199,7 @@ await withCatalogServer(async (base, directory) => {
     await page.getByRole("button", { name: "Next open finding", exact: true }).click();
     await expect(page).toHaveURL(`${base}/next/findings/${currentDetail.nextOpenFinding!.publicNumber}`);
     await expect(page.getByRole("heading", { level: 1, name: currentDetail.nextOpenFinding!.title, exact: true })).toBeVisible();
+    await checkAgentMenu(page, base, currentDetail.nextOpenFinding!);
     await page.keyboard.press("t");
     await expect(page.getByRole("searchbox")).toHaveCount(1);
     await page.keyboard.press("t");
@@ -169,6 +208,7 @@ await withCatalogServer(async (base, directory) => {
     await checkScrollBounds(page);
     await page.goto(`${base}/findings/${detail.publicNumber}`);
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(2);
+    await checkAgentMenu(page, base, detail);
     await page.route("**/api/session", (route) => route.fulfill({ json: { accessControl: true, authenticated: true, authMode: "cloudflare-access", user: { email: "reader@example.test", name: "Reader", role: "read_only" } } }));
     await page.goto(`${base}/next`);
     await expect(table.getByRole("row")).toHaveCount(51);
