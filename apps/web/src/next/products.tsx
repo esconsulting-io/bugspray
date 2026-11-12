@@ -57,7 +57,7 @@ function ProductRow({ product }: { product: Product }) {
               <Link to={to} className="text-sm font-medium leading-5 text-[#171717] hover:underline" onClick={(event) => event.stopPropagation()}>{product.name}</Link>
               {product.effectiveArchived && <acorn-badge tone="neutral"><span data-acorn-badge-label>Archived</span></acorn-badge>}
             </span>
-            <span className="truncate text-[13px] font-normal leading-[18px] text-[#6b6b6b]">{product.description || "No description added."}</span>
+            <span className="truncate text-[13px] font-normal leading-[18px] text-[#6b6b6b]" title={product.description || undefined}>{product.description || "No description added."}</span>
           </div>
         </div>
       </th>
@@ -74,7 +74,7 @@ function ProductsTable({ products }: { products: Product[] }) {
     // The design frames the management table in an 8px bordered card with 36px header and 64px body rows.
     <div className="overflow-hidden rounded-lg border border-[#e5e5e5]">
     <acorn-table variant="management">
-      <table className="w-full [&_:is(th,td)]:px-4 [&_tbody_tr:last-child>*]:border-b-0 [&_tbody_tr]:h-16 [&_thead_th]:h-9 [&_thead_th]:py-0 [&_thead_th]:text-[13px] [&_thead_th]:font-medium [&_thead_th]:leading-4 [&_thead_th]:text-[#6b6b6b]">
+      <table className="w-full table-fixed [&_thead_th]:whitespace-nowrap [&_:is(th,td)]:px-4 [&_tbody_tr:last-child>*]:border-b-0 [&_tbody_tr]:h-16 [&_thead_th]:h-9 [&_thead_th]:py-0 [&_thead_th]:text-[13px] [&_thead_th]:font-medium [&_thead_th]:leading-4 [&_thead_th]:text-[#6b6b6b]">
         <caption className="sr-only">Products</caption>
         <colgroup><col /><col className="w-[90px]" /><col className="w-[110px]" /><col className="w-[130px]" /><col className="w-[40px]" /></colgroup>
         <thead>
