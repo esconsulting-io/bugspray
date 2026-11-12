@@ -5,3 +5,7 @@ allowBuilds:
   esbuild: true
   sharp: true
   workerd: true
+
+overrides:
+  "@esconsulting-io/acorn-ui-core": "file:vendor/esconsulting-io-acorn-ui-core-0.84.0.tgz"
+  "@esconsulting-io/acorn-ui-tokens": "file:vendor/esconsulting-io-acorn-ui-tokens-0.84.0.tgz"

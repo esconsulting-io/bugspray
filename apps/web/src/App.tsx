@@ -12,11 +12,9 @@ import type {
   FindingListResponse,
   FindingStatus,
   GitHubPullRequestStatus,
-  GitHubRepository,
   IngestionEvent,
   IngestionOutcome,
   IngestionStats,
-  LinearTeam,
   McpActivity,
   McpActivityResponse,
   PrRunDetail,
@@ -25,19 +23,14 @@ import type {
   ReproOutcome,
   ReproRunStatus,
   ReproStepTiming,
-  SlackChannel,
   Settings,
   TenantMember,
   TenantRole
 } from "@shared/types";
-import { descriptionDisplayLines, descriptionSectionLabel } from "@shared/descriptions";
 import { canonicalFindingPath, findingPath } from "@shared/findings";
-import { parseReproInputs } from "@shared/repro-inputs";
-import { ReproInput } from "./components/repro-input";
 import { prRunReplayOutcomeLabel } from "@shared/pr-gate";
 import {
   FINDING_SEVERITY_BUCKETS,
-  findingSeverityBucket,
   type FindingSeverityLevel
 } from "@shared/severity";
 import {
@@ -67,14 +60,37 @@ import {
 import { Link, NavLink, Route, Routes, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from "react-router-dom";
 import { flushSync } from "react-dom";
 import type { FormEvent, ReactNode } from "react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api, errorMessage } from "./api";
 import { createIssueInPopup, openExistingIssue } from "./issue-popup";
 import { useNativePopover } from "./use-native-popover";
-import { formatDateTime as formatDate } from "./format";
+import { formatDateTime as formatDate, formatRelativeDate } from "./format";
 import { buildAgentHandoff } from "./agent-handoff";
 import { runBulkAction, type BulkActionResult } from "./bulk-findings";
 import { runFormSubmissionOnce, submitFormOnCommandOrControlEnter } from "./form-shortcuts";
+import { loadLatest } from "./request-guards";
+import {
+  addFindingComment,
+  assigneeOptions,
+  cancelReproRun,
+  formatRunDuration,
+  isVisibleReproRun,
+  patchFinding,
+  pendingReproLabel,
+  reproUnavailableReason,
+  startReproRun
+} from "./finding-detail";
+import { FindingDescription, InlineCodeText, ReproStepText } from "./finding-text";
+import { authenticateActionLabel, authStatusLabel, automaticReauthActionLabel, canCheckSession } from "./auth-profile-status";
+import {
+  connectedIntegrationMessage,
+  mcpSetupProps,
+  useAuthProfileActions,
+  useSettingsState,
+  withGitHubRepository,
+  withLinearTeam,
+  withSlackChannel
+} from "./settings-state";
 import { oauthReturnPath } from "./oauth-return";
 import { OAuthConsentPage, OAuthReturn } from "./oauth-pages";
 import { AdminPage } from "./admin-page";
@@ -91,97 +107,40 @@ import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitl
 import { activeReproStepIndex, formatVideoTime } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
+import { nextPathFor } from "./next/paths";
+import {
+  editedSearchParams,
+  fetchFindings,
+  findingsListParams,
+  lastReproFilterOptions,
+  mergeFindingPages,
+  nextFindingsSort,
+  readFindingsQuery,
+  reproStateLabel,
+  sideFindingsParams,
+  sideSortOptions,
+  writeUrlTags,
+  type FindingSortField
+} from "./findings-query";
+
+export { formatRelativeDate } from "./format";
+export { isVisibleReproRun, pendingReproLabel } from "./finding-detail";
+export { InlineCodeText, ReproStepText } from "./finding-text";
+export { nextFindingsSort, readFindingsQuery, sideFindingsParams } from "./findings-query";
+
+// The Acorn-based new view loads on demand so the classic bundle never carries its elements or styles.
+const NextApp = lazy(() => import("./next/next-app"));
 
 const statuses: readonly FindingStatus[] = findingStatuses;
 const theaterModeStorageKey = "bugspray:theater-mode";
-type FindingSortField = "status" | "severity" | "title" | "createdAt" | "updatedAt" | "lastResult" | "lastRepro";
-type SortDirection = "asc" | "desc";
-const sideSortOptions: Array<{ value: string; label: string; sort: FindingSortField; direction: SortDirection }> = [
-  { value: "newest", label: "Newest", sort: "createdAt", direction: "desc" },
-  { value: "oldest", label: "Oldest", sort: "createdAt", direction: "asc" },
-  { value: "severity_desc", label: "Severity high to low", sort: "severity", direction: "desc" },
-  { value: "severity_asc", label: "Severity low to high", sort: "severity", direction: "asc" },
-  { value: "status", label: "Status", sort: "status", direction: "asc" }
-];
-const findingSortFields: FindingSortField[] = ["status", "severity", "title", "createdAt", "updatedAt", "lastResult", "lastRepro"];
-
-/** Returns the server sort requested by a findings-table header click. */
-export function nextFindingsSort(field: FindingSortField, currentField: FindingSortField, currentDirection: SortDirection) {
-  const direction = field === currentField
-    ? currentDirection === "asc" ? "desc" : "asc"
-    : field === "createdAt" || field === "updatedAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc";
-  return { field, direction };
-}
-
-export function sideFindingsParams(sortMode: string, page: number) {
-  const option = sideSortOptions.find(({ value }) => value === sortMode) || sideSortOptions[0];
-  return new URLSearchParams({ sort: option.sort, direction: option.direction, page: String(page) });
-}
-
-function readUrlTags(params: URLSearchParams, name: string) {
-  const seen = new Set<string>();
-  return params.getAll(name).flatMap((value) => {
-    const tag = value.trim();
-    const key = tag.toLowerCase();
-    if (!tag || tag.length > 32 || /[\u0000-\u001f\u007f]/.test(tag) || seen.has(key) || seen.size === 50) return [];
-    seen.add(key);
-    return tag;
-  });
-}
-
-function writeUrlTags(params: URLSearchParams, name: string, tags: string[]) {
-  params.delete(name);
-  tags.forEach((tag) => params.append(name, tag));
-}
-
-export function readFindingsQuery(searchParams: URLSearchParams) {
-  const requestedSort = searchParams.get("sort");
-  const sortField = findingSortFields.includes(requestedSort as FindingSortField) ? requestedSort as FindingSortField : "createdAt";
-  const sortDirection: SortDirection = searchParams.get("direction") === "asc" ? "asc" : "desc";
-  const requestedStatus = searchParams.get("status");
-  const status = statuses.includes(requestedStatus as FindingStatus) ? requestedStatus! : "";
-  const requestedSeverity = searchParams.get("severity");
-  const severityFilter = findingSeverityBucket(requestedSeverity || "")?.level || "";
-  const q = searchParams.get("q") || "";
-  const includedTags = readUrlTags(searchParams, "includeTag");
-  const excludedTags = readUrlTags(searchParams, "excludeTag");
-  const requestedLastRepro = searchParams.get("lastRepro");
-  const lastRepro = lastReproFilterOptions.some(({ value }) => value === requestedLastRepro) ? requestedLastRepro! : "";
-  const requestedPage = Number(searchParams.get("page"));
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
-  const canonicalParams = new URLSearchParams();
-  if (sortField !== "createdAt") canonicalParams.set("sort", sortField);
-  if (sortDirection !== "desc") canonicalParams.set("direction", sortDirection);
-  if (status) canonicalParams.set("status", status);
-  if (severityFilter) canonicalParams.set("severity", severityFilter);
-  includedTags.forEach((tag) => canonicalParams.append("includeTag", tag));
-  excludedTags.forEach((tag) => canonicalParams.append("excludeTag", tag));
-  if (lastRepro) canonicalParams.set("lastRepro", lastRepro);
-  if (q) canonicalParams.set("q", q);
-  if (page !== 1) canonicalParams.set("page", String(page));
-  return { sortField, sortDirection, status, severityFilter, q, includedTags, excludedTags, lastRepro, page, canonicalParams };
-}
 const statusMenuOptions = statuses.map((status) => ({
   value: status,
   label: statusLabel(status),
   className: statusColor(status)
 }));
 const statusFilterOptions = [{ value: "", label: "All statuses" }, ...statusMenuOptions];
-const lastReproFilterOptions = [
-  { value: "", label: "All last repro" },
-  { value: "reproduced", label: "Still failing" },
-  { value: "not_reproduced", label: "Passed" },
-  { value: "inconclusive", label: "Inconclusive" },
-  { value: "failed_to_run", label: "Failed to run" },
-  { value: "cancelled", label: "Cancelled" },
-  { value: "queued", label: "Queued" },
-  { value: "running", label: "Running" },
-  { value: "not_run", label: "Not run" },
-  { value: "no_test", label: "No test attached" }
-];
 const MILLISECONDS_PER_SECOND = 1000;
 const MCP_SCRIPT_HASH_PREVIEW_LENGTH = 10;
-const relativeTimeFormatter = new Intl.RelativeTimeFormat(undefined, { numeric: "always" });
 const scrollPositions = new Map<string, number>();
 
 type Session = {
@@ -252,6 +211,13 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
     onSignOut?.();
   }
 
+  if (pathname === "/next" || pathname.startsWith("/next/")) {
+    return <Suspense fallback={<div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading the new view…</div>}>
+      <RouteScrollManager />
+      <NextApp user={session.user} />
+    </Suspense>;
+  }
+
   if (pathname === "/products" || pathname.startsWith("/products/") || pathname === "/suite-inventory") {
     return <CatalogShell user={session.user}>
       <RouteScrollManager />
@@ -283,6 +249,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
             bugspray.io
           </Link>
           <div className="flex items-center gap-2">
+            <Link viewTransition to={nextPathFor(pathname)} className="inline-flex h-9 items-center rounded-md border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-950">New view</Link>
             <AppNavigation showAdmin={showAdmin} />
             {onSignOut && (
               <Button variant="ghost" className="!w-9 !px-0" title="Sign out" aria-label="Sign out" onClick={() => void signOut()}>
@@ -502,12 +469,10 @@ function Dashboard() {
   function updateUrl(update: (params: URLSearchParams) => void, resetPage = true) {
     if (selectedFindingIds.size) setSelectedFindingIds(new Set());
     if (bulkResult) setBulkResult(null);
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current);
-      update(next);
-      if (resetPage) next.set("page", "1");
-      return readFindingsQuery(next).canonicalParams;
-    }, { replace: true });
+    setSearchParams((current) => readFindingsQuery(editedSearchParams(current, (params) => {
+      update(params);
+      if (resetPage) params.set("page", "1");
+    })).canonicalParams, { replace: true });
   }
 
   function updateParam(name: string, value: string) {
@@ -519,22 +484,19 @@ function Dashboard() {
   }
 
   async function load(requestedPage = page) {
-    const requestId = ++loadRequest.current;
-    setLoading(true);
     setError("");
-    try {
-      const params = new URLSearchParams();
-      params.set("sort", sortField);
-      params.set("direction", sortDirection);
-      if (status) params.set("status", status);
-      if (severityFilter) params.set("severityLevel", severityFilter);
-      includedTags.forEach((tag) => params.append("includeTag", tag));
-      excludedTags.forEach((tag) => params.append("excludeTag", tag));
-      if (lastRepro) params.set("lastRepro", lastRepro);
-      if (q.trim()) params.set("q", q.trim());
-      params.set("page", String(requestedPage));
-      const data = await api<FindingListResponse>(`/api/findings?${params.toString()}`);
-      if (requestId !== loadRequest.current) return;
+    const params = findingsListParams({
+      sort: sortField,
+      direction: sortDirection,
+      status,
+      severityLevel: severityFilter,
+      includedTags,
+      excludedTags,
+      lastRepro,
+      q,
+      page: requestedPage
+    });
+    await loadLatest(loadRequest, { setLoading, setError }, () => fetchFindings(params), (data) => {
       setFindings(data.findings);
       if (data.tags) setAvailableTags(data.tags);
       if (data.pagination) {
@@ -543,11 +505,7 @@ function Dashboard() {
           updateUrl((params) => params.set("page", String(data.pagination!.page)), false);
         }
       }
-    } catch (err) {
-      if (requestId === loadRequest.current) setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (requestId === loadRequest.current) setLoading(false);
-    }
+    });
   }
 
   useEffect(() => {
@@ -1079,22 +1037,12 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   }
 
   async function loadFindings(page = 1, append = false) {
-    const requestVersion = ++findingsRequestVersion.current;
-    setFindingsLoading(true);
-    try {
-      const data = await api<FindingListResponse>(`/api/findings?${sideFindingsParams(sideSortMode, page).toString()}`);
-      if (requestVersion !== findingsRequestVersion.current) return;
+    await loadLatest(findingsRequestVersion, { setLoading: setFindingsLoading, setError: setFindingsError }, () => fetchFindings(sideFindingsParams(sideSortMode, page)), (data) => {
       if (!data.pagination) throw new Error("Findings pagination is unavailable.");
-      setFindings((current) => append
-        ? [...new Map([...current, ...data.findings].map((finding) => [finding.id, finding])).values()]
-        : data.findings);
+      setFindings((current) => mergeFindingPages(current, data.findings, append));
       setFindingsPagination(data.pagination);
       setFindingsError("");
-    } catch (err) {
-      if (requestVersion === findingsRequestVersion.current) setFindingsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      if (requestVersion === findingsRequestVersion.current) setFindingsLoading(false);
-    }
+    });
   }
 
   async function loadIntegrationSettings() {
@@ -1241,16 +1189,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     }))
   ];
   const authenticationLabel = authenticationOptions.find(({ value }) => value === authenticationValue)?.label || authenticationValue;
-  const assignableMembers = members.filter(({ role }) => role !== "read_only");
-  const unavailableAssignee = detail.assigneeEmail &&
-    !assignableMembers.some(({ email }) => email.toLowerCase() === detail.assigneeEmail?.toLowerCase())
-    ? detail.assigneeEmail
-    : null;
-  const assigneeOptions = [
-    { value: "", label: "Unassigned" },
-    ...(unavailableAssignee ? [{ value: unavailableAssignee, label: `${unavailableAssignee} (not assignable)` }] : []),
-    ...assignableMembers.map(({ email }) => ({ value: email, label: email }))
-  ];
+  const assigneeChoices = assigneeOptions(members, detail.assigneeEmail, "");
   const agentHandoff = buildAgentHandoff({
     findingNumber: detail.publicNumber,
     findingTitle: detail.title,
@@ -1260,20 +1199,14 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
 
   async function patch(update: Partial<Finding>) {
     if (!detail) return;
-    await api<Finding>(`/api/findings/${detail.id}`, {
-      method: "PATCH",
-      body: JSON.stringify(update)
-    });
+    await patchFinding(detail.id, update);
     await load();
     await loadFindings();
   }
 
   async function addComment(body: string) {
     if (!detail) return;
-    await api(`/api/findings/${detail.id}/comments`, {
-      method: "POST",
-      body: JSON.stringify({ body })
-    });
+    await addFindingComment(detail.id, body);
     await load();
     await loadFindings();
   }
@@ -1292,7 +1225,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     if (!detail) return;
     setReproStarting(true);
     try {
-      await api<{ reproRunId: string }>(`/api/findings/${detail.id}/repro`, { method: "POST" });
+      await startReproRun(detail.id);
       await load();
       await loadFindings();
     } finally {
@@ -1305,7 +1238,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     setReproStopping(true);
     setActionError("");
     try {
-      await api<{ cancelled: boolean }>(`/api/repro-runs/${activeReproRun.id}`, { method: "DELETE" });
+      await cancelReproRun(activeReproRun.id);
       await load();
       await loadFindings();
     } catch (err) {
@@ -1472,7 +1405,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                   value={detail.assigneeEmail || ""}
                   disabled={!canContribute || assigneeBusy}
                   onValueChange={(value) => void updateAssignee(value)}
-                  options={assigneeOptions}
+                  options={assigneeChoices}
                   align="right"
                 />
               </div>
@@ -1711,42 +1644,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
       />
     </div>
   );
-}
-
-function FindingDescription({ description }: { description: string }) {
-  return (
-    <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">
-      {descriptionDisplayLines(description).map((line, index) => {
-        const label = descriptionSectionLabel(line);
-        const sectionStart = line.length - line.trimStart().length;
-        const sectionEnd = sectionStart + (label?.length || 0) + 1;
-        return (
-          <span key={index}>
-            {index > 0 && "\n"}
-            {label ? (
-              <>
-                {line.slice(0, sectionStart)}
-                <strong className="font-semibold text-slate-950">{line.slice(sectionStart, sectionEnd)}</strong>
-                <InlineCodeText>{line.slice(sectionEnd)}</InlineCodeText>
-              </>
-            ) : <InlineCodeText>{line}</InlineCodeText>}
-          </span>
-        );
-      })}
-    </p>
-  );
-}
-
-export function InlineCodeText({ children }: { children: string }) {
-  return <span className="[overflow-wrap:anywhere]">{children.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").split(/(`[^`\n]+`)/g).map((part, index) => part.startsWith("`") && part.endsWith("`")
-    ? <code key={index} className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[0.9em] text-slate-950 ring-1 ring-inset ring-slate-300">{part.slice(1, -1)}</code>
-    : part)}</span>;
-}
-
-export function ReproStepText({ children }: { children: string }) {
-  return <span className="[overflow-wrap:anywhere]">{parseReproInputs(children).map((part, index) => part.kind === "input"
-    ? <ReproInput key={index} text={part.text} />
-    : <InlineCodeText key={index}>{part.text}</InlineCodeText>)}</span>;
 }
 
 function FalsePositiveDialog({
@@ -2006,7 +1903,7 @@ export function ReproHistoryTable({ runs, showFixVerifications, pullRequestStatu
           outcome: run.outcome ? <OutcomeBadge outcome={run.outcome} /> : <RunningIndicator status={run.runnerStatus} run={run} />,
           fix: run.verificationPullRequestUrl ? <PullRequestLink run={run} status={pullRequestStatuses[run.id] ?? null} /> : "—",
           summary: <InlineCodeText>{run.summary || run.error || pendingReproLabel(run.runnerStatus)}</InlineCodeText>,
-          duration: duration(run.startedAt || run.queuedAt, run.finishedAt, now)
+          duration: formatRunDuration(run.startedAt || run.queuedAt, run.finishedAt, now)
         }))}
       />
   );
@@ -2042,7 +1939,7 @@ export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: num
         label="Duration"
         className={isFixVerification ? "sm:col-start-2 sm:row-start-2 xl:col-start-auto xl:row-start-auto" : undefined}
       >
-        {run ? duration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}
+        {run ? formatRunDuration(run.startedAt || run.queuedAt, run.finishedAt, now) : "N/A"}
       </EvidenceDetail>
       <EvidenceDetail
         label="Summary"
@@ -2063,7 +1960,7 @@ export function evidenceGroupLabel(group: EvidenceGroup) {
   if (group.run?.verificationPullRequestUrl) {
     return `Fix verification for ${pullRequestLabel(group.run.verificationPullRequestUrl)}`;
   }
-  return group.run ? (group.run.outcome ? outcomeLabel(group.run.outcome) : pendingReproLabel(group.run.runnerStatus)) : "Original";
+  return group.run ? (group.run.outcome ? reproStateLabel(group.run.outcome) : pendingReproLabel(group.run.runnerStatus)) : "Original";
 }
 
 export function hasFixVerifications(runs: ReproRun[]) {
@@ -2131,31 +2028,12 @@ export function evidenceGroups(detail: FindingDetail): EvidenceGroup[] {
     : visibleRuns;
 }
 
-export function isVisibleReproRun(run: ReproRun) {
-  return !(run.verificationPullRequestUrl && run.outcome === "not_run") &&
-    (run.validationPurpose !== "submission" || !run.finishedAt || run.outcome === run.validationExpectedOutcome);
-}
-
 export function activeReproScript(detail: FindingDetail) {
   return detail.artifacts.find((artifact) => artifact.id === detail.activeReproScriptArtifactId) || null;
 }
 
 function primaryEvidenceArtifact(group: EvidenceGroup | undefined) {
   return group?.artifacts.at(-1);
-}
-
-function editableSettings(settings: Settings) {
-  return {
-    appBaseUrl: settings.appBaseUrl,
-    reportMissingFeatures: settings.reportMissingFeatures,
-    reproTimeoutSeconds: settings.reproTimeoutSeconds,
-    linearTeamId: settings.linearTeamId,
-    autoCreateLinearIssues: settings.autoCreateLinearIssues,
-    autoCreateGitHubIssues: settings.autoCreateGitHubIssues,
-    prPreviewUrlTemplate: settings.prPreviewUrlTemplate,
-    ...(settings.githubConnected ? { githubRepositoryId: settings.githubRepositoryId } : {}),
-    ...(settings.slackConnected ? { slackChannelId: settings.slackChannelId } : {})
-  };
 }
 
 function SettingsSection({ title, description, children }: { title: string; description: ReactNode; children: ReactNode }) {
@@ -2169,373 +2047,50 @@ function SettingsSection({ title, description, children }: { title: string; desc
 }
 
 function SettingsPage({ session }: { session: Session }) {
-  const [settings, setSettings] = useState<Settings | null>(null);
-  const savedSettings = useRef("");
-  const [settingsSaveStatus, setSettingsSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
-  const [authProfiles, setAuthProfiles] = useState<AuthProfile[]>([]);
-  const [authName, setAuthName] = useState("");
-  const [authLoginUrl, setAuthLoginUrl] = useState("");
-  const [authVerifyUrl, setAuthVerifyUrl] = useState("");
-  const [authBusy, setAuthBusy] = useState("");
-  const [removingAuthProfileId, setRemovingAuthProfileId] = useState("");
-  const [replacementAuthProfileId, setReplacementAuthProfileId] = useState("");
-  const [automaticReauthProfileId, setAutomaticReauthProfileId] = useState("");
-  const [automaticReauthUsername, setAutomaticReauthUsername] = useState("");
-  const [automaticReauthPassword, setAutomaticReauthPassword] = useState("");
-  const [automaticReauthOrigins, setAutomaticReauthOrigins] = useState("");
-  const [previewOriginProfileId, setPreviewOriginProfileId] = useState("");
-  const [previewOriginPatterns, setPreviewOriginPatterns] = useState("");
-  const [linearTeams, setLinearTeams] = useState<LinearTeam[]>([]);
-  const [githubRepositories, setGithubRepositories] = useState<GitHubRepository[]>([]);
-  const [slackChannels, setSlackChannels] = useState<SlackChannel[]>([]);
-  const [error, setError] = useState("");
-  const [prPreviewUrlTemplateError, setPrPreviewUrlTemplateError] = useState("");
-  const authNameInputRef = useRef<HTMLInputElement>(null);
-  const [success, setSuccess] = useState(
-    new URLSearchParams(window.location.search).get("linear") === "connected"
-      ? "Linear connected. Select a team; changes save automatically."
-      : new URLSearchParams(window.location.search).get("github") === "connected"
-        ? "GitHub connected. Select a repository; changes save automatically."
-        : new URLSearchParams(window.location.search).get("slack") === "connected"
-          ? "Slack connected. Select a channel; changes save automatically."
-          : ""
-  );
+  const {
+    settings,
+    setSettings,
+    saveStatus: settingsSaveStatus,
+    authProfiles,
+    setAuthProfiles,
+    error,
+    setError,
+    success,
+    setSuccess,
+    prPreviewUrlTemplateError,
+    linearTeams,
+    githubRepositories,
+    slackChannels,
+    disconnectIntegration
+  } = useSettingsState({ initialSuccess: connectedIntegrationMessage(new URLSearchParams(window.location.search)) });
+  const {
+    fields: authFields,
+    authNameInputRef,
+    authBusy,
+    removingAuthProfileId,
+    replacementAuthProfileId,
+    setReplacementAuthProfileId,
+    automaticReauthProfileId,
+    previewOriginProfileId,
+    createAuthProfile,
+    authenticateProfile,
+    checkSession,
+    editAutomaticReauth,
+    closeAutomaticReauth,
+    saveAutomaticReauth,
+    disableAutomaticReauth,
+    editPreviewOrigins,
+    closePreviewOrigins,
+    savePreviewOrigins,
+    startRemoveAuthProfile,
+    cancelRemoveAuthProfile,
+    removeAuthProfile,
+    replacementOptions: replacementProfileOptions
+  } = useAuthProfileActions({ authProfiles, setAuthProfiles, setError, setSuccess });
 
   useEffect(() => {
     if (window.location.search) window.history.replaceState({}, "", window.location.pathname);
   }, []);
-
-  useEffect(() => {
-    void Promise.all([
-      api<Settings>("/api/settings"),
-      api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
-    ])
-      .then(([settingsResponse, profileResponse]) => {
-        setPersistedSettings(settingsResponse);
-        setAuthProfiles(profileResponse.authProfiles);
-      })
-      .catch((err) => setError(err.message));
-  }, []);
-
-  useEffect(() => {
-    if (!settings) return;
-    const body = editableSettings(settings);
-    const serialized = JSON.stringify(body);
-    if (!savedSettings.current || serialized === savedSettings.current) return;
-    const controller = new AbortController();
-    setSettingsSaveStatus("saving");
-    const timer = window.setTimeout(() => {
-      void api<Settings>("/api/settings", {
-        method: "PATCH",
-        body: JSON.stringify(body),
-        signal: controller.signal
-      }).then((response) => {
-        setPersistedSettings(response);
-        setError("");
-        setPrPreviewUrlTemplateError("");
-        setSettingsSaveStatus("saved");
-      }).catch((err) => {
-        if ((err as Error).name === "AbortError") return;
-        const message = err instanceof Error ? err.message : String(err);
-        const templateRejected = message.startsWith("prPreviewUrlTemplate");
-        setPrPreviewUrlTemplateError(templateRejected ? message : "");
-        setSettingsSaveStatus("idle");
-        setError(templateRejected ? "" : message);
-      });
-    }, 500);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [settings]);
-
-  useEffect(() => {
-    if (!settings?.linearConnected) {
-      setLinearTeams([]);
-      return;
-    }
-    const controller = new AbortController();
-    void api<{ teams: LinearTeam[] }>("/api/integrations/linear/teams", { signal: controller.signal })
-      .then(({ teams }) => setLinearTeams(teams))
-      .catch((err) => {
-        if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => controller.abort();
-  }, [settings?.linearConnected]);
-
-  useEffect(() => {
-    if (!settings?.githubConnected || !settings.githubAppAvailable) {
-      setGithubRepositories([]);
-      return;
-    }
-    const controller = new AbortController();
-    void api<{ repositories: GitHubRepository[] }>("/api/integrations/github/repositories", { signal: controller.signal })
-      .then(({ repositories }) => setGithubRepositories(repositories))
-      .catch((err) => {
-        if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => controller.abort();
-  }, [settings?.githubAppAvailable, settings?.githubConnected]);
-
-  useEffect(() => {
-    if (!settings?.slackConnected) {
-      setSlackChannels([]);
-      return;
-    }
-    const controller = new AbortController();
-    void api<{ channels: SlackChannel[] }>("/api/integrations/slack/channels", { signal: controller.signal })
-      .then(({ channels }) => setSlackChannels(channels))
-      .catch((err) => {
-        if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => controller.abort();
-  }, [settings?.slackConnected]);
-
-  useEffect(() => {
-    const refreshProfiles = () => void api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles")
-      .then((response) => setAuthProfiles(response.authProfiles))
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-    window.addEventListener("focus", refreshProfiles);
-    return () => window.removeEventListener("focus", refreshProfiles);
-  }, []);
-
-  useEffect(() => {
-    if (!authProfiles.some((profile) => profile.status === "authenticating")) return;
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      void api<{ authProfiles: AuthProfile[] }>("/api/auth-profiles", { signal: controller.signal })
-        .then((response) => setAuthProfiles(response.authProfiles))
-        .catch((err) => {
-          if ((err as Error).name !== "AbortError") setError(err instanceof Error ? err.message : String(err));
-        });
-    }, 1000);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [authProfiles]);
-
-  function setPersistedSettings(next: Settings) {
-    savedSettings.current = JSON.stringify(editableSettings(next));
-    setSettings(next);
-  }
-
-  async function disconnectGitHub() {
-    if (!window.confirm("Disconnect GitHub? Creating GitHub issues from findings will stop until you reconnect.")) return;
-    try {
-      setPersistedSettings(await api<Settings>("/api/integrations/github", { method: "DELETE" }));
-      setGithubRepositories([]);
-      setError("");
-      setSuccess("GitHub disconnected from Bugspray.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function disconnectLinear() {
-    if (!window.confirm("Disconnect Linear? Creating Linear issues from findings will stop until you reconnect.")) return;
-    try {
-      setPersistedSettings(await api<Settings>("/api/integrations/linear", { method: "DELETE" }));
-      setLinearTeams([]);
-      setError("");
-      setSuccess("Linear disconnected from Bugspray.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function disconnectSlack() {
-    if (!window.confirm("Disconnect Slack? New finding notifications will stop until you reconnect.")) return;
-    try {
-      setPersistedSettings(await api<Settings>("/api/integrations/slack", { method: "DELETE" }));
-      setSlackChannels([]);
-      setError("");
-      setSuccess("Slack disconnected from Bugspray.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function createAuthProfile(event: FormEvent) {
-    event.preventDefault();
-    setAuthBusy("create");
-    setSuccess("");
-    try {
-      const profile = await api<AuthProfile>("/api/auth-profiles", {
-        method: "POST",
-        body: JSON.stringify({ name: authName, loginUrl: authLoginUrl, verifyUrl: authVerifyUrl })
-      });
-      setAuthProfiles((current) => [...current, profile].sort((left, right) => left.name.localeCompare(right.name)));
-      if (removingAuthProfileId) setReplacementAuthProfileId(profile.id);
-      setAuthName("");
-      setAuthLoginUrl("");
-      setAuthVerifyUrl("");
-      setError("");
-      setSuccess("Authentication profile created.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAuthBusy("");
-    }
-  }
-
-  async function runAuthAction(profile: AuthProfile, action: "authenticate" | "validate") {
-    setAuthBusy(profile.id);
-    setSuccess("");
-    try {
-      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/${action}`, { method: "POST" });
-      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
-      setError("");
-      setSuccess(action === "authenticate"
-        ? "Authentication browser opened. Complete sign-in, then close the browser window."
-        : `Checked ${profile.name}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAuthBusy("");
-    }
-  }
-
-  function editAutomaticReauth(profile: AuthProfile) {
-    setAutomaticReauthProfileId(profile.id);
-    setAutomaticReauthUsername("");
-    setAutomaticReauthPassword("");
-    setAutomaticReauthOrigins(profile.automaticReauthOrigins.join(", "));
-    setError("");
-    setSuccess("");
-  }
-
-  function editPreviewOrigins(profile: AuthProfile) {
-    setPreviewOriginProfileId(profile.id);
-    setPreviewOriginPatterns(profile.previewOriginPatterns.join(", "));
-    setError("");
-    setSuccess("");
-  }
-
-  function closePreviewOrigins() {
-    setPreviewOriginProfileId("");
-    setPreviewOriginPatterns("");
-  }
-
-  async function savePreviewOrigins(event: FormEvent, profile: AuthProfile) {
-    event.preventDefault();
-    setAuthBusy(profile.id);
-    setSuccess("");
-    try {
-      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/preview-origins`, {
-        method: "PUT",
-        body: JSON.stringify({
-          previewOriginPatterns: previewOriginPatterns.split(",").map((pattern) => pattern.trim()).filter(Boolean)
-        })
-      });
-      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
-      closePreviewOrigins();
-      setError("");
-      setSuccess(updated.previewOriginPatterns.length
-        ? `Preview origins updated for ${profile.name}.`
-        : `Preview origin overrides disabled for ${profile.name}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAuthBusy("");
-    }
-  }
-
-  function closeAutomaticReauth() {
-    setAutomaticReauthProfileId("");
-    setAutomaticReauthUsername("");
-    setAutomaticReauthPassword("");
-    setAutomaticReauthOrigins("");
-  }
-
-  async function saveAutomaticReauth(event: FormEvent, profile: AuthProfile) {
-    event.preventDefault();
-    setAuthBusy(profile.id);
-    setSuccess("");
-    try {
-      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/automatic-reauth`, {
-        method: "PUT",
-        body: JSON.stringify({
-          username: automaticReauthUsername,
-          password: automaticReauthPassword,
-          allowedOrigins: automaticReauthOrigins.split(",").map((origin) => origin.trim()).filter(Boolean)
-        })
-      });
-      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
-      closeAutomaticReauth();
-      setError("");
-      setSuccess(`Automatic sign-in configured for ${profile.name}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAuthBusy("");
-    }
-  }
-
-  async function disableAutomaticReauth(profile: AuthProfile) {
-    if (!window.confirm(`Disable automatic sign-in for "${profile.name}" and delete its saved credentials?`)) return;
-    setAuthBusy(profile.id);
-    setSuccess("");
-    try {
-      const updated = await api<AuthProfile>(`/api/auth-profiles/${profile.id}/automatic-reauth`, { method: "DELETE" });
-      setAuthProfiles((current) => current.map((candidate) => candidate.id === updated.id ? updated : candidate));
-      if (automaticReauthProfileId === profile.id) closeAutomaticReauth();
-      setError("");
-      setSuccess(`Automatic sign-in disabled for ${profile.name}.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAuthBusy("");
-    }
-  }
-
-  function startRemoveAuthProfile(profile: AuthProfile) {
-    setError("");
-    setSuccess("");
-    if (profile.activeFindingCount === 0) {
-      void removeAuthProfile(profile);
-      return;
-    }
-    setRemovingAuthProfileId(profile.id);
-    setReplacementAuthProfileId(
-      authProfiles.find((candidate) => candidate.id !== profile.id)?.id || ""
-    );
-  }
-
-  function cancelRemoveAuthProfile() {
-    setRemovingAuthProfileId("");
-    setReplacementAuthProfileId("");
-  }
-
-  async function removeAuthProfile(profile: AuthProfile) {
-    const replacement = profile.activeFindingCount > 0
-      ? authProfiles.find((candidate) => candidate.id === replacementAuthProfileId)
-      : undefined;
-    if (profile.activeFindingCount > 0 && !replacement) return;
-    if (profile.activeFindingCount === 0 && !window.confirm(`Remove authentication profile "${profile.name}"?`)) return;
-    setAuthBusy(profile.id);
-    setSuccess("");
-    try {
-      const result = await api<{ deleted: boolean; reassignedFindingCount: number }>(`/api/auth-profiles/${profile.id}`, {
-        method: "DELETE",
-        ...(replacement ? { body: JSON.stringify({ replacementProfileId: replacement.id }) } : {})
-      });
-      setAuthProfiles((current) => current
-        .filter((candidate) => candidate.id !== profile.id)
-        .map((candidate) => candidate.id === replacement?.id
-          ? { ...candidate, activeFindingCount: candidate.activeFindingCount + result.reassignedFindingCount }
-          : candidate));
-      cancelRemoveAuthProfile();
-      setError("");
-      setSuccess(replacement
-        ? `Reassigned ${result.reassignedFindingCount} finding${result.reassignedFindingCount === 1 ? "" : "s"} to ${replacement.name} and removed ${profile.name}.`
-        : "Authentication profile removed.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAuthBusy("");
-    }
-  }
 
   if (!settings) return <div className="mx-auto max-w-5xl"><Skeleton className="h-72" /></div>;
   return (
@@ -2550,11 +2105,7 @@ function SettingsPage({ session }: { session: Session }) {
 
       <div className="content-reveal mx-auto max-w-5xl">
       <div className="space-y-5">
-          <McpSetupCard
-            oauthAvailable={settings.mcpOauthAvailable}
-            reportMissingFeatures={settings.reportMissingFeatures}
-            onReportMissingFeaturesChange={(reportMissingFeatures) => setSettings({ ...settings, reportMissingFeatures })}
-          />
+          <McpSetupCard {...mcpSetupProps(settings, setSettings)} />
           {error && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
           {success && (
             <div role="status" className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
@@ -2589,14 +2140,7 @@ function SettingsPage({ session }: { session: Session }) {
                     data-testid="slack-channel"
                     className="w-full"
                     value={settings.slackChannelId ?? ""}
-                    onValueChange={(value) => {
-                      const channel = slackChannels.find(({ id }) => id === value);
-                      setSettings({
-                        ...settings,
-                        slackChannelId: channel?.id ?? null,
-                        slackChannelName: channel?.name ?? ""
-                      });
-                    }}
+                    onValueChange={(value) => setSettings(withSlackChannel(settings, slackChannels, value))}
                     aria-label="Notification channel"
                     options={[{ value: "", label: "Select a channel" }, ...slackChannels.map((channel) => ({ value: channel.id, label: `#${channel.name}` }))]}
                   />
@@ -2606,7 +2150,7 @@ function SettingsPage({ session }: { session: Session }) {
                     Invite the Bugspray Slack app to a channel, then refresh this page.
                   </p>
                 )}
-                <Button type="button" variant="danger" onClick={() => void disconnectSlack()}>
+                <Button type="button" variant="danger" onClick={() => void disconnectIntegration("slack")}>
                   <Trash2 className="h-4 w-4" /> Disconnect Slack
                 </Button>
               </>
@@ -2642,15 +2186,7 @@ function SettingsPage({ session }: { session: Session }) {
                     data-testid="linear-team"
                     className="w-full"
                     value={settings.linearTeamId}
-                    onValueChange={(value) => {
-                      const team = linearTeams.find(({ id }) => id === value);
-                      setSettings({
-                        ...settings,
-                        linearTeamId: team?.id ?? "",
-                        linearTeamName: team?.name ?? "",
-                        autoCreateLinearIssues: Boolean(team) && settings.autoCreateLinearIssues
-                      });
-                    }}
+                    onValueChange={(value) => setSettings(withLinearTeam(settings, linearTeams, value))}
                     aria-label="Linear team"
                     options={[{ value: "", label: "Select a team" }, ...linearTeams.map((team) => ({ value: team.id, label: `${team.key ? `${team.key} — ` : ""}${team.name}` }))]}
                   />
@@ -2663,7 +2199,7 @@ function SettingsPage({ session }: { session: Session }) {
                     disabled={!settings.linearAppAvailable || !settings.linearTeamId}
                     onCheckedChange={(checked) => setSettings({ ...settings, autoCreateLinearIssues: checked })}
                   />
-                <Button type="button" variant="danger" onClick={() => void disconnectLinear()}>
+                <Button type="button" variant="danger" onClick={() => void disconnectIntegration("linear")}>
                   <Trash2 className="h-4 w-4" /> Disconnect Linear
                 </Button>
               </>
@@ -2698,15 +2234,7 @@ function SettingsPage({ session }: { session: Session }) {
                       <MenuSelect
                         className="w-full"
                         value={String(settings.githubRepositoryId ?? "")}
-                        onValueChange={(value) => {
-                          const repository = githubRepositories.find(({ id }) => id === Number(value));
-                          setSettings({
-                            ...settings,
-                            githubRepositoryId: repository?.id ?? null,
-                            githubRepository: repository?.fullName ?? "",
-                            autoCreateGitHubIssues: Boolean(repository) && settings.autoCreateGitHubIssues
-                          });
-                        }}
+                        onValueChange={(value) => setSettings(withGitHubRepository(settings, githubRepositories, value))}
                         aria-label="GitHub repository"
                         options={[{ value: "", label: "Select a repository" }, ...githubRepositories.map((repository) => ({ value: String(repository.id), label: repository.fullName }))]}
                       />
@@ -2747,7 +2275,7 @@ function SettingsPage({ session }: { session: Session }) {
                     Restore the GitHub App deployment secrets before creating issues.
                   </p>
                 )}
-                <Button type="button" variant="danger" onClick={() => void disconnectGitHub()}>
+                <Button type="button" variant="danger" onClick={() => void disconnectIntegration("github")}>
                   <Trash2 className="h-4 w-4" /> Disconnect GitHub
                 </Button>
               </>
@@ -2773,40 +2301,15 @@ function SettingsPage({ session }: { session: Session }) {
             <form className="grid gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-3" onSubmit={(event) => void createAuthProfile(event)}>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Profile name</span>
-                <Input
-                  ref={authNameInputRef}
-                  data-testid="auth-profile-name"
-                  className="w-full"
-                  required
-                  maxLength={80}
-                  value={authName}
-                  placeholder="Syncly dev-next member"
-                  onChange={(event) => setAuthName(event.target.value)}
-                />
+                <Input ref={authNameInputRef} data-testid="auth-profile-name" className="w-full" {...authFields.name} />
               </label>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Login URL</span>
-                <Input
-                  data-testid="auth-profile-login-url"
-                  className="w-full"
-                  required
-                  type="url"
-                  value={authLoginUrl}
-                  placeholder="https://example.com/login"
-                  onChange={(event) => setAuthLoginUrl(event.target.value)}
-                />
+                <Input data-testid="auth-profile-login-url" className="w-full" type="url" {...authFields.loginUrl} />
               </label>
               <label className="block space-y-2">
                 <span className="block text-sm font-medium text-slate-700">Protected verification URL</span>
-                <Input
-                  data-testid="auth-profile-verify-url"
-                  className="w-full"
-                  required
-                  type="url"
-                  value={authVerifyUrl}
-                  placeholder="https://example.com/settings"
-                  onChange={(event) => setAuthVerifyUrl(event.target.value)}
-                />
+                <Input data-testid="auth-profile-verify-url" className="w-full" type="url" {...authFields.verifyUrl} />
               </label>
               <div className="md:col-span-3">
                 <Button data-testid="create-auth-profile" type="submit" disabled={authBusy === "create"}>
@@ -2819,12 +2322,7 @@ function SettingsPage({ session }: { session: Session }) {
             ) : (
               <div className="divide-y divide-slate-200 rounded-lg border border-slate-200">
                 {authProfiles.map((profile) => {
-                  const replacementOptions = authProfiles
-                    .filter((candidate) => candidate.id !== profile.id)
-                    .map((candidate) => ({
-                      value: candidate.id,
-                      label: candidate.name
-                    }));
+                  const replacementOptions = replacementProfileOptions(profile);
                   return (
                     <div key={profile.id} className="space-y-3 p-3">
                     <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -2866,9 +2364,9 @@ function SettingsPage({ session }: { session: Session }) {
                             data-testid={`authenticate-${profile.id}`}
                             type="button"
                             disabled={authBusy === profile.id || profile.status === "authenticating"}
-                            onClick={() => void runAuthAction(profile, "authenticate")}
+                            onClick={() => void authenticateProfile(profile)}
                           >
-                            {profile.status === "authenticating" ? "Authenticating…" : profile.status === "not_authenticated" ? "Authenticate" : "Reauthenticate"}
+                            {authenticateActionLabel(profile.status)}
                           </Button>
                         ) : !settings.automaticReauthAvailable ? (
                           <span className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-slate-50 px-3 text-xs text-slate-600">
@@ -2882,14 +2380,14 @@ function SettingsPage({ session }: { session: Session }) {
                             disabled={authBusy === profile.id}
                             onClick={() => editAutomaticReauth(profile)}
                           >
-                            {profile.automaticReauthConfigured ? "Replace sign-in" : "Set up automatic sign-in"}
+                            {automaticReauthActionLabel(profile)}
                           </Button>
                         )}
                         <Button
                           type="button"
                           variant="secondary"
-                          disabled={authBusy === profile.id || profile.status === "authenticating" || profile.status === "not_authenticated"}
-                          onClick={() => void runAuthAction(profile, "validate")}
+                          disabled={authBusy === profile.id || !canCheckSession(profile)}
+                          onClick={() => void checkSession(profile)}
                         >
                           Check session
                         </Button>
@@ -2971,11 +2469,7 @@ function SettingsPage({ session }: { session: Session }) {
                       >
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Preview origins</span>
-                          <Input
-                            value={previewOriginPatterns}
-                            placeholder="https://pr-*.next.syncly-dev.net"
-                            onChange={(event) => setPreviewOriginPatterns(event.target.value)}
-                          />
+                          <Input {...authFields.previewOrigins} />
                           <span className="block text-xs leading-5 text-slate-500">
                             Optional comma-separated HTTPS pull-request preview origins a discovery session may explore instead of {profile.verifyUrl}. The leading label must be pr- followed by digits, or pr-* standing for those digits. Tenant applications and the identity provider cannot be named. Leave empty to allow no override.
                           </span>
@@ -2997,32 +2491,15 @@ function SettingsPage({ session }: { session: Session }) {
                       >
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Test account email</span>
-                          <Input
-                            required
-                            type="email"
-                            autoComplete="username"
-                            value={automaticReauthUsername}
-                            placeholder="test+user@example.com"
-                            onChange={(event) => setAutomaticReauthUsername(event.target.value)}
-                          />
+                          <Input type="email" {...authFields.reauthUsername} />
                         </label>
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Password</span>
-                          <Input
-                            required
-                            type="password"
-                            autoComplete="current-password"
-                            value={automaticReauthPassword}
-                            onChange={(event) => setAutomaticReauthPassword(event.target.value)}
-                          />
+                          <Input {...authFields.reauthPassword} />
                         </label>
                         <label className="block space-y-2">
                           <span className="block text-sm font-medium text-slate-700">Additional sign-in origins</span>
-                          <Input
-                            value={automaticReauthOrigins}
-                            placeholder="https://auth.example.com"
-                            onChange={(event) => setAutomaticReauthOrigins(event.target.value)}
-                          />
+                          <Input {...authFields.reauthOrigins} />
                           <span className="block text-xs leading-5 text-slate-500">
                             Optional comma-separated HTTPS origins used by the login provider. The application and login URL origins are allowed automatically.
                           </span>
@@ -3734,33 +3211,6 @@ function statusColor(status: FindingStatus) {
   return findingStatusColor(status);
 }
 
-function reproExecutionUnavailableReason(settings: Settings | null) {
-  if (!settings) return "Checking repro availability";
-  if (!settings.reproExecutionAvailable) return "Repro execution is disabled for this deployment";
-  return null;
-}
-
-function reproUnavailableReason(finding: Finding, profiles: AuthProfile[], settings: Settings | null) {
-  const executionReason = reproExecutionUnavailableReason(settings);
-  if (executionReason) return executionReason;
-  if (!finding.requiresAuth) return null;
-  if (!finding.authProfileId) return "Assign an authentication profile";
-  const profile = profiles.find((candidate) => candidate.id === finding.authProfileId);
-  if (!profile) return "Assigned authentication profile is missing";
-  if (profile.status !== "ready") return `${profile.name} is ${authStatusLabel(profile.status).toLowerCase()}`;
-  return null;
-}
-
-function authStatusLabel(status: AuthProfile["status"]) {
-  return {
-    not_authenticated: "Not authenticated",
-    authenticating: "Authenticating",
-    ready: "Ready",
-    expired: "Expired",
-    invalid: "Invalid"
-  }[status];
-}
-
 function authStatusColor(status: AuthProfile["status"]) {
   return {
     not_authenticated: "border-slate-200 bg-slate-50 text-slate-600",
@@ -4053,7 +3503,7 @@ function OutcomeBadge({
     not_run: "border-sky-200 bg-sky-50 text-sky-800",
     no_test: "border-violet-200 bg-violet-50 text-violet-800"
   }[outcome];
-  return <Badge className={cn(color, className)}>{outcomeLabel(outcome)}</Badge>;
+  return <Badge className={cn(color, className)}>{reproStateLabel(outcome)}</Badge>;
 }
 
 function RunningIndicator({ status, run }: { status?: ReproRunStatus; run?: ReproRun | null }) {
@@ -4080,32 +3530,11 @@ function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact:
   );
 }
 
-function outcomeLabel(outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test") {
-  return {
-    reproduced: "Still failing",
-    not_reproduced: "Passed",
-    inconclusive: "Inconclusive",
-    failed_to_run: "Failed to run",
-    cancelled: "Cancelled",
-    queued: "Queued",
-    starting: "Starting",
-    running: "Running",
-    not_run: "Not run",
-    no_test: "No test attached"
-  }[outcome];
-}
-
 function reproState(outcome?: ReproOutcome | null, status?: ReproRunStatus | null) {
   if (status === "queued") return "queued" as const;
   if (status === "starting") return "starting" as const;
   if (status === "running") return "running" as const;
   return outcome;
-}
-
-export function pendingReproLabel(status?: ReproRunStatus) {
-  if (status === "queued") return "Queued";
-  if (status === "starting") return "Starting";
-  return "Running";
 }
 
 export function queueStatusDetails(run: ReproRun, now = Date.now()) {
@@ -4137,18 +3566,6 @@ function ingestionOutcomeLabel(outcome: IngestionOutcome) {
   }[outcome];
 }
 
-export function formatRelativeDate(value: string, now = Date.now()) {
-  const seconds = (Date.parse(value) - now) / 1000;
-  const [unit, secondsPerUnit] = ([
-    ["year", 31_536_000],
-    ["month", 2_592_000],
-    ["day", 86_400],
-    ["hour", 3_600],
-    ["minute", 60]
-  ] as const).find(([, threshold]) => Math.abs(seconds) >= threshold) || ["second", 1];
-  return relativeTimeFormatter.format(Math.sign(seconds) * Math.round(Math.abs(seconds) / secondsPerUnit), unit);
-}
-
 export function RelativeTimestamp({ timestamp, now }: { timestamp: string; now?: number }) {
   return <time dateTime={timestamp} title={timestamp}>{formatRelativeDate(timestamp, now)}</time>;
 }
@@ -4157,12 +3574,6 @@ function formatDurationMs(durationMs: number) {
   return durationMs < MILLISECONDS_PER_SECOND
     ? `${durationMs}ms`
     : `${(durationMs / MILLISECONDS_PER_SECOND).toFixed(1)}s`;
-}
-
-function duration(start: string, finished: string | null, now: number) {
-  const end = finished ? new Date(finished).getTime() : now;
-  const seconds = Math.max(0, Math.round((end - new Date(start).getTime()) / 1000));
-  return `${seconds}s`;
 }
 
 export default App;

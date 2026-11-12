@@ -1,0 +1,95 @@
+/* Bugspray's new view: Acorn's neutral theme defaults with the host font and shell geometry from the Paper redesign. */
+.bugspray-next {
+  --bugspray-next-sidebar-width: 240px;
+  --bugspray-next-header-height: 57px;
+  --bugspray-next-subtle: #f4f4f5;
+  --bugspray-next-secondary: #6b6b6b;
+  --bugspray-next-disabled: #9e9e9e;
+  /* Text-entry and choice controls show a soft blue focus ring derived from Acorn's accent. */
+  --bugspray-next-focus: color-mix(in srgb, #2563eb 60%, #ffffff);
+  --acorn-input-focus-color: var(--bugspray-next-focus);
+  --acorn-textarea-focus-color: var(--bugspray-next-focus);
+  --acorn-select-focus-color: var(--bugspray-next-focus);
+  block-size: 100vh;
+  background: #ffffff;
+  color: #171717;
+  font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.bugspray-next acorn-app-layout {
+  block-size: 100%;
+}
+
+.bugspray-next-navigation {
+  inline-size: var(--bugspray-next-sidebar-width);
+  flex-shrink: 0;
+  border-inline-end: 1px solid #e5e5e5;
+}
+
+.bugspray-next-navigation :is([data-acorn-navigation-header], [data-acorn-navigation-primary], [data-acorn-navigation-bottom]) {
+  padding-inline: 12px;
+}
+
+/* Matches the SurfaceHeader's outer height so both dividers sit on one line. */
+.bugspray-next-navigation [data-acorn-navigation-header] {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  block-size: var(--bugspray-next-header-height);
+  padding-block: 0;
+}
+
+.bugspray-next-navigation [data-acorn-navigation-footer] {
+  margin-inline: 12px;
+  padding: 2px 0 12px;
+  border-block-start: 1px solid #e5e5e5;
+}
+
+.bugspray-next-workspace {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
+  block-size: 100%;
+}
+
+/* SurfaceHeader owns its divider and inset; 12px block inset around its 32px content row plus its 1px divider gives 57px. */
+.bugspray-next-workspace > acorn-surface-header {
+  flex-shrink: 0;
+  --app-header-inset: 12px 24px;
+}
+
+/* Table selection checkboxes have no visible label, so the selection-row hover surface is suppressed. */
+.bugspray-next acorn-table acorn-checkbox {
+  --acorn-checkbox-row-hover-background: transparent;
+  --acorn-checkbox-row-active-background: transparent;
+}
+
+.bugspray-next acorn-table acorn-checkbox > [data-acorn-checkbox-row] {
+  gap: 0;
+  border-color: transparent;
+}
+
+/* Pages show their own range summary beside Pagination; keep Acorn's page summary for assistive technology only. */
+.bugspray-next acorn-pagination [data-acorn-pagination-summary] {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.bugspray-next-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+  overflow: auto;
+}
+
+.bugspray-next-mono {
+  font-family: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+}
