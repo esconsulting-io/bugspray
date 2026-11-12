@@ -73,7 +73,7 @@ function evidenceSources(detail: FindingDetail, attempts: Map<string, number>) {
     const outcome = run.outcome ? reproPresentation(run.outcome).label : pendingReproLabel(run.runnerStatus);
     latestRuns.set(JSON.stringify([run.verificationPullRequestUrl, run.outcome]), {
       id: `run:${run.id}`,
-      label: `${run.verificationPullRequestUrl ? "Fix verification" : `Repro ${attempts.get(run.id)}`} · ${outcome}`,
+      label: `Repro ${attempts.get(run.id)} · ${outcome}`,
       artifacts,
       run,
       timestamp: run.startedAt || run.queuedAt

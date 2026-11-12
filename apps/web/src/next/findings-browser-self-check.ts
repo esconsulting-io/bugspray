@@ -135,7 +135,7 @@ await withCatalogServer(async (base, directory) => {
     await page.getByRole("button", { name: "Reported video", exact: true }).click();
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(0);
     await expect(page.getByRole("region", { name: "Evidence summary" })).toContainText("This requires repeating the selection.");
-    await page.getByRole("button", { name: /Fix verification · Still failing/ }).click();
+    await page.getByRole("button", { name: /Repro 1 · Still failing/ }).click();
     await expect(page.locator("[data-repro-step-marker]")).toHaveCount(2);
     await player.focus(); await page.keyboard.press("t");
     await expect(page.getByRole("searchbox")).toHaveCount(1);
