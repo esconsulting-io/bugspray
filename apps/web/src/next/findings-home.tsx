@@ -591,14 +591,26 @@ export function FindingsHomePage({ canContribute }: { canContribute: boolean }) 
                       key={finding.id}
                       className="cursor-pointer"
                       aria-selected={selected.has(finding.id)}
-                      onClick={(event) => { if (!ignoreRowClick(event)) navigate(nextFindingPath(finding)); }}
+                      tabIndex={selecting ? 0 : undefined}
+                      onClick={(event) => {
+                        if (ignoreRowClick(event)) return;
+                        if (selecting) { if (!busy) toggleSelected(finding.id, !selected.has(finding.id)); }
+                        else navigate(nextFindingPath(finding));
+                      }}
+                      onKeyDown={(event) => {
+                        if (!selecting || busy || event.target !== event.currentTarget || !["Enter", " "].includes(event.key)) return;
+                        event.preventDefault();
+                        toggleSelected(finding.id, !selected.has(finding.id));
+                      }}
                     >
                       {selecting && <td>
                         <RowCheckbox label={`Select ${finding.title}`} checked={selected.has(finding.id)} disabled={busy} onChange={(checked) => toggleSelected(finding.id, checked)} />
                       </td>}
                       <th scope="row">
                         <div className="flex min-w-0 flex-col gap-0.5">
-                          <Link to={nextFindingPath(finding)} className="truncate text-sm font-medium leading-5 text-[#171717] hover:underline">{finding.title}</Link>
+                          {selecting
+                            ? <span className="truncate text-sm font-medium leading-5 text-[#171717]">{finding.title}</span>
+                            : <Link to={nextFindingPath(finding)} className="truncate text-sm font-medium leading-5 text-[#171717] hover:underline">{finding.title}</Link>}
                           <span className="truncate text-xs font-normal leading-4 text-[#6b6b6b]">
                             <span className="bugspray-next-mono">#{finding.publicNumber}</span>
                             {tags.length > 0 && <><span aria-hidden="true" className="mx-1.5">·</span>{tags.join(", ")}</>}

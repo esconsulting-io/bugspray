@@ -78,6 +78,15 @@ await withCatalogServer(async (base, directory) => {
     await page.getByRole("searchbox").fill("Account finding 52");
     await expect(table.getByRole("row")).toHaveCount(2);
     await page.getByRole("button", { name: "Select", exact: true }).click();
+    const selectedRow = table.getByRole("row").filter({ hasText: "Account finding 52" });
+    const selectedBox = page.getByRole("checkbox", { name: "Select Account finding 52", exact: true });
+    await selectedRow.getByRole("cell").nth(1).click();
+    await expect(selectedBox).toBeChecked();
+    await selectedRow.getByText("Account finding 52", { exact: true }).click();
+    await expect(selectedBox).not.toBeChecked();
+    await selectedRow.focus(); await page.keyboard.press("Space");
+    await expect(selectedBox).toBeChecked();
+    await selectedBox.uncheck();
     await page.getByRole("checkbox", { name: "Select all findings on this page" }).check();
     await page.route("**/api/findings/list-52", async (route) => {
       if (route.request().method() === "DELETE") await route.fulfill({ status: 503, json: { error: "Archive temporarily unavailable" } });
