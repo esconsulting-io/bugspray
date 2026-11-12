@@ -221,6 +221,26 @@ for (const failed of [true, false]) {
     x.providers.readPolicy=readPolicy;
   }finally{x.db.close();}
 }
+{
+  // snc-spa PR 3825: main moved during the preview's wake, and the re-plan then sat until the next cron tick.
+  const x=await fixture(true);try{
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"waiting_preview");
+    x.preview();x.mergeMain("preview");
+    assert.equal(await x.flow.reconcile(x.snapshot.number),"retry","A re-plan inside a wake asks the queue to come straight back");
+    assert.equal(await x.flow.reconcile(x.snapshot.number),"done");assert.equal(x.metrics().dispatched,1,"The retried wake dispatches against the new main");
+  }finally{x.db.close();}
+}
+{
+  // snc-spa PR 3825 went red 28s after its run finished: the result was read while GitHub still listed the
+  // run in progress, and the state read just after it already said completed.
+  const x=await fixture();try{let done=false;x.preview();
+    x.providers.executionState=async()=>({state:done?"completed":"pending",failed:false});
+    const readResult=x.providers.transport.readResult;x.providers.transport.readResult=async(request,signal)=>{if(!done){done=true;return null;}x.result();return readResult(request,signal);};
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();
+    assert.equal(x.state(),"collecting","A run that completes between the two reads is still being collected");assert.ok(!x.checks.includes("failed"));
+    await x.flow.reconcile(x.snapshot.number);assert.equal(x.state(),"passed");
+  }finally{x.db.close();}
+}
 for (const on of [undefined, "preview", "readResult"] as const) {
   // snc-spa #3735 merged to main 13s before PR 3731's check went red: a moved runner main is stale work, never a PR failure.
   // Standing-request/v2 admission is what allows a second request for the same plan.
