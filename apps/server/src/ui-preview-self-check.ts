@@ -27,11 +27,13 @@ try {
   assert.deepEqual(await settings.json(), { reproTimeoutSeconds: 120, githubConnected: true, reproExecutionAvailable: false });
   assert.equal((await fetch(`${base}/api/integrations/github/repositories`)).status, 200);
   for (const [method, route] of [["PATCH", "/api/settings"], ["POST", "/api/findings/demo/github"],
+    ["POST", "/api/findings/demo/fix"],
     ["POST", "/api/findings/demo/repro"], ["GET", "/api/integrations/slack/install"],
     ["POST", "/api/auth-profiles/demo/authenticate"]]) {
     assert.equal((await fetch(`${base}${route}`, { method })).status, 409, route);
   }
   assert.equal((await fetch(`${base}/api/findings/demo/comments`, { method: "POST" })).status, 204);
+  assert.equal((await fetch(`${base}/api/findings/demo/fix`)).status, 204);
   assert.equal((await fetch(`${base}/api/findings/demo`, { method: "PATCH" })).status, 204);
   const previous = process.env.NODE_ENV;
   try {

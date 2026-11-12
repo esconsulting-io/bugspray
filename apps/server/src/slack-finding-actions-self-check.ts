@@ -13,6 +13,10 @@ import { verifySlackSignature } from "./slack-signature.js";
 import { registerSlackActionRoute, slackActionsPath } from "./slack-action-route.js";
 import { postFindingToSlack } from "./slack.js";
 import { HttpError } from "./validation.js";
+import { registerFindingFixRoutes } from "./finding-fixes.js";
+import { createAccessControl } from "./access.js";
+import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
+import type { FindingFixState } from "../../shared/types.js";
 
 const secret = "local-signing-secret";
 const timestamp = String(Math.floor(Date.now() / 1000));
@@ -204,6 +208,15 @@ for (const adapter of ["sqlite", "d1"] as const) {
     }
 
     const app = express(); registerSlackActionRoute(app, secret, actions);
+    const access = createAccessControl({ enabled: true, adminPassword: "", apiToken: "", publicOrigin: "", secureCookie: false,
+      accessJwtVerifier: async assertion => ({ id: assertion, email: `${assertion}@example.com`, name: assertion,
+        role: assertion === "viewer" ? "read_only" : "reviewer" }),
+      authorizeIdentity: (identity, req) => tenantRoleAllowsRequest(identity.role!, req.method, new URL(req.originalUrl, "http://test").pathname) });
+    app.use("/api", access.requireApiAccess);
+    registerFindingFixRoutes(app, actions.fixes);
+    app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      res.status(error instanceof HttpError ? error.status : 500).json({ error: error instanceof HttpError ? error.message : "Provider request failed." });
+    });
     const server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server.on("listening", resolve));
     const address = server.address(); assert(address && typeof address === "object");
@@ -214,6 +227,45 @@ for (const adapter of ["sqlite", "d1"] as const) {
         "X-Slack-Signature": "v0=" + createHmac("sha256", secret).update(`v0:${timestamp}:${requestBody}`).digest("hex") };
       assert.equal((await originalFetch(endpoint, { method: "POST", body: requestBody, headers })).status, 200);
       assert.equal((await originalFetch(endpoint, { method: "POST", body: requestBody + "x", headers })).status, 401);
+      const fixUrl = (id: string) => `http://127.0.0.1:${address.port}/api/findings/${id}/fix`;
+      const webRequest = (id: string, method = "GET", role = "reviewer") => originalFetch(fixUrl(id), { method, headers: { "Cf-Access-Jwt-Assertion": role, Origin: new URL(fixUrl(id)).origin } });
+      db.prepare(`INSERT INTO findings (id, title, description, severity, status, repro_steps, created_at, updated_at)
+        SELECT 'finding-web', title, description, severity, 'open', repro_steps, created_at, updated_at FROM findings WHERE id='finding-test'`).run();
+      const webFinding = getFinding("finding-web")!;
+      cursorFindingNumber = webFinding.publicNumber;
+      assert.equal((await originalFetch(fixUrl(webFinding.id))).status, 401);
+      assert.equal((await webRequest(webFinding.id, "POST", "viewer")).status, 403);
+      assert.deepEqual(await (await webRequest(webFinding.id, "GET", "viewer")).json(), { available: true, eligible: true, run: null });
+      assert.equal((await webRequest("missing")).status, 404);
+      assert.equal((await webRequest("finding-race", "POST")).status, 409, "Closed findings cannot launch");
+      releaseLaunch = () => {};
+      const beforeWebLaunches = launches;
+      const pendingWeb = webRequest(webFinding.id, "POST");
+      while (launches === beforeWebLaunches) await new Promise(resolve => setTimeout(resolve, 1));
+      const duplicate = await webRequest(webFinding.id, "POST");
+      assert.equal(duplicate.status, 200);
+      assert.equal(((await duplicate.json()) as FindingFixState).run?.status, "starting");
+      await actions.remember(webFinding, "CCHAN", "web.123");
+      await actions.accept(click("bugspray_fix", "web-race", { message: { ts: "web.123" },
+        actions: [{ action_id: "bugspray_fix", value: webFinding.id, action_ts: "web-race" }] }));
+      await actions.process(queue.pop()!);
+      assert.equal(launches, beforeWebLaunches + 1, "Web and Slack share the same durable launch claim");
+      releaseLaunch!(); releaseLaunch = undefined;
+      const launched = await pendingWeb;
+      assert.equal(launched.status, 201);
+      const running = await launched.json() as FindingFixState;
+      assert.equal(running.run?.status, "running");
+      assert.equal(running.run?.agentUrl, "https://cursor.com/agents/agent-1");
+      assert.equal(JSON.stringify(running).includes("test-cursor-key"), false);
+      assert.equal(getFinding(webFinding.id)?.status, "in_progress");
+      assert.equal(db.prepare("SELECT requested_by FROM finding_fix_runs WHERE finding_id=?").get(webFinding.id)?.requested_by, "reviewer@example.com");
+      assert.deepEqual(await (await webRequest(webFinding.id, "GET", "viewer")).json(), running);
+      assert.equal((await webRequest(webFinding.id, "POST")).status, 200);
+      const unknown = await webRequest("finding-test", "POST");
+      assert.equal(((await unknown.json()) as FindingFixState).run?.status, "unknown");
+      assert.equal(launches, beforeWebLaunches + 1, "Reloads and unknown outcomes cannot duplicate a cloud run");
+      db.prepare("UPDATE findings SET archived_at=? WHERE id=?").run(now, webFinding.id);
+      assert.equal((await webRequest(webFinding.id, "POST")).status, 404);
     } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
   } finally { globalThis.fetch = originalFetch; db.close(); }
 }

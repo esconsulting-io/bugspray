@@ -40,11 +40,17 @@ export const lastReproFilterOptions = [
 ];
 
 /** Returns the server sort requested by a findings-table header click. */
-export function nextFindingsSort(field: FindingSortField, currentField: FindingSortField, currentDirection: SortDirection) {
+export function nextFindingsSort(field: FindingSortField, currentField: FindingSortField, currentDirection: SortDirection): { field: FindingSortField; direction: SortDirection } {
   const direction = field === currentField
     ? currentDirection === "asc" ? "desc" : "asc"
     : field === "createdAt" || field === "updatedAt" || field === "severity" || field === "lastRepro" ? "desc" : "asc";
   return { field, direction };
+}
+
+/** Updates the sort while preserving the finding list's other URL filters. */
+export function writeFindingsSort(params: URLSearchParams, { field, direction }: { field: FindingSortField; direction: SortDirection }) {
+  params.set("sort", field);
+  params.set("direction", direction);
 }
 
 export function sideFindingsParams(sortMode: string, page: number, filters: { q?: string; status?: string } = {}) {

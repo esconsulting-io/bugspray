@@ -1,5 +1,6 @@
 /* Bugspray's new view: Acorn's neutral theme defaults with the host font and shell geometry from the Paper redesign. */
 .bugspray-next {
+  position: relative;
   --bugspray-next-sidebar-width: 240px;
   --bugspray-next-header-height: 57px;
   --bugspray-next-subtle: #f4f4f5;
@@ -11,6 +12,7 @@
   --acorn-textarea-focus-color: var(--bugspray-next-focus);
   --acorn-select-focus-color: var(--bugspray-next-focus);
   block-size: 100vh;
+  overflow: clip;
   background: #ffffff;
   color: #171717;
   font-family: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -73,6 +75,10 @@
 }
 
 /* Pages show their own range summary beside Pagination; keep Acorn's page summary for assistive technology only. */
+.bugspray-next acorn-pagination {
+  position: relative;
+}
+
 .bugspray-next acorn-pagination [data-acorn-pagination-summary] {
   position: absolute;
   inline-size: 1px;
@@ -88,6 +94,7 @@
   flex-direction: column;
   min-block-size: 0;
   overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .bugspray-next-mono {
@@ -98,4 +105,49 @@
 .bugspray-next-workspace > acorn-surface-header [slot="actions"] {
   flex-wrap: nowrap;
   white-space: nowrap;
+}
+
+/* Agent actions retain native links; Acorn MenuItem only accepts passive text. */
+.bugspray-next .agent-handoff-popover {
+  position: fixed;
+  margin: 0;
+  inline-size: 240px;
+  padding: var(--acorn-space-xs);
+  border: 1px solid var(--acorn-menu-border-color);
+  border-radius: var(--acorn-menu-radius);
+  background: var(--acorn-menu-background);
+  color: var(--acorn-menu-foreground);
+  font: inherit;
+  font-size: var(--acorn-form-control-md-font-size);
+  line-height: var(--acorn-form-control-md-line-height);
+  box-shadow: var(--acorn-shadow-md);
+}
+
+.bugspray-next .agent-handoff-popover [role="menuitem"] {
+  min-block-size: 32px;
+  block-size: auto;
+  margin: 0;
+  padding: var(--acorn-space-xs) var(--acorn-space-sm);
+  border-radius: var(--acorn-menu-radius);
+  color: inherit;
+  font-weight: var(--acorn-text-font-weight);
+  box-shadow: none;
+}
+
+.bugspray-next .agent-handoff-popover [role="menuitem"]:is(:hover, :focus-visible) {
+  background: var(--acorn-menu-active-background);
+  color: var(--acorn-menu-active-foreground);
+}
+
+.bugspray-next .agent-handoff-popover [role="menuitem"]:disabled {
+  background: transparent;
+  color: var(--acorn-menu-disabled-foreground);
+  opacity: 1;
+}
+
+@media (forced-colors: active) {
+  .bugspray-next .agent-handoff-popover [role="menuitem"]:focus-visible {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }

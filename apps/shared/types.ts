@@ -8,6 +8,16 @@ export const FINDING_ANALYSIS_CONFIDENCES = ["low", "medium", "high"] as const;
 
 export type FindingStatus = "open" | "in_progress" | "fixed" | "dismissed" | "duplicate" | "needs_review";
 
+export type FindingFixState = {
+  available: boolean;
+  eligible: boolean;
+  run: {
+    status: "starting" | "running" | "ready" | "finished" | "failed" | "unknown";
+    agentUrl: string | null;
+    pullRequestUrl: string | null;
+  } | null;
+};
+
 export type FindingAnalysisConfidence = (typeof FINDING_ANALYSIS_CONFIDENCES)[number];
 
 export type ReproValidationStatus = "not_required" | "pending" | "passed" | "action_required" | "platform_error";

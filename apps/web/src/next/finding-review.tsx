@@ -1,11 +1,14 @@
-import type { Artifact, AuthProfile, Finding, FindingDetail, FindingListResponse, FindingStatus, ReproRun, ReproStepTiming, Settings, TenantMember } from "@shared/types";
+import type { Artifact, AuthProfile, Finding, FindingDetail, FindingListResponse, FindingStatus, GitHubPullRequestStatus, ReproRun, ReproStepTiming, Settings, TenantMember } from "@shared/types";
 import { FINDING_SEVERITY_BUCKETS, findingSeverityLevel, findingSeverityScoreLabel } from "@shared/severity";
-import { activeReproStepIndex, formatVideoTime } from "@shared/video";
-import { CircleAlert, CircleCheck, ExternalLink, Play, Square } from "lucide-react";
+import { descriptionSectionLabel } from "@shared/descriptions";
+import { formatVideoTime } from "@shared/video";
+import { ChevronRight, ExternalLink, Play, Square } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
-import { VideoPlayer } from "../components/video-player";
+import { AgentHandoffMenu } from "../components/agent-handoff-menu";
+import { FindingVideo } from "../components/finding-video";
+import { PullRequestLink } from "../components/pull-request-link";
 import { findingActivityDescription, formatActivityTime } from "../components/finding-collaboration-card";
 import {
   addFindingComment,
@@ -68,37 +71,36 @@ function evidenceSources(detail: FindingDetail, attempts: Map<string, number>) {
   for (const run of detail.reproRuns.filter(isVisibleReproRun).sort(byQueued)) {
     const artifacts = videos(run.artifacts || []);
     if (!artifacts.length) continue;
+    const outcome = run.outcome ? reproPresentation(run.outcome).label : pendingReproLabel(run.runnerStatus);
     latestRuns.set(JSON.stringify([run.verificationPullRequestUrl, run.outcome]), {
       id: `run:${run.id}`,
-      label: `Attempt ${attempts.get(run.id)}`,
+      label: `Repro ${attempts.get(run.id)} · ${outcome}`,
       artifacts,
       run,
       timestamp: run.startedAt || run.queuedAt
     });
   }
   const runs = [...latestRuns.values()].sort((left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp));
-  const original: EvidenceGroup = { id: `original:${detail.id}`, label: "Original report", artifacts: originalVideos, run: null, timestamp: detail.createdAt };
+  const original: EvidenceGroup = { id: `original:${detail.id}`, label: "Reported video", artifacts: originalVideos, run: null, timestamp: detail.createdAt };
   return { original, runs };
 }
 
-/** Splits "Heading:" sections; a section ends at a blank line or the next "Heading:" line. */
+/** Preserve multi-paragraph sections until the next heading in the submitted description. */
 function descriptionSections(description: string) {
   const sections = new Map<string, string[]>();
   let current: string[] | null = null;
   for (const line of description.split(/\r?\n/)) {
-    const heading = line.match(/^\s*([A-Za-z][A-Za-z ]{0,40}):\s*(.*)$/);
+    // Existing reports also use "Impact" before the standardized "User impact" heading.
+    const heading = descriptionSectionLabel(line) || (/^\s*Impact:/i.test(line) ? "Impact" : null);
     if (heading) {
       current = [];
-      sections.set(heading[1].trim().toLowerCase(), current);
-      if (heading[2].trim()) current.push(heading[2].trim());
-    } else if (!line.trim()) {
-      if (current?.length) current = null;
-    } else if (current) {
-      current.push(line.trim());
-    }
+      sections.set(heading.toLowerCase(), current);
+      const text = line.slice(line.indexOf(":") + 1).trim();
+      if (text) current.push(text);
+    } else if (current) current.push(line);
   }
-  const read = (name: string) => sections.get(name)?.join(" ") || null;
-  return { expected: read("expected behavior"), actual: read("actual behavior") };
+  const read = (name: string) => sections.get(name)?.join("\n").trim() || null;
+  return { summary: read("what happened"), expected: read("expected behavior"), actual: read("actual behavior") };
 }
 
 function FindingDescription({ description }: { description: string }) {
@@ -110,25 +112,6 @@ function FindingDescription({ description }: { description: string }) {
       codeClassName={nextCodeClassName}
     />
   );
-}
-
-const timeFormatter = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const dayFormatter = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const yearDayFormatter = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
-
-/** "today at 13:30", "yesterday at 09:12", "Sep 7 at 15:00". */
-function formatDayTime(value: string, now = new Date()) {
-  const date = new Date(value);
-  const startOfDay = (input: Date) => new Date(input.getFullYear(), input.getMonth(), input.getDate()).getTime();
-  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
-  const time = timeFormatter.format(date);
-  if (days === 0) return `today at ${time}`;
-  if (days === 1) return `yesterday at ${time}`;
-  return `${(date.getFullYear() === now.getFullYear() ? dayFormatter : yearDayFormatter).format(date)} at ${time}`;
-}
-
-function capitalize(value: string) {
-  return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
 function displayUrl(url: string) {
@@ -174,6 +157,7 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
   const [activeStep, setActiveStep] = useState<number | null>(null);
   const [controlsRequest, setControlsRequest] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  const [theaterMode, setTheaterMode] = useState(() => localStorage.getItem("bugspray:theater-mode") !== "false");
   const detailVersion = useRef(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -191,6 +175,20 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
   const scrolledToSelection = useRef(false);
 
   const [primarySize, setPrimarySize] = useState(DEFAULT_PRIMARY_SIZE);
+
+  useEffect(() => { localStorage.setItem("bugspray:theater-mode", String(theaterMode)); }, [theaterMode]);
+
+  useEffect(() => {
+    // The player owns T when present; findings without a video need the same shortcut.
+    function toggleWithoutVideo(event: KeyboardEvent) {
+      if (videoRef.current || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.key.toLowerCase() !== "t") return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]")) return;
+      event.preventDefault();
+      setTheaterMode((enabled) => !enabled);
+    }
+    window.addEventListener("keydown", toggleWithoutVideo);
+    return () => window.removeEventListener("keydown", toggleWithoutVideo);
+  }, []);
 
   async function loadDetail() {
     if (!id) return;
@@ -291,6 +289,7 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
     <section className="flex h-full min-h-0 flex-col" aria-label="Findings">
       <div className="flex shrink-0 flex-col gap-2 border-b border-[#e5e5e5] p-4">
         <SearchField
+          id="bugspray-next-search"
           name="q"
           aria-label="Search findings or tags"
           placeholder="Search findings or tags"
@@ -349,7 +348,7 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
       <style>{reviewStyles}</style>
       <div className="bugspray-review flex min-h-0 flex-1 flex-col">
         <acorn-split-layout
-          view="split"
+          view={theaterMode ? "companion" : "split"}
           primaryLabel="Findings"
           companionLabel="Finding review"
           primarySize={primarySize}
@@ -359,6 +358,10 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
             if (event.target !== event.currentTarget) return;
             const resize = event as CustomEvent<{ phase: string; primarySize: number }>;
             if (resize.detail.phase === "update") setPrimarySize(resize.detail.primarySize);
+            if (resize.detail.phase === "end" && resize.detail.primarySize <= SPLIT_BOUNDS.primaryMin) {
+              setTheaterMode(true);
+              setPrimarySize(DEFAULT_PRIMARY_SIZE);
+            }
           }}
         >
           <div slot="primary" className="h-full min-h-0">{list}</div>
@@ -394,7 +397,11 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
                 activeStep={activeStep}
                 controlsRequest={controlsRequest}
                 videoRef={videoRef}
+                theaterMode={theaterMode}
+                onToggleTheater={() => setTheaterMode((enabled) => !enabled)}
                 onTab={setTab}
+                onActionError={setActionError}
+                onFixStarted={() => { void loadDetail(); void loadFindings(); }}
                 onClose={() => navigate("/next")}
                 onRunRepro={() => void runReproAction(() => startReproRun(detail.id))}
                 onStopRepro={(run) => void runReproAction(() => cancelReproRun(run.id))}
@@ -478,7 +485,11 @@ type FindingPanelProps = {
   activeStep: number | null;
   controlsRequest: number;
   videoRef: { current: HTMLVideoElement | null };
+  theaterMode: boolean;
+  onToggleTheater: () => void;
   onTab: (tab: TabValue) => void;
+  onActionError: (message: string) => void;
+  onFixStarted: () => void;
   onClose: () => void;
   onRunRepro: () => void;
   onStopRepro: (run: ReproRun) => void;
@@ -495,12 +506,23 @@ type FindingPanelProps = {
 };
 
 function FindingPanel(props: FindingPanelProps) {
+  const navigate = useNavigate();
   const { detail, canContribute, members, now } = props;
   const attempts = attemptNumbers(detail);
   const latestRun = detail.latestReproRun;
   const activeRun = latestRun && !latestRun.finishedAt ? latestRun : null;
   const reproHint = reproUnavailableReason(detail, props.authProfiles, props.settings);
   const level = findingSeverityLevel(detail.severity);
+  const linkedRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
+  const [pullRequestStatus, setPullRequestStatus] = useState<GitHubPullRequestStatus | null>(null);
+  useEffect(() => {
+    let active = true;
+    setPullRequestStatus(null);
+    if (linkedRun) void api<{ status: GitHubPullRequestStatus | null }>(`/api/repro-runs/${encodeURIComponent(linkedRun.id)}/pull-request-status`)
+      .then((result) => { if (active) setPullRequestStatus(result.status); })
+      .catch(() => { if (active) setPullRequestStatus(null); });
+    return () => { active = false; };
+  }, [linkedRun?.id, linkedRun?.verificationPullRequestUrl]);
 
   const assigneeChoices = assigneeOptions(members, detail.assigneeEmail, UNASSIGNED);
 
@@ -514,18 +536,15 @@ function FindingPanel(props: FindingPanelProps) {
         if (event.target === event.currentTarget) props.onClose();
       }}
     >
-      <p slot="header" className="text-[13px] leading-4 text-[#6b6b6b]">
-        <span className="bugspray-next-mono">#{detail.publicNumber}</span>
-        {" · "}Reported {formatDayTime(detail.createdAt)}{detail.agentName ? ` by ${detail.agentName}` : ""}
-      </p>
+      <acorn-heading slot="header" size="xl">
+        <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
+      </acorn-heading>
       <div slot="actions" className="flex items-center gap-2">
-        <acorn-button variant="secondary" size="sm">
-          <Link to={`/findings/${detail.publicNumber}`}>Open full finding</Link>
-        </acorn-button>
+        <AgentHandoffMenu key={detail.id} appearance="acorn" finding={detail} repository={props.settings?.githubRepository} canContribute={canContribute} onStarted={props.onFixStarted} onError={props.onActionError} />
         <acorn-button variant="primary" size="sm" loading={props.reproBusy}>
           <button
             type="button"
-            disabled={!canContribute || props.reproBusy}
+            disabled={!canContribute || props.reproBusy || (!activeRun && Boolean(reproHint))}
             title={!canContribute ? "Read-only members cannot run repros" : activeRun ? "Stop the running repro" : reproHint || undefined}
             onClick={() => activeRun ? props.onStopRepro(activeRun) : props.onRunRepro()}
           >
@@ -535,13 +554,15 @@ function FindingPanel(props: FindingPanelProps) {
             <span>{activeRun ? `Stop repro (${pendingReproLabel(activeRun.runnerStatus).toLowerCase()})` : "Run repro"}</span>
           </button>
         </acorn-button>
+        <acorn-button variant="secondary" size="sm">
+          <button type="button" disabled={!detail.nextOpenFinding} title={detail.nextOpenFinding ? `Next open finding: ${detail.nextOpenFinding.title}` : "No older open findings"} onClick={() => {
+            if (detail.nextOpenFinding) navigate(`/next/findings/${detail.nextOpenFinding.publicNumber}`);
+          }} aria-label="Next open finding"><ChevronRight aria-hidden="true" className="h-4 w-4" /></button>
+        </acorn-button>
       </div>
 
       <div className="flex flex-col">
         <div className="flex flex-col gap-3 px-8">
-          <acorn-heading size="xl">
-            <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
-          </acorn-heading>
           <div className="flex flex-wrap items-center gap-2">
             <acorn-select size="sm" fitContent controlled value={detail.status} onselect-change-request={(event: Event) => props.onStatus((event as SelectRequest).detail.value as FindingStatus)}>
               <label htmlFor="finding-review-status" className="sr-only">Status</label>
@@ -569,6 +590,11 @@ function FindingPanel(props: FindingPanelProps) {
                 <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
               </a>
             )}
+            {linkedRun && <PullRequestLink run={linkedRun} status={pullRequestStatus} header renderStatus={(status) => (
+              <acorn-badge tone={status === "merged" ? "success" : status === "open" ? "info" : "neutral"}>
+                <span data-acorn-badge-label>{status[0].toUpperCase()}{status.slice(1)}</span>
+              </acorn-badge>
+            )} />}
           </div>
           {props.actionError && (
             <acorn-inline-alert tone="critical" announcement="polite">
@@ -643,60 +669,24 @@ function DismissForm({ onSubmit, onCancel }: { onSubmit: (feedback: string) => P
   );
 }
 
-function LatestReproAlert({ detail, attempts, reproError, onDismissError }: {
-  detail: FindingDetail; attempts: Map<string, number>; reproError: string; onDismissError: () => void;
+function LatestReproAlert({ detail, reproError, onDismissError }: {
+  detail: FindingDetail; reproError: string; onDismissError: () => void;
 }) {
   const run = detail.latestReproRun;
-  const errorAlert = reproError ? (
-    <acorn-inline-alert tone="critical" announcement="assertive">
-      <div data-acorn-inline-alert-message>
-        <p className="flex items-start gap-2.5">
-          <CircleAlert aria-hidden="true" className="mt-px h-4 w-4 shrink-0" />
-          <span><strong>Run repro failed.</strong> {reproError}</span>
-        </p>
-      </div>
-      <div data-acorn-inline-alert-actions>
-        <acorn-button variant="ghost" size="sm"><button type="button" onClick={onDismissError}>Dismiss</button></acorn-button>
-      </div>
-    </acorn-inline-alert>
-  ) : null;
-  if (!run) return errorAlert ?? <p className="text-[13px] text-[#6b6b6b]">No repro has run for this finding yet.</p>;
-
-  const attempt = attempts.get(run.id);
-  const attemptText = attempt ? ` on attempt ${attempt}` : "";
-  const when = formatDayTime(run.startedAt || run.queuedAt);
-  const detailText = <InlineCodeText>{[run.summary, run.summary && run.error ? run.error : null].filter(Boolean).join(" ") || run.error || ""}</InlineCodeText>;
-
-  let status: ReactNode;
-  if (!run.finishedAt) {
-    status = (
-      <acorn-inline-alert tone="warning" announcement="polite">
-        <div data-acorn-inline-alert-message>
-          <p><strong>{pendingReproLabel(run.runnerStatus)}{attemptText}.</strong> Queued {when}.</p>
-        </div>
-      </acorn-inline-alert>
-    );
-  } else if (run.outcome === "not_reproduced") {
-    status = (
-      <p className="flex items-start gap-2.5 rounded-lg bg-[var(--acorn-badge-success-background,#ecfdf3)] px-3 py-2.5 text-[13px] leading-[18px] text-[var(--acorn-badge-success-foreground,#166534)]">
-        <CircleCheck aria-hidden="true" className="mt-px h-4 w-4 shrink-0" />
-        <span><strong className="font-medium">Passed{attemptText}.</strong> {capitalize(when)}, {runDuration(run, Date.now())} run. {detailText}</span>
-      </p>
-    );
-  } else {
-    const label = reproPresentation(run.outcome).label;
-    status = (
-      <acorn-inline-alert tone={run.outcome === "reproduced" ? "critical" : "warning"}>
-        <div data-acorn-inline-alert-message>
-          <p className="flex items-start gap-2.5">
-            <CircleAlert aria-hidden="true" className="mt-px h-4 w-4 shrink-0" />
-            <span><strong>{label}{attemptText}.</strong> {capitalize(when)}, {runDuration(run, Date.now())} run. {detailText}</span>
-          </p>
-        </div>
-      </acorn-inline-alert>
-    );
-  }
-  return <>{errorAlert}{status}</>;
+  const outcome = run?.outcome ? reproPresentation(run.outcome) : null;
+  return <>
+    {reproError && <acorn-inline-alert tone="critical" announcement="assertive">
+      <div data-acorn-inline-alert-message><p><strong>Run repro failed.</strong> {reproError}</p></div>
+      <div data-acorn-inline-alert-actions><acorn-button variant="ghost" size="sm"><button type="button" onClick={onDismissError}>Dismiss</button></acorn-button></div>
+    </acorn-inline-alert>}
+    <p className="text-[13px] leading-[18px] text-[#6b6b6b]" aria-live="polite">
+      {run ? <>Last repro: <span className={!run.finishedAt ? "text-blue-700" : outcome?.className}>{!run.finishedAt ? pendingReproLabel(run.runnerStatus) : outcome?.label || "No outcome recorded"}</span>
+        {" · "}<time dateTime={run.startedAt || run.queuedAt} title={formatDateTime(run.startedAt || run.queuedAt)}>{formatRelativeTime(run.startedAt || run.queuedAt)}</time>
+        {run.finishedAt && <> · {runDuration(run, Date.now())}</>}
+        {detail.status === "fixed" && run.outcome === "reproduced" && " · Finding is currently marked fixed."}
+      </> : "No repro has run for this finding yet."}
+    </p>
+  </>;
 }
 
 function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> }) {
@@ -709,70 +699,82 @@ function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> 
     ? detail.artifacts.find((candidate) => candidate.kind === "download_video" && !candidate.reproRunId) || artifact
     : artifact;
   const timings = selected?.run?.reproStepTimings || [];
-  const { expected, actual } = descriptionSections(detail.description);
+  const { summary, expected, actual } = descriptionSections(detail.description);
+  const evidenceSummary = selected?.run?.summary || summary;
   const pageUrl = selected?.run?.verificationTargetUrl || detail.url;
 
   return (
-    <div className="flex gap-8 px-8 py-6">
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
-        <LatestReproAlert detail={detail} attempts={attempts} reproError={props.reproError} onDismissError={props.onDismissReproError} />
-        <div className="flex flex-col overflow-hidden rounded-lg border border-[#e5e5e5]">
-          <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[#e5e5e5] bg-[var(--acorn-app-subtle-background,#fafafa)] px-2.5" aria-hidden={!pageUrl}>
-            <span className="h-[7px] w-[7px] rounded-full bg-[#d4d4d4]" />
-            <span className="h-[7px] w-[7px] rounded-full bg-[#d4d4d4]" />
-            <span className="h-[7px] w-[7px] rounded-full bg-[#d4d4d4]" />
-            {pageUrl && <span className="bugspray-next-mono truncate pl-2 text-[11px] leading-[14px] text-[#6b6b6b]">{displayUrl(pageUrl)}</span>}
-          </div>
-          {artifact && downloadArtifact ? (
-            <div className="bugspray-review-video">
-              <VideoPlayer
-                key={artifact.id}
-                artifact={artifact}
-                downloadUrl={`${downloadArtifact.url}?download=1`}
-                videoRef={props.videoRef}
-                controlsRequest={props.controlsRequest}
-                onTimeChange={(time) => props.onActiveStep(activeReproStepIndex(timings, time))}
-              />
+    <div className="flex flex-col gap-4 px-8 py-6">
+      <LatestReproAlert detail={detail} reproError={props.reproError} onDismissError={props.onDismissReproError} />
+      <div className="bugspray-review-evidence">
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
+          <div className="flex flex-col overflow-hidden rounded-lg border border-[#e5e5e5]">
+            <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[#e5e5e5] bg-[var(--acorn-app-subtle-background,#fafafa)] px-2.5" aria-hidden={!pageUrl}>
+              <span className="h-[7px] w-[7px] rounded-full bg-[#d4d4d4]" />
+              <span className="h-[7px] w-[7px] rounded-full bg-[#d4d4d4]" />
+              <span className="h-[7px] w-[7px] rounded-full bg-[#d4d4d4]" />
+              {pageUrl && <span className="bugspray-next-mono truncate pl-2 text-[11px] leading-[14px] text-[#6b6b6b]">{displayUrl(pageUrl)}</span>}
             </div>
-          ) : (
-            <p className="flex h-[250px] items-center justify-center bg-white text-sm text-[#6b6b6b]">No video was recorded for this finding.</p>
-          )}
-        </div>
-        <acorn-button-group treatment="connected" size="sm" aria-label="Evidence source">
-          {[original, ...runs].map((group) => {
-            const isSelected = group.id === selected?.id;
-            const available = group.artifacts.length > 0;
-            return (
-              <acorn-button
-                key={group.id}
-                variant="secondary"
-                size="sm"
-                class={isSelected ? "bugspray-review-pressed" : undefined}
-              >
-                <button
-                  type="button"
-                  aria-pressed={isSelected}
-                  disabled={!available}
-                  title={available ? `${group.label} · ${formatDateTime(group.timestamp)}` : "No video was uploaded with the original report"}
-                  onClick={() => props.onSelectEvidence(group.id)}
+            {artifact && downloadArtifact ? (
+              <div className="bugspray-review-video">
+                <FindingVideo
+                  key={artifact.id}
+                  artifact={artifact}
+                  downloadArtifact={downloadArtifact}
+                  theaterMode={props.theaterMode}
+                  onToggleTheater={props.onToggleTheater}
+                  videoRef={props.videoRef}
+                  controlsRequest={props.controlsRequest}
+                  stepTimings={timings}
+                  onActiveStepChange={props.onActiveStep}
+                />
+              </div>
+            ) : (
+              <p className="flex h-[250px] items-center justify-center bg-white text-sm text-[#6b6b6b]">No video was recorded for this finding.</p>
+            )}
+          </div>
+          <section aria-label="Evidence summary" className="border-t border-[#e5e5e5] pt-3">
+            <dl className="flex flex-col gap-3 text-sm leading-[21px] text-[#404040]">
+              <div><dt className="text-[13px] font-medium text-[#171717]">Summary</dt><dd className="mt-1 whitespace-pre-wrap">{evidenceSummary ? <InlineCodeText>{evidenceSummary}</InlineCodeText> : <FindingDescription description={detail.description} />}</dd></div>
+              {selected?.run?.error && <div><dt className="text-[13px] font-medium text-[#171717]">Error</dt><dd className="mt-1 whitespace-pre-wrap"><InlineCodeText>{selected.run.error}</InlineCodeText></dd></div>}
+            </dl>
+          </section>
+          {groups.length > 1 ? <acorn-button-group treatment="connected" size="sm" aria-label="Video source">
+            {groups.map((group) => {
+              const isSelected = group.id === selected?.id;
+              const available = group.artifacts.length > 0;
+              return (
+                <acorn-button
+                  key={group.id}
+                  variant="secondary"
+                  size="sm"
+                  class={isSelected ? "bugspray-review-pressed" : undefined}
                 >
-                  {group.label}
-                </button>
-              </acorn-button>
-            );
-          })}
-        </acorn-button-group>
-      </div>
+                  <button
+                    type="button"
+                    aria-pressed={isSelected}
+                    disabled={!available}
+                    title={available ? `${group.label} · ${formatDateTime(group.timestamp)}` : "No video was uploaded with the original report"}
+                    onClick={() => props.onSelectEvidence(group.id)}
+                  >
+                    {group.label}
+                  </button>
+                </acorn-button>
+              );
+            })}
+          </acorn-button-group> : null}
+        </div>
 
-      <div className="flex w-[280px] shrink-0 flex-col gap-5">
-        <acorn-information-list layout="list" separators="none" class="bugspray-review-behavior">
-          <dl aria-label="Reported behavior">
-            {expected && <div><dt>Expected behavior</dt><dd><InlineCodeText>{expected}</InlineCodeText></dd></div>}
-            {actual && <div><dt>Actual behavior</dt><dd><InlineCodeText>{actual}</InlineCodeText></dd></div>}
-            {!expected && !actual && <div><dt>Description</dt><dd><FindingDescription description={detail.description} /></dd></div>}
-          </dl>
-        </acorn-information-list>
-        <ReproductionSteps steps={detail.reproSteps} timings={timings} artifact={artifact} activeStep={props.activeStep} onSeek={props.onSeek} />
+        <div className="flex min-w-0 flex-col gap-5">
+          <ReproductionSteps steps={detail.reproSteps} timings={timings} artifact={artifact} activeStep={props.activeStep} onSeek={props.onSeek} />
+          <acorn-information-list layout="list" separators="none" class="bugspray-review-behavior">
+            <dl aria-label="Reported behavior">
+              {expected && <div><dt>Expected behavior</dt><dd><InlineCodeText>{expected}</InlineCodeText></dd></div>}
+              {actual && <div><dt>Actual behavior</dt><dd><InlineCodeText>{actual}</InlineCodeText></dd></div>}
+              {!expected && !actual && <div><dt>Description</dt><dd><FindingDescription description={detail.description} /></dd></div>}
+            </dl>
+          </acorn-information-list>
+        </div>
       </div>
     </div>
   );
@@ -988,9 +990,11 @@ function ActivityTab({ detail, canContribute, now, onComment }: {
 // Screen-local styling for Acorn elements whose defaults differ from the Paper artboard.
 const reviewStyles = `
 .bugspray-review acorn-split-layout { block-size: 100%; --acorn-split-layout-border-color: #e5e5e5; }
-.bugspray-review-panel { --app-header-inset: 24px 32px 12px; --app-border-color: transparent; }
+.bugspray-review-panel { container-type: inline-size; --app-header-inset: 16px 32px 12px; --app-border-color: transparent; }
+.bugspray-review-evidence { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; }
+@container (max-width: 640px) { .bugspray-review-evidence { grid-template-columns: minmax(0, 1fr); } }
 .bugspray-review-tabs > [data-acorn-tabs-list] { gap: 20px; margin: 4px 32px 0; padding-block-end: 0; border-block-end: 1px solid #e5e5e5; }
-.bugspray-review-tabs > [data-acorn-tabs-list] > [data-acorn-tabs-tab] { min-block-size: 40px; padding: 0; gap: 6px; border-radius: 0; border-block-end: 2px solid transparent; margin-block-end: -1px; color: #6b6b6b; font-size: 14px; line-height: 18px; font-weight: 400; background: transparent; }
+.bugspray-review-tabs > [data-acorn-tabs-list] > [data-acorn-tabs-tab] { min-block-size: 40px; padding: 0; gap: 6px; border-radius: 0; border-block-end: 2px solid transparent; color: #6b6b6b; font-size: 14px; line-height: 18px; font-weight: 400; background: transparent; }
 .bugspray-review-tabs > [data-acorn-tabs-list] > [aria-selected='true'] { color: #171717; font-weight: 500; border-block-end-color: #171717; background: transparent; }
 .bugspray-review-tabs > [data-acorn-tabs-indicator] { display: none; }
 .bugspray-review acorn-inline-alert { --acorn-inline-alert-critical-border: transparent; --acorn-inline-alert-warning-border: transparent; --acorn-inline-alert-radius: 8px; font-size: 13px; line-height: 18px; }
@@ -1007,4 +1011,5 @@ const reviewStyles = `
 .bugspray-review-behavior dl > div { display: flex; flex-direction: column; gap: 4px; padding: 0; margin: 0; border: 0; }
 .bugspray-review-behavior dt, .bugspray-review-behavior dd { padding: 0; }
 .bugspray-review-video { background: #000; }
+.bugspray-review-video [data-video-player] > video { max-block-size: 60vh; object-fit: contain; }
 `;

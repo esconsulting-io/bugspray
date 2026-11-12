@@ -44,6 +44,8 @@ New finding cards have `Fix`, `False positive`, and `Assign to me` actions. The 
 
 Configure the fix provider per tenant deployment. Cursor Cloud is the first supported provider:
 
+The finding's agent menu also includes `Fix in Cursor Cloud` in both web views. It uses this same provider configuration and durable run claim as Slack, requires reviewer access, and links to an existing run instead of launching a duplicate. Unconfigured workspaces show the option disabled with a setup explanation. Local UI previews cannot launch provider runs.
+
 | Setting | Value |
 | --- | --- |
 | `BUGSPRAY_FIX_AGENT` | `cursor` |
