@@ -152,6 +152,20 @@ for(const failed of [true,false]) {
   }finally{x.db.close();}
 }
 {
+  // A transient GitHub failure while the suites run keeps the check pending until the evidence deadline.
+  const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"collecting");
+    const executionState=x.providers.executionState;let cause="records_github_http_502";x.providers.executionState=async()=>{throw new Error(cause);};
+    for(cause of ["records_github_http_502","records_github_rate_limited","records_artifact_not_ready"]){x.advance();await x.flow.reconcile();assert.ok(["dispatching","collecting"].includes(String(x.state())),`${cause} keeps the suites in flight`);assert.equal(x.checks.at(-1),"pending",`${cause} does not fail the check`);}
+    x.providers.executionState=executionState;x.result();x.advance();await x.flow.reconcile();assert.equal(x.state(),"passed","The suites' result still lands once GitHub recovers");assert.equal(x.metrics().dispatched,1);
+  }finally{x.db.close();}
+  const y=await fixture();try{y.policy.expiresAt=new Date(y.f.time+86400000).toISOString();y.preview();
+    await y.flow.onEvent(y.event,"pull_request");await y.flow.reconcile();assert.equal(y.state(),"collecting");
+    y.providers.executionState=async()=>{throw new Error("records_github_http_502");};
+    y.expire();await y.flow.reconcile();assert.equal(y.state(),"blocked","A GitHub failure past the evidence deadline still fails the check");assert.equal(y.checks.at(-1),"failed");
+  }finally{y.db.close();}
+}
+{
   // A runner merge starts a fresh wait instead of inheriting an old one.
   const x=await fixture();try{x.policy.expiresAt=new Date(x.f.time+86400000).toISOString();x.preview();
     await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"collecting");
