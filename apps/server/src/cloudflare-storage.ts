@@ -115,15 +115,18 @@ export function runnerClaimExpiration(now = Date.now()) {
 }
 
 /**
- * The auth profile a job's browser will drive, or null when it needs none.
+ * What admission needs to know about a job: the auth profile its browser will drive, or null when
+ * it needs none, and whether it is a pull request gate replay.
  *
- * Resolved on its own and then bound as a value, so the admission predicate below can be one
- * expression rather than a query shape. It is a property of the job and not of the pool: a
- * `validate_auth` job names its profile directly, while migration 0027 forbids a `repro` job from
+ * Resolved on its own and then bound as values, so the admission predicate below can be one
+ * expression rather than a query shape. The profile is a property of the job and not of the pool:
+ * a `validate_auth` job names its profile directly, while migration 0027 forbids a `repro` job from
  * naming one at all, so a replay only ever inherits its finding's.
  */
-async function runnerAuthProfileId(db: D1Database, jobId: string): Promise<string | null> {
-  const row = await first<{ id: string | null }>(
+type RunnerAdmissionSubject = { jobId: string; profileId: string | null; gateReplay: boolean };
+
+async function runnerAdmissionSubject(db: D1Database, jobId: string): Promise<RunnerAdmissionSubject> {
+  const row = await first<{ id: string | null; gate_replay: number }>(
     db,
     `SELECT COALESCE(
        (SELECT auth_profile_id FROM runner_jobs WHERE id = ?),
@@ -133,30 +136,40 @@ async function runnerAuthProfileId(db: D1Database, jobId: string): Promise<strin
           JOIN findings ON findings.id = repro_runs.finding_id
          WHERE runner_jobs.id = ?),
        (SELECT auth_profile_id FROM discovery_sessions WHERE id = ?)
-     ) AS id`,
-    [jobId, jobId, jobId]
+     ) AS id,
+     EXISTS (SELECT 1 FROM runner_jobs
+               JOIN pr_run_replays ON pr_run_replays.repro_run_id = runner_jobs.repro_run_id
+              WHERE runner_jobs.id = ?) AS gate_replay`,
+    [jobId, jobId, jobId, jobId]
   );
-  return (row?.id as string | null) ?? null;
+  return { jobId, profileId: (row?.id as string | null) ?? null, gateReplay: Number(row?.gate_replay || 0) === 1 };
 }
 
 /**
- * True when the pool can admit one more job on behalf of the bound job id.
+ * True when the pool can admit one more job on behalf of the subject, as SQL plus its values.
  *
- * Two independent conditions, and the second is not a refinement of the first.
- * `RUNNER_ACTIVE_LIMIT` bounds how many containers run at once, which is what `max_instances`
- * has to serve. The per-profile term bounds how many browsers drive one stored session: two jobs
- * carrying the same auth profile share its cookies, and whichever logs in second invalidates the
- * first, so they must never overlap however much room the pool has.
+ * Three conditions. `RUNNER_ACTIVE_LIMIT` bounds how many containers run at once, which is what
+ * `max_instances` has to serve. The per-profile term bounds how many browsers drive one stored
+ * session: two jobs carrying the same auth profile share its cookies, and whichever logs in second
+ * invalidates the first, so they must never overlap however much room the pool has.
+ *
+ * The third orders the jobs waiting for one profile. A pull request gate replay is a required check
+ * somebody is waiting on, while discovery and ordinary repro runs are not, so a profile that frees
+ * up goes to a waiting gate replay first: anything else on that profile stays queued until no gate
+ * replay is waiting for it. Only live waiters count (their token has not expired), so a replay
+ * whose queue message was lost cannot hold the profile from everyone else.
  *
  * A single SQL expression rather than a helper that returns a boolean, because the caller needs to
- * evaluate it inside the same statement that claims the slot. Placeholders, in order:
- * jobId, jobId, profileId, jobId, profileId, jobId, profileId.
+ * evaluate it inside the same statement that claims the slot.
  */
-const RUNNER_CAPACITY_PREDICATE = `
+function runnerCapacity(subject: RunnerAdmissionSubject, now: number) {
+  const { jobId, profileId } = subject;
+  return {
+    sql: `
       (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running') AND id != ?) +
       (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?)
         < ${RUNNER_ACTIVE_LIMIT}
-      AND (? IS NULL OR
+      AND (? IS NULL OR (
         (SELECT COUNT(*)
            FROM runner_jobs
            LEFT JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
@@ -168,18 +181,33 @@ const RUNNER_CAPACITY_PREDICATE = `
            FROM discovery_sessions
           WHERE status IN ('starting', 'running')
             AND id != ?
-            AND auth_profile_id = ?) = 0)`;
+            AND auth_profile_id = ?) = 0
+        AND (? = 1 OR NOT EXISTS (
+          SELECT 1
+            FROM runner_jobs AS waiting
+            JOIN pr_run_replays ON pr_run_replays.repro_run_id = waiting.repro_run_id
+            JOIN repro_runs AS waiting_runs ON waiting_runs.id = waiting.repro_run_id
+            JOIN findings AS waiting_findings ON waiting_findings.id = waiting_runs.finding_id
+           WHERE waiting.status = 'queued'
+             AND waiting.token_expires_at > ?
+             AND waiting_findings.auth_profile_id = ?))))`,
+    values: [
+      jobId, jobId, profileId, jobId, profileId, jobId, profileId,
+      subject.gateReplay ? 1 : 0, new Date(now).toISOString(), profileId
+    ] as SqlValue[]
+  };
+}
 
 /**
  * Whether a job could start right now. Read-only, so it reports the pool's state rather than
  * reserving anything -- `claimRunnerSlot` is what a queue consumer admits a job with.
  */
-export async function runnerCapacityAvailable(db: D1Database, jobId: string) {
-  const profileId = await runnerAuthProfileId(db, jobId);
+export async function runnerCapacityAvailable(db: D1Database, jobId: string, now = Date.now()) {
+  const capacity = runnerCapacity(await runnerAdmissionSubject(db, jobId), now);
   const row = await first<{ admissible: number }>(
     db,
-    `SELECT CASE WHEN ${RUNNER_CAPACITY_PREDICATE} THEN 1 ELSE 0 END AS admissible`,
-    [jobId, jobId, profileId, jobId, profileId, jobId, profileId]
+    `SELECT CASE WHEN ${capacity.sql} THEN 1 ELSE 0 END AS admissible`,
+    capacity.values
   );
   return Number(row?.admissible || 0) === 1;
 }
@@ -210,33 +238,40 @@ export async function claimRunnerSlot(
   db: D1Database,
   jobId: string,
   discovery: boolean,
-  now = Date.now()
+  now = Date.now(),
+  tokenHash?: string
 ): Promise<RunnerAdmission> {
   const table = discovery ? "discovery_sessions" : "runner_jobs";
-  const profileId = await runnerAuthProfileId(db, jobId);
+  const capacity = runnerCapacity(await runnerAdmissionSubject(db, jobId), now);
   const claimedAt = new Date(now).toISOString();
   const claimExpiresAt = runnerClaimExpiration(now);
+  // Bound to the token the delivery carries, because `wakeQueuedRunnerJobs` replaces a waiting
+  // job's token: a delivery holding the old one must not start a container whose callbacks the
+  // new hash would then refuse.
   const claimed = await run(
     db,
     `UPDATE ${table}
       SET status = 'starting', token_expires_at = ${discovery ? "?" : RUNNER_JOB_TOKEN_EXPIRATION},
         claim_expires_at = ?, error = NULL
       WHERE id = ?
+        AND (? IS NULL OR token_hash = ?)
         AND (status = 'queued' OR
           (status = 'starting' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))
-        AND ${RUNNER_CAPACITY_PREDICATE}`,
-    [...tokenExpirations(now, discovery), claimExpiresAt, jobId, claimedAt,
-      jobId, jobId, profileId, jobId, profileId, jobId, profileId]
+        AND ${capacity.sql}`,
+    [...tokenExpirations(now, discovery), claimExpiresAt, jobId, tokenHash ?? null, tokenHash ?? null, claimedAt,
+      ...capacity.values]
   );
   if (Number(claimed.meta.changes || 0)) return "claimed";
   // Nothing changed, for one of two reasons that must not be treated alike: a full pool has to
   // wait and be redelivered, while a job that is no longer waiting has to be dropped. Only this
   // losing path pays for the extra read.
-  const row = await first<{ status: string; claim_expires_at: string | null }>(
+  const row = await first<{ status: string; claim_expires_at: string | null; token_hash: string }>(
     db,
-    `SELECT status, claim_expires_at FROM ${table} WHERE id = ?`,
+    `SELECT status, claim_expires_at, token_hash FROM ${table} WHERE id = ?`,
     [jobId]
   );
+  // A delivery whose token was replaced was superseded by the delivery that carries the new one.
+  if (tokenHash && row && row.token_hash !== tokenHash) return "unavailable";
   const status = String(row?.status || "");
   const abandoned = status === "starting" && (
     !row?.claim_expires_at || String(row.claim_expires_at) <= claimedAt
@@ -384,6 +419,68 @@ export async function deferRunnerForCapacity(
   // A fresh delayed message keeps capacity waits out of the job's start-failure retry budget.
   await env.REPRO_QUEUE.send(message, { delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
   return true;
+}
+
+export function makeRunnerToken() {
+  return `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+}
+
+/**
+ * Hands the pool's free slots to the jobs waiting for them now, instead of leaving each to find out
+ * on its next capacity retry, up to `RUNNER_CAPACITY_RETRY_DELAY_SECONDS` later. Called whenever a
+ * job finishes, which is the moment a slot or an auth profile frees up.
+ *
+ * Gate replays are offered first, then the oldest. A waiting job holds only a delayed queue message
+ * whose token is stored hashed, so waking one means issuing a fresh token and sending a new message
+ * with it; the old message is then refused at admission (`claimRunnerSlot` binds the token) and
+ * dropped. Jobs whose run asked to be retried later are left to their delay. At most one job per
+ * profile is woken per pass, because two on one profile could not both be admitted anyway.
+ */
+export async function wakeQueuedRunnerJobs(
+  env: Pick<BugsprayBindings, "DB" | "REPRO_QUEUE" | "BUGSPRAY_TENANT_ID">,
+  now = Date.now()
+) {
+  const nowIso = new Date(now).toISOString();
+  const active = await first<{ count: number }>(
+    env.DB,
+    `SELECT (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running')) +
+            (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running')) AS count`
+  );
+  let free = RUNNER_ACTIVE_LIMIT - Number(active?.count || 0);
+  if (free <= 0) return 0;
+  const waiting = await all<{ id: string; kind: string }>(
+    env.DB,
+    `SELECT runner_jobs.id, runner_jobs.kind
+       FROM runner_jobs
+       LEFT JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+       LEFT JOIN pr_run_replays ON pr_run_replays.repro_run_id = runner_jobs.repro_run_id
+      WHERE runner_jobs.status = 'queued'
+        AND runner_jobs.token_expires_at > ?
+        AND (repro_runs.retry_at IS NULL OR repro_runs.retry_at <= ?)
+      ORDER BY pr_run_replays.repro_run_id IS NULL, runner_jobs.created_at, runner_jobs.id
+      LIMIT 20`,
+    [nowIso, nowIso]
+  );
+  const wokenProfiles = new Set<string>();
+  let woken = 0;
+  for (const job of waiting) {
+    if (free <= 0) break;
+    const subject = await runnerAdmissionSubject(env.DB, job.id);
+    if (subject.profileId && wokenProfiles.has(subject.profileId)) continue;
+    if (!await runnerCapacityAvailable(env.DB, job.id, now)) continue;
+    const token = makeRunnerToken();
+    const rotated = await run(
+      env.DB,
+      "UPDATE runner_jobs SET token_hash = ?, token_expires_at = ? WHERE id = ? AND status = 'queued'",
+      [await hashToken(token), runnerTokenExpiration(now, job.kind), job.id]
+    );
+    if (!Number(rotated.meta.changes || 0)) continue;
+    await env.REPRO_QUEUE.send({ jobId: job.id, tenantId: env.BUGSPRAY_TENANT_ID, token });
+    if (subject.profileId) wokenProfiles.add(subject.profileId);
+    free -= 1;
+    woken += 1;
+  }
+  return woken;
 }
 
 export function statement(db: D1Database, sql: string, values: SqlValue[] = []) {

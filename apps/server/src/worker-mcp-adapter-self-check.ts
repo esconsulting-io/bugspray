@@ -2848,7 +2848,16 @@ try {
   assert.equal(outageCompletionResponse.status, 200, await outageCompletionResponse.text());
   assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM repro_runs
     WHERE finding_id = 'finding_auth_repro' AND platform_retry = 1`).get()?.count, 1);
-  assert.equal(queuedJobDelays.at(-1), 120);
+  // Read by job rather than as the last message: a completion also wakes other queued jobs.
+  const newestAuthRetryMessage = () => {
+    const retry = database.prepare(`SELECT runner_jobs.id FROM runner_jobs
+      JOIN repro_runs ON repro_runs.id = runner_jobs.repro_run_id
+      WHERE repro_runs.finding_id = 'finding_auth_repro' AND repro_runs.platform_retry = 1
+      ORDER BY repro_runs.rowid DESC LIMIT 1`).get() as { id: string };
+    const index = queuedJobs.map((message) => message.jobId).lastIndexOf(retry.id);
+    return { message: queuedJobs[index]!, delaySeconds: queuedJobDelays[index] };
+  };
+  assert.equal(newestAuthRetryMessage().delaySeconds, 120);
   assert.deepEqual({ ...database.prepare(`SELECT status, error, reauth_failure_count
     FROM auth_profiles WHERE id = 'profile_discovery'`).get() }, {
     status: "ready",
@@ -2881,8 +2890,8 @@ try {
   }
   assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM repro_runs
     WHERE finding_id = 'finding_auth_repro' AND platform_retry = 1`).get()?.count, 2);
-  assert.equal(queuedJobDelays.at(-1), 120);
-  const loadingRetryMessage = queuedJobs.at(-1)!;
+  assert.equal(newestAuthRetryMessage().delaySeconds, 120);
+  const loadingRetryMessage = newestAuthRetryMessage().message;
   database.prepare(`INSERT INTO repro_runs
     (id, finding_id, started_at, finished_at, outcome, created_artifacts, runner_status, repro_script_artifact_id)
     VALUES ('repro_newer_canonical', 'finding_auth_repro', ?, ?, 'not_reproduced', '[]', 'finished', 'artifact_auth_repro')`).run(

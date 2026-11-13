@@ -56,6 +56,7 @@ import {
   runnerClaimIsCurrent,
   run,
   statement,
+  wakeQueuedRunnerJobs,
   type BugsprayBindings,
   type ReproQueueMessage
 } from "../apps/server/src/cloudflare-storage.js";
@@ -260,11 +261,15 @@ export default {
         message.ack();
         continue;
       }
-      if (await hashToken(token) !== job.token_hash) {
-        writeStructuredLog("error", "runner_queue_message_rejected", {
+      const tokenHash = await hashToken(token);
+      if (tokenHash !== job.token_hash) {
+        // A waiting job is woken with a fresh token (`wakeQueuedRunnerJobs`), so its older capacity
+        // retry arriving afterwards is expected, not a forged message.
+        const superseded = job.status === "queued";
+        writeStructuredLog(superseded ? "info" : "error", "runner_queue_message_rejected", {
           tenantId: tenant.id,
           jobId,
-          reason: "token_mismatch"
+          reason: superseded ? "token_superseded" : "token_mismatch"
         });
         message.ack();
         continue;
@@ -279,7 +284,7 @@ export default {
       // is room for the same last slot. That is what lets max_concurrency match the pool size.
       const claimStartedAt = Date.now();
       const claimExpiresAt = runnerClaimExpiration(claimStartedAt);
-      const admission = await claimRunnerSlot(requestBindings.DB, jobId, discovery, claimStartedAt);
+      const admission = await claimRunnerSlot(requestBindings.DB, jobId, discovery, claimStartedAt, tokenHash);
       const claimIsCurrent = () => runnerClaimIsCurrent(
         requestBindings.DB,
         jobId,
@@ -608,6 +613,7 @@ async function finishFailedJob(
       error
     );
   }
+  await wakeWorkerRunnerQueue(requestBindings);
   if (job.kind === "analyze_routes" && job.pr_run_id) {
     await recoverWorkerPrGateAnalysis(requestBindings, String(job.pr_run_id), error);
   }
@@ -616,6 +622,15 @@ async function finishFailedJob(
     if (reproRun?.validation_attempt !== null && reproRun?.validation_attempt !== undefined) {
       await completeWorkerReproValidation(requestBindings, reproRun, "failed_to_run", error);
     }
+  }
+}
+
+/** Best effort: a job that cannot be woken now still has its own capacity retry on the queue. */
+async function wakeWorkerRunnerQueue(requestBindings: WorkerBindings) {
+  try {
+    await wakeQueuedRunnerJobs(requestBindings);
+  } catch (error) {
+    console.error("Could not wake queued runner jobs:", error);
   }
 }
 

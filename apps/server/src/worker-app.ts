@@ -109,6 +109,8 @@ import {
   type RunnerQueueMessage,
   runnerQueueState,
   runnerTokenExpiration,
+  makeRunnerToken,
+  wakeQueuedRunnerJobs,
   type SqlValue,
   statement,
   validateDataKey
@@ -317,9 +319,6 @@ export type DiscoveryContainerEvent =
   | "recovery_succeeded"
   | "recovery_failed";
 
-function makeRunnerToken() {
-  return `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
-}
 
 function routeParam(value: string | string[]) {
   if (typeof value !== "string" || !value) throw badRequest("Route parameter is required.");
@@ -2319,6 +2318,7 @@ export function createWorkerMcpApiRequest(
           } catch (error) {
             console.error(`Could not stop discovery session ${sessionId}:`, error);
           }
+          await wakeWorkerRunners(env);
         }
         return { stopped: true, sessionId };
       }
@@ -5646,11 +5646,14 @@ function registerInternalRunnerRoutes(
     if (job.kind !== "analyze_routes") throw new HttpError(409, "This runner job does not analyse a repository.");
     const { prRun, connection } = await analysisJobContext(job);
     const body = (req.body || {}) as Record<string, unknown>;
-    const finishJob = () => run(
-      env.DB,
-      "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
-      [nowIso(), body.ok === true ? null : String(body.error || "The route impact analysis failed."), job.id]
-    );
+    const finishJob = async () => {
+      await run(
+        env.DB,
+        "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
+        [nowIso(), body.ok === true ? null : String(body.error || "The route impact analysis failed."), job.id]
+      );
+      await wakeWorkerRunners(env);
+    };
     if (body.ok !== true) {
       const detail = typeof body.error === "string" && body.error.trim()
         ? body.error.trim().slice(0, 2000)
@@ -5916,6 +5919,7 @@ function registerInternalRunnerRoutes(
       const error = typeof req.body.error === "string" && req.body.error ? req.body.error.slice(0, 20_000) : null;
       if (job.kind === "validate_auth") {
         await completeAuthValidation(env, job, outcome, error);
+        await wakeWorkerRunners(env);
         return res.json({ completed: true });
       }
       const runRow = await first(env.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
@@ -6165,9 +6169,22 @@ function registerInternalRunnerRoutes(
         });
       }
       await settleWorkerPrGateRun(env, String(job.repro_run_id));
+      await wakeWorkerRunners(env);
       res.json({ completed: true });
     })
   );
+}
+
+/**
+ * Gives the slot and auth profile a finished job released to the next waiting job now. Best
+ * effort: a job that is not woken still has its own capacity retry on the queue.
+ */
+async function wakeWorkerRunners(env: BugsprayBindings) {
+  try {
+    await wakeQueuedRunnerJobs(env);
+  } catch (error) {
+    console.error("Could not wake queued runner jobs:", error);
+  }
 }
 
 export async function completeWorkerReproValidation(

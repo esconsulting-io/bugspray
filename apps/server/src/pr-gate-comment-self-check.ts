@@ -272,7 +272,7 @@ async function startReplays(prRunId: string) {
 
 async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_reproduced" | "inconclusive" | "failed_to_run") {
   const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(reproRunId) as { id: string };
-  const message = queued.find((entry) => entry.jobId === job.id);
+  const message = queued.filter((entry) => entry.jobId === job.id).at(-1);
   assert.ok(message);
   if (outcome !== "failed_to_run") {
     const videoKey = `runs/${reproRunId}/run.webm`;

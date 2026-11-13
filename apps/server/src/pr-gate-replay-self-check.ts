@@ -522,7 +522,7 @@ async function readPrRun(prRunId: string) {
 /** Finishes a queued replay the way the container does, video evidence included. */
 async function finishReplay(reproRunId: string, outcome: "reproduced" | "not_reproduced") {
   const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(reproRunId) as { id: string };
-  const message = queued.find((entry) => entry.jobId === job.id);
+  const message = queued.filter((entry) => entry.jobId === job.id).at(-1);
   assert.ok(message, `the replay for ${reproRunId} was queued`);
   database.prepare(
     `INSERT INTO artifacts (id, finding_id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
@@ -954,7 +954,7 @@ assert.equal(lastCheckRun(swept.checkRunId).conclusion, "timed_out");
 
 async function reproBundle(reproRunId: string) {
   const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id = ?").get(reproRunId) as { id: string };
-  const message = queued.find((entry) => entry.jobId === job.id);
+  const message = queued.filter((entry) => entry.jobId === job.id).at(-1);
   assert.ok(message, `the replay for ${reproRunId} was queued`);
   const response = await fetch(`${origin}/api/internal/repro-runs/${job.id}/bundle`, {
     headers: { Authorization: `Bearer ${message.token}`, "X-Bugspray-Tenant": tenantId }
