@@ -117,18 +117,48 @@ export function runnerClaimExpiration(now = Date.now()) {
 }
 
 /**
+ * True for a job that only reuses its auth profile's stored session and may run beside others
+ * doing the same: the first attempt of a pull request gate replay.
+ *
+ * Sharing is safe only for a browser that cannot change the session. Such a job is given the
+ * stored cookies but never the profile's login credentials (see the bundle), so it cannot log in,
+ * and it never writes the session back. If the stored session is rejected, its replay is retried
+ * once as an exclusive job that may log in (`retryWorkerReplayWithProfile`), which is why only the
+ * first attempt shares. Everything else that drives a profile -- discovery, authentication
+ * validation, ordinary repro runs, a retried replay -- may log in, and keeps the profile to itself.
+ * The SQL takes the alias of the `runner_jobs` row it classifies.
+ */
+function sharesProfile(job: string) {
+  return `(${job}.kind = 'repro'
+    AND EXISTS (SELECT 1 FROM pr_run_replays WHERE pr_run_replays.repro_run_id = ${job}.repro_run_id)
+    AND NOT EXISTS (SELECT 1 FROM runner_jobs AS earlier
+      WHERE earlier.repro_run_id = ${job}.repro_run_id AND earlier.id != ${job}.id
+        AND earlier.created_at <= ${job}.created_at))`;
+}
+
+/** Whether a job's browser may only reuse the stored session (see `sharesProfile`). */
+export async function runnerJobSharesProfile(db: D1Database, jobId: string) {
+  const row = await first<{ shared: number }>(
+    db,
+    `SELECT ${sharesProfile("runner_jobs")} AS shared FROM runner_jobs WHERE id = ?`,
+    [jobId]
+  );
+  return Number(row?.shared || 0) === 1;
+}
+
+/**
  * What admission needs to know about a job: the auth profile its browser will drive, or null when
- * it needs none, and whether it is a pull request gate replay.
+ * it needs none, whether it is a pull request gate replay, and whether it shares the profile.
  *
  * Resolved on its own and then bound as values, so the admission predicate below can be one
  * expression rather than a query shape. The profile is a property of the job and not of the pool:
  * a `validate_auth` job names its profile directly, while migration 0027 forbids a `repro` job from
  * naming one at all, so a replay only ever inherits its finding's.
  */
-type RunnerAdmissionSubject = { jobId: string; profileId: string | null; gateReplay: boolean };
+type RunnerAdmissionSubject = { jobId: string; profileId: string | null; gateReplay: boolean; shared: boolean };
 
 async function runnerAdmissionSubject(db: D1Database, jobId: string): Promise<RunnerAdmissionSubject> {
-  const row = await first<{ id: string | null; gate_replay: number }>(
+  const row = await first<{ id: string | null; gate_replay: number; shared: number }>(
     db,
     `SELECT COALESCE(
        (SELECT auth_profile_id FROM runner_jobs WHERE id = ?),
@@ -141,10 +171,16 @@ async function runnerAdmissionSubject(db: D1Database, jobId: string): Promise<Ru
      ) AS id,
      EXISTS (SELECT 1 FROM runner_jobs
                JOIN pr_run_replays ON pr_run_replays.repro_run_id = runner_jobs.repro_run_id
-              WHERE runner_jobs.id = ?) AS gate_replay`,
-    [jobId, jobId, jobId, jobId]
+              WHERE runner_jobs.id = ?) AS gate_replay,
+     COALESCE((SELECT ${sharesProfile("runner_jobs")} FROM runner_jobs WHERE id = ?), 0) AS shared`,
+    [jobId, jobId, jobId, jobId, jobId]
   );
-  return { jobId, profileId: (row?.id as string | null) ?? null, gateReplay: Number(row?.gate_replay || 0) === 1 };
+  return {
+    jobId,
+    profileId: (row?.id as string | null) ?? null,
+    gateReplay: Number(row?.gate_replay || 0) === 1,
+    shared: Number(row?.shared || 0) === 1
+  };
 }
 
 /**
@@ -153,7 +189,9 @@ async function runnerAdmissionSubject(db: D1Database, jobId: string): Promise<Ru
  * Three conditions. `RUNNER_ACTIVE_LIMIT` bounds how many containers run at once, which is what
  * `max_instances` has to serve. The per-profile term bounds how many browsers drive one stored
  * session: two jobs carrying the same auth profile share its cookies, and whichever logs in second
- * invalidates the first, so they must never overlap however much room the pool has.
+ * invalidates the first, so a job that may log in never overlaps another on its profile however
+ * much room the pool has. Jobs that only reuse the session (`sharesProfile`) are the exception:
+ * they may run beside each other, never beside one that may log in.
  *
  * The third orders the jobs waiting for one profile. A pull request gate replay is a required check
  * somebody is waiting on, while discovery and ordinary repro runs are not, so a profile that frees
@@ -178,7 +216,8 @@ function runnerCapacity(subject: RunnerAdmissionSubject, now: number) {
            LEFT JOIN findings ON findings.id = repro_runs.finding_id
           WHERE runner_jobs.status IN ('starting', 'running')
             AND runner_jobs.id != ?
-            AND COALESCE(runner_jobs.auth_profile_id, findings.auth_profile_id) = ?) +
+            AND COALESCE(runner_jobs.auth_profile_id, findings.auth_profile_id) = ?
+            AND (? = 0 OR NOT ${sharesProfile("runner_jobs")})) +
         (SELECT COUNT(*)
            FROM discovery_sessions
           WHERE status IN ('starting', 'running')
@@ -194,7 +233,7 @@ function runnerCapacity(subject: RunnerAdmissionSubject, now: number) {
              AND waiting.token_expires_at > ?
              AND waiting_findings.auth_profile_id = ?))))`,
     values: [
-      jobId, jobId, profileId, jobId, profileId, jobId, profileId,
+      jobId, jobId, profileId, jobId, profileId, subject.shared ? 1 : 0, jobId, profileId,
       subject.gateReplay ? 1 : 0, new Date(now).toISOString(), profileId
     ] as SqlValue[]
   };
@@ -435,8 +474,8 @@ export function makeRunnerToken() {
  * Gate replays are offered first, then the oldest. A waiting job holds only a delayed queue message
  * whose token is stored hashed, so waking one means issuing a fresh token and sending a new message
  * with it; the old message is then refused at admission (`claimRunnerSlot` binds the token) and
- * dropped. Jobs whose run asked to be retried later are left to their delay. At most one job per
- * profile is woken per pass, because two on one profile could not both be admitted anyway.
+ * dropped. Jobs whose run asked to be retried later are left to their delay. A pass wakes either
+ * several jobs that share a profile or one that keeps it, because no other mix could be admitted.
  */
 export async function wakeQueuedRunnerJobs(
   env: Pick<BugsprayBindings, "DB" | "REPRO_QUEUE" | "BUGSPRAY_TENANT_ID">,
@@ -463,12 +502,14 @@ export async function wakeQueuedRunnerJobs(
       LIMIT 20`,
     [nowIso, nowIso]
   );
-  const wokenProfiles = new Set<string>();
+  // Per profile, what this pass has woken: several jobs that share it, or one that keeps it.
+  const wokenProfiles = new Map<string, "shared" | "exclusive">();
   let woken = 0;
   for (const job of waiting) {
     if (free <= 0) break;
     const subject = await runnerAdmissionSubject(env.DB, job.id);
-    if (subject.profileId && wokenProfiles.has(subject.profileId)) continue;
+    const wokenOnProfile = subject.profileId ? wokenProfiles.get(subject.profileId) : undefined;
+    if (wokenOnProfile && (wokenOnProfile === "exclusive" || !subject.shared)) continue;
     if (!await runnerCapacityAvailable(env.DB, job.id, now)) continue;
     const token = makeRunnerToken();
     const rotated = await run(
@@ -478,7 +519,7 @@ export async function wakeQueuedRunnerJobs(
     );
     if (!Number(rotated.meta.changes || 0)) continue;
     await env.REPRO_QUEUE.send({ jobId: job.id, tenantId: env.BUGSPRAY_TENANT_ID, token });
-    if (subject.profileId) wokenProfiles.add(subject.profileId);
+    if (subject.profileId) wokenProfiles.set(subject.profileId, subject.shared ? "shared" : "exclusive");
     free -= 1;
     woken += 1;
   }
