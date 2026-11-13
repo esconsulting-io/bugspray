@@ -84,11 +84,16 @@ export async function checkPlanningCoordinator(store: SuiteRegistryStore, catalo
   const allPlan = await planSuites({ input: all.input, policy: all.policy, readInventory: async () => widened(catalogInventory.inventory),
     readCatalog: async () => all.input.catalog!, planner: { status: "unavailable" } });
   assert.deepEqual(allPlan.observationSuiteIds, [...RECORDS_SUITES, "records-column-set-persistence"].sort());
-  // Without that policy a promoted suite declared for records-preview is not observed either.
+  // Without that policy a promoted suite declared for the standing job is not observed either.
   const relabelled = { ...catalogInventory.inventory, manifest: { ...catalogInventory.inventory.manifest, suites: catalogInventory.inventory.manifest.suites.map(suite =>
     suite.id === "records-column-set-persistence" ? { ...suite, runner: { ...suite.runner, job: "records-preview" } } : suite) } };
   assert.deepEqual(standingRecordsInventory(relabelled).manifest.suites.map(s => s.id), RECORDS_SUITES);
   assert.deepEqual(widened(relabelled).manifest.suites.map(s => s.id), [...RECORDS_SUITES, "records-column-set-persistence"]);
+  // The standing job's new name, registered-suites, projects exactly like records-preview; any other job is never dropped.
+  const relabel = (job: string) => ({ ...catalogInventory.inventory, manifest: { ...catalogInventory.inventory.manifest, suites: catalogInventory.inventory.manifest.suites.map(suite => ({ ...suite, runner: { ...suite.runner, job } })) } });
+  assert.deepEqual(standingRecordsInventory(relabel("registered-suites")).manifest.suites.map(s => s.id), RECORDS_SUITES);
+  assert.deepEqual(widened(relabel("registered-suites")).manifest.suites.map(s => s.id), [...RECORDS_SUITES, "records-column-set-persistence"]);
+  assert.deepEqual(standingRecordsInventory(relabel("unrelated-job")).manifest.suites.map(s => s.id), [...RECORDS_SUITES, "records-column-set-persistence"]);
 
   const f = await seedPlanningContract(store, catalogStore);
   const prepare = () => f.coordinator.prepare(f.request);

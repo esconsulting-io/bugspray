@@ -3,7 +3,7 @@ import { AUTOMATIC_PR_POLICY_PATH, standingAuthorizationSchema } from "../../sha
 import { z } from "zod";
 import type { GitHubAppConfig, GitHubRepositoryRef } from "./github-app.js";
 import { boundedBytes } from "./github-actions-artifact.js";
-import { RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
+import { RECORDS_MANIFEST_PATH, RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
 import { suiteCiRequestSchema } from "../../shared/suite-ci.js";
 import { actionsId as id, githubRepositoryClient, repositoryReadOperations, publishSuiteCheck, suiteCheckOperationSchema, suiteCheckPermissions } from "./github-suite-actions.js";
 
@@ -14,6 +14,8 @@ export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("selection"), pr: id }).strict(),
   z.object({ kind: z.literal("preview-runs"), headSha: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   z.object({ kind: z.literal("standing-policy") }).strict(),
+  // The suite manifest at the exact runner commit: it names the standing job the runner verifies.
+  z.object({ kind: z.literal("standing-manifest"), commit: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   // Only the exact Records run URL is linked from this public check.
   suiteCheckOperationSchema(/^https:\/\/github\.com\/SynclyUS\/snc-spa\/actions\/runs\/[0-9]+(?:\/attempts\/[0-9]+)?$/i),
   z.object({ kind: z.literal("dispatch-standing"), request: suiteCiRequestSchema, authorization: standingAuthorizationSchema }).strict(),
@@ -68,6 +70,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
       case "preview-runs": return json(`/actions/workflows/pr-preview-deploy.yml/runs?head_sha=${operation.headSha}&per_page=100`, runListLimit);
       case "suite-check": return publishSuiteCheck(client, config.appId, operation, { pending: PENDING, passed: PASSED });
       case "standing-policy": return json(`/contents/${AUTOMATIC_PR_POLICY_PATH}?ref=main`);
+      case "standing-manifest": return json(`/contents/${RECORDS_MANIFEST_PATH}?ref=${operation.commit}`);
       case "dispatch-standing": {
         if (operation.request.identity.scope.repository !== RECORDS_REPOSITORY) throw new Error("records_standing_binding");
         return dispatchInputs({ profile: "records-bugspray", request_json: JSON.stringify(operation.request), standing_policy_json: JSON.stringify(operation.authorization) });

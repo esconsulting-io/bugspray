@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { recordsPilotFixture } from "./records-pilot-fixture.js";
+import { planningDigest } from "./suite-planning.js";
 import { createRecordsPilotAdapters, validateRecordsControl } from "./records-pilot-adapter.js";
 import { createSuiteRegistry } from "./suite-registry.js";
 import { createSuitePlanBridge } from "./suite-plan-bridge.js";
@@ -69,6 +70,18 @@ try {
   head = f.request.identity.candidate.headCommit; clock += 300000;
   assert.equal((await bridge().dispatch(f.plan.id, f.control.declaration.pr)).status, "blocked"); assert.equal(sends, 1);
   await assert.rejects(validateRecordsControl({ ...f.control, policy: { ...f.control.policy, pilotVerified: false } }, f.scope, f.time));
+  // The approving runner binds the standing job its own manifest names: records-preview, or registered-suites
+  // after the rename. Either is admitted; any other job, or a mix, is not.
+  const renamed = await recordsPilotFixture(f.time, "registered-suites");
+  assert.ok(renamed.control.policy.runners.every(r => r.runner.job === "registered-suites"));
+  await validateRecordsControl(f.control, f.scope, f.time);
+  await validateRecordsControl(renamed.control, renamed.scope, renamed.time);
+  const rebound = async (runners: typeof renamed.control.policy.runners) => {
+    const policy = { ...renamed.control.policy, runners };
+    return { ...renamed.control, policy, approval: { ...renamed.control.approval, policyDigest: await planningDigest(policy) } };
+  };
+  for (const job of ["preview-rehearsal", "synthetic"]) await assert.rejects(validateRecordsControl(await rebound(renamed.control.policy.runners.map(r => ({ ...r, runner: { ...r.runner, job } }))), renamed.scope, renamed.time), /records_control_identity_mismatch/);
+  await assert.rejects(validateRecordsControl(await rebound(renamed.control.policy.runners.map((r, i) => i ? { ...r, runner: { ...r.runner, job: "records-preview" } } : r)), renamed.scope, renamed.time), /records_immutable_binding_changed/);
 } finally { db.close(); }
 const zip = (variant: string) => new Uint8Array(execFileSync("python3", ["-c", `import io,zipfile,sys
 b=io.BytesIO()

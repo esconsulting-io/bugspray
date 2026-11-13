@@ -27,6 +27,7 @@ const actions: RecordsActions = async operation => {
   if (["preview-runs", "selection", "artifacts", "artifact", "baseline", "runs"].includes(operation.kind)) evidence.push(JSON.stringify(operation));
   switch (operation.kind) {
     case "standing-policy": return { encoding: "base64", content: Buffer.from(JSON.stringify(policy)).toString("base64") };
+    case "standing-manifest": return { encoding: "base64", content: Buffer.from(JSON.stringify(f.inventory.manifest)).toString("base64") };
     case "main": if (--mergeAfter <= 0) main = "c".repeat(40); return { object: { sha: main } };
     case "pr": return { number: pr, state: "open", draft: false, base: { ref: "main", repo: { id: 341532874 } }, head: { sha: candidate, repo: { id: 341532874 } } };
     case "selection": return { commentId: 1, backend: { kind: "api-pr", apiPr: 5600, origin: "https://api-pr-5600.syncly-dev.net" } };
