@@ -17,6 +17,7 @@ import {
   createGitHubCheckRun,
   createGitHubPullRequestComment,
   findGitHubCheckRun,
+  getGitHubManifestBlob,
   getGitHubPullRequestHead,
   getGitHubRepositoryTarball,
   githubAppConfig,
@@ -72,6 +73,11 @@ export type PrGateGitHub = {
    * customer's CI for it. The body is unread: the caller streams it and must consume or cancel it.
    */
   fetchTarball(repository: GitHubRepositoryRef, ref: string): Promise<Response>;
+  /**
+   * Whether an ordinary file exists at a commit. `invalid` means present but not readable as a small
+   * blob (too large, a symlink): callers treat it as present, never as absent.
+   */
+  fileStatus(repository: GitHubRepositoryRef, ref: string, path: string): Promise<"found" | "missing" | "invalid">;
   /** The check run a previous attempt may have opened, matched on the run's external id. */
   findCheckRun(
     repository: GitHubRepositoryRef,
@@ -120,6 +126,7 @@ export function directPrGateGitHub(config: GitHubAppConfig, installationId: numb
     listChangedFiles: (repository, pullRequestNumber) =>
       listGitHubPullRequestFiles(config, installationId, repository, pullRequestNumber),
     fetchTarball: (repository, ref) => getGitHubRepositoryTarball(config, installationId, repository, ref),
+    fileStatus: async (repository, ref, path) => (await getGitHubManifestBlob(config, installationId, repository, ref, path)).status,
     findCheckRun: (repository, input) => findGitHubCheckRun(config, installationId, repository, input),
     createCheckRun: (repository, input) => createGitHubCheckRun(config, installationId, repository, input),
     updateCheckRun: (repository, checkRunId, input) =>
@@ -167,6 +174,8 @@ export function brokeredPrGateGitHub(
         repository: repository.fullName,
         ref
       }),
+    fileStatus: async (repository, ref, path) =>
+      (await call<{ status: "found" | "missing" | "invalid" }>("/internal/github/repository/manifest", repository, { candidate: ref, path })).status,
     async findCheckRun(repository, input) {
       return (await call<{ checkRun: GitHubCheckRun | null }>(
         "/internal/github/check-runs/find",

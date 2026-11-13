@@ -3371,6 +3371,16 @@ async function startWorkerPrGateAnalysis(
   prRun: PrRun
 ) {
   try {
+    // The analysis reads a Vue router manifest. A repository without one (an API, a Python service)
+    // has no routes to impact, so say that now instead of queueing a container to discover it.
+    const manifest = await connection.github.fileStatus(
+      { id: prRun.repositoryId, fullName: prRun.repository }, prRun.headSha, PR_GATE_ROUTES_FILE
+    );
+    if (manifest === "missing") {
+      const detail = `No Vue router manifest (\`${PR_GATE_ROUTES_FILE}\`) at this commit, so route impact analysis does not apply to this repository.`;
+      return await failWorkerPrGateAnalysis(env, connection, prRun, detail, { title: "Route analysis not applicable",
+        summary: `${detail} Nothing was replayed. Registered suites, when configured, report separately as Bugspray / registered suites.` });
+    }
     const job = await createRunnerJob(env, { kind: "analyze_routes", prRunId: prRun.id });
     await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
   } catch (error) {
@@ -3380,29 +3390,35 @@ async function startWorkerPrGateAnalysis(
   }
 }
 
+/** The routes file the analysis container reads by default (the runner's `routesFile`). */
+export const PR_GATE_ROUTES_FILE = "src/router/routes.ts";
+
 /**
  * Concludes a run whose analysis could not be produced.
  *
  * Neutral, never failure and never success: the diff was not analysed, so nothing is known about
  * it in either direction. The reason is carried into the summary because "the gate did not run"
- * and "the gate found nothing" look identical on a pull request otherwise.
+ * and "the gate found nothing" look identical on a pull request otherwise. A repository the
+ * analysis does not apply to (no router manifest) passes its own `notApplicable` output: also
+ * neutral, but not recorded as an analysis error.
  */
 async function failWorkerPrGateAnalysis(
   env: BugsprayBindings,
   connection: NonNullable<Awaited<ReturnType<typeof readPrGateConnection>>>,
   prRun: PrRun,
-  detail: string
+  detail: string,
+  notApplicable?: { title: string; summary: string }
 ) {
   try {
     const completed = await completePrGateRun(env, connection, prRun, {
       conclusion: "neutral",
-      output: {
+      output: notApplicable ?? {
         title: "Analysis failed",
         summary:
           "Bugspray could not analyse this pull request, so no route impact was established and " +
           `nothing was replayed. ${detail}`
       },
-      error: detail
+      error: notApplicable ? null : detail
     });
     await publishWorkerPrGateComment(env, connection, completed);
   } catch (error) {

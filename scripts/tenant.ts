@@ -3,6 +3,7 @@ import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchem
 import { tenantManifestPath } from "./operations-paths.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
 import { suitePlanningPolicySchema } from "../apps/shared/suite-planning.js";
+import { registeredSuitesPolicySchema } from "../apps/shared/registered-suites.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -66,7 +67,9 @@ const manifestSchema = z.object({
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && url.pathname !== "/";
   }, "repository must be an HTTPS repository URL without credentials"), baseBranch: z.string().trim().min(1).max(255).default("main") }).strict().optional(),
-  suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional(), automaticPrEnabled: z.boolean().default(false), hostedAiEnabled: z.boolean().default(false) }).strict().optional(),
+  suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional(), automaticPrEnabled: z.boolean().default(false),
+    // Registered-suites policy for any repository; absent keeps the Syncly standing policy read from snc-spa main.
+    automaticPrPolicy: registeredSuitesPolicySchema.optional(), hostedAiEnabled: z.boolean().default(false) }).strict().optional(),
   integrationBroker: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("direct") }).strict(),
     z.object({
@@ -541,6 +544,7 @@ function renderConfig(manifest: TenantManifest) {
       ...(manifest.suiteInventory ? { BUGSPRAY_SUITE_PRODUCT_ID: manifest.suiteInventory.productId, BUGSPRAY_SUITE_MANIFEST_PATH: manifest.suiteInventory.manifestPath } : {}),
       ...(manifest.suiteInventory?.planningPolicy ? { BUGSPRAY_SUITE_PLANNING_POLICY: JSON.stringify(manifest.suiteInventory.planningPolicy) } : {}),
       ...(manifest.suiteInventory?.automaticPrEnabled ? { BUGSPRAY_AUTOMATIC_PR_ENABLED: "1" } : {}),
+      ...(manifest.suiteInventory?.automaticPrPolicy ? { BUGSPRAY_AUTOMATIC_PR_POLICY: JSON.stringify(manifest.suiteInventory.automaticPrPolicy) } : {}),
       ...(manifest.suiteInventory?.hostedAiEnabled ? { BUGSPRAY_SUITE_HOSTED_AI_ENABLED: "1" } : {}),
       ...(manifest.acceptLegacyRunnerCallbacks ? { BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1" } : {}),
       BUGSPRAY_TENANT_ID: manifest.id,
@@ -586,6 +590,11 @@ function parseManifest(value: unknown, deployable: boolean) {
   if (parsed.data.slackQueue === parsed.data.reproQueue) throw new Error("Slack actions require a distinct queue from runner and PR work.");
   if (planning && (planning.scope.workspaceId !== parsed.data.id || planning.scope.productId !== parsed.data.suiteInventory!.productId || Buffer.byteLength(JSON.stringify(planning)) > 16 * 1024)) {
     throw new Error("Planning policy must match this tenant/product and fit the 16 KiB planning-policy budget.");
+  }
+  const automatic = parsed.data.suiteInventory?.automaticPrPolicy;
+  if (automatic && (automatic.scope.workspaceId !== parsed.data.id || automatic.scope.productId !== parsed.data.suiteInventory!.productId || Buffer.byteLength(JSON.stringify(automatic)) > 8 * 1024 ||
+      (planning && planning.scope.repository !== automatic.scope.repository))) {
+    throw new Error("Automatic PR policy must match this tenant/product/planning repository and fit the 8 KiB policy budget.");
   }
   if (deployable && !parsed.data.databaseId) throw new Error(`Provision ${parsed.data.id} before deploying it.`);
   if (deployable && (!parsed.data.resourceClaims.artifactsBucket || !parsed.data.resourceClaims.reproQueue || !parsed.data.resourceClaims.slackQueue)) {

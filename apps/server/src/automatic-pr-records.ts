@@ -12,6 +12,7 @@ import { boundedBytes } from "./github-actions-artifact.js";
 import type { RecordsActions } from "./records-github-actions.js";
 import { suiteCiRequestId } from "./suite-ci.js";
 import { recordsRunTitle, type AutomaticCheckRequest } from "../../shared/automatic-check.js";
+import { equal, latestRunsByTitle, suiteCheckRequest, verifiedAttestation } from "./github-suite-actions.js";
 
 const positive = z.number().int().positive();
 const runSchema = z.object({ id: positive, path: z.string(), event: z.string(), created_at: z.iso.datetime(), head_sha: z.string(), head_branch: z.string(), display_title: z.string(),
@@ -19,7 +20,6 @@ const runSchema = z.object({ id: positive, path: z.string(), event: z.string(), 
   repository: z.object({ id: positive, full_name: z.string() }),
   actor: z.object({ id: positive, login: z.string(), type: z.string() }), triggering_actor: z.object({ id: positive, login: z.string(), type: z.string() }) });
 const publicationSchema=z.union([defaultPublicationSchema,z.object({schemaVersion:z.literal(1),candidate:z.string().regex(/^[a-f0-9]{40}$/),pullRequestNumber:positive,previewRunId:positive,apiPr:positive}).strict()]);
-const equal = async (a: unknown, b: unknown) => { if (await planningDigest(a) !== await planningDigest(b)) throw new Error("standing_binding_changed"); };
 // One evaluation pass verifies the same preview a dozen times (readiness, attestation, collection,
 // report, publication), and each verification was ~11 serial broker reads. Inside a pass:
 // - evidence lookups (run listings, artifacts, the selection comment, the baseline) are read once
@@ -234,26 +234,18 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         await equal(result.before, request.environment); await equal(result.after, request.environment);
         if (request.selectedSuiteIds.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0)) || result.outcomes.some(o=>o.status!=="passed")) throw new Error("standing_selected_pass_required");
       }
-      // The tenant links its own report page; the broker re-publishes the detail it is given.
-      const reportUrl = detail?.reportUrl ?? options.reportUrl?.(pr, candidate);
-      const linked = detail || reportUrl ? { ...detail, ...(reportUrl ? { reportUrl } : {}) } : undefined;
-      await actions({ kind: "suite-check", pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(linked ? { detail: linked } : {}), ...(request ? { request } : {}) }, operationSignal({kind:"suite-check",state}));
+      await actions(suiteCheckRequest({ pr, candidate, policyDigest, state, request, reason, detail, reportUrl: options.reportUrl?.(pr, candidate) }), operationSignal({kind:"suite-check",state}));
     },
     /** Display links only: the newest snc-spa run per dispatch title. Trust checks stay in readResult. */
-    async recordsRuns(requestIds: string[]) {
-      const wanted = new Map(requestIds.map(id => [recordsRunTitle(id), id])), found = new Map<string, NonNullable<AutomaticCheckRequest["run"]>>();
-      for (const r of await runs()) {
-        const id = wanted.get(r.display_title);
-        if (!id || found.has(id) || r.path !== RECORDS_WORKFLOW || r.repository.full_name.toLowerCase() !== RECORDS_REPOSITORY) continue;
-        found.set(id, { runId: r.id, status: r.status, conclusion: r.conclusion, url: `https://github.com/SynclyUS/snc-spa/actions/runs/${r.id}` });
-      }
-      return found;
+    async recordsRuns(requestIds: string[]): Promise<Map<string, NonNullable<AutomaticCheckRequest["run"]>>> {
+      return latestRunsByTitle(await runs(), requestIds, recordsRunTitle, r => r.path === RECORDS_WORKFLOW && r.repository.full_name.toLowerCase() === RECORDS_REPOSITORY,
+        r => `https://github.com/SynclyUS/snc-spa/actions/runs/${r.id}`);
     },
     async readPolicy() { const [policy, runnerCommit] = await settled<[unknown, string]>([loadPolicy(), main()]); return { policy, runnerCommit }; },
     /** The reviewed main policy's observation inventory: the original three or every promoted suite. */
     async observedSuiteIds(): Promise<readonly string[]> { return (await loadPolicy()).observationSuiteIds; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),
-    async attest(request: SuiteCiRequest) { await verify(request); return { observedAt: new Date(now()).toISOString(), expiresAt: new Date(now()+60000).toISOString(), ready: true, environment: request.environment }; },
+    async attest(request: SuiteCiRequest) { await verify(request); return verifiedAttestation(request, now()); },
     transport: {
       dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { firstHand(); const value = await verify(request, true); callerSignal.throwIfAborted(); await actions({ kind: "dispatch-standing", request, authorization: value.authorization }, AbortSignal.any([callerSignal, operationSignal({kind:"dispatch-standing"})])); },
       readResult: async (request: SuiteCiRequest) => {

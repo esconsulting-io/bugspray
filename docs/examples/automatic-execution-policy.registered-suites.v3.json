@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 3,
+  "kind": "registered-suites",
+  "policyId": "esconsulting/registered-suites/v1",
+  "enabled": false,
+  "scope": {
+    "workspaceId": "esconsulting",
+    "repository": "esconsulting-io/agentflow",
+    "productId": "00000000-0000-4000-8000-000000000000"
+  },
+  "repositoryId": 1236490570,
+  "baseBranch": "main",
+  "runner": {
+    "workflow": ".github/workflows/stack-e2e.yml",
+    "ref": "refs/heads/main",
+    "job": "stack-e2e"
+  },
+  "allowedEventActions": ["opened", "reopened", "ready_for_review", "synchronize"],
+  "requiredLabels": [],
+  "observationSuiteIds": ["stack-smoke", "stack-chat"],
+  "mandatorySuiteIds": ["stack-smoke"],
+  "maxAttempts": 1,
+  "expiresAt": null,
+  "dispatcher": null,
+  "serviceId": "api",
+  "fixtures": [],
+  "resultMode": "artifact",
+  "timeouts": { "waitMinutes": 60, "evidenceMinutes": 60 },
+  "canSkip": false,
+  "canAutoMerge": false
+}

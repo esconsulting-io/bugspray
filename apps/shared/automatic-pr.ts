@@ -2,6 +2,7 @@ import { z } from "zod";
 import { registryScopeSchema } from "./suite-registry.js";
 import { devNextBackendSchema, sharedRecordsDeclarationSchema } from "./devnext-default.js";
 import { recordsDeclarationSchema } from "./records-pilot.js";
+import { registeredSuitesPolicySchema } from "./registered-suites.js";
 
 export const AUTOMATIC_PR_POLICY_PATH = ".bugspray/automatic-execution-policy.json";
 export const AUTOMATIC_PR_CHECK = "Bugspray / registered suites";
@@ -44,7 +45,16 @@ export const standingAuthorizationSchema = z.union([standingAuthorizationV1Schem
 ]);
 export const automaticPrSnapshotSchema = z.object({ number: z.number().int().positive(), state: z.enum(["open", "closed"]), draft: z.boolean(),
   base: z.object({ ref: z.string(), repo: z.object({ id: z.number().int().positive() }) }),
-  head: z.object({ sha, repo: z.object({ id: z.number().int().positive() }).nullable() }) });
+  head: z.object({ sha, repo: z.object({ id: z.number().int().positive() }).nullable() }),
+  labels: z.array(z.object({ name: z.string() })).max(100).optional() });
+// The flow accepts the Syncly standing policies and the tenant-configured registered-suites policy.
+// Providers keep parsing only the kinds they implement.
+export const automaticPrPolicySchema = z.union([standingExecutionPolicyV1Schema, standingExecutionPolicyV2Schema, registeredSuitesPolicySchema]);
+export type AutomaticPrPolicy = z.infer<typeof automaticPrPolicySchema>;
+export function automaticPolicyReady(p: AutomaticPrPolicy, now: number) {
+  if (p.schemaVersion !== 3) return standingPolicyReady(p, now);
+  return p.enabled && Boolean(p.dispatcher) && (p.expiresAt === null || Date.parse(p.expiresAt) > now);
+}
 export type StandingExecutionPolicy = z.infer<typeof standingExecutionPolicySchema>;
 export type AutomaticPrSnapshot = z.infer<typeof automaticPrSnapshotSchema>;
 

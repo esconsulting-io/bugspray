@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import path from "node:path";
 import { exportJWK, generateKeyPair } from "jose";
 import { z } from "zod";
+import { automaticPrTenantSchema } from "../apps/shared/registered-suites.js";
 import { encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
 import { brokerPromptedSecretNames, brokerSigningSecretName, parseExternallyManagedSecrets } from "./broker-secrets.js";
 import { cleanSensitiveEnvironment as cleanBrokerEnvironment } from "./sensitive-environment.js";
@@ -31,6 +32,8 @@ const manifestSchema = z.object({
   managePortalDomains: z.boolean().default(true),
   githubWebhook: githubWebhookSchema.optional(),
   githubWebhooks: z.array(githubWebhookSchema).min(1).max(32).optional(),
+  // Tenants that may drive the automatic "Bugspray / registered suites" check; absent keeps the Syncly-only pilot.
+  automaticPr: z.array(automaticPrTenantSchema).max(32).optional(),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),
   publicJwk: z.string(),
@@ -38,6 +41,9 @@ const manifestSchema = z.object({
 }).strict().superRefine((manifest, context) => {
   if (manifest.githubWebhook && manifest.githubWebhooks) {
     context.addIssue({ code: "custom", path: ["githubWebhooks"], message: "Declare either githubWebhook or githubWebhooks, not both." });
+  }
+  if (manifest.automaticPr && new Set(manifest.automaticPr.map((entry) => entry.tenantId)).size !== manifest.automaticPr.length) {
+    context.addIssue({ code: "custom", path: ["automaticPr"], message: "automaticPr entries need distinct tenantId values." });
   }
   const routes = manifest.githubWebhooks || [];
   for (const key of ["tenantId", "installationId", "serviceName"] as const) {
@@ -334,6 +340,7 @@ function renderConfig(manifest: BrokerManifest) {
           tenantId: route.tenantId, installationId: String(route.installationId), binding: githubWebhookBinding(route.tenantId)
         })))
       } : {}),
+      ...(manifest.automaticPr ? { BUGSPRAY_AUTOMATIC_PR_TENANTS: JSON.stringify(manifest.automaticPr) } : {}),
       BUGSPRAY_BROKER_PUBLIC_JWK: manifest.publicJwk,
       BUGSPRAY_BROKER_PUBLIC_URL: manifest.publicUrl,
       BUGSPRAY_MCP_PUBLIC_URL: manifest.mcpPublicUrl,

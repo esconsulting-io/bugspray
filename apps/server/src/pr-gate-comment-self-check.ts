@@ -1,3 +1,4 @@
+import { routesManifestTree } from "./pr-gate-routes-tree-fixture.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
@@ -156,6 +157,7 @@ globalThis.fetch = async (input, init) => {
     existing.body = String(body?.body || "");
     return Response.json({ id, html_url: commentUrl(id), body: existing.body });
   }
+  const routes = routesManifestTree(url.pathname, "acme/widgets"); if (routes && method === "GET") return routes;
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
 
