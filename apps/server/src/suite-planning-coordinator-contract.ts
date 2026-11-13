@@ -15,7 +15,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CreateMessageRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { SuiteEvidence } from "../../shared/suite-planning-evidence.js";
 import { preparedPlanningSchema } from "../../shared/suite-planning-coordinator.js";
-import { RECORDS_SUITES, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
+import { RECORDS_STANDING_SUITES, RECORDS_SUITES, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
 import { standingRecordsInventory } from "./automatic-pr-runtime.js";
 import { suitePlanSchema } from "../../shared/suite-planning.js";
 
@@ -73,6 +73,22 @@ export async function checkPlanningCoordinator(store: SuiteRegistryStore, catalo
   assert.deepEqual(standingPlan.observationSuiteIds, [...RECORDS_SUITES].sort());
   assert.deepEqual(standingPlan.selectedSuites.map(s => s.suiteId), [...RECORDS_SUITES].sort());
   assert.ok(!standingPlan.blockers.some(blocker => blocker.startsWith("catalog_")));
+
+  // A policy observing the promoted suites keeps their declarations, whichever Records job they name.
+  const widened = (inventory: typeof catalogInventory.inventory) => standingRecordsInventory(inventory, RECORDS_STANDING_SUITES);
+  const all = await split.coordinator.prepare(split.request, widened);
+  assert.equal(all.status, "ready");
+  if (all.status !== "ready") throw new Error("widened inventory unavailable");
+  assert.equal(all.input.inventoryId, catalogInventory.input.inventoryId);
+  assert.equal(all.input.exactDefinitions.length, 2);
+  const allPlan = await planSuites({ input: all.input, policy: all.policy, readInventory: async () => widened(catalogInventory.inventory),
+    readCatalog: async () => all.input.catalog!, planner: { status: "unavailable" } });
+  assert.deepEqual(allPlan.observationSuiteIds, [...RECORDS_SUITES, "records-column-set-persistence"].sort());
+  // Without that policy a promoted suite declared for records-preview is not observed either.
+  const relabelled = { ...catalogInventory.inventory, manifest: { ...catalogInventory.inventory.manifest, suites: catalogInventory.inventory.manifest.suites.map(suite =>
+    suite.id === "records-column-set-persistence" ? { ...suite, runner: { ...suite.runner, job: "records-preview" } } : suite) } };
+  assert.deepEqual(standingRecordsInventory(relabelled).manifest.suites.map(s => s.id), RECORDS_SUITES);
+  assert.deepEqual(widened(relabelled).manifest.suites.map(s => s.id), [...RECORDS_SUITES, "records-column-set-persistence"]);
 
   const f = await seedPlanningContract(store, catalogStore);
   const prepare = () => f.coordinator.prepare(f.request);

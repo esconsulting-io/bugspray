@@ -5,7 +5,7 @@ import { requireReadonlySharedFixtureCleanup } from "./shared-fixture-evidence.j
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { standingAuthorizationSchema, standingExecutionPolicySchema, standingPolicyReady, automaticPrSnapshotSchema } from "../../shared/automatic-pr.js";
-import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, RECORDS_SUITES } from "../../shared/records-pilot.js";
+import { RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
 import { planningDigest } from "./suite-planning.js";
 import { boundedBytes } from "./github-actions-artifact.js";
@@ -173,8 +173,9 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       { service: "web", repository: RECORDS_REPOSITORY, revision: htmlDigest, servedCommit: candidate, source: "candidate" as const },
       { service: "api", repository: "synclyus/api", revision: apiRevision, servedCommit, source: "compatible-baseline" as const }
     ], fixtures: [{ id: "records-preview-api-crud", version: "v1" }, ...(selected.kind === "dev-next" ? [{ id: "shared-dev-next-existing-records", version: "v1" }] : [])] };
+    // One records-preview runner binding per suite the reviewed main policy observes, in policy order.
     const deliveryPolicy = { scope: p.scope, revision, pilotVerified: true, fullBaselineStatus: "verified" as const, changedServiceIds: ["web"],
-      runners: RECORDS_SUITES.map(suiteId => ({ suiteId, runner: { provider: "github-actions" as const, workflow: RECORDS_WORKFLOW, job: "records-preview", suite: suiteId } })),
+      runners: [...p.observationSuiteIds].map(suiteId => ({ suiteId, runner: { provider: "github-actions" as const, workflow: RECORDS_WORKFLOW, job: "records-preview", suite: suiteId } })),
       compatibility: [{ service: "api", revision: apiRevision, evidenceDigest: await planningDigest(preview.api) }] };
     if (!baseline || (baseline.status === "completed" && baseline.conclusion !== "success")) throw new AutomaticPrEvidenceError("baseline_missing_or_failed");
     if (baseline.status !== "completed") return null;
@@ -186,8 +187,9 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     const value = await preview(request.pullRequestNumber, request.identity.candidate.headCommit, request.trustedAdapterRevision, requireRemaining);
     if (!value) throw new Error("standing_preview_not_ready");
     await equal(request.environment, value.environment);
-    await equal(request.identity.scope, value.policy.scope); await equal(request.suiteIds, RECORDS_SUITES);
-    if (request.deliveryPolicyDigest !== await planningDigest(value.policy) || !request.selectedSuiteIds.includes("syncly-smoke") || request.selectedSuiteIds.some(id=>!RECORDS_SUITES.includes(id))) throw new Error("standing_policy_or_selection_changed");
+    const observed: string[] = value.policy.runners.map(r => r.suiteId);
+    await equal(request.identity.scope, value.policy.scope); await equal(request.suiteIds, observed);
+    if (request.deliveryPolicyDigest !== await planningDigest(value.policy) || !request.selectedSuiteIds.includes("syncly-smoke") || request.selectedSuiteIds.some(id=>!observed.includes(id)) || new Set(request.selectedSuiteIds).size !== request.selectedSuiteIds.length) throw new Error("standing_policy_or_selection_changed");
     return value;
   }
   const provider = {
@@ -248,6 +250,8 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       return found;
     },
     async readPolicy() { const [policy, runnerCommit] = await settled<[unknown, string]>([loadPolicy(), main()]); return { policy, runnerCommit }; },
+    /** The reviewed main policy's observation inventory: the original three or every promoted suite. */
+    async observedSuiteIds(): Promise<readonly string[]> { return (await loadPolicy()).observationSuiteIds; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),
     async attest(request: SuiteCiRequest) { await verify(request); return { observedAt: new Date(now()).toISOString(), expiresAt: new Date(now()+60000).toISOString(), ready: true, environment: request.environment }; },
     transport: {

@@ -8,6 +8,9 @@ import { readFileSync } from "node:fs";
 import { suiteCiRequestId } from "./suite-ci.js";
 import type { RecordsActions } from "./records-github-actions.js";
 import type { SuiteCiRequest } from "../../shared/suite-ci.js";
+import { RECORDS_STANDING_SUITES } from "../../shared/records-pilot.js";
+import { standingExecutionPolicySchema } from "../../shared/automatic-pr.js";
+import { planningDigest } from "./suite-planning.js";
 const f = await recordsPilotFixture();
 let explicitPair = false, pairedExpiry = f.control.preview.api.expiresAt, proofReads = 0;
 let defaultMode = false, proofUnavailable = false, proofChanged = false, proofStale = false, fixturesMissing = false;
@@ -141,6 +144,48 @@ for(const mutate of [
  (r:any)=>{r.schemaVersion=1;}, (r:any)=>{r.profile="uuid-owned-records/v1";}
 ]) {const changed=structuredClone(fixtures);mutate(changed);assert.throws(()=>requireReadonlySharedFixtureCleanup(changed,{tenant:"syncly",userId:f.control.declaration.userId}));}
 assert.equal(sharedRecordsDeclarationSchema.safeParse({...shared.authorization.declaration,apiPr:5600}).success,false);
+// Lease names carry the E2E Test marker before the lease ID; the bare historical label stays admissible.
+const marked=structuredClone(fixtures);
+for(const r of marked.receipts){const prefix=`E2E Test Syncly Pilot ${r.leaseId}`;for(const x of r.resources)x.name=x.name.replace(r.prefix,prefix);r.prefix=prefix;}
+requireReadonlySharedFixtureCleanup(marked,fixtureIdentity);
+const unmarked=structuredClone(marked);unmarked.receipts[0].prefix=`E2E Test ${unmarked.receipts[0].leaseId}`;
+for(const x of unmarked.receipts[0].resources)x.name=x.name.replace(marked.receipts[0].prefix,unmarked.receipts[0].prefix);
+assert.throws(()=>requireReadonlySharedFixtureCleanup(unmarked,fixtureIdentity),/shared_fixture_identity_or_cleanup_invalid/);
+// Promoted suites prove cleanup with fixed-shape run-owned receipts: counts only, no names or record IDs.
+const promoted=["syncly-smoke","tasks-completion-persistence","dashboard-layout-persistence"];
+const runOwned=(suiteId:string)=>({schemaVersion:1,suiteId,runId:randomUUID(),namePrefix:"E2E Test",identity:{...fixtureIdentity},crmWriteback:{crm:"salesforce",enabled:true},ready:true,reserved:2,cleaned:2,status:"cleaned"});
+const withRunOwned={...fixtures,runOwned:[...Array.from({length:3},()=>runOwned("tasks-completion-persistence")),runOwned("dashboard-layout-persistence")]};
+requireReadonlySharedFixtureCleanup(withRunOwned,fixtureIdentity,promoted);
+requireReadonlySharedFixtureCleanup(withRunOwned,fixtureIdentity);
+assert.throws(()=>requireReadonlySharedFixtureCleanup(fixtures,fixtureIdentity,promoted),/shared_fixture_inventory_incomplete/);
+assert.throws(()=>requireReadonlySharedFixtureCleanup({...withRunOwned,runOwned:withRunOwned.runOwned.slice(0,3)},fixtureIdentity,promoted),/shared_fixture_inventory_incomplete/);
+for(const mutate of [
+ (r:any)=>{r.ready=false;}, (r:any)=>{r.cleaned=1;}, (r:any)=>{r.reserved=0;r.cleaned=0;}, (r:any)=>{r.status="unknown";},
+ (r:any)=>{r.identity.userId="other-user";}, (r:any)=>{r.namePrefix="Syncly Pilot";}, (r:any)=>{r.suiteId="syncly-smoke";},
+ (r:any)=>{r.suiteId="dashboard-delete";}, (r:any)=>{r.crmWriteback={crm:null,enabled:true};}, (r:any)=>{r.recordIds=[randomUUID()];}
+]) {const changed=structuredClone(withRunOwned);mutate(changed.runOwned[0]);assert.throws(()=>requireReadonlySharedFixtureCleanup(changed,fixtureIdentity,promoted));}
+{const changed=structuredClone(withRunOwned);changed.runOwned[1].runId=changed.runOwned[0].runId;assert.throws(()=>requireReadonlySharedFixtureCleanup(changed,fixtureIdentity,promoted));}
+// A main policy observing all nine binds nine records-preview runners; requests must carry exactly that inventory.
+const threeSuitePolicy=p;
+assert.equal(standingExecutionPolicySchema.safeParse({...p,observationSuiteIds:[...RECORDS_STANDING_SUITES].reverse()}).success,false);
+assert.equal(standingExecutionPolicySchema.safeParse({...p,observationSuiteIds:RECORDS_STANDING_SUITES.slice(0,5)}).success,false);
+assert.equal(standingExecutionPolicySchema.safeParse({...JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.v1.json",import.meta.url),"utf8")),observationSuiteIds:RECORDS_STANDING_SUITES}).success,false,"Only the continuous v2 policy may widen observation");
+p={...p,observationSuiteIds:[...RECORDS_STANDING_SUITES]};
+const nine=await provider.preview(request.pullRequestNumber,f.input.candidate.headCommit,f.control.runnerCommit);assert.ok(nine);
+assert.deepEqual(nine.policy.runners.map(r=>r.suiteId),RECORDS_STANDING_SUITES);
+assert.ok(nine.policy.runners.every(r=>r.runner.job==="records-preview"&&r.runner.suite===r.suiteId));
+await assert.rejects(provider.transport.dispatch(request,new AbortController().signal),"A three-suite request is stale once main observes nine");
+const {requestId:_three,...threeBody}=request;
+const nineBody={...threeBody,suiteIds:[...RECORDS_STANDING_SUITES],selectedSuiteIds:promoted,environment:nine.environment,deliveryPolicyDigest:await planningDigest(nine.policy)};
+for (const selectedSuiteIds of [[...promoted,"dashboard-delete"],["syncly-smoke","syncly-smoke"],["tasks-completion-persistence"]]) {
+  const b={...nineBody,selectedSuiteIds};await assert.rejects(provider.transport.dispatch({...b,requestId:await suiteCiRequestId(b)},new AbortController().signal));
+}
+request={...nineBody,requestId:await suiteCiRequestId(nineBody)};authorization=nine.authorization;
+await provider.transport.dispatch(request,new AbortController().signal);assert.equal(dispatched,3);
+await assert.rejects(provider.transport.readResult(request),/shared_fixture_inventory_incomplete/,"Promoted selections need run-owned cleanup receipts");
+fixtureOverride=withRunOwned;assert.ok(await provider.transport.readResult(request));
+await provider.publish(request.pullRequestNumber,f.input.candidate.headCommit,nine.authorization.policyDigest,"passed",request);assert.equal(checks,3);
+fixtureOverride=undefined;p=threeSuitePolicy;
 explicitPair=true;
 const proofCount=proofReads;
 const paired=await provider.preview(request.pullRequestNumber,f.input.candidate.headCommit,f.control.runnerCommit,true);assert.ok(paired);
@@ -154,5 +199,5 @@ assert.deepEqual(await provider.workflowReference(10),{pullRequestNumber:f.contr
 assert.deepEqual(await provider.workflowReference(30),{requestId:request.requestId});
 assert.equal(await provider.workflowReference(999),null);
 run.conclusion="cancelled";assert.deepEqual(await provider.executionState(request),{state:"completed",failed:true});run.conclusion="success";
-enabled=false;await assert.rejects(provider.transport.dispatch(request, new AbortController().signal));assert.equal(dispatched,2);
+enabled=false;await assert.rejects(provider.transport.dispatch(request, new AbortController().signal));assert.equal(dispatched,3);
 console.log("Automatic Records provider: independent main policy, pull_request_target-only publisher attestation, selected API/shared Dev Next, fresh source/baseline, read-only existing-account selection, private-only cleanup evidence, strict historical native separation, full result/actor binding, failed evidence cannot publish success passed; no network/model/live execution");

@@ -5,7 +5,15 @@ import { suitePlanSchema } from "./suite-planning.js";
 
 export const RECORDS_REPOSITORY = "synclyus/snc-spa";
 export const RECORDS_WORKFLOW = ".github/workflows/e2e-evals.yml";
+// The original three Records suites: lease-journal fixtures and the human-approval pilot.
 export const RECORDS_SUITES = ["syncly-smoke", "records-filter", "records-private-view"];
+// Reviewed opt-in rehearsal suites the standing records-preview job may also run.
+export const RECORDS_PROMOTED_SUITES = ["records-account-detail", "records-opportunity-detail", "tasks-completion-persistence",
+  "records-column-set-persistence", "dashboard-layout-persistence", "workflow-draft-persistence"] as const;
+// A standing policy observes either the original three or all nine, in this order.
+export const RECORDS_STANDING_SUITES = [...RECORDS_SUITES, ...RECORDS_PROMOTED_SUITES];
+// Every record a standing run creates starts with this marker, then its unique run or lease ID.
+export const RECORDS_TEST_NAME_PREFIX = "E2E Test";
 const sha = z.string().regex(/^[a-f0-9]{40}$/), digest = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const recordsDeclarationSchema = z.object({
