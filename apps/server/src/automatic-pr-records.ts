@@ -230,7 +230,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         if (!json) throw new Error("standing_result_required");
         const result = suiteCiResultSchema.parse(JSON.parse(json));
         await equal(result.before, request.environment); await equal(result.after, request.environment);
-        if (result.outcomes.length !== RECORDS_SUITES.length || RECORDS_SUITES.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0))) throw new Error("standing_full_pass_required");
+        if (request.selectedSuiteIds.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0)) || result.outcomes.some(o=>o.status!=="passed")) throw new Error("standing_selected_pass_required");
       }
       // The tenant links its own report page; the broker re-publishes the detail it is given.
       const reportUrl = detail?.reportUrl ?? options.reportUrl?.(pr, candidate);
