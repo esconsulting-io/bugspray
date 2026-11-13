@@ -146,7 +146,7 @@ for(const failed of [true,false]) {
     const preview=x.providers.preview;let cause="records_github_rate_limited";x.providers.preview=async()=>{throw new Error(cause);};
     x.advance();await x.flow.reconcile();assert.equal(x.state(),"waiting_preview","A transient failure keeps waiting");assert.equal(x.checks.at(-1),"pending");
     x.expire();await x.flow.reconcile();assert.equal(x.state(),"blocked","The wait deadline still applies");assert.equal(x.published.at(-1)!.detail?.cause,"automatic_wait_timeout");
-    for(cause of ["records_github_http_403","provider_timeout"]){x.advance();await x.flow.reconcile();assert.equal(x.state(),"blocked");assert.equal(x.published.at(-1)!.detail?.cause,"automatic_wait_timeout",`${cause} does not replace the failure`);}
+    for(cause of ["records_github_http_403","records_artifact_not_ready","provider_timeout"]){x.advance();await x.flow.reconcile();assert.equal(x.state(),"blocked");assert.equal(x.published.at(-1)!.detail?.cause,"automatic_wait_timeout",`${cause} does not replace the failure`);}
     cause="synthetic interruption";x.later(AUTOMATIC_SETTLED_RETRY_MS+1);await x.flow.reconcile();assert.equal(x.published.at(-1)!.detail?.cause,"unexpected_error","Uncoded errors still surface");
     x.providers.preview=preview;x.preview();x.later(AUTOMATIC_SETTLED_RETRY_MS+1);await x.flow.reconcile();assert.equal(x.metrics().dispatched,1,"The sweep's settled retry runs the suites once GitHub recovers, even without a wake");
   }finally{x.db.close();}

@@ -43,7 +43,7 @@ export const AUTOMATIC_SETTLED_RETRY_MS = 30 * 60 * 1000;
 const SWEEP_CONCURRENCY = 4;
 const IN_FLIGHT = ["waiting_plan", "waiting_preview", "dispatching", "collecting"];
 // Provider failures that a later pass can clear on its own.
-const TRANSIENT_CAUSE = /^(?:records_github_rate_limited|records_github_http_(?:403|429|5\d\d)|provider_timeout)$/;
+const TRANSIENT_CAUSE = /^(?:records_github_rate_limited|records_github_http_(?:403|429|5\d\d)|records_artifact_not_ready|provider_timeout)$/;
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: AutomaticPrPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId &&
   (p.schemaVersion !== 3 || !p.requiredLabels.length || p.requiredLabels.some(l => pr.labels?.some(v => v.name.toLowerCase() === l.toLowerCase())));
 // A registered-suites policy sets its own deadlines; the standing pilot keeps the fixed hour.

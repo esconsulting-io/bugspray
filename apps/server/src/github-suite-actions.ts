@@ -69,10 +69,16 @@ export async function githubRepositoryClient(config: GitHubAppConfig, installati
     if (response.status !== 204) throw new Error("records_dispatch_not_accepted");
     return { accepted: true };
   }
+  // An artifact listed seconds after its run completes can still answer 403/404 while GitHub finalizes it.
+  // Report that as not ready, which a later pass retries, rather than as a refused request.
+  const notReady = (error: unknown) => {
+    if (error instanceof Error && /^records_github_http_40[34]$/.test(error.message)) throw new Error("records_artifact_not_ready");
+    throw error;
+  };
   async function artifact(runId: number, artifactId: number, file: string) {
-    const metadata = await json(`/actions/artifacts/${artifactId}`);
+    const metadata = await json(`/actions/artifacts/${artifactId}`).catch(notReady);
     if (metadata.expired || metadata.workflow_run?.id !== runId || metadata.size_in_bytes > 1024 * 1024) throw new Error("records_artifact_binding_or_budget");
-    const response = await read(`/actions/artifacts/${artifactId}/zip`);
+    const response = await read(`/actions/artifacts/${artifactId}/zip`).catch(notReady);
     let archive = response;
     if (response.status === 302) {
       const url = new URL(response.headers.get("Location") || ""); await response.body?.cancel();
