@@ -118,6 +118,7 @@ const families: [RegExp, Entry][] = [
   [/^records_github_rate_limited$/, e("environment", "GitHub rate limited Bugspray", "GitHub asked Bugspray to slow down, so an API call was refused.", RERUN)],
   [/^records_github_http_(?:5\d\d|429|403)$/, e("environment", "GitHub was unavailable or rate limited", "A GitHub API call failed with a server or rate-limit error.", RERUN)],
   [/^records_github_http_\d+$/, e("bugspray_error", "A GitHub request was refused", "GitHub refused a request Bugspray made (for example a missing permission or a resource that no longer exists).", ESCALATE)],
+  [/^records_artifact_not_ready$/, e("environment", "A run's artifact was not ready yet", "GitHub listed the artifact but had not finished making it downloadable. Bugspray retries on its next pass.", RERUN)],
   [/^(?:records_artifact_|actions_archive_|actions_body_missing|standing_artifact_missing)/, e("environment", "The suite result artifact could not be downloaded", "The result artifact was missing, expired, too large or malformed.", `${RERUN} ${ESCALATE}`)],
   [/^shared_fixture_/, e("evidence_rejected", "Test data cleanup could not be proven", "Suites must prove they only touched and then removed their own private test data. That proof was missing or incomplete, so the pass cannot be trusted.", `Open the suite run's cleanup step. ${ESCALATE}`)],
   [/^standing_publication_/, e("environment", "The preview deployment record looks wrong", "The preview deployment run was not the kind Bugspray accepts as proof.", ESCALATE)],
