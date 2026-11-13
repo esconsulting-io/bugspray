@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { recordsApprovalArtifactSchema, RECORDS_REPOSITORY, RECORDS_WORKFLOW, RECORDS_SUITES, type RecordsApprovalArtifact } from "../../shared/records-pilot.js";
+import { isRecordsStandingJob, recordsApprovalArtifactSchema, recordsRunnerBindings, RECORDS_REPOSITORY, RECORDS_WORKFLOW, RECORDS_SUITES, type RecordsApprovalArtifact } from "../../shared/records-pilot.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
 import type { RegistryScope } from "../../shared/suite-registry.js";
 import { planningDigest } from "./suite-planning.js";
@@ -28,7 +28,10 @@ export async function validateRecordsControl(raw: unknown, scope: RegistryScope,
       d.pr !== a.pullRequestNumber || d.candidate !== a.identity.candidate.headCommit || d.candidate !== a.identity.inventory.candidateCommit ||
       !p.pilotVerified || p.fullBaselineStatus !== "verified") throw new Error("records_control_identity_mismatch");
   await equal(p.changedServiceIds, ["web"]);
-  await equal(p.runners, RECORDS_SUITES.map(suiteId => ({ suiteId, runner: { provider: "github-actions", workflow: RECORDS_WORKFLOW, job: "records-preview", suite: suiteId } })));
+  // The approving runner binds the standing job its own manifest names: registered-suites, or records-preview before the rename.
+  const job = p.runners[0]?.runner.job;
+  if (!isRecordsStandingJob(job)) throw new Error("records_control_identity_mismatch");
+  await equal(p.runners, recordsRunnerBindings(RECORDS_SUITES, job));
   await equal([...plan.observationSuiteIds].sort(), [...RECORDS_SUITES].sort());
   if (!plan.selectedSuites.some(s => s.suiteId === "syncly-smoke") || plan.selectedSuites.some(s => !RECORDS_SUITES.includes(s.suiteId))) throw new Error("records_selection_not_approved");
   await equal(p.compatibility, [{ service: "api", revision: c.preview.api.deployed.image_digest, evidenceDigest: await planningDigest(c.preview.api) }]);

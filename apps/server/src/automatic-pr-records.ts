@@ -5,7 +5,8 @@ import { requireReadonlySharedFixtureCleanup } from "./shared-fixture-evidence.j
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
 import { standingAuthorizationSchema, standingExecutionPolicySchema, standingPolicyReady, automaticPrSnapshotSchema } from "../../shared/automatic-pr.js";
-import { RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
+import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, recordsRunnerBindings, standingRecordsJob, type RecordsStandingJob } from "../../shared/records-pilot.js";
+import { suiteManifestSchema } from "../../shared/suite-registry.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
 import { planningDigest } from "./suite-planning.js";
 import { boundedBytes } from "./github-actions-artifact.js";
@@ -39,7 +40,8 @@ function shared(actions: RecordsActions): RecordsActions {
     const pass = passReads.getStore(), memo = !pass ? undefined : EVIDENCE_READS.has(operation.kind) ? pass.evidence : HEAD_READS.has(operation.kind) ? pass.inFlight : undefined;
     if (!memo) {
       // A write changes what the listings show (a dispatched run appears), so nothing read before it is reused.
-      if (pass && !HEAD_READS.has(operation.kind) && !["run", "open-prs"].includes(operation.kind)) pass.evidence.clear();
+      // (The runner commit's manifest is immutable and cached by the provider itself, see `standingJob`.)
+      if (pass && !HEAD_READS.has(operation.kind) && !["run", "open-prs", "standing-manifest"].includes(operation.kind)) pass.evidence.clear();
       return actions(operation, signal);
     }
     const key = JSON.stringify(operation), found = memo.get(key);
@@ -60,10 +62,28 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
   const actions = shared(options.actions), now = options.now ?? Date.now, fetcher = options.fetch ?? fetch;
   const signal = () => AbortSignal.any([AbortSignal.timeout(15000), ...(options.signal ? [options.signal] : [])]);
   const operationSignal = (operation: {kind:string;state?:string}) => AbortSignal.any([AbortSignal.timeout(recordsBrokerOperationMs(operation)), ...(options.signal ? [options.signal] : [])]);
+  const contents = (raw: unknown, max: number) => {
+    const value = z.object({ encoding: z.literal("base64"), content: z.string().max(max) }).parse(raw);
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(value.content.replace(/\s/g,"")), c=>c.charCodeAt(0))));
+  };
   async function loadPolicy() {
-    const raw = z.object({ encoding: z.literal("base64"), content: z.string().max(32 * 1024) }).parse(await actions({ kind: "standing-policy" }, signal()));
-    const p = standingExecutionPolicySchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(atob(raw.content.replace(/\s/g,"")), c=>c.charCodeAt(0)))));
-    return p;
+    return standingExecutionPolicySchema.parse(contents(await actions({ kind: "standing-policy" }, signal()), 32 * 1024));
+  }
+  // The runner commit's manifest names the standing job its runner verifies. A commit's file never
+  // changes, so each commit is read once per provider; a failed read is retried.
+  const standingJobs = new Map<string, Promise<RecordsStandingJob>>();
+  function standingJob(commit: string) {
+    let found = standingJobs.get(commit);
+    if (!found) {
+      found = (async () => {
+        const manifest = suiteManifestSchema.parse(contents(await actions({ kind: "standing-manifest", commit }, signal()), 512 * 1024));
+        if (manifest.repository.toLowerCase() !== RECORDS_REPOSITORY) throw new Error("standing_manifest_repository");
+        return standingRecordsJob(manifest);
+      })();
+      standingJobs.set(commit, found);
+      found.catch(() => { if (standingJobs.get(commit) === found) standingJobs.delete(commit); });
+    }
+    return found;
   }
   async function policy() {
     const p = await loadPolicy();
@@ -157,7 +177,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     // Read actual artifact metadata, matching the runner's independent publication observation.
     const artifactsRead = (async () => z.object({ artifacts: z.array(z.object({ id: positive, name: z.string(), expired: z.boolean() })).max(100) }).parse(await actions({ kind: "artifacts", runId: published.id }, signal())).artifacts.filter(a=>a.name === `spa-preview-${pr}-${published.id}` && !a.expired))();
     const baselineRead = (async () => z.object({ workflow_runs: z.array(z.object({ id: positive, path: z.string(), head_sha: z.string(), status: z.string(), conclusion: z.string().nullable() })).max(100) }).parse(await actions({ kind: "baseline", candidate }, signal())).workflow_runs.filter(r=>r.path === ".github/workflows/pr-build-main.yml" && r.head_sha === candidate).sort((a,b)=>b.id-a.id)[0])();
-    const [{ observation, apiRevision, servedCommit }, bytes, artifacts, baseline] = await settled<[Awaited<typeof backendRead>, Uint8Array, Awaited<typeof artifactsRead>, Awaited<typeof baselineRead>]>([backendRead, readPublic(`${origin}/`, 1024 * 1024), artifactsRead, baselineRead]);
+    const [{ observation, apiRevision, servedCommit }, bytes, artifacts, baseline, job] = await settled<[Awaited<typeof backendRead>, Uint8Array, Awaited<typeof artifactsRead>, Awaited<typeof baselineRead>, RecordsStandingJob]>([backendRead, readPublic(`${origin}/`, 1024 * 1024), artifactsRead, baselineRead, standingJob(revision)]);
     const htmlDigest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
     const preview = { publication: { candidate, runId: published.id, attempt: published.run_attempt, artifactId: 0, htmlDigest, url: `https://github.com/SynclyUS/snc-spa/actions/runs/${published.id}` }, api: observation };
     if (artifacts.length !== 1) throw new Error("standing_publication_artifact_missing");
@@ -173,9 +193,10 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       { service: "web", repository: RECORDS_REPOSITORY, revision: htmlDigest, servedCommit: candidate, source: "candidate" as const },
       { service: "api", repository: "synclyus/api", revision: apiRevision, servedCommit, source: "compatible-baseline" as const }
     ], fixtures: [{ id: "records-preview-api-crud", version: "v1" }, ...(selected.kind === "dev-next" ? [{ id: "shared-dev-next-existing-records", version: "v1" }] : [])] };
-    // One records-preview runner binding per suite the reviewed main policy observes, in policy order.
+    // One standing-job runner binding per suite the reviewed main policy observes, in policy order. The job
+    // is the one the runner commit's manifest declares (registered-suites, or records-preview before the rename).
     const deliveryPolicy = { scope: p.scope, revision, pilotVerified: true, fullBaselineStatus: "verified" as const, changedServiceIds: ["web"],
-      runners: [...p.observationSuiteIds].map(suiteId => ({ suiteId, runner: { provider: "github-actions" as const, workflow: RECORDS_WORKFLOW, job: "records-preview", suite: suiteId } })),
+      runners: recordsRunnerBindings([...p.observationSuiteIds], job),
       compatibility: [{ service: "api", revision: apiRevision, evidenceDigest: await planningDigest(preview.api) }] };
     if (!baseline || (baseline.status === "completed" && baseline.conclusion !== "success")) throw new AutomaticPrEvidenceError("baseline_missing_or_failed");
     if (baseline.status !== "completed") return null;

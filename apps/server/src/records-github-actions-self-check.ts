@@ -17,6 +17,7 @@ const fullRunPage = {total_count:1139,workflow_runs:Array.from({length:100},(_,i
   repository:metadataRepository,head_repository:metadataRepository,actor:{id:123,login:"synthetic[bot]",type:"Bot"},triggering_actor:{id:123,login:"synthetic[bot]",type:"Bot"},pull_requests:[]
 }))};
 assert.ok(Buffer.byteLength(JSON.stringify(fullRunPage))>1024*1024,"Realistic 100-run metadata page reproduces the former JSON bound");
+let manifestRef: string | null = null;
 const original = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(String(input));
@@ -61,6 +62,7 @@ globalThis.fetch = async (input, init) => {
   if(mode==="rate-limited")return new Response("{}",{status:403,headers:{"x-ratelimit-remaining":"0"}});
   if(mode==="secondary-limit")return new Response("{}",{status:429,headers:{"retry-after":"60"}});
   if(mode==="forbidden")return new Response("{}",{status:403});
+  if (url.pathname.endsWith("/contents/.bugspray/suites.json")) { manifestRef = url.searchParams.get("ref"); return Response.json({ encoding: "base64", content: "" }); }
   return Response.json({ object: { sha: f.control.runnerCommit } });
 };
 try {
@@ -71,6 +73,9 @@ try {
   assert.equal(dispatched, 2);
   await actions({ kind: "pr", pr: 3660 }, signal); assert.equal(permission, JSON.stringify({ pull_requests: "read" }));
   await actions({ kind: "standing-policy" }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
+  await actions({ kind: "standing-manifest", commit: f.control.runnerCommit }, signal); assert.equal(permission, JSON.stringify({ contents: "read" }));
+  assert.equal(manifestRef, f.control.runnerCommit, "The standing manifest is read at the exact runner commit, never a moving ref");
+  await assert.rejects(actions({ kind: "standing-manifest", commit: "main" } as never, signal), "Only a full commit SHA names the manifest");
   mode="oversize-non-list";
   await assert.rejects(actions({kind:"standing-policy"},signal),/Response exceeds the read limit/,"Ordinary JSON reads keep their existing 1 MiB limit");mode="normal";
   for (const [next, code] of [["rate-limited","records_github_rate_limited"],["secondary-limit","records_github_rate_limited"],["forbidden","records_github_http_403"]]) {

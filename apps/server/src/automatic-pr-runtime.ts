@@ -7,7 +7,7 @@ import { createAutomaticRecordsProvider } from "./automatic-pr-records.js";
 import { workerRecordsActions } from "./records-pilot-provider.js";
 import { githubRepositoryTarget } from "./github-app.js";
 import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
-import { RECORDS_SUITES, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
+import { RECORDS_SUITES, RECORDS_WORKFLOW, RECORDS_WORKFLOW_JOBS } from "../../shared/records-pilot.js";
 import { registryScopeSchema, type SuiteInventory } from "../../shared/suite-registry.js";
 import { createSuiteRegistry } from "./suite-registry.js";
 import { planSuitesWithModel } from "./suite-planning-model.js";
@@ -23,12 +23,13 @@ import { recordsBrokerOperationMs } from "./records-ci-timing.js";
 import { githubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 
 // Only the automatic runner uses this projection: the reviewed main policy's observation inventory decides
-// which Records-workflow suites (records-preview or opt-in preview-rehearsal declarations) are observed.
+// which Records-workflow suites (the standing job, named registered-suites or formerly records-preview, or opt-in
+// preview-rehearsal declarations) are observed.
 // Keep the original manifest digest and inventory identity so requests still bind to the full import.
 export function standingRecordsInventory(inventory: SuiteInventory, observed: readonly string[] = RECORDS_SUITES): SuiteInventory {
   return { ...inventory, manifest: { ...inventory.manifest, suites: inventory.manifest.suites.filter(suite =>
     observed.includes(suite.id) || suite.runner.provider !== "github-actions" ||
-    suite.runner.workflow !== RECORDS_WORKFLOW || !["records-preview", "preview-rehearsal"].includes(suite.runner.job) ||
+    suite.runner.workflow !== RECORDS_WORKFLOW || !RECORDS_WORKFLOW_JOBS.includes(suite.runner.job) ||
     suite.runner.suite !== suite.id) } };
 }
 

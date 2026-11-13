@@ -1,4 +1,4 @@
-import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, RECORDS_SUITES, type RecordsApprovalArtifact } from "../../shared/records-pilot.js";
+import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, RECORDS_SUITES, type RecordsApprovalArtifact, type RecordsStandingJob } from "../../shared/records-pilot.js";
 import type { SuiteInventory } from "../../shared/suite-registry.js";
 import { registryDigest } from "./suite-registry.js";
 import { planSuites, planningDigest } from "./suite-planning.js";
@@ -6,12 +6,13 @@ import { suiteCiRequestId } from "./suite-ci.js";
 import type { SuiteCiRequest } from "../../shared/suite-ci.js";
 
 // Synthetic network fixtures only; IDs match the fixed admission contract, not real execution.
-export async function recordsPilotFixture(time = Date.now()) {
+// `job` is the standing job the synthetic manifest declares: records-preview, or its new name registered-suites.
+export async function recordsPilotFixture(time = Date.now(), job: RecordsStandingJob = "records-preview") {
   const candidate = "a".repeat(40), baseCommit = "b".repeat(40), runnerCommit = "d".repeat(40), apiCandidate = "e".repeat(40);
   const scope = { workspaceId: "syncly", repository: RECORDS_REPOSITORY, productId: "87f62a55-8d3a-4a29-bad8-bbf07da8328e" };
   const manifest = { schemaVersion: 1 as const, repository: scope.repository, productId: scope.productId,
     suites: RECORDS_SUITES.map(id => ({ id, name: id, description: "Synthetic contract declaration; no real browser evidence", workflowIds: [],
-      runner: { provider: "github-actions" as const, workflow: RECORDS_WORKFLOW, job: "records-preview", suite: id },
+      runner: { provider: "github-actions" as const, workflow: RECORDS_WORKFLOW, job, suite: id },
       fixtures: [{ id: "records-preview-api-crud", version: "v1", description: "Synthetic fixture declaration" }],
       environment: [{ service: "web", revision: "candidate" as const, description: "Synthetic frontend" }, { service: "api", revision: "compatible-baseline" as const, description: "Synthetic API" }] })) };
   const binding = { candidateCommit: candidate, manifestPath: ".bugspray/suites.json", manifestDigest: await registryDigest(JSON.stringify(manifest)) };

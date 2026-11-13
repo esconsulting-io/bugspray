@@ -93,7 +93,7 @@ export async function githubRepositoryClient(config: GitHubAppConfig, installati
 }
 
 export const suiteCheckPermissions = (kind: string): Record<string, "read" | "write"> =>
-  ["main", "standing-policy"].includes(kind) ? { contents: "read" } : ["pr", "open-prs", "selection"].includes(kind) ? { pull_requests: "read" }
+  ["main", "standing-policy", "standing-manifest"].includes(kind) ? { contents: "read" } : ["pr", "open-prs", "selection"].includes(kind) ? { pull_requests: "read" }
     : kind === "suite-check" ? { checks: "write" } : { actions: kind.startsWith("dispatch") ? "write" : "read" };
 
 /** Publishes one generation of the check, bound to its request before dispatch so late older results cannot turn it green. */
