@@ -260,11 +260,13 @@ export default {
  * re-verified here against GitHub, so a tenant cannot use this as a general Actions dispatcher.
  */
 async function registeredSuiteActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
-  const entry = automaticPrTenants(env).find((t): t is Extract<AutomaticPrTenant, { mode: "registered-suites" }> => t.tenantId === tenant.id && t.mode === "registered-suites");
-  if (!entry) throw badRequest("Registered suites are not enabled for this tenant.");
+  const entries = automaticPrTenants(env).filter((t): t is Extract<AutomaticPrTenant, { mode: "registered-suites" }> => t.tenantId === tenant.id && t.mode === "registered-suites");
+  if (!entries.length) throw badRequest("Registered suites are not enabled for this tenant.");
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
   const repository = githubRepositoryRef(body);
-  if (installationId !== entry.installationId || repository.id !== entry.repositoryId || repository.fullName.toLowerCase() !== entry.repository.toLowerCase()) {
+  // A tenant may gate several repositories; each is its own allow-list entry.
+  const entry = entries.find(t => t.repositoryId === repository.id);
+  if (!entry || installationId !== entry.installationId || repository.fullName.toLowerCase() !== entry.repository.toLowerCase()) {
     throw Object.assign(new Error("The repository is not approved for registered suites."), { status: 403 });
   }
   const target: RegisteredSuiteTarget = { repositoryId: entry.repositoryId, repository: entry.repository.toLowerCase(), workflow: entry.workflow, ref: entry.ref };

@@ -42,8 +42,9 @@ const manifestSchema = z.object({
   if (manifest.githubWebhook && manifest.githubWebhooks) {
     context.addIssue({ code: "custom", path: ["githubWebhooks"], message: "Declare either githubWebhook or githubWebhooks, not both." });
   }
-  if (manifest.automaticPr && new Set(manifest.automaticPr.map((entry) => entry.tenantId)).size !== manifest.automaticPr.length) {
-    context.addIssue({ code: "custom", path: ["automaticPr"], message: "automaticPr entries need distinct tenantId values." });
+  // One records pilot per tenant; a registered-suites tenant may list several repositories, each once.
+  if (manifest.automaticPr && new Set(manifest.automaticPr.map((entry) => entry.mode === "registered-suites" ? `${entry.tenantId}/${entry.repositoryId}` : entry.tenantId)).size !== manifest.automaticPr.length) {
+    context.addIssue({ code: "custom", path: ["automaticPr"], message: "automaticPr entries need distinct tenantId values, or distinct repositories for one registered-suites tenant." });
   }
   const routes = manifest.githubWebhooks || [];
   for (const key of ["tenantId", "installationId", "serviceName"] as const) {

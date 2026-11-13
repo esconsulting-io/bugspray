@@ -63,6 +63,13 @@ try {
   assert.equal((await suite({ kind: "main" }, "esconsulting", { repository: "esconsulting-io/other" })).status, 403);
   assert.equal((await suite({ kind: "main" }, "esconsulting", { installationId: 555 })).status, 403, "Only the tenant's own installation");
   assert.equal(github.state.calls.length, 0, "Nothing reached GitHub for a refused request");
+  // A tenant gating a second repository lists it separately; each entry admits only its own repository.
+  const second = { id: 1236490571, fullName: "esconsulting-io/bugspray" };
+  const multi = { ...baseEnv, BUGSPRAY_AUTOMATIC_PR_TENANTS: JSON.stringify([...allowList, { ...allowList[1], repositoryId: second.id, repository: second.fullName }]) };
+  assert.equal((await suite({ kind: "main" }, "esconsulting", { repositoryId: second.id, repository: second.fullName })).status, 403, "Unlisted until its own entry exists");
+  assert.notEqual((await suite({ kind: "main" }, "esconsulting", { repositoryId: second.id, repository: second.fullName }, multi)).status, 403, "The second repository's entry admits it");
+  assert.equal((await suite({ kind: "main" }, "esconsulting", { repositoryId: second.id, repository: FIXTURE_REPOSITORY.fullName }, multi)).status, 403, "An entry binds id and name together");
+  github.state.calls.length = 0;
   assert.deepEqual((await suite({ kind: "main" })).body, { object: { sha: f.runnerCommit } }, "The allow-listed ref is read");
   assert.ok((await suite({ kind: "dispatch", request: {}, approvalRunId: 1 })).status >= 400, "Pilot dispatch kinds do not exist on this route");
   assert.ok(github.state.calls.every(c => !c.includes("/dispatches")));

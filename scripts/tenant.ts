@@ -3,7 +3,7 @@ import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchem
 import { tenantManifestPath } from "./operations-paths.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
 import { suitePlanningPolicySchema } from "../apps/shared/suite-planning.js";
-import { registeredSuitesPolicySchema } from "../apps/shared/registered-suites.js";
+import { registeredSuitesPolicySchema, suiteRepositoriesSchema } from "../apps/shared/registered-suites.js";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -69,7 +69,9 @@ const manifestSchema = z.object({
   }, "repository must be an HTTPS repository URL without credentials"), baseBranch: z.string().trim().min(1).max(255).default("main") }).strict().optional(),
   suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional(), automaticPrEnabled: z.boolean().default(false),
     // Registered-suites policy for any repository; absent keeps the Syncly standing policy read from snc-spa main.
-    automaticPrPolicy: registeredSuitesPolicySchema.optional(), hostedAiEnabled: z.boolean().default(false) }).strict().optional(),
+    automaticPrPolicy: registeredSuitesPolicySchema.optional(), hostedAiEnabled: z.boolean().default(false),
+    // Further repositories on the same GitHub installation, each with its own product, manifest and policies.
+    repositories: suiteRepositoriesSchema.optional() }).strict().optional(),
   integrationBroker: z.discriminatedUnion("mode", [
     z.object({ mode: z.literal("direct") }).strict(),
     z.object({
@@ -545,6 +547,7 @@ function renderConfig(manifest: TenantManifest) {
       ...(manifest.suiteInventory?.planningPolicy ? { BUGSPRAY_SUITE_PLANNING_POLICY: JSON.stringify(manifest.suiteInventory.planningPolicy) } : {}),
       ...(manifest.suiteInventory?.automaticPrEnabled ? { BUGSPRAY_AUTOMATIC_PR_ENABLED: "1" } : {}),
       ...(manifest.suiteInventory?.automaticPrPolicy ? { BUGSPRAY_AUTOMATIC_PR_POLICY: JSON.stringify(manifest.suiteInventory.automaticPrPolicy) } : {}),
+      ...(manifest.suiteInventory?.repositories?.length ? { BUGSPRAY_SUITE_REPOSITORIES: JSON.stringify(manifest.suiteInventory.repositories) } : {}),
       ...(manifest.suiteInventory?.hostedAiEnabled ? { BUGSPRAY_SUITE_HOSTED_AI_ENABLED: "1" } : {}),
       ...(manifest.acceptLegacyRunnerCallbacks ? { BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1" } : {}),
       BUGSPRAY_TENANT_ID: manifest.id,
@@ -596,6 +599,16 @@ function parseManifest(value: unknown, deployable: boolean) {
       (planning && planning.scope.repository !== automatic.scope.repository))) {
     throw new Error("Automatic PR policy must match this tenant/product/planning repository and fit the 8 KiB policy budget.");
   }
+  const repositories = parsed.data.suiteInventory?.repositories ?? [];
+  const primary = automatic?.repositoryId, primaryRepository = automatic?.scope.repository ?? planning?.scope.repository;
+  for (const [index, repository] of repositories.entries()) {
+    if (repository.automaticPrPolicy.scope.workspaceId !== parsed.data.id || repository.automaticPrPolicy.repositoryId === primary || repository.automaticPrPolicy.scope.repository === primaryRepository) {
+      throw new Error(`suiteInventory.repositories.${index} must belong to this tenant and differ from the Settings repository.`);
+    }
+  }
+  // One Worker variable carries the whole list; Cloudflare caps a variable at 5 KB.
+  if (Buffer.byteLength(JSON.stringify(repositories)) > 5 * 1024) throw new Error("suiteInventory.repositories must fit the 5 KiB variable budget.");
+  if (repositories.length && !parsed.data.suiteInventory!.automaticPrEnabled) throw new Error("suiteInventory.repositories needs automaticPrEnabled.");
   if (deployable && !parsed.data.databaseId) throw new Error(`Provision ${parsed.data.id} before deploying it.`);
   if (deployable && (!parsed.data.resourceClaims.artifactsBucket || !parsed.data.resourceClaims.reproQueue || !parsed.data.resourceClaims.slackQueue)) {
     throw new Error(`Provision and claim every isolated resource for ${parsed.data.id} before deploying it.`);

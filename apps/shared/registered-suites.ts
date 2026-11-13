@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { registryPath, registryScopeSchema } from "./suite-registry.js";
+import { suitePlanningPolicySchema } from "./suite-planning.js";
 
 // Tenant-configurable automatic "Bugspray / registered suites" policy for any repository.
 // Reviewed in the tenant manifest, never in Settings or request JSON; the broker separately
@@ -34,6 +35,21 @@ export const registeredSuitesPolicySchema = z.object({
   if (p.policyId.split("/")[0] !== p.scope.workspaceId) ctx.addIssue({ code: "custom", path: ["policyId"], message: "Policy id must start with the tenant id." });
 });
 export type RegisteredSuitesPolicy = z.infer<typeof registeredSuitesPolicySchema>;
+
+// Tenant manifest `suiteInventory.repositories`: further repositories, beside the one selected in Settings,
+// that the tenant gates through the same GitHub installation. Each brings its own product, manifest and
+// reviewed policies, and the broker must allow-list it separately.
+export const suiteRepositorySchema = z.object({
+  productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"),
+  planningPolicy: suitePlanningPolicySchema.optional(), automaticPrPolicy: registeredSuitesPolicySchema
+}).strict().superRefine((r, ctx) => {
+  if (r.automaticPrPolicy.scope.productId !== r.productId) ctx.addIssue({ code: "custom", path: ["automaticPrPolicy", "scope", "productId"], message: "The policy must name this repository's product." });
+  if (r.planningPolicy && (r.planningPolicy.scope.productId !== r.productId || r.planningPolicy.scope.repository !== r.automaticPrPolicy.scope.repository || r.planningPolicy.scope.workspaceId !== r.automaticPrPolicy.scope.workspaceId)) {
+    ctx.addIssue({ code: "custom", path: ["planningPolicy", "scope"], message: "The planning policy must name the same tenant, repository and product." });
+  }
+});
+export const suiteRepositoriesSchema = z.array(suiteRepositorySchema).max(10).refine(v => new Set(v.map(r => r.automaticPrPolicy.repositoryId)).size === v.length, "Each repository may appear once.");
+export type SuiteRepository = z.infer<typeof suiteRepositorySchema>;
 
 export const registeredSuiteRunTitle = (requestId: string) => `Bugspray request ${requestId}`;
 export const registeredSuiteArtifact = (requestId: string) => `bugspray-ci-${requestId}`;

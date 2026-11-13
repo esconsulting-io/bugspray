@@ -214,6 +214,8 @@ try {
     writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, automaticPr: invalid }));
     assert.notEqual(run("broker", ["config"]).status, 0, "Duplicate tenants, non-workflow files, bare refs and unknown modes are rejected");
   }
+  writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, automaticPr: [...automaticPr, { ...automaticPr[1], repositoryId: 789, repository: "example/other" }] }));
+  assert.equal(run("broker", ["config"]).status, 0, "One registered-suites tenant may gate several repositories");
   writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
   // Selecting a private store must never resurrect a tracked tenant absent from that store.
   const missing = run("tenant", ["config", "syncly"]);
