@@ -721,6 +721,39 @@ assert.equal(
 );
 assert.equal(webhookEvents().length, 17, "retention keeps every attempt inside the window");
 
+// The automatic registered-suites flow is scheduled before the gate. When that scheduling fails,
+// a delivery that also asks for the gate still gets its gate rather than a 503 GitHub never retries.
+let automaticSchedulingFails = false;
+Object.defineProperty(bindings, "BUGSPRAY_AUTOMATIC_PR_ENABLED", {
+  configurable: true,
+  get() {
+    if (automaticSchedulingFails) throw new Error("D1_ERROR: suite registry unavailable.");
+    return undefined;
+  }
+});
+const previewComment = (body: string) => deliver("issue_comment", {
+  action: "created",
+  repository,
+  installation,
+  sender: { login: "reviewer" },
+  comment: { id: 77, body, author_association: "COLLABORATOR" },
+  issue: {
+    number: 1234,
+    html_url: "https://github.com/acme/widgets/issues/1234",
+    pull_request: { html_url: "https://github.com/acme/widgets/pull/1234" }
+  }
+});
+automaticSchedulingFails = true;
+const gateDespiteAutomatic = await previewComment("@bugspray api=default");
+assert.equal(gateDespiteAutomatic.status, 202, JSON.stringify(gateDespiteAutomatic.body));
+assert.ok(gateDespiteAutomatic.body.prRunId, "the gate request reached the gate");
+assert.equal((gateDespiteAutomatic.body.automatic as { status: string }).status, "schedule_error",
+  "and the delivery says the automatic flow was not scheduled");
+// A delivery meant only for the automatic flow keeps its 503: that is its only path to a retry.
+const automaticOnly = await previewComment("/preview api=default");
+assert.equal(automaticOnly.status, 503);
+automaticSchedulingFails = false;
+
 function nowInAnHour() {
   return new Date(Date.now() + 3_600_000).toISOString();
 }
