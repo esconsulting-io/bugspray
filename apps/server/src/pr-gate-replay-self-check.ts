@@ -5,8 +5,8 @@ import { once } from "node:events";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { PrRunDetail, PrRunImpact, PrRunReplay } from "../../shared/types.js";
-import { claimRunnerSlot, decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
+import { RUNNER_TOKEN_TTL_SECONDS, type PrRunDetail, type PrRunImpact, type PrRunReplay } from "../../shared/types.js";
+import { ANALYSIS_RUNNER_TOKEN_TTL_SECONDS, claimRunnerSlot, decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage, type SqlValue } from "./cloudflare-storage.js";
 import {
   decidePrGateConclusion,
   matchImpactedRoutePath,
@@ -26,6 +26,7 @@ import {
 import { classifyUncoveredChange } from "./route-impact.js";
 import { buildPrGateComment } from "./pr-gate-comment.js";
 import { getPrRun } from "./pr-gate.js";
+import { recoverWorkerPrGateAnalysis } from "./worker-app.js";
 import { createWorkerApp, startWorkerFixVerification, sweepWorkerPrGateRuns } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -1291,6 +1292,61 @@ assert.equal(newHead.headSha, "5e".repeat(20));
 
 const missing = await fetch(`${origin}/api/pr-runs/pr_run_missing`, { headers: { Authorization: `Bearer ${ciToken}` } });
 assert.equal(missing.status, 404);
+
+// ---------------------------------------------------------------------------
+// An analysis container that dies without reporting
+// ---------------------------------------------------------------------------
+
+const analysisJobs = (prRunId: string) => database.prepare(
+  "SELECT id, status, token_expires_at FROM runner_jobs WHERE kind = 'analyze_routes' AND pr_run_id = ? ORDER BY created_at, rowid"
+).all(prRunId) as Array<{ id: string; status: string; token_expires_at: string }>;
+// What `finishFailedJob` does to the row before it hands the run on.
+const dieSilently = (jobId: string) => database.prepare(
+  "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = 'expired' WHERE id = ?"
+).run(new Date().toISOString(), jobId);
+const analysisMinutesLeft = (prRunId: string, index: number) =>
+  (Date.parse(analysisJobs(prRunId)[index]!.token_expires_at) - Date.now()) / 60_000;
+const expiredAnalysis = "The disposable runner did not complete before its callback token expired.";
+
+// The analysis token is short, because its expiry is how a silent container is noticed.
+const silentRunId = await trigger(1040, "6f".repeat(20));
+const [firstAnalysis] = analysisJobs(silentRunId);
+assert.ok(firstAnalysis, "the label queued an analysis job");
+assert.ok(ANALYSIS_RUNNER_TOKEN_TTL_SECONDS < RUNNER_TOKEN_TTL_SECONDS, "shorter than a browser job's token");
+assert.ok(analysisMinutesLeft(silentRunId, 0) <= ANALYSIS_RUNNER_TOKEN_TTL_SECONDS / 60 + 0.1);
+assert.equal(await claimRunnerSlot(bindings.DB, firstAnalysis.id, false), "claimed");
+assert.ok(analysisMinutesLeft(silentRunId, 0) <= ANALYSIS_RUNNER_TOKEN_TTL_SECONDS / 60 + 0.1,
+  "admission keeps the analysis deadline rather than a browser job's");
+
+// A container that dies once is tried again, and the run stays open for it.
+dieSilently(firstAnalysis.id);
+queued.length = 0;
+await recoverWorkerPrGateAnalysis(bindings, silentRunId, expiredAnalysis);
+const retriedAnalysis = analysisJobs(silentRunId);
+assert.equal(retriedAnalysis.length, 2, "one more analysis job");
+assert.equal(retriedAnalysis[1]!.status, "queued");
+assert.deepEqual(queued.map((message) => message.jobId), [retriedAnalysis[1]!.id], "and it is on the queue");
+assert.equal((await readPrRun(silentRunId)).status, "running");
+
+// A second silent death concludes the run neutral, with the reason, instead of waiting six hours.
+dieSilently(retriedAnalysis[1]!.id);
+queued.length = 0;
+await recoverWorkerPrGateAnalysis(bindings, silentRunId, expiredAnalysis);
+assert.equal(analysisJobs(silentRunId).length, 2, "no third attempt");
+assert.equal(queued.length, 0);
+const silentRun = await readPrRun(silentRunId);
+assert.equal(silentRun.status, "completed");
+assert.equal(silentRun.conclusion, "neutral");
+const silentCheck = lastCheckRun(silentRun.checkRunId);
+assert.equal(silentCheck.conclusion, "neutral");
+assert.equal(silentCheck.output?.title, "Analysis failed");
+assert.match(silentCheck.output?.summary || "", /stopped without reporting, twice/);
+
+// A run that has already moved on is left alone: a late expiry must not reopen or retry it.
+await recoverWorkerPrGateAnalysis(bindings, silentRunId, expiredAnalysis);
+await recoverWorkerPrGateAnalysis(bindings, "pr_run_missing", expiredAnalysis);
+assert.equal(analysisJobs(silentRunId).length, 2);
+assert.equal(queued.length, 0);
 
 server.close();
 globalThis.fetch = originalFetch;

@@ -26,6 +26,7 @@ import {
   pruneExpiredReproLogs,
   recordDiscoveryContainerEvent,
   recordAutomaticReauthFailure,
+  recoverWorkerPrGateAnalysis,
   sweepWorkerPrGateRuns,
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
@@ -606,6 +607,9 @@ async function finishFailedJob(
       String(job.auth_profile_id),
       error
     );
+  }
+  if (job.kind === "analyze_routes" && job.pr_run_id) {
+    await recoverWorkerPrGateAnalysis(requestBindings, String(job.pr_run_id), error);
   }
   if (job.repro_run_id) {
     const reproRun = await first(requestBindings.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
