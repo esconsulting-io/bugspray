@@ -230,7 +230,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         if (!json) throw new Error("standing_result_required");
         const result = suiteCiResultSchema.parse(JSON.parse(json));
         await equal(result.before, request.environment); await equal(result.after, request.environment);
-        if (result.outcomes.length !== RECORDS_SUITES.length || RECORDS_SUITES.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0))) throw new Error("standing_full_pass_required");
+        if (request.selectedSuiteIds.some(id=>!result.outcomes.some(o=>o.suiteId===id && o.status==="passed" && o.tests>0 && o.skipped===0)) || result.outcomes.some(o=>o.status!=="passed")) throw new Error("standing_selected_pass_required");
       }
       // The tenant links its own report page; the broker re-publishes the detail it is given.
       const reportUrl = detail?.reportUrl ?? options.reportUrl?.(pr, candidate);
@@ -264,7 +264,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         await equal(envelope.request, request); const value = await verify(request); await equal(envelope.authorization, value.authorization);
         const result = envelope.result;
         if (value.authorization.declaration.schemaVersion === 4 && result.outcomes.every(o=>o.status === "passed")) {
-          requireReadonlySharedFixtureCleanup(envelope.fixtures, value.authorization.declaration);
+          requireReadonlySharedFixtureCleanup(envelope.fixtures, value.authorization.declaration, request.selectedSuiteIds);
         }
         if (result.runId !== String(r.id) || result.runAttempt !== r.run_attempt || result.requestId !== request.requestId || result.attempt !== request.attempt || result.artifactUrl !== `https://github.com/SynclyUS/snc-spa/actions/runs/${r.id}/attempts/${r.run_attempt}` || (r.conclusion !== "success" && result.outcomes.every(o=>o.status === "passed"))) throw new Error("standing_result_binding");
         return JSON.stringify(result);

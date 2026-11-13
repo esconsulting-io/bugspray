@@ -2,15 +2,17 @@ import { sharedFixtureEvidenceSchema, readonlySharedFixtureEvidenceSchema } from
 import { RECORDS_SUITES } from "../../shared/records-pilot.js";
 
 type Identity = { tenant: string; userId: string };
-export function requireSharedFixtureCleanup(raw: unknown, identity: Identity) {
-  return requireCleanup(sharedFixtureEvidenceSchema.parse(raw), identity, 2);
+export function requireSharedFixtureCleanup(raw: unknown, identity: Identity, suiteIds: readonly string[] = RECORDS_SUITES) {
+  return requireCleanup(sharedFixtureEvidenceSchema.parse(raw), identity, 2, suiteIds);
 }
-export function requireReadonlySharedFixtureCleanup(raw: unknown, identity: Identity) {
-  return requireCleanup(readonlySharedFixtureEvidenceSchema.parse(raw), identity, 0);
+export function requireReadonlySharedFixtureCleanup(raw: unknown, identity: Identity, suiteIds: readonly string[] = RECORDS_SUITES) {
+  return requireCleanup(readonlySharedFixtureEvidenceSchema.parse(raw), identity, 0, suiteIds);
 }
-function requireCleanup(evidence: ReturnType<typeof sharedFixtureEvidenceSchema.parse> | ReturnType<typeof readonlySharedFixtureEvidenceSchema.parse>, identity: Identity, accounts: number) {
-  const leases = new Set<string>(), ids = new Set<string>();
-  if (evidence.receipts.length !== RECORDS_SUITES.length || new Set(evidence.receipts.map(r=>r.suiteId)).size !== RECORDS_SUITES.length) throw new Error("shared_fixture_inventory_incomplete");
+// Every selected suite needs exactly one cleaned receipt. A runner may also have executed
+// unselected suites; their receipts must still be unique and cleaned.
+function requireCleanup(evidence: ReturnType<typeof sharedFixtureEvidenceSchema.parse> | ReturnType<typeof readonlySharedFixtureEvidenceSchema.parse>, identity: Identity, accounts: number, suiteIds: readonly string[]) {
+  const leases = new Set<string>(), ids = new Set<string>(), suites = evidence.receipts.map(r=>r.suiteId);
+  if (new Set(suites).size !== suites.length || suiteIds.some(id=>!suites.includes(id as typeof suites[number]))) throw new Error("shared_fixture_inventory_incomplete");
   for (const r of evidence.receipts) {
     if (r.status !== "cleaned" || r.identity.tenant !== identity.tenant || r.identity.userId !== identity.userId || r.prefix !== `Syncly Pilot ${r.leaseId}` || leases.has(r.leaseId)) throw new Error("shared_fixture_identity_or_cleanup_invalid");
     leases.add(r.leaseId);

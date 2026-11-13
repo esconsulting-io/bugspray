@@ -74,7 +74,8 @@ export async function correlateSuiteCiResult(args: {
     if (canonical(previous) !== canonical(result)) return reject("conflicting_callback");
     return { status: "duplicate" as const, requestId };
   }
-  const missingSuiteIds = request.suiteIds.filter(id => !result.outcomes.some(o => o.suiteId === id));
+  // The plan's selection is what CI must execute; unselected inventory stays reported as not_run.
+  const missingSuiteIds = request.selectedSuiteIds.filter(id => !result.outcomes.some(o => o.suiteId === id));
   const status = result.outcomes.some(o => o.status === "failed") ? "failed" : result.outcomes.some(o => o.status === "blocked") ? "blocked" : missingSuiteIds.length ? "partial" : "passed";
   return { status: status as "failed" | "blocked" | "partial" | "passed", requestId, missingSuiteIds, result };
 }

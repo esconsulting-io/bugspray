@@ -23,7 +23,8 @@ const current = { identity: body.identity, pullRequestNumber: 1, planId: digest,
 const check = (r: unknown = result, c = current, req: unknown = request, previousResult?: string) => correlateSuiteCiResult({ request: JSON.stringify(req), result: JSON.stringify(r), current: c, previousResult });
 assert.equal((await check()).status, "passed");
 assert.equal((await check({ ...result, outcomes: [] })).status, "partial");
-assert.equal((await check({ ...result, outcomes: [result.outcomes[0]] })).status, "partial", "unchanged suites must execute");
+assert.equal((await check({ ...result, outcomes: [result.outcomes[0]] })).status, "passed", "unselected suites need not execute");
+assert.deepEqual((await check({ ...result, outcomes: [result.outcomes[1]] }) as { missingSuiteIds: string[] }).missingSuiteIds, ["smoke"], "selected suites must execute");
 for (const status of ["failed", "blocked"] as const) assert.equal((await check({ ...result, outcomes: [{ ...result.outcomes[0], status }] })).status, status);
 assert.equal((await check(result, { ...current, identity: { ...body.identity, candidate: { ...body.identity.candidate, headCommit: "e".repeat(40) } } })).status, "superseded");
 assert.equal((await check({ ...result, requestId: "e".repeat(64) }, { ...current, requestId: "f".repeat(64) })).status, "rejected", "stale state cannot admit another request's result");
