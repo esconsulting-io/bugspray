@@ -1,5 +1,5 @@
 import { AutomaticPrEvidenceError, failureCode, type AutomaticPrCheckDetail, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
-import { automaticPrActions, automaticPrSnapshotSchema, standingExecutionPolicySchema, standingPolicyReady, type StandingAuthorization, type StandingExecutionPolicy } from "../../shared/automatic-pr.js";
+import { automaticPolicyReady, automaticPrActions, automaticPrPolicySchema, automaticPrSnapshotSchema, type AutomaticPrPolicy } from "../../shared/automatic-pr.js";
 import type { SuiteCiEnvironment, SuiteCiRequest } from "../../shared/suite-ci.js";
 import type { SuiteCiDeliveryPolicy } from "../../shared/suite-ci-delivery.js";
 import type { SuitePlan } from "../../shared/suite-planning.js";
@@ -17,6 +17,8 @@ export type AutomaticPrProviders = {
   pass?<T>(evaluate: () => Promise<T>): Promise<T>;
   workflowPr?(runId: number, run?: unknown): Promise<number | null>;
   readSelection?(pr: number): Promise<{ commentId: number | null; backend: unknown }>;
+  /** pull_request actions this provider can be woken by; defaults to the standing-policy actions. */
+  triggerActions?: readonly string[];
   planningBlockers?(pr: number, candidate: string): string[];
   listOpenPrs?(page: number): Promise<unknown[]>;
   executionState?(request: SuiteCiRequest): Promise<{ state: "pending" | "completed"; failed: boolean }>;
@@ -26,7 +28,7 @@ export type AutomaticPrProviders = {
   plan(pr: number, candidate: string, allowModel: boolean): Promise<SuitePlan | null>;
   isCurrent(plan: SuitePlan, pr: number): Promise<boolean>;
   readInventory(binding: RegistryBinding): Promise<SuiteInventory>;
-  preview(pr: number, candidate: string, runnerCommit: string, requireRemaining?: boolean): Promise<{ environment: SuiteCiEnvironment; policy: SuiteCiDeliveryPolicy; authorization: StandingAuthorization } | null>;
+  preview(pr: number, candidate: string, runnerCommit: string, requireRemaining?: boolean): Promise<{ environment: SuiteCiEnvironment; policy: SuiteCiDeliveryPolicy; authorization: { policyId: string; policyDigest: string } } | null>;
   attest(request: SuiteCiRequest, signal: AbortSignal): Promise<unknown>;
   transport: SuiteCiTransport;
 };
@@ -42,7 +44,11 @@ const SWEEP_CONCURRENCY = 4;
 const IN_FLIGHT = ["waiting_plan", "waiting_preview", "dispatching", "collecting"];
 // Provider failures that a later pass can clear on its own.
 const TRANSIENT_CAUSE = /^(?:records_github_rate_limited|records_github_http_(?:403|429|5\d\d)|provider_timeout)$/;
-const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: StandingExecutionPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId;
+const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: AutomaticPrPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId &&
+  (p.schemaVersion !== 3 || !p.requiredLabels.length || p.requiredLabels.some(l => pr.labels?.some(v => v.name.toLowerCase() === l.toLowerCase())));
+// A registered-suites policy sets its own deadlines; the standing pilot keeps the fixed hour.
+const waitTimeoutMs = (p: AutomaticPrPolicy) => p.schemaVersion === 3 ? p.timeouts.waitMinutes * 60000 : AUTOMATIC_WAIT_TIMEOUT_MS;
+const evidenceTimeoutMs = (p: AutomaticPrPolicy) => p.schemaVersion === 3 ? p.timeouts.evidenceMinutes * 60000 : AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
 const RUNNER_MOVED = "standing_runner_main_changed";
 const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
 
@@ -50,9 +56,9 @@ const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "pl
 export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: AutomaticPrProviders, now = Date.now) {
   async function policy() {
     const value = await providers.readPolicy();
-    const p = standingExecutionPolicySchema.parse(value.policy);
+    const p = automaticPrPolicySchema.parse(value.policy);
     if (!/^[a-f0-9]{40}$/.test(value.runnerCommit)) throw new Error("automatic_runner_revision_invalid");
-    if (!standingPolicyReady(p, now())) return null;
+    if (!automaticPolicyReady(p, now())) return null;
     return { policy: p, runnerCommit: value.runnerCommit, digest: await planningDigest(p) };
   }
   type Policy = NonNullable<Awaited<ReturnType<typeof policy>>>;
@@ -66,7 +72,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     await store.batch([{ sql: `UPDATE automatic_pr_work SET state=?,reason=?,updated_at=?,waiting_since=CASE WHEN ?=1 THEN ? WHEN ? IN ('waiting_plan','waiting_preview') THEN COALESCE(waiting_since,?) WHEN ?='blocked' THEN waiting_since ELSE NULL END WHERE ${where} AND lease_token=?`,
       values: [state, reason, time, restart ? 1 : 0, time, state, time, state, ...key(p, pr, candidate), token] }]);
   }
-  const waitedOut = (row: Record<string, unknown>) => typeof row.waiting_since === "string" && now() - Date.parse(row.waiting_since) >= AUTOMATIC_WAIT_TIMEOUT_MS;
+  const waitedOut = (p: Policy, row: Record<string, unknown>) => typeof row.waiting_since === "string" && now() - Date.parse(row.waiting_since) >= waitTimeoutMs(p.policy);
   async function enqueue(p: Policy, pr: number, candidate: string, pending = false) {
     const time = new Date(now()).toISOString();
     await store.batch([{sql:`INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,created_at,updated_at,waiting_since) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET state=CASE WHEN ?=1 THEN 'waiting_preview' ELSE 'waiting_plan' END,updated_at=excluded.updated_at,waiting_since=excluded.waiting_since WHERE ?=1 OR automatic_pr_work.state='superseded'`,values:[...key(p,pr,candidate),time,time,time,pending?1:0,pending?1:0]}]);
@@ -113,7 +119,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     await update(p, pr, candidate, token, "blocked", `current_evidence_unavailable_or_invalid:${cause}`);
   }
   function delivery(p: Policy, request: SuiteCiRequest) {
-    return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion===2 ? "standing-request/v2" : undefined, providerTiming: "composed-standing/v2", readCurrent: () => active(p, request), readInventory: providers.readInventory,
+    return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion>=2 ? "standing-request/v2" : undefined, providerTiming: "composed-standing/v2", readCurrent: () => active(p, request), readInventory: providers.readInventory,
       readPolicy: async () => { const v = await providers.preview(request.pullRequestNumber, request.identity.candidate.headCommit, p.runnerCommit); if (!v) throw new Error("automatic_preview_unavailable"); return v.policy; },
       attest: providers.attest, transport: providers.transport, now });
   }
@@ -154,7 +160,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const rejected=results.find(r=>r.status==="rejected");
       if (rejected?.status==="rejected") throw rejected.reason;
       if (!plan || !preview) {
-        if (waitedOut(row)) { await timedOut(p, pr, candidate, token, plan ? "preview" : "plan"); return; }
+        if (waitedOut(p, row)) { await timedOut(p, pr, candidate, token, plan ? "preview" : "plan"); return; }
         await update(p, pr, candidate, token, plan ? "waiting_preview" : "waiting_plan", "current_plan_and_preview_required"); return;
       }
       if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded"); return; }
@@ -186,7 +192,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
         const status = attempt?.status;
         const stored = (await store.all("SELECT created_at FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,request.requestId]))[0];
-        const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
+        const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= evidenceTimeoutMs(p.policy);
         const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
         const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
         if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
@@ -204,12 +210,12 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       // Readiness, attestation and result reads all re-check main, so a merge mid-evaluation throws.
       if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
-      if (pending && waitedOut(row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
+      if (pending && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
       // A transient GitHub failure must not replace what the check shows: a wait stays pending under its
       // deadline, and an already-failed check keeps its reason. The next pass retries.
       const transient = !(error instanceof AutomaticPrEvidenceError) && TRANSIENT_CAUSE.test(failureCode(error));
       if (transient && ["waiting_plan", "waiting_preview", "blocked"].includes(String(row.state))) {
-        if (row.state !== "blocked" && waitedOut(row)) { await timedOut(p, pr, candidate, token, row.state === "waiting_plan" ? "plan" : "preview"); return; }
+        if (row.state !== "blocked" && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, row.state === "waiting_plan" ? "plan" : "preview"); return; }
         console.warn("Automatic PR evaluation deferred", { pr, candidate, cause: failureCode(error) }); return "deferred" as const;
       }
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
@@ -255,8 +261,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     },
     async onEvent(event: GitHubWebhookEvent, eventName: string) {
       const selectionEvent = eventName === "issue_comment" && event.previewSelectionRequested && event.commentId;
-      if (!selectionEvent && (eventName !== "pull_request" || !automaticPrActions.some(a => a === event.action))) return { status: "not_triggered" };
+      if (!selectionEvent && (eventName !== "pull_request" || !(providers.triggerActions ?? automaticPrActions).some(a => a === event.action))) return { status: "not_triggered" };
       const p = await policy(); if (!p) return { status: "disabled" };
+      // Required labels are read from the current PR (eligible), so any label change re-evaluates it.
+      if (!selectionEvent && p.policy.schemaVersion === 3 && !p.policy.allowedEventActions.some(a => a === event.action)) return { status: "not_triggered" };
       if (event.installationId !== providers.installationId || event.repositoryId !== p.policy.repositoryId || event.repository.toLowerCase() !== p.policy.scope.repository ) return { status: "ignored" };
       if (selectionEvent) {
         const selected = await providers.readSelection?.(event.pullRequestNumber);

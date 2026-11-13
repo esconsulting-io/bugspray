@@ -203,6 +203,18 @@ try {
     assert.notEqual(run("broker", ["config"]).status, 0, "Ambiguous or empty webhook routing is rejected");
   }
   writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
+  assert.equal(webhookConfig.vars.BUGSPRAY_AUTOMATIC_PR_TENANTS, undefined, "No allow-list keeps the broker's Syncly-only default");
+  const automaticPr = [{ tenantId: "syncly", mode: "records-pilot" },
+    { tenantId: "example", mode: "registered-suites", installationId: 123, repositoryId: 456, repository: "example/app", workflow: ".github/workflows/stack-e2e.yml" }];
+  writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, automaticPr }));
+  assert.equal(run("broker", ["config"]).status, 0);
+  assert.deepEqual(JSON.parse(JSON.parse(readFileSync(path.join(repositoryRoot, ".wrangler", "broker.json"), "utf8")).vars.BUGSPRAY_AUTOMATIC_PR_TENANTS),
+    [automaticPr[0], { ...automaticPr[1], ref: "refs/heads/main" }], "The allow-list renders with the default runner ref");
+  for (const invalid of [[automaticPr[1], { ...automaticPr[1] }], [{ ...automaticPr[1], workflow: "scripts/run.sh" }], [{ ...automaticPr[1], ref: "main" }], [{ tenantId: "example", mode: "anything" }]]) {
+    writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, automaticPr: invalid }));
+    assert.notEqual(run("broker", ["config"]).status, 0, "Duplicate tenants, non-workflow files, bare refs and unknown modes are rejected");
+  }
+  writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
   // Selecting a private store must never resurrect a tracked tenant absent from that store.
   const missing = run("tenant", ["config", "syncly"]);
   assert.notEqual(missing.status, 0);

@@ -1,0 +1,157 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
+import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
+import { createAutomaticPrFlow } from "./automatic-pr.js";
+import { automaticPolicyReady, automaticPrPolicySchema, standingExecutionPolicySchema } from "../../shared/automatic-pr.js";
+import { registeredSuitesPolicySchema } from "../../shared/registered-suites.js";
+import { createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget } from "./registered-suites.js";
+import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture } from "./registered-suites-fixture.js";
+import type { GitHubWebhookEvent } from "./github-webhook.js";
+import { registeredSuitesPolicy } from "./automatic-pr-runtime.js";
+import { planningDigest } from "./suite-planning.js";
+
+// Policy contract: tenant-bound, mandatory ⊆ observed, labels with a labeled trigger, disabled template stays inert.
+const f0 = await registeredSuitesFixture();
+const template = JSON.parse(readFileSync(new URL("../../../docs/examples/automatic-execution-policy.registered-suites.v3.json", import.meta.url), "utf8"));
+assert.equal(automaticPolicyReady(registeredSuitesPolicySchema.parse(template), Date.now()), false, "The shipped template is disabled and has no dispatcher");
+assert.equal(automaticPolicyReady(f0.policy, Date.now()), true);
+assert.equal(automaticPolicyReady({ ...f0.policy, expiresAt: "2020-01-01T00:00:00Z" }, Date.now()), false);
+for (const bad of [{ policyId: "syncly/registered-suites/v1" }, { mandatorySuiteIds: ["missing"] }, { allowedEventActions: ["labeled"], requiredLabels: [] },
+  { runner: { ...template.runner, workflow: "../ci.yml" } }, { dispatcher: { id: 1, login: "octocat", type: "Bot" } }, { canSkip: true }])
+  assert.equal(registeredSuitesPolicySchema.safeParse({ ...template, ...bad }).success, false, JSON.stringify(bad));
+assert.equal(standingExecutionPolicySchema.safeParse(f0.policy).success, false, "The Syncly provider never accepts a registered-suites policy");
+assert.equal(automaticPrPolicySchema.parse(f0.policy).schemaVersion, 3);
+assert.equal(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: undefined } as never), null, "No policy keeps the Syncly path");
+assert.equal(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: "{\"schemaVersion\":3}" } as never), undefined, "An invalid policy disables the flow");
+assert.deepEqual(registeredSuitesInventory(f0.policy)(f0.full).manifest.suites.map(s => s.id), f0.policy.observationSuiteIds, "Unlisted registered suites are not dispatched");
+
+async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
+  const f = await registeredSuitesFixture(), policy = registeredSuitesPolicySchema.parse({ ...f.policy, ...policyPatch });
+  const github = fakeGitHub(f), restore = github.install();
+  const db = new DatabaseSync(":memory:");
+  for (const name of readdirSync(new URL("../../../migrations/", import.meta.url)).filter(n => n.endsWith(".sql")).sort()) db.exec(readFileSync(new URL(`../../../migrations/${name}`, import.meta.url), "utf8"));
+  const store = createSqliteSuiteRegistryStore(db);
+  let time = f.time;
+  const provider = createRegisteredSuitesProvider({ policy, actions: directRegisteredSuiteActions(f.config, FIXTURE_INSTALLATION, registeredSuiteTarget(policy)), now: () => time });
+  const flow = createAutomaticPrFlow(store, { ...provider, installationId: FIXTURE_INSTALLATION, readInventory: async () => f.inventory,
+    plan: async () => f.plan, isCurrent: async () => true }, () => time);
+  const event: GitHubWebhookEvent = { action: "opened", installationId: FIXTURE_INSTALLATION, repositoryId: FIXTURE_REPOSITORY.id, repository: FIXTURE_REPOSITORY.fullName, pullRequestNumber: 42,
+    headSha: f.candidate, pullRequestUrl: "https://github.com/esconsulting-io/agentflow/pull/42", trigger: "ignored", reason: null, triggerSource: null, triggeredBy: "synthetic" };
+  const state = () => String(db.prepare("SELECT state, reason FROM automatic_pr_work WHERE pull_request_number=42").get()?.state);
+  const checks = () => github.state.checks.map(c => `${c.status}:${c.conclusion}`);
+  return { f, policy, github, db, flow, event, state, checks, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
+}
+
+// Happy path: the PR is planned, its own workflow is dispatched with the PR inputs, and only a full uploaded pass turns green.
+{
+  const x = await harness();
+  try {
+    assert.equal((await x.flow.onEvent(x.event, "pull_request")).status, "scheduled");
+    await x.flow.reconcile();
+    assert.equal(x.state(), "collecting");
+    assert.equal(x.github.state.dispatches.length, 1);
+    const inputs = x.github.state.dispatches[0];
+    assert.deepEqual(Object.keys(inputs).sort(), ["profile", "request_json", "standing_policy_json"], "Same input names as the Syncly runner");
+    assert.equal(inputs.profile, "bugspray");
+    const dispatched = JSON.parse(inputs.request_json);
+    assert.equal(dispatched.pullRequestNumber, 42); assert.equal(dispatched.identity.candidate.headCommit, x.f.candidate); assert.deepEqual(dispatched.suiteIds, ["stack-smoke", "stack-chat"]);
+    assert.deepEqual(dispatched.environment, { origin: "runner-local", deploymentId: `runner-local:esconsulting-io/agentflow@${x.f.candidate}`,
+      services: [{ service: "api", repository: "esconsulting-io/agentflow", revision: x.f.candidate, servedCommit: x.f.candidate, source: "candidate" }], fixtures: [] }, "No public origin or preview is needed");
+    assert.deepEqual(JSON.parse(inputs.standing_policy_json), { kind: "registered-suites", policyId: x.policy.policyId, policyDigest: await planningDigest(x.policy) });
+    assert.equal(x.github.state.runs[0].head_branch, "main", "Dispatched on the policy runner ref");
+    assert.deepEqual(x.checks(), ["in_progress:null"], "Pending check opened and bound before dispatch");
+    assert.equal(x.github.state.checks[0].name, "Bugspray / registered suites");
+    await x.flow.reconcile(); assert.equal(x.github.state.dispatches.length, 1, "Collection never re-dispatches");
+    x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 12 }, { suiteId: "stack-chat", status: "passed", tests: 3 }]);
+    await x.flow.reconcile();
+    assert.equal(x.state(), "passed"); assert.deepEqual(x.checks(), ["completed:success"]);
+    assert.ok(x.github.state.tokens.every(t => JSON.stringify(t.repository_ids) === JSON.stringify([FIXTURE_REPOSITORY.id])), "Every token is scoped to the one repository");
+    assert.ok(x.github.state.tokens.some(t => JSON.stringify(t.permissions) === '{"actions":"write"}'));
+    const report = await x.flow.report(42);
+    assert.equal(report?.attempts[0].status, "passed");
+    assert.match(report!.attempts[0].receipt!.artifactUrl, /^https:\/\/github\.com\/esconsulting-io\/agentflow\/actions\/runs\/7000\/attempts\/1$/);
+  } finally { x.close(); }
+}
+// A failing suite, a cancelled run, a report that disagrees with a failed run, or a missing report never turns green.
+for (const [conclusion, outcomes, cause] of [
+  ["failure", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "failed", tests: 1 }], "ci_run_failed_or_untrusted"],
+  ["cancelled", undefined, "ci_run_failed_or_untrusted"],
+  ["failure", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "passed", tests: 1 }], "ci_run_failed_or_untrusted"],
+  ["success", undefined, "attempt_not_run"]
+] as const) {
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.github.complete(conclusion, outcomes as never); await x.flow.reconcile();
+    assert.equal(x.state(), "failed", `${conclusion} ${JSON.stringify(outcomes)}`);
+    assert.deepEqual(x.checks(), ["completed:failure"]);
+    assert.equal(String(x.db.prepare("SELECT reason FROM automatic_pr_work").get()?.reason), cause);
+  } finally { x.close(); }
+}
+// The runner reports the commit its running app served; anything but the candidate invalidates the evidence.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "passed", tests: 1 }],
+      env => ({ ...env, services: (env.services as { servedCommit: string }[]).map(s => ({ ...s, servedCommit: "9".repeat(40) })) }));
+    await x.flow.reconcile();
+    assert.equal(x.state(), "failed"); assert.ok(!x.checks().includes("completed:success"));
+  } finally { x.close(); }
+}
+// Conclusion mode: no report needed, but only `success` passes.
+for (const [conclusion, expected] of [["success", "passed"], ["skipped", "failed"], ["neutral", "failed"]] as const) {
+  const x = await harness({ resultMode: "conclusion" });
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.github.complete(conclusion); await x.flow.reconcile();
+    assert.equal(x.state(), expected, conclusion);
+  } finally { x.close(); }
+}
+// A run dispatched by someone other than the App, or a re-run, is untrusted evidence.
+for (const mutate of [(r: { actor: { login: string } }) => { r.actor = { ...r.actor, login: "octocat" }; }, (r: { run_attempt: number }) => { r.run_attempt = 2; }]) {
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    const run = x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "passed", tests: 1 }]);
+    mutate(run as never); await x.flow.reconcile();
+    assert.equal(x.state(), "failed"); assert.ok(!x.checks().includes("completed:success"));
+  } finally { x.close(); }
+}
+// Triggers and eligibility come from the tenant policy: labels, actions, forks, drafts and other bases.
+{
+  const x = await harness({ allowedEventActions: ["labeled", "synchronize"], requiredLabels: ["Bugspray-Suites"] });
+  try {
+    assert.equal((await x.flow.onEvent({ ...x.event, action: "opened" }, "pull_request")).status, "not_triggered", "Actions outside the policy are ignored");
+    assert.equal((await x.flow.onEvent({ ...x.event, action: "synchronize" }, "pull_request")).status, "ineligible_or_superseded", "A required label must be on the PR");
+    x.github.state.pr.labels = [{ name: "bugspray-suites" }];
+    assert.equal((await x.flow.onEvent({ ...x.event, action: "labeled" }, "pull_request")).status, "scheduled", "Adding the label schedules it");
+  } finally { x.close(); }
+}
+for (const mutate of [(pr: { draft: boolean }) => { pr.draft = true; }, (pr: { base: { ref: string } }) => { pr.base.ref = "release"; }, (pr: { head: { repo: { id: number } } }) => { pr.head.repo.id = 1; }]) {
+  const x = await harness();
+  try { mutate(x.github.state.pr as never); assert.equal((await x.flow.onEvent(x.event, "pull_request")).status, "ineligible_or_superseded"); await x.flow.reconcile(); assert.equal(x.github.state.dispatches.length, 0); }
+  finally { x.close(); }
+}
+// A merge to the runner ref mid-flight restarts the request against the new main; it is not a failure.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.github.state.main = "c".repeat(40);
+    x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "passed", tests: 1 }]);
+    await x.flow.reconcile(); assert.notEqual(x.state(), "failed"); assert.ok(!x.checks().includes("completed:success"));
+    await x.flow.reconcile(); assert.equal(x.github.state.dispatches.length, 2, "A fresh request is dispatched against the new runner commit");
+  } finally { x.close(); }
+}
+// The policy's own deadline applies to a run that never reports.
+{
+  const x = await harness({ timeouts: { waitMinutes: 5, evidenceMinutes: 5 } });
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.later(5 * 60 * 1000); await x.flow.reconcile();
+    assert.equal(x.state(), "failed"); assert.equal(String(x.db.prepare("SELECT reason FROM automatic_pr_work").get()?.reason), "ci_evidence_timeout");
+  } finally { x.close(); }
+}
+console.log("Registered suites: tenant policy, generic dispatch inputs, artifact/conclusion results, untrusted runs, label triggers, runner merges and policy deadlines passed; offline only");

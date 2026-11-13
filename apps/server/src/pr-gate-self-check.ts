@@ -1,3 +1,4 @@
+import { routesManifestTree } from "./pr-gate-routes-tree-fixture.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
@@ -164,6 +165,7 @@ globalThis.fetch = async (input, init) => {
   if (url.pathname === "/repos/acme/widgets/issues/42" && method === "PATCH") {
     return Response.json({ number: 42 });
   }
+  const routes = routesManifestTree(url.pathname, "acme/widgets"); if (routes && method === "GET") return routes;
   throw new Error(`Unexpected self-check GitHub request: ${method} ${url.pathname}`);
 };
 
@@ -686,7 +688,8 @@ assert.deepEqual(githubRequests.find(({ method, pathname }) =>
 // connected repository and to the single permission that call needs. `checks: write` cannot reach
 // the issue path and `pull_requests: read` cannot open a check run.
 //
-// Four shapes are expected, one per capability: `checks: write` moves the check run,
+// Five shapes are expected, one per capability: `checks: write` moves the check run,
+// `contents: read` checks the head commit has a router manifest before analysing it,
 // `issues: write` reconciles a linked finding,
 // `pull_requests: read` resolves the head a comment trigger names, and `pull_requests: write`
 // publishes the advisory comment. This list is an allowlist on purpose — a fourth shape, or an
@@ -701,7 +704,7 @@ for (const tokenBody of allTokenBodies) {
 }
 assert.deepEqual(
   [...new Set(allTokenBodies.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
-  ['{"checks":"write"}', '{"issues":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
+  ['{"checks":"write"}', '{"contents":"read"}', '{"issues":"write"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
 );
 
 // Retention bounds the log in age as well as in rate. The prune is throttled to the first write of

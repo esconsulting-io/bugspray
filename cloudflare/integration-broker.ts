@@ -5,6 +5,9 @@ import { createAutomaticRecordsProvider } from "../apps/server/src/automatic-pr-
 import { registryBindingSchema } from "../apps/shared/suite-registry.js";
 import { directRecordsActions, recordsActionsOperationSchema } from "../apps/server/src/records-github-actions.js";
 import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-adapter.js";
+import { brokerDispatchRegistered, brokerPublishRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
+import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
+import { z } from "zod";
 import { jwtVerify, SignJWT } from "jose";
 import type { FindingStatus, GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
 import {
@@ -61,6 +64,8 @@ type BrokerBindings = McpGatewayBindings & {
   BUGSPRAY_GITHUB_WEBHOOK_INSTALLATION_ID?: string;
   // JSON [{ tenantId, installationId, binding }] for several installations; each binding is a GITHUB_WEBHOOK_TENANT_* service.
   BUGSPRAY_GITHUB_WEBHOOK_ROUTES?: string;
+  // JSON allow-list of tenants that may drive the automatic registered-suites check (broker manifest `automaticPr`).
+  BUGSPRAY_AUTOMATIC_PR_TENANTS?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
   BUGSPRAY_GITHUB_APP_SLUG?: string;
@@ -104,6 +109,17 @@ export function githubWebhookRoutes(env: BrokerBindings): GitHubWebhookRoute[] {
       fetcher: typeof fetcher?.fetch === "function" ? fetcher : undefined
     };
   });
+}
+
+/**
+ * Which tenants may use the automatic registered-suites routes, and for registered suites exactly
+ * which installation, repository, workflow and ref. Absent keeps the original Syncly-only pilot so a
+ * broker release cannot change who is allowed before its manifest does. Malformed allows nobody.
+ */
+export function automaticPrTenants(env: Pick<BrokerBindings, "BUGSPRAY_AUTOMATIC_PR_TENANTS">): AutomaticPrTenant[] {
+  if (env.BUGSPRAY_AUTOMATIC_PR_TENANTS === undefined) return [{ tenantId: "syncly", mode: "records-pilot" }];
+  try { return z.array(automaticPrTenantSchema).max(32).parse(JSON.parse(env.BUGSPRAY_AUTOMATIC_PR_TENANTS)); }
+  catch { console.error("BUGSPRAY_AUTOMATIC_PR_TENANTS is invalid; automatic PR routes are disabled."); return []; }
 }
 
 const TRANSACTION_TTL_SECONDS = 10 * 60;
@@ -174,7 +190,7 @@ export default {
           return json(result);
         }
         if (url.pathname === "/internal/github/records-actions") {
-          if (tenant.id !== "syncly") throw badRequest("Records pilot is not enabled for this tenant.");
+          if (!automaticPrTenants(env).some(t => t.tenantId === tenant.id && t.mode === "records-pilot")) throw badRequest("Records pilot is not enabled for this tenant.");
           const installationId = await tenantInstallation(env, tenant.id, body.installationId);
           const repository = githubRepositoryRef(body);
           const operation = recordsActionsOperationSchema.parse(body.operation);
@@ -198,6 +214,7 @@ export default {
           await auditBestEffort(env, tenant.id, ["dispatch", "dispatch-standing"].includes(operation.kind) ? "DISPATCH_RECORDS_CI" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK" : "READ_RECORDS_CI", repository.fullName, 200);
           return json(result);
         }
+        if (url.pathname === "/internal/github/suite-actions") return await registeredSuiteActions(request, env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/suite-evidence") {
           const installationId = await tenantInstallation(env, tenant.id, body.installationId);
           const repository = githubRepositoryRef(body);
@@ -236,6 +253,32 @@ export default {
     ]);
   }
 } satisfies ExportedHandler<BrokerBindings>;
+
+/**
+ * The automatic registered-suites check for a tenant's own repository. Repository, workflow and ref
+ * come from the broker allow-list; the request may only name them to match. Dispatch and success are
+ * re-verified here against GitHub, so a tenant cannot use this as a general Actions dispatcher.
+ */
+async function registeredSuiteActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const entry = automaticPrTenants(env).find((t): t is Extract<AutomaticPrTenant, { mode: "registered-suites" }> => t.tenantId === tenant.id && t.mode === "registered-suites");
+  if (!entry) throw badRequest("Registered suites are not enabled for this tenant.");
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  if (installationId !== entry.installationId || repository.id !== entry.repositoryId || repository.fullName.toLowerCase() !== entry.repository.toLowerCase()) {
+    throw Object.assign(new Error("The repository is not approved for registered suites."), { status: 403 });
+  }
+  const target: RegisteredSuiteTarget = { repositoryId: entry.repositoryId, repository: entry.repository.toLowerCase(), workflow: entry.workflow, ref: entry.ref };
+  const operation = registeredSuiteOperationSchema(target).parse(body.operation);
+  const actions = directRegisteredSuiteActions(githubConfig(env), installationId, target);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(recordsBrokerOperationMs(operation))]);
+  const slug = env.BUGSPRAY_GITHUB_APP_SLUG?.trim();
+  let result: unknown;
+  if (operation.kind === "dispatch-registered") result = await brokerDispatchRegistered(actions, target, operation, signal);
+  else if (operation.kind === "suite-check") result = await brokerPublishRegistered(actions, target, operation, slug ? { login: `${slug}[bot]`, type: "Bot" } : null, signal);
+  else result = await actions(operation, signal);
+  await auditBestEffort(env, tenant.id, operation.kind === "dispatch-registered" ? "DISPATCH_REGISTERED_SUITES" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK" : "READ_REGISTERED_SUITES", repository.fullName, 200);
+  return json(result);
+}
 
 /** Resolve routing only from the authenticated Slack workspace, never a caller-supplied tenant URL. */
 async function forwardSlackAction(request: Request, env: BrokerBindings) {

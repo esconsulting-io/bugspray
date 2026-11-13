@@ -149,6 +149,20 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
   save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy: { ...planningPolicy, scope: { ...planningPolicy.scope, workspaceId: "foreign" } } } });
   assert.notEqual(run("config", "--", externalId).status, 0);
   save(manifest);
+  // A registered-suites policy for this tenant's own repository renders as one reviewed env value.
+  const automaticPrPolicy = { ...JSON.parse(readFileSync(path.join(root, "docs", "examples", "automatic-execution-policy.registered-suites.v3.json"), "utf8")),
+    policyId: `${externalId}/registered-suites/v1`, scope: planningPolicy.scope };
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy, automaticPrEnabled: true, automaticPrPolicy } });
+  assert.equal(run("config", "--", externalId).status, 0);
+  assert.equal(JSON.parse(readConfig(generated(externalId)).vars.BUGSPRAY_AUTOMATIC_PR_POLICY).policyId, `${externalId}/registered-suites/v1`);
+  for (const invalid of [{ ...automaticPrPolicy, scope: { ...automaticPrPolicy.scope, productId: "11111111-1111-4111-8111-111111111111" } },
+    { ...automaticPrPolicy, scope: { ...automaticPrPolicy.scope, repository: "example/other-app" } }, { ...automaticPrPolicy, policyId: "foreign/registered-suites/v1" }]) {
+    save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy, automaticPrPolicy: invalid } });
+    assert.notEqual(run("config", "--", externalId).status, 0, "A policy for another tenant, product or repository is rejected");
+  }
+  save(manifest);
+  assert.equal(run("config", "--", externalId).status, 0);
+  assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_AUTOMATIC_PR_POLICY, undefined, "No policy keeps the Syncly standing-policy path");
 
   assert.deepEqual(external.services, [{ binding: "INTEGRATION_BROKER", service: manifest.integrationBroker.serviceName }]);
   assert.equal(external.vars.BUGSPRAY_HUMAN_AUTH_MODE, "cloudflare-access");

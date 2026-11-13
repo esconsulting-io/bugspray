@@ -47,3 +47,32 @@ The reviewed main v2 policy's `observationSuiteIds` is either the original three
 Every observed suite is bound to the one `records-preview` job. Delivery-policy runner bindings and the request's `suiteIds` follow the policy order; a selection outside it, a duplicate, or a selection without smoke is refused before dispatch and before publication. The runner on main executes promoted suites from its reviewed files with their rehearsal fixtures, against the same Dev Next or selected API PR environment. Only on Dev Next does it accept a connected CRM with writeback; isolated API PRs keep the disconnected-CRM requirement.
 
 Promoted suites own records beyond private views (Accounts, Opportunities, Tasks, dashboards and cards, workflow drafts and triggers). Their result envelope adds `fixtures.runOwned`: one fixed-shape receipt per test with suite, run UUID, the `E2E Test` name marker, actual identity and CRM observation, `ready`, and reserved/cleaned counts. A pass needs every selected promoted suite to have receipts, all ready and fully cleaned, with unique run IDs and the dedicated identity. Lease prefixes are `E2E Test Syncly Pilot <lease>`; the bare historical `Syncly Pilot <lease>` stays admissible for runners that predate the marker.
+
+## Registered suites for any repository
+
+The flow above is not Syncly-specific: only its provider is. A tenant can run its own repository's registered suites through the same `automatic_pr_work` / `suite_plans` / `suite_ci_deliveries` ledger and the same `Bugspray / registered suites` check, using the registered-suites provider (`apps/server/src/registered-suites.ts`). The Syncly pilot keeps its standing v1/v2 policy, preview qualification and human-approval path unchanged; a tenant without a registered-suites policy keeps that path.
+
+**Authority is split between two reviewed manifests**, neither of which tenant users can edit:
+
+- Tenant manifest `suiteInventory.automaticPrPolicy` (rendered to `BUGSPRAY_AUTOMATIC_PR_POLICY`): a schema-v3 policy. Template: [automatic-execution-policy.registered-suites.v3.json](examples/automatic-execution-policy.registered-suites.v3.json). It names the repository and id, base branch, runner workflow/ref/job, trigger actions (`opened`, `reopened`, `ready_for_review`, `synchronize`, `labeled`) and optional `requiredLabels`, observed and mandatory suite ids, the App `dispatcher` bot, `serviceId`/`fixtures` the workflow provides, `resultMode` and wait/evidence deadlines. Its scope must equal the tenant id, its `suiteInventory.productId`, the `planningPolicy` repository and the repository selected in Settings, or the flow stays off.
+- Broker manifest `automaticPr` (rendered to `BUGSPRAY_AUTOMATIC_PR_TENANTS`): `{ tenantId, mode: "registered-suites", installationId, repositoryId, repository, workflow, ref }`. This is the security boundary. The broker takes the repository, workflow and ref only from here, re-reads the PR head and runner ref before every dispatch, dispatches a request at most once, and publishes success only after reading a completed, successful, App-dispatched, first-attempt run of that workflow for that exact request (and a full pass in its report when one is uploaded). Syncly is `{ tenantId: "syncly", mode: "records-pilot" }`; when `automaticPr` is absent the broker allows exactly that, so releasing the broker changes nothing before the manifest does.
+
+**Workflow contract.** The workflow lives on the runner ref (normally the default branch) and takes the same inputs as the Syncly runner:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      profile: { required: true, type: string }              # always "bugspray"
+      request_json: { required: true, type: string }         # the immutable SuiteCiRequest
+      standing_policy_json: { required: true, type: string } # { kind: "registered-suites", policyId, policyDigest }
+run-name: Bugspray request ${{ fromJSON(inputs.request_json).requestId }}
+```
+
+The request carries the PR number, candidate `identity.candidate.headCommit`, every observed `suiteIds` entry (one dispatch per request, because the delivery ledger is one request per dispatch; fan out with a matrix) and the expected `environment`. That environment has no public origin: `origin: "runner-local"`, one `source: "candidate"` service (the policy `serviceId`) at the candidate commit, and the policy fixtures. The workflow checks out the candidate, starts the stack on its own runner, and uploads artifact `bugspray-ci-<requestId>` containing `result.json` in `suiteCiResultSchema` shape (`apps/shared/suite-ci.ts`): `runId`/`runAttempt` of this run, `artifactUrl` `https://github.com/<repo>/actions/runs/<runId>/attempts/<runAttempt>`, and `before`/`after` environments as observed, with `servedCommit` read from the running app. Anything other than the requested environment invalidates the evidence. A pass needs executed tests and no skips.
+
+With `resultMode: "artifact"` the result is required. With `"conclusion"` it is optional and, when absent, the run conclusion stands in for every suite. Only `success` can pass: cancelled, skipped, neutral, timed-out, re-run or foreign-actor runs, a result that claims a pass for a failed run, or missing evidence after the deadline are failures. Results are pulled through the GitHub App; there is no inbound callback.
+
+Each suite in `.bugspray/suites.json` must use runner `{ provider: "github-actions", workflow: <policy workflow>, job: <policy job>, suite: <its id> }`, and any `environment` entry must name the policy `serviceId` with `revision: "candidate"`. Suites the policy does not observe are not dispatched.
+
+The PR quality gate's route analysis needs a Vue router manifest (`src/router/routes.ts`). On a repository without one, the gate concludes **neutral — Route analysis not applicable** at once instead of queueing an analysis container.

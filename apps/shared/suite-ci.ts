@@ -10,8 +10,10 @@ const revision = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64}|sha256:[a-f0-9]
 const origin = z.string().max(300).refine(v => {
   try { const u = new URL(v); return u.protocol === "https:" && u.origin === v && !u.username && !u.password; } catch { return false; }
 }, "Use an exact HTTPS origin, without path, credentials, query or fragment.");
+// "runner-local": the suites ran against a stack the CI job started on its own runner, with no public origin.
+export const RUNNER_LOCAL_ORIGIN = "runner-local";
 export const suiteCiEnvironmentSchema = z.object({
-  origin, deploymentId: label,
+  origin: z.union([origin, z.literal(RUNNER_LOCAL_ORIGIN)]), deploymentId: label,
   services: z.array(z.object({ service: key, repository: registryRepository, revision,
     servedCommit: registryBindingSchema.shape.candidateCommit, source: z.enum(["candidate", "compatible-baseline"]) }).strict()).min(1).max(30)
     .refine(v => new Set(v.map(s => s.service)).size === v.length, "Duplicate services."),

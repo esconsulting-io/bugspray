@@ -1,3 +1,4 @@
+import { routesManifestTree } from "./pr-gate-routes-tree-fixture.js";
 // The pull request quality gate on a brokered tenant.
 //
 // Every other gate self-check hands the deployment a GitHub App config, which is exactly why the
@@ -160,6 +161,8 @@ assert.equal(githubAppConfig(tenantBindings), null, "a brokered tenant holds no 
 // GitHub, as the broker sees it.
 // ---------------------------------------------------------------------------
 
+// Whether the repository has the Vue router manifest the route analysis reads.
+let routesManifestPresent = true;
 const tokenRequests: Array<Record<string, unknown> | null> = [];
 const githubCalls: string[] = [];
 const checkRuns = new Map<number, { id: number; head_sha: string; name: string; external_id: string; status: string; conclusion: string | null }>();
@@ -206,6 +209,7 @@ globalThis.fetch = async (input, init) => {
       ? [{ filename: "src/features/revenue/totals.ts" }]
       : []);
   }
+  const routes = routesManifestTree(url.pathname, "acme/widgets", routesManifestPresent); if (routes && method === "GET") return routes;
   const tarball = url.pathname.match(/^\/repos\/acme\/widgets\/tarball\/([0-9a-f]+)$/);
   if (tarball && method === "GET") {
     return new Response(null, {
@@ -457,6 +461,7 @@ assert.ok(
   "the changed files were listed through the broker rather than directly"
 );
 
+const tokensBeforeArchive = tokenRequests.length;
 const archive = await github.fetchTarball(repositoryRef, "b".repeat(40));
 assert.equal(archive.headers.get("content-type"), "application/gzip");
 assert.deepEqual(
@@ -470,6 +475,7 @@ assert.ok(
 );
 assert.equal(archiveAuthorization, null, "the installation token is not carried to the archive host");
 assert.ok(githubCalls.includes(`GET /repos/acme/widgets/tarball/${"b".repeat(40)}`));
+const tokensAfterArchive = tokenRequests.length;
 
 // ---------------------------------------------------------------------------
 // What the broker minted on the tenant's behalf.
@@ -477,7 +483,8 @@ assert.ok(githubCalls.includes(`GET /repos/acme/widgets/tarball/${"b".repeat(40)
 
 // Token scoping survives the extra hop: the broker mints the same narrow tokens the self-hosted
 // path does, one repository each, and never issue write. Reading the tree adds `contents: read`
-// and nothing else -- it is a read of one repository, not a key to the installation.
+// and nothing else -- it is a read of one repository, not a key to the installation. The routes
+// manifest preflight is the same `contents: read` scope.
 assert.ok(tokenRequests.length > 0);
 for (const tokenBody of tokenRequests) {
   assert.ok(tokenBody, "no installation token is minted without a scope");
@@ -487,7 +494,7 @@ assert.deepEqual(
   [...new Set(tokenRequests.map((tokenBody) => JSON.stringify(tokenBody!.permissions)))].sort(),
   ['{"checks":"write"}', '{"contents":"read"}', '{"pull_requests":"read"}', '{"pull_requests":"write"}']
 );
-const archiveTokens = tokenRequests.filter(
+const archiveTokens = tokenRequests.slice(tokensBeforeArchive, tokensAfterArchive).filter(
   (tokenBody) => JSON.stringify(tokenBody?.permissions) === '{"contents":"read"}'
 );
 assert.equal(archiveTokens.length, 1, "the archive minted exactly one token");
@@ -506,6 +513,7 @@ assert.deepEqual(
   [
     "CREATE_GITHUB_CHECK_RUN",
     "CREATE_GITHUB_PR_COMMENT",
+    "READ_GITHUB_MANIFEST",
     "READ_GITHUB_TARBALL",
     "UPDATE_GITHUB_CHECK_RUN",
     "UPDATE_GITHUB_PR_COMMENT"
@@ -830,6 +838,30 @@ for (const [upstreamStatus, expectedStatus, expectedMessage] of [
 }
 assert.equal(tenantDatabase.prepare("SELECT github_repository FROM settings WHERE id = 1").get()?.github_repository,
   "acme/widgets");
+
+// A repository without a Vue router manifest (an API, a Python service) concludes neutral at once,
+// with the reason, instead of queueing an analysis container that has nothing to read.
+routesManifestPresent = false;
+queuedRunnerJobs.length = 0;
+const nonVue = await deliver("pull_request", {
+  action: "labeled",
+  number: 5150,
+  label: { name: "bugspray" },
+  pull_request: { number: 5150, html_url: "https://github.com/acme/widgets/pull/5150", head: { sha: "e".repeat(40) } },
+  repository: { id: repository.id, full_name: repository.full_name },
+  installation
+});
+assert.equal(nonVue.status, 202, JSON.stringify(nonVue.body));
+assert.equal(queuedRunnerJobs.length, 0, "no analysis job is queued for a repository without a router manifest");
+const nonVueRun = tenantDatabase.prepare("SELECT status, conclusion, summary, error FROM pr_runs WHERE id = ?").get(String(nonVue.body.prRunId)) as
+  { status: string; conclusion: string; summary: string; error: string | null };
+assert.equal(nonVueRun.status, "completed");
+assert.equal(nonVueRun.conclusion, "neutral", "a repository the analysis does not apply to is neither passed nor failed");
+assert.match(nonVueRun.summary, /No Vue router manifest \(`src\/router\/routes\.ts`\)/);
+assert.equal(nonVueRun.error, null, "not applying is not an analysis error");
+assert.equal(checkRuns.get(Number(nonVue.body.checkRunId))?.conclusion, "neutral", "the check run concluded neutral on GitHub");
+assert.equal(tenantDatabase.prepare("SELECT COUNT(*) AS count FROM runner_jobs WHERE pr_run_id = ?").get(String(nonVue.body.prRunId))?.count, 0);
+routesManifestPresent = true;
 
 server.close();
 globalThis.fetch = originalFetch;
