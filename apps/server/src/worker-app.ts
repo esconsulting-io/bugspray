@@ -3680,17 +3680,50 @@ export async function sweepWorkerPrGateRuns(env: BugsprayBindings, options: { no
 /**
  * Concludes the gate run a finished replay belongs to. Best effort: the runner has already
  * recorded its result, and a GitHub outage must not turn that into a failed callback.
+ *
+ * A run left open by this callback gets a settle check through the queue a little later. Replays
+ * run side by side now, so the last ones report within moments of each other, and the settle that
+ * should conclude the run can fail on a transient GitHub or broker error; that used to leave the
+ * check in progress until the five-minute cron (snc-spa#3836: 3m28 after the last replay). The
+ * queued check costs one evaluation when the run has moved on, and its failures are retried.
  */
 async function settleWorkerPrGateRun(env: BugsprayBindings, reproRunId: string) {
+  let prRunId: string | null = null;
   try {
     const prRun = await prGateRunForReproRun(env, reproRunId);
     if (!prRun) return;
+    prRunId = prRun.id;
     const connection = await readPrGateConnection(env);
     if (!connection) return;
-    await settlePrGateRun(env, connection, prRun, (settled) => publishWorkerPrGateComment(env, connection, settled));
+    const settled = await settlePrGateRun(env, connection, prRun, (run) => publishWorkerPrGateComment(env, connection, run));
+    if (settled.status !== "running") return;
   } catch (error) {
     console.warn("Could not conclude the pull request gate run", error);
   }
+  if (!prRunId) return;
+  try {
+    await env.REPRO_QUEUE.send(
+      { kind: "pr-gate-settle", tenantId: env.BUGSPRAY_TENANT_ID, prRunId },
+      { delaySeconds: PR_GATE_SETTLE_RECHECK_SECONDS }
+    );
+  } catch (error) {
+    console.warn("Could not queue a settle check for the pull request gate run", error);
+  }
+}
+
+/** How long after a replay reports its gate run is checked again, if that report left it open. */
+const PR_GATE_SETTLE_RECHECK_SECONDS = 15;
+
+/**
+ * The queued settle check. Unlike the callback's attempt it throws, so the queue retries a
+ * transient failure instead of leaving the run for the cron.
+ */
+export async function settleWorkerPrGateRunById(env: BugsprayBindings, prRunId: string) {
+  const prRun = await getPrRun(env, prRunId);
+  if (!prRun || prRun.status !== "running") return;
+  const connection = await readPrGateConnection(env);
+  if (!connection) return;
+  await settlePrGateRun(env, connection, prRun, (run) => publishWorkerPrGateComment(env, connection, run));
 }
 
 function invalidString(field: string): never {
