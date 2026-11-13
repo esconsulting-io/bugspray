@@ -110,6 +110,7 @@ import {
   runnerQueueState,
   runnerTokenExpiration,
   makeRunnerToken,
+  runnerJobSharesProfile,
   wakeQueuedRunnerJobs,
   type SqlValue,
   statement,
@@ -5915,7 +5916,11 @@ function registerInternalRunnerRoutes(
         finding.url,
         runRow.verification_target_url ? String(runRow.verification_target_url) : null
       );
-      automaticReauth = await readAutomaticReauth(env, profileRow);
+      // A replay running beside others on this profile gets the stored session and nothing that
+      // could replace it: a login here would sign the other browsers out mid-run.
+      automaticReauth = await runnerJobSharesProfile(env.DB, String(job.id))
+        ? undefined
+        : await readAutomaticReauth(env, profileRow);
     }
     const settings = await getSettings();
     await run(
@@ -6047,6 +6052,11 @@ function registerInternalRunnerRoutes(
         await completeAuthValidation(env, job, outcome, error);
         await wakeWorkerRunners(env);
         return res.json({ completed: true });
+      }
+      if (outcome === "failed_to_run" && error && SHARED_SESSION_REJECTED.test(error) &&
+        await runnerJobSharesProfile(env.DB, String(job.id))) {
+        await retryWorkerReplayWithProfile(env, job, error);
+        return res.json({ completed: true, retried: true });
       }
       const runRow = await first(env.DB, "SELECT * FROM repro_runs WHERE id = ?", [String(job.repro_run_id)]);
       if (!runRow) throw new HttpError(404, "Repro run no longer exists.");
@@ -6299,6 +6309,32 @@ function registerInternalRunnerRoutes(
       res.json({ completed: true });
     })
   );
+}
+
+/** How the runner reports a stored session the application sent back to its login page. */
+const SHARED_SESSION_REJECTED = /redirected to the login page/;
+
+/**
+ * Runs a shared replay again on its own, now allowed to log in, after the stored session it was
+ * given was rejected. The replay never ran (the session is checked before the script), so this is
+ * the same repro run with a new runner job rather than a new result. Only the first attempt shares
+ * (`sharesProfile`), so this happens at most once per replay.
+ */
+async function retryWorkerReplayWithProfile(env: BugsprayBindings, job: RunnerJobRow, error: string) {
+  const finished = await run(
+    env.DB,
+    "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
+    [nowIso(), error, job.id]
+  );
+  if (!Number(finished.meta.changes || 0)) return;
+  await run(
+    env.DB,
+    "UPDATE repro_runs SET runner_status = 'queued', runner_started_at = NULL WHERE id = ? AND finished_at IS NULL",
+    [String(job.repro_run_id)]
+  );
+  const retry = await createRunnerJob(env, { kind: "repro", reproRunId: String(job.repro_run_id) });
+  await env.REPRO_QUEUE.send(runnerQueueMessage(env, retry));
+  await wakeWorkerRunners(env);
 }
 
 /**

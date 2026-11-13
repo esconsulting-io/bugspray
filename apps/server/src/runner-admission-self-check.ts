@@ -6,6 +6,7 @@ import {
   claimRunnerSlot,
   hashToken,
   runnerCapacityAvailable,
+  runnerJobSharesProfile,
   wakeQueuedRunnerJobs,
   type BugsprayBindings,
   type RunnerQueueMessage,
@@ -41,7 +42,7 @@ exec(`INSERT INTO auth_profiles (id, name, login_url, verify_url, created_at, up
   VALUES ('profile_app', 'App user', 'https://app.example.com/login', 'https://app.example.com/home', ?, ?)`, at(0), at(0));
 exec(`INSERT INTO findings (id, title, description, severity, status, repro_steps, requires_auth, auth_profile_id, created_at, updated_at)
   VALUES ('finding_app', 'Behind login', 'd', 5.0, 'fixed', '[]', 1, 'profile_app', ?, ?)`, at(0), at(0));
-for (const [id, number] of [["pr_run_gate", 7], ["pr_run_gate_next", 8]] as const) {
+for (const [id, number] of [["pr_run_gate", 7], ["pr_run_gate_next", 8], ["pr_run_parallel", 9]] as const) {
   exec(`INSERT INTO pr_runs (id, repository_id, repository, pull_request_number, pull_request_url, head_sha, trigger_source,
     status, created_at, updated_at) VALUES (?, 456, 'acme/widgets', ?, ?, ?, 'label', 'running', ?, ?)`,
   id, number, `https://github.com/acme/widgets/pull/${number}`, "a".repeat(40), at(0), at(0));
@@ -122,5 +123,47 @@ exec("UPDATE runner_jobs SET token_expires_at = ? WHERE id = 'job_lost_gate'", a
 queueRepro("job_after_lost");
 assert.equal(await runnerCapacityAvailable(d1, "job_after_lost"), true);
 
+// Gate replays only reuse the stored session, so several run on one profile at once; anything that
+// may log in still keeps the profile to itself, in both directions.
+exec("UPDATE runner_jobs SET status = 'finished' WHERE status != 'finished'");
+for (const id of ["f_parallel_1", "f_parallel_2", "f_parallel_3", "f_parallel_4"]) {
+  exec(`INSERT INTO findings (id, title, description, severity, status, repro_steps, requires_auth, auth_profile_id, created_at, updated_at)
+    VALUES (?, 'Behind login', 'd', 5.0, 'fixed', '[]', 1, 'profile_app', ?, ?)`, id, at(0), at(0));
+}
+/** A replay of one finding for the parallel gate run. */
+function queueParallelReplay(id: string, findingId: string) {
+  order += 1;
+  exec("INSERT INTO repro_runs (id, finding_id, started_at, runner_status) VALUES (?, ?, ?, 'queued')", `repro_${id}`, findingId, at(0));
+  exec(`INSERT INTO runner_jobs (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, 'queued', ?, ?, ?)`, id, `repro_${id}`, `hash_${id}`, at(15), at(-60 + order));
+  exec(`INSERT INTO pr_run_replays (pr_run_id, finding_id, route_path, selected_status, selection, repro_run_id, created_at)
+    VALUES ('pr_run_parallel', ?, '/home', 'fixed', 'replayed', ?, ?)`, findingId, `repro_${id}`, at(0));
+}
+queueParallelReplay("job_share_1", "f_parallel_1");
+queueParallelReplay("job_share_2", "f_parallel_2");
+queueParallelReplay("job_share_3", "f_parallel_3");
+assert.equal(await runnerJobSharesProfile(d1, "job_share_1"), true);
+assert.equal(await runnerJobSharesProfile(d1, "job_after_lost"), false, "an ordinary repro run may log in");
+sent.length = 0;
+assert.equal(await wakeQueuedRunnerJobs(env), 3, "every waiting replay on the profile is woken together");
+assert.deepEqual(sent.map((message) => message.jobId), ["job_share_1", "job_share_2", "job_share_3"]);
+for (const message of sent) {
+  assert.equal(await claimRunnerSlot(d1, message.jobId, false, Date.now(), await hashToken(message.token)), "claimed",
+    `${message.jobId} runs beside the other replays`);
+}
+assert.equal(await runnerCapacityAvailable(d1, "job_after_lost"), false, "nothing that may log in joins them");
+
+// A replay whose shared session was rejected runs again on its own and may log in. Its retry is a
+// second job for the same repro run, and only a replay's first attempt shares.
+exec("UPDATE runner_jobs SET status = 'finished' WHERE id = 'job_share_1'");
+order += 1;
+exec(`INSERT INTO runner_jobs (id, kind, repro_run_id, status, token_hash, token_expires_at, created_at)
+  VALUES ('job_share_1_retry', 'repro', 'repro_job_share_1', 'queued', 'hash_retry', ?, ?)`, at(15), at(-60 + order));
+assert.equal(await runnerJobSharesProfile(d1, "job_share_1_retry"), false);
+assert.equal(await runnerCapacityAvailable(d1, "job_share_1_retry"), false, "it waits for the shared replays to finish");
+exec("UPDATE runner_jobs SET status = 'finished' WHERE id IN ('job_share_2', 'job_share_3')");
+assert.equal(await claimRunnerSlot(d1, "job_share_1_retry", false, Date.now(), "hash_retry"), "claimed");
+queueParallelReplay("job_share_late", "f_parallel_4");
+assert.equal(await runnerCapacityAvailable(d1, "job_share_late"), false, "and no shared replay joins the one that may log in");
 sqlite.close();
 console.log("Runner admission self-check passed");

@@ -1458,6 +1458,94 @@ assert.equal(workflowDelivery.status, 202, await workflowDelivery.clone().text()
 assert.deepEqual(previewWakes(wokenRunId).map((message) => message.poll), [false]);
 globalThis.fetch = gateFetch;
 
+// ---------------------------------------------------------------------------
+// Replays share their auth profile, and never log in while they do
+// ---------------------------------------------------------------------------
+
+addFinding({
+  id: "f_workflow_second",
+  title: "Workflow footer blank",
+  url: "https://app.example.com/workflows/77aa",
+  status: "fixed",
+  withScript: true,
+  authProfileId: "profile_app"
+});
+database.prepare("UPDATE auth_profiles SET automatic_reauth_credentials = ?, automatic_reauth_origins = '[]' WHERE id = 'profile_app'")
+  .run(await encryptJson(bindings.BUGSPRAY_DATA_KEY, { username: "replayer@example.com", password: "replay-password" }));
+// Only this section's jobs hold the pool.
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE status IN ('queued', 'starting', 'running')").run();
+
+const latestToken = (jobId: string) => queued.filter((entry) => entry.jobId === jobId).at(-1)!.token;
+const runnerHeaders = (jobId: string) => ({ Authorization: `Bearer ${latestToken(jobId)}`, "X-Bugspray-Tenant": tenantId });
+const jobsFor = (reproRunId: string) => database.prepare(
+  "SELECT id, status FROM runner_jobs WHERE repro_run_id = ? ORDER BY created_at, rowid"
+).all(reproRunId) as Array<{ id: string; status: string }>;
+async function jobBundle(jobId: string) {
+  const response = await fetch(`${origin}/api/internal/repro-runs/${jobId}/bundle`, { headers: runnerHeaders(jobId) });
+  assert.equal(response.status, 200, await response.clone().text());
+  return await response.json() as { storageState?: unknown; automaticReauth?: { username: string } };
+}
+async function completeJob(jobId: string, body: Record<string, unknown>) {
+  const response = await fetch(`${origin}/api/internal/repro-runs/${jobId}/complete`, {
+    method: "POST",
+    headers: { ...runnerHeaders(jobId), "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  return await response.json() as { retried?: boolean };
+}
+
+const sharedRunId = await trigger(1060, "8a".repeat(20));
+const shared = await startReplays(sharedRunId, {
+  previewUrl: "https://pr-1060.next.syncly-dev.net",
+  impact: impact({ coverage: "covered", paths: ["/workflows/:uuid"] })
+});
+const firstReplay = replayFor(shared, "f_workflow_fixed");
+const secondReplay = replayFor(shared, "f_workflow_second");
+const [firstJob] = jobsFor(firstReplay.reproRunId!);
+const [secondJob] = jobsFor(secondReplay.reproRunId!);
+
+// Both replays drive the same stored session, at the same time.
+assert.equal(await claimRunnerSlot(bindings.DB, firstJob!.id, false, Date.now(), await hashToken(latestToken(firstJob!.id))), "claimed");
+assert.equal(await claimRunnerSlot(bindings.DB, secondJob!.id, false, Date.now(), await hashToken(latestToken(secondJob!.id))), "claimed",
+  "a second replay on the profile starts beside the first");
+// They get the cookies but not the credentials, so neither can sign the other out.
+const sharedBundle = await jobBundle(firstJob!.id);
+assert.ok(sharedBundle.storageState, "a shared replay reuses the stored session");
+assert.equal(sharedBundle.automaticReauth, undefined, "and cannot log in");
+
+// The stored session was rejected. The replay never ran, so it is retried on its own, allowed to
+// log in, rather than reported as a failure to run.
+const rejected = await completeJob(firstJob!.id, {
+  outcome: "failed_to_run",
+  summary: "Authentication state is invalid.",
+  error: "Authentication validation redirected to the login page.",
+  exitCode: null,
+  artifactIds: []
+});
+assert.equal(rejected.retried, true);
+const firstJobs = jobsFor(firstReplay.reproRunId!);
+assert.deepEqual(firstJobs.map((job) => job.status), ["finished", "queued"]);
+const retryJob = firstJobs[1]!;
+assert.equal(reproRow(firstReplay.reproRunId!).finished_at, null, "the replay is still pending");
+assert.equal((await readPrRun(sharedRunId)).status, "running");
+// It waits for the shared replay still on the profile, then gets it, with the credentials.
+assert.equal(await claimRunnerSlot(bindings.DB, retryJob.id, false, Date.now(), await hashToken(latestToken(retryJob.id))), "no_capacity");
+await completeJob(secondJob!.id, { outcome: "not_reproduced", summary: "Footer present.", exitCode: 0, artifactIds: [] });
+assert.equal(await claimRunnerSlot(bindings.DB, retryJob.id, false, Date.now(), await hashToken(latestToken(retryJob.id))), "claimed");
+assert.equal((await jobBundle(retryJob.id)).automaticReauth?.username, "replayer@example.com");
+// A retry that is rejected too is a real failure: it is not retried again.
+const rejectedAgain = await completeJob(retryJob.id, {
+  outcome: "failed_to_run",
+  summary: "Authentication state is invalid.",
+  error: "Authentication validation redirected to the login page.",
+  exitCode: null,
+  artifactIds: []
+});
+assert.equal(rejectedAgain.retried, undefined);
+assert.equal(jobsFor(firstReplay.reproRunId!).length, 2);
+assert.equal(reproRow(firstReplay.reproRunId!).outcome, "failed_to_run");
+
 server.close();
 globalThis.fetch = originalFetch;
 database.close();
