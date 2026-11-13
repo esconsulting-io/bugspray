@@ -27,7 +27,7 @@ import {
 import { classifyUncoveredChange } from "./route-impact.js";
 import { buildPrGateComment } from "./pr-gate-comment.js";
 import { getPrRun } from "./pr-gate.js";
-import { recoverWorkerPrGateAnalysis, resumeWorkerPrGatePreviewWait } from "./worker-app.js";
+import { recoverWorkerPrGateAnalysis, resumeWorkerPrGatePreviewWait, settleWorkerPrGateRunById } from "./worker-app.js";
 import { createWorkerApp, startWorkerFixVerification, sweepWorkerPrGateRuns } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -1545,6 +1545,58 @@ const rejectedAgain = await completeJob(retryJob.id, {
 assert.equal(rejectedAgain.retried, undefined);
 assert.equal(jobsFor(firstReplay.reproRunId!).length, 2);
 assert.equal(reproRow(firstReplay.reproRunId!).outcome, "failed_to_run");
+
+// ---------------------------------------------------------------------------
+// The last replays report together, and the run still concludes
+// ---------------------------------------------------------------------------
+
+database.prepare("UPDATE runner_jobs SET status = 'finished' WHERE status IN ('queued', 'starting', 'running')").run();
+const forecastPair = async (pullRequestNumber: number, headSha: string) => {
+  const prRunId = await trigger(pullRequestNumber, headSha);
+  const detail = await startReplays(prRunId, { previewUrl: `https://pr-${pullRequestNumber}.next.syncly-dev.net`, impact: forecastImpact });
+  const reproRunIds = replayedReplays(detail).map((replay) => replay.reproRunId!);
+  // Reports come from containers that are running, not from jobs still waiting for a slot.
+  for (const reproRunId of reproRunIds) {
+    database.prepare("UPDATE runner_jobs SET status = 'running' WHERE repro_run_id = ?").run(reproRunId);
+  }
+  return { prRunId, reproRunIds };
+};
+
+// Two replays report at the same moment. Whichever reads last sees both results and concludes.
+const together = await forecastPair(1070, "9a".repeat(20));
+assert.ok(together.reproRunIds.length >= 2, "the run replays at least two findings");
+await Promise.all(together.reproRunIds.map((reproRunId) => finishReplay(reproRunId, "not_reproduced")));
+assert.equal((await readPrRun(together.prRunId)).status, "completed", "concurrent final reports conclude the run");
+
+// The final report's settle fails on GitHub. The run is not left for the cron: the callback queued
+// a check that settles it again.
+const failing = await forecastPair(1071, "9b".repeat(20));
+const [earlier, ...rest] = failing.reproRunIds;
+await finishReplay(earlier!, "not_reproduced");
+let failCheckRunUpdates = true;
+const settleFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (failCheckRunUpdates && url.origin === githubApiUrl && (init?.method || "GET") === "PATCH" &&
+    /\/check-runs\/\d+$/.test(url.pathname)) {
+    return Response.json({ message: "Server Error" }, { status: 502 });
+  }
+  return settleFetch(input, init);
+};
+const queuedBeforeFailure = queued.length;
+for (const reproRunId of rest) await finishReplay(reproRunId, "not_reproduced");
+assert.equal((await readPrRun(failing.prRunId)).status, "running", "GitHub refused the conclusion");
+const settleChecks = (queued.slice(queuedBeforeFailure) as unknown as Array<{ kind?: string; prRunId?: string }>)
+  .filter((message) => message.kind === "pr-gate-settle" && message.prRunId === failing.prRunId);
+assert.ok(settleChecks.length >= 1, "the callback queued a settle check");
+// A queued check that also fails throws, so the queue retries it.
+await assert.rejects(settleWorkerPrGateRunById(bindings, failing.prRunId));
+failCheckRunUpdates = false;
+await settleWorkerPrGateRunById(bindings, failing.prRunId);
+assert.equal((await readPrRun(failing.prRunId)).status, "completed", "the retried check concludes the run");
+// Once concluded, a late check changes nothing.
+await settleWorkerPrGateRunById(bindings, failing.prRunId);
+globalThis.fetch = settleFetch;
 
 server.close();
 globalThis.fetch = originalFetch;

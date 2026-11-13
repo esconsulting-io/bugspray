@@ -60,7 +60,10 @@ export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; 
 export type SlackActionQueueMessage = { kind: "slack-action"; tenantId: string; actionId: string; jobId?: never; token?: never };
 /** Re-checks a gate run holding its replays for the preview; `poll` messages schedule the next check. */
 export type PrGatePreviewQueueMessage = { kind: "pr-gate-preview"; tenantId: string; prRunId: string; poll: boolean; jobId?: never; token?: never };
-export type ReproQueueMessage = RunnerQueueMessage | AutomaticPrQueueMessage | SlackActionQueueMessage | PrGatePreviewQueueMessage;
+/** Settles a gate run again after a replay report left it open. */
+export type PrGateSettleQueueMessage = { kind: "pr-gate-settle"; tenantId: string; prRunId: string; jobId?: never; token?: never };
+export type ReproQueueMessage =
+  RunnerQueueMessage | AutomaticPrQueueMessage | SlackActionQueueMessage | PrGatePreviewQueueMessage | PrGateSettleQueueMessage;
 export type RunnerQueueMessage = {
   kind?: "runner";
   jobId: string;
