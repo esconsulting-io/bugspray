@@ -6,6 +6,7 @@ import type { SuiteCiReceipt, SuiteCiReport } from "../../shared/suite-ci-delive
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import { checkSuiteCiRequest, correlateSuiteCiResult, parseSuiteCiArtifact, suiteCiValueDigest, type SuiteCiCurrent } from "./suite-ci.js";
 import { suiteCiReadiness } from "./suite-ci-readiness.js";
+import { failureCode } from "./automatic-pr-evidence.js";
 
 export type SuiteCiTransport = {
   // Implement using an authorized CI provider; never interpret manifest locators as commands.
@@ -71,10 +72,15 @@ export function createSuiteCiDelivery(context: {
   async function deliveryState(id: string, token: string, state: string, blockers: string[] = []) {
     await store.batch([{ sql: `UPDATE suite_ci_deliveries SET delivery_status=?,blockers_json=? WHERE ${where} AND request_id=? AND claim_token=? AND delivery_status='reserved'`, values: [state, JSON.stringify(blockers), ...values, id, token] }]);
   }
+  // The blocker stays generic on the check; the log keeps the coded cause so an operator can find it.
+  const unavailable = (blocker: string, pr: number) => (error: unknown) => {
+    console.warn("Suite CI state unavailable", { blocker, pr, cause: failureCode(error) });
+    return { status: "blocked" as const, blockers: [blocker] };
+  };
   return {
     async dispatch(requestJson: string) {
       const request = parseSuiteCiArtifact(suiteCiRequestSchema, requestJson); checkScope(request);
-      const current = await active(request).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      const current = await active(request).catch(unavailable("ci_current_state_unavailable", request.pullRequestNumber));
       if (current.status !== "available") return current;
       const blockers = await readiness(request).catch(() => ["ci_readiness_unavailable"]);
       const token = crypto.randomUUID();
@@ -122,13 +128,13 @@ export function createSuiteCiDelivery(context: {
       const json = read.json;
       if (json === null) return { status: "pending" as const };
       const result = parseSuiteCiArtifact(suiteCiResultSchema, json);
-      let latest = await readCurrentState(request.pullRequestNumber).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      let latest = await readCurrentState(request.pullRequestNumber).catch(unavailable("ci_current_state_unavailable", request.pullRequestNumber));
       if (latest.status !== "available") return latest;
       let correlated = await correlateSuiteCiResult({ request: JSON.stringify(request), result: json, current: latest.current });
       if (correlated.status === "rejected" || correlated.status === "duplicate") return correlated;
       const blockers = correlated.status === "superseded" ? [] : await readiness(request).catch(() => ["ci_readiness_unavailable"]);
       // Refresh once more after asynchronous readiness reads; do not persist a stale success.
-      latest = await readCurrentState(request.pullRequestNumber).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      latest = await readCurrentState(request.pullRequestNumber).catch(unavailable("ci_current_state_unavailable", request.pullRequestNumber));
       if (latest.status !== "available") return latest;
       correlated = await correlateSuiteCiResult({ request: JSON.stringify(request), result: json, current: latest.current });
       if (correlated.status === "rejected" || correlated.status === "duplicate") return correlated;
@@ -151,7 +157,7 @@ export function createSuiteCiDelivery(context: {
     async report(rawPr: number): Promise<SuiteCiReport> {
       const pr = prSchema.parse(rawPr);
       const rows = await store.all(`SELECT * FROM suite_ci_deliveries WHERE ${where} AND pull_request_number=? ORDER BY created_at DESC,request_id LIMIT 31`, [...values, pr]);
-      const latest = await readCurrentState(pr).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      const latest = await readCurrentState(pr).catch(unavailable("ci_current_state_unavailable", pr));
       const attempts = [];
       for (const stored of rows.slice(0, 30)) {
         const request = parseSuiteCiArtifact(suiteCiRequestSchema, String(stored.request_json)); checkScope(request);
@@ -167,7 +173,7 @@ export function createSuiteCiDelivery(context: {
         attempts.push({ request, suites, deliveryStatus: String(stored.delivery_status), status, receipt, blockers: check.status === "blocked" ? check.blockers : blockers,
           evidenceDigest: stored.receipt_digest == null ? null : String(stored.receipt_digest) });
       }
-      const finalCurrent = await readCurrentState(pr).catch(() => ({ status: "blocked" as const, blockers: ["ci_current_state_unavailable"] }));
+      const finalCurrent = await readCurrentState(pr).catch(unavailable("ci_current_state_unavailable", pr));
       for (const attempt of attempts) {
         const finalCheck = finalCurrent.status === "available" ? await checkSuiteCiRequest(attempt.request, finalCurrent.current) : finalCurrent;
         if (finalCheck.status !== "current") {
