@@ -52,6 +52,20 @@ try {
     assert.deepEqual(await delayed("current", 46000, () => service.collect(request.requestId)), { status: "blocked", blockers: ["ci_current_state_unavailable"] }, "compound validation remains bounded");
     assert.deepEqual(await delayed("result", 16000, () => service.collect(request.requestId)), { status: "blocked", blockers: ["ci_evidence_unavailable"] }, "individual provider reads retain their shorter deadline");
     assert.equal((await service.report(request.pullRequestNumber)).attempts[0].receipt?.status, "passed", "timeouts preserve the recorded receipt");
+    {
+      // A result artifact GitHub is still finalizing (or a GitHub 5xx) leaves the attempt pending; a refusal still blocks.
+      const original = service; let failure = "records_artifact_not_ready";
+      const flaky = createSuiteCiDelivery({ scope: f.scope, store, now: () => f.time, readInventory: binding => registry.read(binding),
+        readCurrent: async () => ({ status: "available", current: { ...request, observationSuiteIds: request.suiteIds, requiredSuiteIds: ["syncly-smoke"] } }),
+        readPolicy: async () => f.control.policy,
+        attest: async () => ({ observedAt: new Date(f.time).toISOString(), expiresAt: new Date(f.time + 60000).toISOString(), ready: true, environment: request.environment }),
+        transport: { dispatch: async () => {}, readResult: async () => { throw new Error(failure); } } });
+      assert.deepEqual(await flaky.collect(request.requestId), { status: "pending" }, "an unfinished artifact is retried");
+      failure = "records_github_http_502"; assert.deepEqual(await flaky.collect(request.requestId), { status: "pending" }, "a GitHub 5xx is retried");
+      failure = "records_github_http_404"; assert.deepEqual(await flaky.collect(request.requestId), { status: "blocked", blockers: ["ci_evidence_unavailable"] }, "a refusal still blocks");
+      void original;
+    }
+
     const automatic = makeService(true);
     let planCounter = 100;
     async function fresh() {

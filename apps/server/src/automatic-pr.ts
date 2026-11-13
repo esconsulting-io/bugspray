@@ -1,4 +1,4 @@
-import { AutomaticPrEvidenceError, failureCode, type AutomaticPrCheckDetail, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
+import { AutomaticPrEvidenceError, failureCode, type AutomaticPrCheckDetail, type AutomaticPrFailure, isTransientFailure } from "./automatic-pr-evidence.js";
 import { automaticPolicyReady, automaticPrActions, automaticPrPolicySchema, automaticPrSnapshotSchema, type AutomaticPrPolicy } from "../../shared/automatic-pr.js";
 import type { SuiteCiEnvironment, SuiteCiRequest } from "../../shared/suite-ci.js";
 import type { SuiteCiDeliveryPolicy } from "../../shared/suite-ci-delivery.js";
@@ -42,8 +42,6 @@ export const AUTOMATIC_SETTLED_RETRY_MS = 30 * 60 * 1000;
 // Rows the sweep advances at once. Each advance is a chain of GitHub reads, so serial passes took minutes.
 const SWEEP_CONCURRENCY = 4;
 const IN_FLIGHT = ["waiting_plan", "waiting_preview", "dispatching", "collecting"];
-// Provider failures that a later pass can clear on its own.
-const TRANSIENT_CAUSE = /^(?:records_github_rate_limited|records_github_http_(?:403|429|5\d\d)|records_artifact_not_ready|provider_timeout)$/;
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: AutomaticPrPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId &&
   (p.schemaVersion !== 3 || !p.requiredLabels.length || p.requiredLabels.some(l => pr.labels?.some(v => v.name.toLowerCase() === l.toLowerCase())));
 // A registered-suites policy sets its own deadlines; the standing pilot keeps the fixed hour.
@@ -213,7 +211,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       if (pending && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
       // A transient GitHub failure must not replace what the check shows: a wait stays pending under its
       // deadline, and an already-failed check keeps its reason. The next pass retries.
-      const transient = !(error instanceof AutomaticPrEvidenceError) && TRANSIENT_CAUSE.test(failureCode(error));
+      const transient = !(error instanceof AutomaticPrEvidenceError) && isTransientFailure(error);
       if (transient && ["waiting_plan", "waiting_preview", "blocked"].includes(String(row.state))) {
         if (row.state !== "blocked" && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, row.state === "waiting_plan" ? "plan" : "preview"); return; }
         console.warn("Automatic PR evaluation deferred", { pr, candidate, cause: failureCode(error) }); return "deferred" as const;
