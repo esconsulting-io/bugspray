@@ -438,6 +438,47 @@ export async function selectPrGateReplayCandidates(
   };
 }
 
+/**
+ * How long a gate run holds its replays for the head commit's preview before replaying anyway.
+ * A preview normally lands in five to ten minutes after a push; past this the deploy has probably
+ * failed or was never triggered, and replaying is a better answer than waiting for the sweep.
+ */
+export const PR_GATE_PREVIEW_WAIT_MS = 30 * 60 * 1000;
+
+/** How often a held run checks its preview on its own, between workflow wakes. */
+export const PR_GATE_PREVIEW_POLL_SECONDS = 60;
+
+/** Whether the selection holds a replay that would actually run against the preview. */
+export async function prGateSelectionNeedsPreview(env: BugsprayBindings, impact: PrRunImpact) {
+  const { candidates } = await selectPrGateReplayCandidates(env, impact);
+  return candidates.some((candidate) =>
+    candidate.hasReproScript && REPLAYABLE_VALIDATION_STATUSES.includes(candidate.validationStatus));
+}
+
+/**
+ * Whether the preview is serving this run's head commit.
+ *
+ * Replays used to start the moment the analysis reported, often before the preview of the commit
+ * existed: one run's eight replays all failed with 403 against a preview that went live minutes
+ * later, and a preview of the previous push would be replayed as though it were this one. Two
+ * signals together: the pull request carries a comment naming both the preview's host and the full
+ * head commit (a preview deploy announces what it built; snc-spa's says "Built from <sha>"), and
+ * the preview answers without an error, which also covers the edge catching up with the deploy.
+ */
+export async function prGatePreviewIsLive(connection: PrGateConnection, prRun: PrRun, previewUrl: string) {
+  const host = new URL(previewUrl).host;
+  const repository = { id: prRun.repositoryId, fullName: prRun.repository };
+  const comments = await connection.github.listComments(repository, prRun.pullRequestNumber);
+  if (!comments.some((comment) => comment.body.includes(prRun.headSha) && comment.body.includes(host))) return false;
+  try {
+    const response = await fetch(previewUrl, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    await response.body?.cancel();
+    return response.status < 400;
+  } catch {
+    return false;
+  }
+}
+
 /** Why a finding past the cap was not replayed, recorded on its row. */
 const PR_GATE_SKIPPED_REASON =
   `The gate replays at most ${PR_GATE_MAX_REPLAYS} findings per run and this one fell beyond that ` +
@@ -904,9 +945,9 @@ export async function sweepPrGateRuns(
   options: { now?: Date; onSettled?: (settled: PrRun, conclusion: PrGateConclusion) => Promise<void> } = {}
 ): Promise<PrRun[]> {
   const deadline = (options.now || new Date()).getTime() - PR_GATE_RUN_TIMEOUT_MS;
-  const rows = await all<{ id: string }>(
+  const rows = await all<{ id: string; preview_wait_started_at: string | null }>(
     env.DB,
-    "SELECT id FROM pr_runs WHERE status IN ('queued', 'running') ORDER BY created_at LIMIT 100"
+    "SELECT id, preview_wait_started_at FROM pr_runs WHERE status IN ('queued', 'running') ORDER BY created_at LIMIT 100"
   );
   const swept: PrRun[] = [];
   for (const row of rows) {
@@ -916,7 +957,9 @@ export async function sweepPrGateRuns(
     // Before that the run is waiting for its analysis container, not stuck, and settling it
     // would conclude every freshly triggered run as reaching no route. The timeout below is
     // what catches a container that never reports at all.
-    const settled = prRun.impact && prRun.status === "running"
+    // A run holding its replays for the preview has an impact but has not started a replay yet,
+    // so settling it now would conclude on an empty selection.
+    const settled = prRun.impact && prRun.status === "running" && !row.preview_wait_started_at
       ? await settlePrGateRun(env, connection, prRun, options.onSettled)
       : prRun;
     if (settled.status !== "queued" && settled.status !== "running") {

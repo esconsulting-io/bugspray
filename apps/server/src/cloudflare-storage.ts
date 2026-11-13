@@ -58,7 +58,9 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
 
 export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; jobId?: never; token?: never };
 export type SlackActionQueueMessage = { kind: "slack-action"; tenantId: string; actionId: string; jobId?: never; token?: never };
-export type ReproQueueMessage = RunnerQueueMessage | AutomaticPrQueueMessage | SlackActionQueueMessage;
+/** Re-checks a gate run holding its replays for the preview; `poll` messages schedule the next check. */
+export type PrGatePreviewQueueMessage = { kind: "pr-gate-preview"; tenantId: string; prRunId: string; poll: boolean; jobId?: never; token?: never };
+export type ReproQueueMessage = RunnerQueueMessage | AutomaticPrQueueMessage | SlackActionQueueMessage | PrGatePreviewQueueMessage;
 export type RunnerQueueMessage = {
   kind?: "runner";
   jobId: string;
