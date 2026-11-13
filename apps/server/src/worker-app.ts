@@ -227,11 +227,12 @@ const MAX_DIRECT_UPLOAD_BYTES = 95 * 1024 * 1024;
 const UPLOAD_PART_BYTES = 20 * 1024 * 1024;
 const RUNNER_TOKEN_TTL_MS = RUNNER_TOKEN_TTL_SECONDS * 1000;
 /**
- * How long the container gets to fetch, unpack and scan a repository. Generous because a large
- * checkout on a cold container is slow, and bounded because a gate that never reports is worse
- * than one that reports that it gave up.
+ * How long the container gets to fetch, unpack and scan a repository. Real analyses of snc-spa
+ * take 11 to 117 seconds, so this leaves headroom for a cold container, and stays inside the
+ * analysis token's lifetime (`ANALYSIS_RUNNER_TOKEN_TTL_SECONDS`) so a job that gives up can still
+ * report that it did.
  */
-const PR_GATE_ANALYSIS_TIMEOUT_SECONDS = 900;
+const PR_GATE_ANALYSIS_TIMEOUT_SECONDS = 240;
 const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
 const REPRO_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -3426,6 +3427,41 @@ async function failWorkerPrGateAnalysis(
   }
 }
 
+/** How many analysis containers one gate run may start before it concludes without one. */
+const PR_GATE_ANALYSIS_ATTEMPTS = 2;
+
+/**
+ * Takes a gate run onward when its analysis container died or expired without reporting.
+ *
+ * Without this the run waited for the six-hour sweep, because nothing else concludes a run whose
+ * impact was never recorded. A container that vanished is usually the platform rather than the
+ * repository, so the analysis is tried once more; a second silent death concludes the run neutral
+ * with the reason. A run that has moved on (recorded an impact, concluded, superseded) is left
+ * alone. Never throws: it runs inside the queue consumer and the scheduled cleanup.
+ */
+export async function recoverWorkerPrGateAnalysis(env: BugsprayBindings, prRunId: string, error: string) {
+  try {
+    const prRun = await getPrRun(env, prRunId);
+    if (!prRun || prRun.impact || (prRun.status !== "queued" && prRun.status !== "running")) return;
+    const attempts = await first<{ count: number }>(
+      env.DB,
+      "SELECT COUNT(*) AS count FROM runner_jobs WHERE kind = 'analyze_routes' AND pr_run_id = ?",
+      [prRunId]
+    );
+    if (Number(attempts?.count || 0) < PR_GATE_ANALYSIS_ATTEMPTS) {
+      const job = await createRunnerJob(env, { kind: "analyze_routes", prRunId });
+      await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
+      return;
+    }
+    const connection = await readPrGateConnection(env);
+    if (!connection) return;
+    await failWorkerPrGateAnalysis(env, connection, prRun,
+      `The analysis container stopped without reporting, twice. ${error}`);
+  } catch (recoveryError) {
+    console.error(`Could not recover the route impact analysis for ${prRunId}:`, recoveryError);
+  }
+}
+
 /**
  * Updates the pull request comment. Best effort: the gate's verdict already reached GitHub as a
  * check run, and a comment that could not be written must not undo it.
@@ -5504,7 +5540,7 @@ async function createRunnerJob(
   const jobId = makeId("runner");
   const token = makeRunnerToken();
   const tokenHash = await hashToken(token);
-  const expiresAt = new Date(Date.now() + RUNNER_TOKEN_TTL_MS).toISOString();
+  const expiresAt = runnerTokenExpiration(Date.now(), input.kind);
   if (persist) {
     await run(
       env.DB,
@@ -6381,7 +6417,7 @@ async function verifyRunnerRequest(env: BugsprayBindings, req: express.Request) 
     job.kind === "discovery"
       ? "UPDATE discovery_sessions SET token_expires_at = ? WHERE id = ? AND status != 'finished'"
       : "UPDATE runner_jobs SET token_expires_at = ? WHERE id = ? AND status != 'finished'",
-    [runnerTokenExpiration(), id]
+    [runnerTokenExpiration(Date.now(), job.kind), id]
   );
   return job;
 }

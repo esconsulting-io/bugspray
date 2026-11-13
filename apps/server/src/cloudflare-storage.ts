@@ -88,8 +88,26 @@ export async function run(db: D1Database, sql: string, values: SqlValue[] = []) 
   return db.prepare(sql).bind(...values).run();
 }
 
-export function runnerTokenExpiration(now = Date.now()) {
-  return new Date(now + RUNNER_TOKEN_TTL_SECONDS * 1000).toISOString();
+/**
+ * How long a route impact analysis token lives between callbacks. Short, unlike a browser job's:
+ * a real analysis reports within two minutes, and the token's expiry is the only thing that notices
+ * a container that died without reporting. Every callback slides the deadline, so this bounds
+ * silence, not the analysis.
+ */
+export const ANALYSIS_RUNNER_TOKEN_TTL_SECONDS = 6 * 60;
+
+export function runnerTokenExpiration(now = Date.now(), kind?: string) {
+  const ttlSeconds = kind === "analyze_routes" ? ANALYSIS_RUNNER_TOKEN_TTL_SECONDS : RUNNER_TOKEN_TTL_SECONDS;
+  return new Date(now + ttlSeconds * 1000).toISOString();
+}
+
+/** The SQL that gives a runner_jobs row its kind's token deadline. Placeholders: analysis, other. */
+const RUNNER_JOB_TOKEN_EXPIRATION = "CASE WHEN kind = 'analyze_routes' THEN ? ELSE ? END";
+
+function tokenExpirations(now: number, discovery: boolean) {
+  return discovery
+    ? [runnerTokenExpiration(now)]
+    : [runnerTokenExpiration(now, "analyze_routes"), runnerTokenExpiration(now)];
 }
 
 export function runnerClaimExpiration(now = Date.now()) {
@@ -201,12 +219,13 @@ export async function claimRunnerSlot(
   const claimed = await run(
     db,
     `UPDATE ${table}
-      SET status = 'starting', token_expires_at = ?, claim_expires_at = ?, error = NULL
+      SET status = 'starting', token_expires_at = ${discovery ? "?" : RUNNER_JOB_TOKEN_EXPIRATION},
+        claim_expires_at = ?, error = NULL
       WHERE id = ?
         AND (status = 'queued' OR
           (status = 'starting' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))
         AND ${RUNNER_CAPACITY_PREDICATE}`,
-    [runnerTokenExpiration(now), claimExpiresAt, jobId, claimedAt,
+    [...tokenExpirations(now, discovery), claimExpiresAt, jobId, claimedAt,
       jobId, jobId, profileId, jobId, profileId, jobId, profileId]
   );
   if (Number(claimed.meta.changes || 0)) return "claimed";
@@ -355,10 +374,11 @@ export async function deferRunnerForCapacity(
       ? `UPDATE discovery_sessions SET status = 'queued', token_expires_at = ?, claim_expires_at = NULL
            WHERE id = ? AND (status = 'queued' OR
              (status = 'starting' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))`
-      : `UPDATE runner_jobs SET status = 'queued', token_expires_at = ?, claim_expires_at = NULL
+      : `UPDATE runner_jobs SET status = 'queued', token_expires_at = ${RUNNER_JOB_TOKEN_EXPIRATION},
+           claim_expires_at = NULL
            WHERE id = ? AND (status = 'queued' OR
              (status = 'starting' AND (claim_expires_at IS NULL OR claim_expires_at <= ?)))`,
-    [runnerTokenExpiration(now), message.jobId, deferredAt]
+    [...tokenExpirations(now, discovery), message.jobId, deferredAt]
   );
   if (!Number(deferred.meta.changes || 0)) return false;
   // A fresh delayed message keeps capacity waits out of the job's start-failure retry budget.
