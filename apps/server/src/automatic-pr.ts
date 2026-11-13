@@ -70,6 +70,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     await store.batch([{ sql: `UPDATE automatic_pr_work SET state=?,reason=?,updated_at=?,waiting_since=CASE WHEN ?=1 THEN ? WHEN ? IN ('waiting_plan','waiting_preview') THEN COALESCE(waiting_since,?) WHEN ?='blocked' THEN waiting_since ELSE NULL END WHERE ${where} AND lease_token=?`,
       values: [state, reason, time, restart ? 1 : 0, time, state, time, state, ...key(p, pr, candidate), token] }]);
   }
+  async function evidenceExpired(p: Policy, row: Record<string, unknown>) {
+    const stored = (await store.all("SELECT created_at FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId, p.policy.scope.repository, p.policy.scope.productId, String(row.request_id)]))[0];
+    return now() - Date.parse(String(stored?.created_at ?? row.updated_at)) >= evidenceTimeoutMs(p.policy);
+  }
   const waitedOut = (p: Policy, row: Record<string, unknown>) => typeof row.waiting_since === "string" && now() - Date.parse(row.waiting_since) >= waitTimeoutMs(p.policy);
   async function enqueue(p: Policy, pr: number, candidate: string, pending = false) {
     const time = new Date(now()).toISOString();
@@ -210,11 +214,13 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
       if (pending && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
       // A transient GitHub failure must not replace what the check shows: a wait stays pending under its
-      // deadline, and an already-failed check keeps its reason. The next pass retries.
+      // deadline, dispatched suites stay pending under the evidence deadline, and an already-failed check
+      // keeps its reason. The next pass retries.
       const transient = !(error instanceof AutomaticPrEvidenceError) && isTransientFailure(error);
-      if (transient && ["waiting_plan", "waiting_preview", "blocked"].includes(String(row.state))) {
-        if (row.state !== "blocked" && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, row.state === "waiting_plan" ? "plan" : "preview"); return; }
-        console.warn("Automatic PR evaluation deferred", { pr, candidate, cause: failureCode(error) }); return "deferred" as const;
+      const running = ["dispatching", "collecting"].includes(String(row.state));
+      if (transient && (running || ["waiting_plan", "waiting_preview", "blocked"].includes(String(row.state)))) {
+        if (!running && row.state !== "blocked" && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, row.state === "waiting_plan" ? "plan" : "preview"); return; }
+        if (!running || !await evidenceExpired(p, row)) { console.warn("Automatic PR evaluation deferred", { pr, candidate, cause: failureCode(error) }); return "deferred" as const; }
       }
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
       // Keep the thrown code: it is the only record of which re-verification step refused.
