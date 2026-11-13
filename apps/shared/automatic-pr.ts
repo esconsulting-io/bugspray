@@ -21,7 +21,12 @@ export const standingExecutionPolicyV1Schema = z.object({
   canSkip: z.literal(false), canAutoMerge: z.literal(false)
 }).strict().refine(p => p.scope.workspaceId === "syncly" && p.scope.repository === "synclyus/snc-spa" && p.scope.productId === "87f62a55-8d3a-4a29-bad8-bbf07da8328e", "Policy must bind the registered Syncly product.");
 const { schemaVersion: _version, policyId: _id, defaultApiPr: _default, allowedApiPrs: _allowlist, fixtureProfile: _profile, tenant: _tenant, userId: _user, ...defaultPolicyFields } = standingExecutionPolicyV1Schema.shape;
-export const standingExecutionPolicyV2Schema = z.object({ ...defaultPolicyFields, schemaVersion: z.literal(2), policyId: z.literal("syncly-records-full/v2"),
+// Only the continuous v2 policy may widen observation to the reviewed promoted suites, in this order.
+const standingObservationSchema = z.union([standingExecutionPolicyV1Schema.shape.observationSuiteIds,
+  z.tuple([z.literal("syncly-smoke"), z.literal("records-filter"), z.literal("records-private-view"), z.literal("records-account-detail"),
+    z.literal("records-opportunity-detail"), z.literal("tasks-completion-persistence"), z.literal("records-column-set-persistence"),
+    z.literal("dashboard-layout-persistence"), z.literal("workflow-draft-persistence")])]);
+export const standingExecutionPolicyV2Schema = z.object({ ...defaultPolicyFields, schemaVersion: z.literal(2), policyId: z.literal("syncly-records-full/v2"), observationSuiteIds: standingObservationSchema,
   defaultBackend: devNextBackendSchema.extend({ fixtureProfile: z.literal("shared-dev-next-existing-records/v1"), deploymentPath: z.literal("/.well-known/syncly-deployment.json") }),
   apiPrFixtureProfile: z.literal("owned-search-preview-api-crud/v1"), allowedApiPrs: z.union([z.literal("selected-ready"), standingExecutionPolicyV1Schema.shape.allowedApiPrs]),
   minimumApiPrRemainingSeconds: z.literal(720),

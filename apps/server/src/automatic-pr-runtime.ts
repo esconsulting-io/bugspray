@@ -16,12 +16,13 @@ import { suitePlanningIdentity, planningDigest } from "./suite-planning.js";
 import { automaticPrActions } from "../../shared/automatic-pr.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
 
-// Only the automatic runner uses this projection. Keep the original manifest
-// digest and inventory identity so requests still bind to the full import.
-export function standingRecordsInventory(inventory: SuiteInventory): SuiteInventory {
+// Only the automatic runner uses this projection: the reviewed main policy's observation inventory decides
+// which Records-workflow suites (records-preview or opt-in preview-rehearsal declarations) are observed.
+// Keep the original manifest digest and inventory identity so requests still bind to the full import.
+export function standingRecordsInventory(inventory: SuiteInventory, observed: readonly string[] = RECORDS_SUITES): SuiteInventory {
   return { ...inventory, manifest: { ...inventory.manifest, suites: inventory.manifest.suites.filter(suite =>
-    RECORDS_SUITES.includes(suite.id) || suite.runner.provider !== "github-actions" ||
-    suite.runner.workflow !== RECORDS_WORKFLOW || suite.runner.job !== "preview-rehearsal" ||
+    observed.includes(suite.id) || suite.runner.provider !== "github-actions" ||
+    suite.runner.workflow !== RECORDS_WORKFLOW || !["records-preview", "preview-rehearsal"].includes(suite.runner.job) ||
     suite.runner.suite !== suite.id) } };
 }
 
@@ -38,8 +39,15 @@ async function runtimeContext(env: BugsprayBindings) {
   const origin = /^https:\/\/[a-z0-9-]{1,63}\.bugspray\.io$/.test(env.QA_SUITE_PUBLIC_URL ?? "") ? env.QA_SUITE_PUBLIC_URL : undefined;
   const provider = createAutomaticRecordsProvider({ actions, reportUrl: origin ? (pr, candidate) => `${origin}/automatic-checks/${pr}/${candidate}` : undefined });
   const coordinator = workerSuitePlanningCoordinator(env), registry = createSuiteRegistry(store, { scope, canImport: false });
-  const readInventory: typeof registry.read = async binding => standingRecordsInventory(await registry.read(binding));
-  const prepare = (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, standingRecordsInventory);
+  // The projection follows the policy on reviewed main, so plan and policy inventories always agree.
+  const readInventory: typeof registry.read = async binding => {
+    const [inventory, observed] = await Promise.all([registry.read(binding), provider.observedSuiteIds()]);
+    return standingRecordsInventory(inventory, observed);
+  };
+  const prepare = async (pr: number, candidate: string) => {
+    const observed = await provider.observedSuiteIds();
+    return coordinator.prepare({ pr, candidate, repository: scope.repository }, inventory => standingRecordsInventory(inventory, observed));
+  };
   const planningBlockers = new Map<string,string[]>();
   const flow = createAutomaticPrFlow(store, { ...provider, installationId: connection.installationId, readInventory,
     workflowPr: async (runId, run) => {
