@@ -12,6 +12,7 @@ import {
   matchImpactedRoutePath,
   parsePrGateImpact,
   PR_GATE_MAX_REPLAYS,
+  PR_GATE_PREVIEW_WAIT_MS,
   PR_GATE_RUN_TIMEOUT_MS,
   prGateChangeIsUnexercisable,
   replayOutcome,
@@ -26,7 +27,7 @@ import {
 import { classifyUncoveredChange } from "./route-impact.js";
 import { buildPrGateComment } from "./pr-gate-comment.js";
 import { getPrRun } from "./pr-gate.js";
-import { recoverWorkerPrGateAnalysis } from "./worker-app.js";
+import { recoverWorkerPrGateAnalysis, resumeWorkerPrGatePreviewWait } from "./worker-app.js";
 import { createWorkerApp, startWorkerFixVerification, sweepWorkerPrGateRuns } from "./worker-app.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -1347,6 +1348,115 @@ await recoverWorkerPrGateAnalysis(bindings, silentRunId, expiredAnalysis);
 await recoverWorkerPrGateAnalysis(bindings, "pr_run_missing", expiredAnalysis);
 assert.equal(analysisJobs(silentRunId).length, 2);
 assert.equal(queued.length, 0);
+
+// ---------------------------------------------------------------------------
+// Replays wait for the head commit's preview
+// ---------------------------------------------------------------------------
+
+database.prepare("UPDATE settings SET pr_preview_url_template = 'https://pr-{number}.preview.example.com' WHERE id = 1").run();
+let previewServes = false;
+const previewAnnouncements = new Map<number, string>();
+const gateFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.hostname.endsWith(".preview.example.com")) return new Response("<html></html>", { status: previewServes ? 200 : 403 });
+  const thread = url.origin === githubApiUrl && url.pathname.match(/^\/repos\/acme\/widgets\/issues\/(\d+)\/comments$/);
+  const announcement = thread && (init?.method || "GET") === "GET" ? previewAnnouncements.get(Number(thread[1])) : undefined;
+  if (announcement) return Response.json([{ id: 41, html_url: "https://github.com/acme/widgets/pull/1#issuecomment-41", body: announcement }]);
+  return gateFetch(input, init);
+};
+type PreviewWake = { kind: "pr-gate-preview"; prRunId: string; poll: boolean };
+const previewWakes = (prRunId: string) => (queued as unknown as PreviewWake[])
+  .filter((message) => message.kind === "pr-gate-preview" && message.prRunId === prRunId);
+const waitingSince = (prRunId: string) => (database.prepare("SELECT preview_wait_started_at FROM pr_runs WHERE id = ?")
+  .get(prRunId) as { preview_wait_started_at: string | null }).preview_wait_started_at;
+
+/** Triggers a gate run and reports its analysis the way the container does. */
+async function analysedRun(pullRequestNumber: number, headSha: string) {
+  const prRunId = await trigger(pullRequestNumber, headSha);
+  const job = analysisJobs(prRunId).at(-1)!;
+  const message = queued.filter((entry) => entry.jobId === job.id).at(-1)!;
+  const response = await fetch(`${origin}/api/internal/repro-runs/${job.id}/analysis`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${message.token}`, "X-Bugspray-Tenant": tenantId },
+    body: JSON.stringify({ ok: true, impact: forecastImpact })
+  });
+  assert.equal(response.status, 202, await response.clone().text());
+  return prRunId;
+}
+
+// The analysis reports before the preview of this commit exists: nothing is replayed yet, the run
+// stays open, and it schedules its own check.
+queued.length = 0;
+const heldSha = "7a".repeat(20);
+const heldRunId = await analysedRun(1050, heldSha);
+const held = await readPrRun(heldRunId);
+assert.equal(held.status, "running");
+assert.equal(held.replays.length, 0, "no replay runs against a preview that is not this commit's");
+assert.equal(held.previewUrl, "https://pr-1050.preview.example.com");
+assert.ok(waitingSince(heldRunId));
+assert.deepEqual(previewWakes(heldRunId).map((message) => message.poll), [true]);
+
+// The sweep neither settles it on its empty selection nor gives up on it.
+await sweepWorkerPrGateRuns(bindings);
+assert.equal((await readPrRun(heldRunId)).status, "running");
+assert.equal((await readPrRun(heldRunId)).replays.length, 0);
+
+// Its poll finds no preview yet and schedules the next one; a wake does not start a second chain.
+queued.length = 0;
+assert.equal(await resumeWorkerPrGatePreviewWait(bindings, heldRunId, { poll: true }), "waiting");
+assert.equal(await resumeWorkerPrGatePreviewWait(bindings, heldRunId, { poll: false }), "waiting");
+assert.deepEqual(previewWakes(heldRunId).map((message) => message.poll), [true]);
+
+// A preview of an older push, announced and serving, is not this commit's preview.
+previewServes = true;
+previewAnnouncements.set(1050, `SPA preview ready: https://pr-1050.preview.example.com\n\nBuilt from \`${"7b".repeat(20)}\`.`);
+assert.equal(await resumeWorkerPrGatePreviewWait(bindings, heldRunId, { poll: false }), "waiting");
+// Announced for this commit but not yet served at the edge: still waiting.
+previewServes = false;
+previewAnnouncements.set(1050, `SPA preview ready: https://pr-1050.preview.example.com\n\nBuilt from \`${heldSha}\`.`);
+assert.equal(await resumeWorkerPrGatePreviewWait(bindings, heldRunId, { poll: false }), "waiting");
+
+// Announced and served: the replays start, once.
+previewServes = true;
+assert.equal(await resumeWorkerPrGatePreviewWait(bindings, heldRunId, { poll: false }), "advanced");
+assert.equal(await resumeWorkerPrGatePreviewWait(bindings, heldRunId, { poll: true }), "gone");
+const released = await readPrRun(heldRunId);
+assert.equal(waitingSince(heldRunId), null);
+assert.ok(replayedReplays(released).length > 0, "the held replays start once the preview is live");
+
+// A preview that never arrives does not hold the gate past its deadline: it replays anyway.
+previewServes = false;
+const overdueRunId = await analysedRun(1051, "7c".repeat(20));
+assert.ok(waitingSince(overdueRunId));
+assert.equal(
+  await resumeWorkerPrGatePreviewWait(bindings, overdueRunId, { poll: true, now: Date.now() + PR_GATE_PREVIEW_WAIT_MS + 1000 }),
+  "advanced"
+);
+assert.ok(replayedReplays(await readPrRun(overdueRunId)).length > 0);
+
+// A finished workflow (the preview deploy is one) wakes every held run at once.
+const wokenRunId = await analysedRun(1052, "7d".repeat(20));
+queued.length = 0;
+const workflowBody = JSON.stringify({
+  action: "completed",
+  installation: { id: 123 },
+  repository: { id: 456, full_name: "acme/widgets" },
+  workflow_run: { id: 9001, name: "PR Preview Deploy" }
+});
+const workflowDelivery = await fetch(`${origin}/api/integrations/github/webhook`, {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+    "X-GitHub-Event": "workflow_run",
+    "X-GitHub-Delivery": "delivery-preview-workflow",
+    "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(workflowBody).digest("hex")}`
+  },
+  body: workflowBody
+});
+assert.equal(workflowDelivery.status, 202, await workflowDelivery.clone().text());
+assert.deepEqual(previewWakes(wokenRunId).map((message) => message.poll), [false]);
+globalThis.fetch = gateFetch;
 
 server.close();
 globalThis.fetch = originalFetch;

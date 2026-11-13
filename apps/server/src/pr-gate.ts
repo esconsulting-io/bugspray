@@ -117,7 +117,8 @@ export async function receiveGitHubWebhook(
   request: GitHubWebhookRequest,
   publish?: PrGateRunPublisher,
   startAnalysis?: PrGateAnalysisStarter,
-  cancelReplays?: PrGateReplayCanceller
+  cancelReplays?: PrGateReplayCanceller,
+  wakePreviewWaits?: () => Promise<void>
 ): Promise<GitHubWebhookResult> {
   const attempt: WebhookAttempt = { deliveryId: request.deliveryId, event: request.event, verified: false };
   const ignore = (reason: string | null, inventory?: unknown) => logWebhookAttempt(env, attempt, {
@@ -167,6 +168,12 @@ export async function receiveGitHubWebhook(
   try {
     const payload = parseGitHubWebhookPayload(request.body);
     if (request.event === "workflow_run") {
+      // A finished workflow is the likeliest moment a held gate run's preview went live (the
+      // preview deploy is a workflow). Best effort: the run also polls for it on its own.
+      if (wakePreviewWaits && (payload as { action?: unknown } | null)?.action === "completed") {
+        try { await wakePreviewWaits(); }
+        catch (error) { console.warn("Could not wake gate runs waiting for a preview", error); }
+      }
       try {
         const automatic = await scheduleAutomaticWorkflow(env,payload);
         return logWebhookAttempt(env,attempt,{status:202,outcome:"accepted",body:{automatic}});

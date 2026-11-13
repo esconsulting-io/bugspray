@@ -160,8 +160,12 @@ import {
   getPrRunDetail,
   parsePrGateImpact,
   parsePrGatePreviewUrl,
+  PR_GATE_PREVIEW_POLL_SECONDS,
+  PR_GATE_PREVIEW_WAIT_MS,
+  prGatePreviewIsLive,
   prGatePreviewUrlTemplate,
   prGateRunForReproRun,
+  prGateSelectionNeedsPreview,
   renderPrGatePreviewUrl,
   settlePrGateRun,
   startPrGateReplays,
@@ -978,7 +982,8 @@ function registerPublicGitHubWebhookRoute(
         },
         (connection, prRun) => publishWorkerPrGateComment(env, connection, prRun),
         (connection, prRun) => startWorkerPrGateAnalysis(env, connection, prRun),
-        (prRun) => cancelWorkerPrGateReplays(env, prRun, stopRunnerJob)
+        (prRun) => cancelWorkerPrGateReplays(env, prRun, stopRunnerJob),
+        () => wakeWorkerPrGatePreviewWaits(env)
       );
       res.setHeader("Cache-Control", "no-store");
       res.status(result.status).json(result.body);
@@ -3305,7 +3310,8 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
     const previewUrl = body.previewUrl === undefined || body.previewUrl === null || body.previewUrl === ""
       ? null
       : parsePrGatePreviewUrl(body.previewUrl);
-    const settled = await advanceWorkerPrGateRun(env, connection, prRun, {
+    // The caller supplies the preview it deployed, so its replays start without waiting for it.
+    const settled = await startWorkerPrGateReplaysNow(env, connection, prRun, {
       previewUrl,
       impact: parsePrGateImpact(body.impact)
     });
@@ -3326,6 +3332,12 @@ async function advanceWorkerPrGateRun(
   prRun: PrRun,
   input: { previewUrl: string | null; impact: ReturnType<typeof parsePrGateImpact> }
 ) {
+  return await holdWorkerPrGateRunForPreview(env, connection, prRun, input) ??
+    startWorkerPrGateReplaysNow(env, connection, prRun, input);
+}
+
+/** Starts a run's replays without waiting for the preview: its caller vouches for the preview. */
+async function startWorkerPrGateReplaysNow(env: BugsprayBindings, connection: PrGateConnectionValue, prRun: PrRun, input: PrGateAdvanceInput) {
   const started = await startPrGateReplays(
     env,
     prRun,
@@ -3339,6 +3351,112 @@ async function advanceWorkerPrGateRun(
   // and what is being replayed while it runs, then rewritten in place when the gate concludes.
   await publishWorkerPrGateComment(env, connection, settled);
   return settled;
+}
+
+type PrGateConnectionValue = NonNullable<Awaited<ReturnType<typeof readPrGateConnection>>>;
+type PrGateAdvanceInput = { previewUrl: string | null; impact: ReturnType<typeof parsePrGateImpact> };
+
+/**
+ * Holds a run's replays until the head commit's preview is live, returning the held run, or null
+ * when they should start now.
+ *
+ * Held only when a replay would actually run against the preview; a selection with nothing to
+ * replay settles now. A held run records its impact and preview, marks when it began waiting, and
+ * checks again every `PR_GATE_PREVIEW_POLL_SECONDS` through the queue, besides being woken by any
+ * finished workflow and by the cron sweep.
+ */
+async function holdWorkerPrGateRunForPreview(env: BugsprayBindings, connection: PrGateConnectionValue, prRun: PrRun, input: PrGateAdvanceInput) {
+  if (!input.previewUrl || !await prGateSelectionNeedsPreview(env, input.impact) ||
+    await workerPrGatePreviewIsLive(connection, prRun, input.previewUrl)) return null;
+  const timestamp = nowIso();
+  await run(
+    env.DB,
+    `UPDATE pr_runs SET preview_url = ?, impacted_routes = ?, updated_at = ?,
+       preview_wait_started_at = COALESCE(preview_wait_started_at, ?)
+     WHERE id = ? AND status = 'running'`,
+    [input.previewUrl, JSON.stringify(input.impact), timestamp, timestamp, prRun.id]
+  );
+  await schedulePrGatePreviewCheck(env, prRun.id, { poll: true });
+  const held = await getPrRun(env, prRun.id);
+  return held ?? prRun;
+}
+
+/** Queues a held run's next preview check: its own poll a minute out, or a wake right away. */
+function schedulePrGatePreviewCheck(env: BugsprayBindings, prRunId: string, options: { poll: boolean }) {
+  return env.REPRO_QUEUE.send(
+    { kind: "pr-gate-preview", tenantId: env.BUGSPRAY_TENANT_ID, prRunId, poll: options.poll },
+    options.poll ? { delaySeconds: PR_GATE_PREVIEW_POLL_SECONDS } : undefined
+  );
+}
+
+/** The runs holding their replays for a preview, oldest first. */
+async function heldPrGateRunIds(env: BugsprayBindings) {
+  const rows = await all<{ id: string }>(
+    env.DB,
+    "SELECT id FROM pr_runs WHERE status = 'running' AND preview_wait_started_at IS NOT NULL ORDER BY created_at LIMIT 20"
+  );
+  return rows.map((row) => row.id);
+}
+
+/** A readiness check that cannot read GitHub reports not ready; the wait has its own deadline. */
+async function workerPrGatePreviewIsLive(connection: PrGateConnectionValue, prRun: PrRun, previewUrl: string) {
+  try {
+    return await prGatePreviewIsLive(connection, prRun, previewUrl);
+  } catch (error) {
+    console.warn(`Could not check the preview for ${prRun.id}`, error);
+    return false;
+  }
+}
+
+/**
+ * Starts a held run's replays once its preview is live or its wait has run out.
+ *
+ * `poll` is set on the run's own delayed check, which schedules the next one while it keeps
+ * waiting; wakes and the sweep never do, so there is one poll chain per run. Clearing the wait
+ * marker is the claim, so concurrent wakes cannot start the replays twice, and it is put back if
+ * starting them fails so the next check tries again.
+ */
+export async function resumeWorkerPrGatePreviewWait(
+  env: BugsprayBindings,
+  prRunId: string,
+  options: { poll: boolean; now?: number }
+): Promise<"advanced" | "waiting" | "gone"> {
+  const row = await first<{ preview_wait_started_at: string | null }>(
+    env.DB,
+    "SELECT preview_wait_started_at FROM pr_runs WHERE id = ? AND status = 'running'",
+    [prRunId]
+  );
+  const waitingSince = row?.preview_wait_started_at ? String(row.preview_wait_started_at) : null;
+  if (!waitingSince) return "gone";
+  const [prRun, connection] = await Promise.all([getPrRun(env, prRunId), readPrGateConnection(env)]);
+  if (!prRun?.impact || !prRun.previewUrl || !connection) return "gone";
+  const expired = (options.now ?? Date.now()) - Date.parse(waitingSince) >= PR_GATE_PREVIEW_WAIT_MS;
+  if (!expired && !await workerPrGatePreviewIsLive(connection, prRun, prRun.previewUrl)) {
+    if (options.poll) await schedulePrGatePreviewCheck(env, prRunId, { poll: true });
+    return "waiting";
+  }
+  const claimed = await run(
+    env.DB,
+    "UPDATE pr_runs SET preview_wait_started_at = NULL WHERE id = ? AND preview_wait_started_at = ? AND status = 'running'",
+    [prRunId, waitingSince]
+  );
+  if (!Number(claimed.meta.changes || 0)) return "gone";
+  try {
+    await startWorkerPrGateReplaysNow(env, connection, prRun, { previewUrl: prRun.previewUrl, impact: prRun.impact });
+  } catch (error) {
+    await run(
+      env.DB,
+      "UPDATE pr_runs SET preview_wait_started_at = ? WHERE id = ? AND preview_wait_started_at IS NULL AND status = 'running'",
+      [waitingSince, prRunId]
+    );
+    throw error;
+  }
+  return "advanced";
+}
+
+/** Asks every held run to check its preview now. Called when a workflow finishes. */
+async function wakeWorkerPrGatePreviewWaits(env: BugsprayBindings) {
+  for (const id of await heldPrGateRunIds(env)) await schedulePrGatePreviewCheck(env, id, { poll: false });
 }
 
 /**
@@ -3541,6 +3659,14 @@ export async function sweepWorkerPrGateRuns(env: BugsprayBindings, options: { no
   try {
     const connection = await readPrGateConnection(env);
     if (!connection) return;
+    // The safety net for a held run whose own poll chain was lost.
+    for (const id of await heldPrGateRunIds(env)) {
+      try {
+        await resumeWorkerPrGatePreviewWait(env, id, { poll: false, now: options.now?.getTime() });
+      } catch (error) {
+        console.warn(`Could not resume the gate run ${id} waiting for its preview`, error);
+      }
+    }
     await sweepPrGateRuns(env, connection, {
       now: options.now,
       onSettled: (settled) => publishWorkerPrGateComment(env, connection, settled)

@@ -27,6 +27,7 @@ import {
   recordDiscoveryContainerEvent,
   recordAutomaticReauthFailure,
   recoverWorkerPrGateAnalysis,
+  resumeWorkerPrGatePreviewWait,
   sweepWorkerPrGateRuns,
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
@@ -232,6 +233,17 @@ export default {
         // of waiting for the next sweep: a lost wake used to cost minutes of an idle check.
         try { if (await reconcileAutomaticPrs(requestBindings,message.body.pullRequestNumber) === "retry") message.retry({ delaySeconds: 15 }); else message.ack(); }
         catch { message.retry({ delaySeconds: 15 }); }
+        continue;
+      }
+      if (message.body?.kind === "pr-gate-preview") {
+        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
+        try {
+          await resumeWorkerPrGatePreviewWait(requestBindings, message.body.prRunId, { poll: message.body.poll === true });
+          message.ack();
+        } catch (error) {
+          console.error("Could not resume a gate run waiting for its preview", error);
+          message.retry({ delaySeconds: 15 });
+        }
         continue;
       }
       const jobId = message.body?.jobId;
