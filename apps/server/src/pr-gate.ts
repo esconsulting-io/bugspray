@@ -193,9 +193,17 @@ export async function receiveGitHubWebhook(
     inventory = { status: "import_error", reason: "Inventory persistence failed; retry the delivery." };
   }
   // Separate durable registered-suite orchestration; never starts the advisory browser sweep.
+  // When this same delivery also asks for the gate, a scheduling failure must not stop the gate:
+  // GitHub does not redeliver a 503 on its own, so an `@bugspray api=...` comment used to start
+  // nothing at all. The automatic flow recovers through its scheduled reconciliation instead. A
+  // delivery that is only for the automatic flow still answers 503, which is its only retry.
+  let automaticError: string | null = null;
   try { await scheduleAutomaticPr(env, event, request.event); }
   catch { console.warn("Automatic PR scheduling unavailable", { kind: "provider_or_storage_unavailable" });
-    return logWebhookAttempt(env, attempt, { status: 503, outcome: "error", body: { error: "Automatic PR scheduling unavailable; retry delivery." }, error: "automatic_pr_schedule_unavailable" }); }
+    if (event.trigger !== "gate_requested") {
+      return logWebhookAttempt(env, attempt, { status: 503, outcome: "error", body: { error: "Automatic PR scheduling unavailable; retry delivery." }, error: "automatic_pr_schedule_unavailable" });
+    }
+    automaticError = "Automatic PR scheduling unavailable; scheduled reconciliation will retry it."; }
   // A signed delivery stays valid forever, so anyone holding a captured one could replay it after
   // its run finished and open a fresh run and check run on the same commit indefinitely.
   const alreadyProcessed = await first<{ id: string; pr_run_id: string | null }>(
@@ -267,7 +275,12 @@ export async function receiveGitHubWebhook(
     return logWebhookAttempt(env, attempt, {
       status: 202,
       outcome: "accepted",
-      body: { prRunId: prRun.id, status: prRun.status, checkRunId: prRun.checkRunId },
+      body: {
+        prRunId: prRun.id,
+        status: prRun.status,
+        checkRunId: prRun.checkRunId,
+        ...(automaticError ? { automatic: { status: "schedule_error", reason: automaticError } } : {})
+      },
       prRunId: prRun.id
     });
   } catch (error) {
