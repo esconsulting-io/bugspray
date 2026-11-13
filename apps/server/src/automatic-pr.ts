@@ -13,6 +13,8 @@ import type { GitHubWebhookEvent } from "./github-webhook.js";
 
 export type AutomaticPrProviders = {
   installationId: number;
+  /** Scopes one advance: identical evidence reads inside it are shared, never across passes. */
+  pass?<T>(evaluate: () => Promise<T>): Promise<T>;
   workflowPr?(runId: number, run?: unknown): Promise<number | null>;
   readSelection?(pr: number): Promise<{ commentId: number | null; backend: unknown }>;
   planningBlockers?(pr: number, candidate: string): string[];
@@ -74,10 +76,12 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     return latest.number === pr && eligible(latest, p.policy) && latest.head.sha === candidate;
   }
   async function active(p: Policy, request: SuiteCiRequest) {
+    // Policy, main and the PR are independent reads; they are judged in this order.
+    const latest = current(p, request.pullRequestNumber, request.identity.candidate.headCommit); latest.catch(() => {});
     const fresh = await policy();
     if (!fresh || fresh.digest !== p.digest) return { status: "blocked" as const, blockers: ["standing_policy_disabled_expired_or_changed"] };
     if (fresh.runnerCommit !== request.trustedAdapterRevision) return { status: "superseded" as const, reason: RUNNER_MOVED };
-    if (!await current(p, request.pullRequestNumber, request.identity.candidate.headCommit)) return { status: "superseded" as const, reason: "candidate_or_eligibility_changed" };
+    if (!await latest) return { status: "superseded" as const, reason: "candidate_or_eligibility_changed" };
     const selected = await read(p, request.pullRequestNumber, request.identity.candidate.headCommit);
     if (selected?.request_id !== request.requestId) return { status: "superseded" as const, reason: "selected_environment_changed" };
     const record = await createSuitePlanStore(store, p.policy.scope).read(request.planId, request.pullRequestNumber);
@@ -113,7 +117,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       readPolicy: async () => { const v = await providers.preview(request.pullRequestNumber, request.identity.candidate.headCommit, p.runnerCommit); if (!v) throw new Error("automatic_preview_unavailable"); return v.policy; },
       attest: providers.attest, transport: providers.transport, now });
   }
-  async function advance(p: Policy, pr: number, candidate: string) {
+  function advance(p: Policy, pr: number, candidate: string) {
+    return providers.pass ? providers.pass(() => evaluate(p, pr, candidate)) : evaluate(p, pr, candidate);
+  }
+  async function evaluate(p: Policy, pr: number, candidate: string) {
     const token = crypto.randomUUID(), time = new Date(now()).toISOString();
     await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_token=?,lease_expires_at=? WHERE ${where} AND state<>'superseded' AND (lease_expires_at IS NULL OR lease_expires_at<?)`, values: [token, new Date(now() + 600000).toISOString(), ...key(p, pr, candidate), time] }]);
     let row = await read(p, pr, candidate);
