@@ -16,3 +16,7 @@ export function failureCode(error: unknown) {
   if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) return "provider_timeout";
   return "unexpected_error";
 }
+
+// Provider failures that a later pass can clear on its own (rate limits, GitHub 5xx, an artifact still finalizing).
+const TRANSIENT_CAUSE = /^(?:records_github_rate_limited|records_github_http_(?:403|429|5\d\d)|records_artifact_not_ready|provider_timeout)$/;
+export const isTransientFailure = (error: unknown) => TRANSIENT_CAUSE.test(failureCode(error));

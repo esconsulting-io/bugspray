@@ -6,7 +6,7 @@ import type { SuiteCiReceipt, SuiteCiReport } from "../../shared/suite-ci-delive
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import { checkSuiteCiRequest, correlateSuiteCiResult, parseSuiteCiArtifact, suiteCiValueDigest, type SuiteCiCurrent } from "./suite-ci.js";
 import { suiteCiReadiness } from "./suite-ci-readiness.js";
-import { failureCode } from "./automatic-pr-evidence.js";
+import { failureCode, isFailureCode, isTransientFailure } from "./automatic-pr-evidence.js";
 
 export type SuiteCiTransport = {
   // Implement using an authorized CI provider; never interpret manifest locators as commands.
@@ -40,7 +40,8 @@ export function createSuiteCiDelivery(context: {
     return new Promise<T>((resolve, reject) => {
       const controller = new AbortController();
       const timer = setTimeout(() => { controller.abort(); reject(new Error("suite_ci_provider_deadline")); }, timeoutMs);
-      Promise.resolve().then(() => operation(controller.signal)).then(resolve, () => reject(new Error("suite_ci_provider_unavailable"))).finally(() => clearTimeout(timer));
+      // Keep a provider's own snake_case code (so retries and logs can tell what failed); collapse anything else.
+      Promise.resolve().then(() => operation(controller.signal)).then(resolve, error => reject(error instanceof Error && isFailureCode(error.message) ? error : new Error("suite_ci_provider_unavailable"))).finally(() => clearTimeout(timer));
     });
   }
   function readCurrentState(pr: number) {
@@ -77,6 +78,11 @@ export function createSuiteCiDelivery(context: {
     console.warn("Suite CI state unavailable", { blocker, pr, cause: failureCode(error) });
     return { status: "blocked" as const, blockers: [blocker] };
   };
+  // While collecting, a transient GitHub answer waits for the next pass. Timeouts stay bounded and block.
+  const retryLater = (error: unknown) => isTransientFailure(error) && failureCode(error) !== "provider_timeout";
+  const collecting = (pr: number) => (error: unknown) => retryLater(error)
+    ? (console.warn("Suite CI state unavailable", { blocker: "pending_retry", pr, cause: failureCode(error) }), { status: "pending" as const })
+    : unavailable("ci_current_state_unavailable", pr)(error);
   return {
     async dispatch(requestJson: string) {
       const request = parseSuiteCiArtifact(suiteCiRequestSchema, requestJson); checkScope(request);
@@ -123,18 +129,24 @@ export function createSuiteCiDelivery(context: {
       const stored = await row(requestId);
       if (!stored) return { status: "not_found" as const };
       const request = parseSuiteCiArtifact(suiteCiRequestSchema, String(stored.request_json)); checkScope(request);
-      const read = await bounded(signal => context.transport.readResult(request, signal), composed ? RECORDS_CI_RESULT_MS : 15000).then(json => ({ json }), () => null);
-      if (!read) return { status: "blocked" as const, blockers: ["ci_evidence_unavailable"] };
+      // Results are read the moment GitHub reports the run complete, when its artifact can still be finalizing.
+      // A transient read failure leaves the request pending for the next pass instead of settling it blocked.
+      const read = await bounded(signal => context.transport.readResult(request, signal), composed ? RECORDS_CI_RESULT_MS : 15000).then(json => ({ json }), (error: unknown) => ({ error }));
+      if ("error" in read) {
+        console.warn("Suite CI evidence unavailable", { pr: request.pullRequestNumber, cause: failureCode(read.error) });
+        if (retryLater(read.error)) return { status: "pending" as const };
+        return { status: "blocked" as const, blockers: ["ci_evidence_unavailable"] };
+      }
       const json = read.json;
       if (json === null) return { status: "pending" as const };
       const result = parseSuiteCiArtifact(suiteCiResultSchema, json);
-      let latest = await readCurrentState(request.pullRequestNumber).catch(unavailable("ci_current_state_unavailable", request.pullRequestNumber));
+      let latest = await readCurrentState(request.pullRequestNumber).catch(collecting(request.pullRequestNumber));
       if (latest.status !== "available") return latest;
       let correlated = await correlateSuiteCiResult({ request: JSON.stringify(request), result: json, current: latest.current });
       if (correlated.status === "rejected" || correlated.status === "duplicate") return correlated;
       const blockers = correlated.status === "superseded" ? [] : await readiness(request).catch(() => ["ci_readiness_unavailable"]);
       // Refresh once more after asynchronous readiness reads; do not persist a stale success.
-      latest = await readCurrentState(request.pullRequestNumber).catch(unavailable("ci_current_state_unavailable", request.pullRequestNumber));
+      latest = await readCurrentState(request.pullRequestNumber).catch(collecting(request.pullRequestNumber));
       if (latest.status !== "available") return latest;
       correlated = await correlateSuiteCiResult({ request: JSON.stringify(request), result: json, current: latest.current });
       if (correlated.status === "rejected" || correlated.status === "duplicate") return correlated;
