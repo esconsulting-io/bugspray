@@ -8,6 +8,8 @@ import { mock } from "node:test";
 import { recordsPilotFixture } from "./records-pilot-fixture.js";
 import { createSuiteRegistry } from "./suite-registry.js";
 import { createSuiteCiDelivery } from "./suite-ci-delivery.js";
+import { recordsStandingAlias, suiteCiReadiness } from "./suite-ci-readiness.js";
+import { planningDigest } from "./suite-planning.js";
 const db = new DatabaseSync(":memory:");
 try {
   initializeSuiteRegistry(db); initializeSuiteCiDelivery(db); initializeSuiteCiDelivery(db);
@@ -91,5 +93,27 @@ try {
     assert.equal(dispatched,beforeUnknown);
   } finally { mock.timers.reset(); }
   console.log("Suite CI timing: delayed current validation, retained provider limits and durable receipts passed");
+  {
+    // Standing job rename: a PR whose own manifest still says records-preview is ready once main's policy binds
+    // registered-suites (and the other way round). The request and policy keep main's name; no other job aliases.
+    const old = await recordsPilotFixture(Date.now(), "records-preview"), renamed = await recordsPilotFixture(old.time, "registered-suites");
+    const attestation = (r: typeof old.request) => ({ observedAt: new Date(old.time).toISOString(), expiresAt: new Date(old.time + 60000).toISOString(), ready: true, environment: r.environment });
+    const runnerBlockers = async (candidate: typeof old, policy: typeof old.control.policy, job?: string) => {
+      const inventory = job ? { ...candidate.inventory, manifest: { ...candidate.inventory.manifest, suites: candidate.inventory.manifest.suites.map(s => ({ ...s, runner: { ...s.runner, job } })) } } : candidate.inventory;
+      const body = { ...candidate.request, deliveryPolicyDigest: await planningDigest(policy) };
+      return (await suiteCiReadiness(body, inventory, policy, attestation(body), old.time)).filter(b => b.startsWith("runner_not_approved"));
+    };
+    assert.deepEqual(await runnerBlockers(old, renamed.control.policy), [], "An old-name PR manifest passes after main switches to registered-suites");
+    assert.deepEqual(await runnerBlockers(renamed, old.control.policy), [], "A new-name PR manifest passes while main still says records-preview");
+    assert.deepEqual(await runnerBlockers(renamed, renamed.control.policy), []);
+    for (const job of ["preview-rehearsal", "synthetic", "Registered-Suites"])
+      assert.equal((await runnerBlockers(old, renamed.control.policy, job)).length, 3, `${job} never aliases the standing job`);
+    const policyRunner = renamed.control.policy.runners[0].runner, declared = old.inventory.manifest.suites[0].runner;
+    assert.deepEqual(recordsStandingAlias(old.scope.repository, policyRunner, declared), policyRunner);
+    assert.deepEqual(recordsStandingAlias("example/other-app", policyRunner, declared), declared, "Only the Records repository aliases");
+    assert.deepEqual(recordsStandingAlias(old.scope.repository, policyRunner, { ...declared, workflow: ".github/workflows/other.yml" }), { ...declared, workflow: ".github/workflows/other.yml" });
+    assert.deepEqual(recordsStandingAlias(old.scope.repository, policyRunner, { ...declared, suite: "records-filter" }), { ...declared, suite: "records-filter", job: "registered-suites" }, "Only the job is aliased; the suite still has to match");
+    console.log("Suite CI readiness: standing job records-preview and registered-suites alias on the candidate manifest only; other jobs refused");
+  }
 }
 finally { db.close(); }

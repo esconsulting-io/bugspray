@@ -3,6 +3,17 @@ import type { SuiteInventory } from "../../shared/suite-registry.js";
 import type { SuiteCiRequest } from "../../shared/suite-ci.js";
 import { suiteCiAttestationSchema, suiteCiDeliveryPolicySchema } from "../../shared/suite-ci-delivery.js";
 import { suiteCiValueDigest } from "./suite-ci.js";
+import { isRecordsStandingJob, RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../../shared/records-pilot.js";
+
+type Runner = SuiteInventory["manifest"]["suites"][number]["runner"];
+// The standing Records job was renamed records-preview -> registered-suites. A candidate's own manifest
+// may still use the other name until it is updated with main, so for that one job the two names are the
+// same binding. The policy keeps main's declared name; every other job and field must match exactly.
+export function recordsStandingAlias(repository: string, approved: Runner, declared: Runner): Runner {
+  return repository === RECORDS_REPOSITORY && approved.provider === "github-actions" && declared.provider === "github-actions" &&
+    approved.workflow === RECORDS_WORKFLOW && declared.workflow === RECORDS_WORKFLOW &&
+    isRecordsStandingJob(approved.job) && isRecordsStandingJob(declared.job) ? { ...declared, job: approved.job } : declared;
+}
 
 export async function suiteCiReadiness(request: SuiteCiRequest, inventory: SuiteInventory, rawPolicy: unknown, rawAttestation: unknown, now: number) {
   const policy = suiteCiDeliveryPolicySchema.parse(rawPolicy);
@@ -18,7 +29,7 @@ export async function suiteCiReadiness(request: SuiteCiRequest, inventory: Suite
   if (!await same(inventory.manifest.suites.map(s => s.id), request.suiteIds)) blockers.push("incomplete_observation_inventory");
   for (const suite of inventory.manifest.suites) {
     const runner = policy.runners.find(r => r.suiteId === suite.id);
-    if (!runner || !await same(runner.runner, suite.runner)) blockers.push(`runner_not_approved:${suite.id}`);
+    if (!runner || !await same(runner.runner, recordsStandingAlias(request.identity.scope.repository, runner.runner, suite.runner))) blockers.push(`runner_not_approved:${suite.id}`);
     for (const fixture of suite.fixtures) if (!request.environment.fixtures.some(f => f.id === fixture.id && f.version === fixture.version)) blockers.push(`fixture_unavailable:${fixture.id}`);
     for (const requirement of suite.environment) {
       const actual = request.environment.services.find(s => s.service === requirement.service);
