@@ -51,6 +51,12 @@ const fixtureIdentity={tenant:"syncly",userId:f.control.declaration.userId};
 requireSharedFixtureCleanup(nativeFixtures,fixtureIdentity);
 assert.throws(()=>requireSharedFixtureCleanup(fixtures,fixtureIdentity));
 assert.throws(()=>requireReadonlySharedFixtureCleanup(nativeFixtures,fixtureIdentity));
+// Receipts must cover the selection; extra cleaned receipts from a full-inventory runner remain admissible.
+const smokeOnly={...fixtures,receipts:fixtures.receipts.filter(r=>r.suiteId==="syncly-smoke")};
+requireReadonlySharedFixtureCleanup(smokeOnly,fixtureIdentity,["syncly-smoke"]);
+requireReadonlySharedFixtureCleanup(fixtures,fixtureIdentity,["syncly-smoke"]);
+assert.throws(()=>requireReadonlySharedFixtureCleanup(smokeOnly,fixtureIdentity,["syncly-smoke","records-filter"]),/shared_fixture_inventory_incomplete/);
+assert.throws(()=>requireReadonlySharedFixtureCleanup(smokeOnly,fixtureIdentity),/shared_fixture_inventory_incomplete/);
 const connectedNative=structuredClone(nativeFixtures);Object.assign(connectedNative.receipts[0].crmWriteback,{crm:"salesforce",enabled:true});
 assert.throws(()=>requireSharedFixtureCleanup(connectedNative,fixtureIdentity),"Old native profile never admits active CRM");
 for (const crmWriteback of [{crm:null,enabled:false},{crm:"salesforce",enabled:true},{crm:"salesforce",enabled:false},{crm:"hubspot",enabled:true}]) {

@@ -264,7 +264,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
         await equal(envelope.request, request); const value = await verify(request); await equal(envelope.authorization, value.authorization);
         const result = envelope.result;
         if (value.authorization.declaration.schemaVersion === 4 && result.outcomes.every(o=>o.status === "passed")) {
-          requireReadonlySharedFixtureCleanup(envelope.fixtures, value.authorization.declaration);
+          requireReadonlySharedFixtureCleanup(envelope.fixtures, value.authorization.declaration, request.selectedSuiteIds);
         }
         if (result.runId !== String(r.id) || result.runAttempt !== r.run_attempt || result.requestId !== request.requestId || result.attempt !== request.attempt || result.artifactUrl !== `https://github.com/SynclyUS/snc-spa/actions/runs/${r.id}/attempts/${r.run_attempt}` || (r.conclusion !== "success" && result.outcomes.every(o=>o.status === "passed"))) throw new Error("standing_result_binding");
         return JSON.stringify(result);
