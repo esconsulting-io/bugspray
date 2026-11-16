@@ -34,6 +34,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
   if (
     routePath === "/api/settings" ||
     routePath === "/api/suite-discovery" ||
+    routePath.startsWith("/api/merge-risk-settings/") ||
     routePath.startsWith("/api/auth-profiles/") ||
     routePath === "/api/auth-profiles" ||
     routePath.startsWith("/api/repro-runs/") ||

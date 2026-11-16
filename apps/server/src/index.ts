@@ -15,6 +15,7 @@ import { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js"
 import { directSuiteEvidenceProvider } from "./suite-planning-provider.js";
 import { createSuiteDiscovery } from "./suite-discovery.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
+import { createMergeRiskSettings, registerMergeRiskSettingsRoutes } from "./merge-risk-settings.js";
 import { createCandidateInventoryImports, type InventoryProvider } from "./suite-inventory-import.js";
 import { initializeSuiteRegistry, createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import { registerLocalInventoryWebhook, registerInventoryReadRoute } from "./suite-inventory-routes.js";
@@ -535,6 +536,16 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS audit_events_created_at_idx ON audit_events(created_at);
+
   CREATE TABLE IF NOT EXISTS finding_activity (
     id TEXT PRIMARY KEY,
     finding_id TEXT NOT NULL,
@@ -704,6 +715,7 @@ ensureColumn("settings", "slack_channel_name", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "slack_setup_state_hash", "TEXT");
 ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0051_slack_finding_actions.sql"), "utf8"));
+db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0056_merge_risk_settings.sql"), "utf8"));
 db.prepare(`UPDATE repro_runs
   SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
   WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();
@@ -2016,6 +2028,12 @@ const cleanCatalogVideos = () => cleanupCatalogVideos(catalogStore, catalogStora
 void cleanCatalogVideos();
 setInterval(() => void cleanCatalogVideos(), 5 * 60 * 1000).unref();
 registerSuiteDiscoveryRoutes(app, suiteDiscovery);
+registerMergeRiskSettingsRoutes(app, createMergeRiskSettings({ store: createSqliteSuiteRegistryStore(db),
+  gatedRepositories: async () => {
+    const row = db.prepare("SELECT github_repository FROM settings WHERE id = 1").get() as { github_repository?: string } | undefined;
+    return row?.github_repository ? [row.github_repository] : [];
+  }
+}));
 
 app.get("/api/auth-profiles", (_req, res) => {
   res.json({ authProfiles: listAuthProfiles() });
