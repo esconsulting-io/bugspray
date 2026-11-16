@@ -24,6 +24,7 @@ import { failureCode } from "./automatic-pr-evidence.js";
 import { githubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { directMergeRiskActions, type MergeRiskActions } from "./merge-risk-github.js";
 import { createMergeRiskPublisher, withMergeRisk } from "./merge-risk-runtime.js";
+import { mergeRiskCoverageWakes } from "./merge-risk-heads.js";
 import { workerMergeRiskMergeActions, workerMergeRiskRoute } from "./merge-risk-auto-merge.js";
 import { createLinearIssueReader } from "./merge-risk-ticket.js";
 import { linearApiUrl, workerLinearAuthorization } from "./worker-linear.js";
@@ -133,8 +134,11 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
   const planningBlockers = new Map<string,string[]>();
   // "Bugspray / merge risk" follows every successful suites publication, for both providers. It is best-effort:
   // it never changes what the suites check publishes, and a failed suites publication is not followed.
-  const publish = withMergeRisk(provider.publish, await workerMergeRisk(env, store, connection, scope.repository));
+  const mergeRisk = await workerMergeRisk(env, store, connection, scope.repository);
+  const publish = withMergeRisk(provider.publish, mergeRisk);
   const flow = createAutomaticPrFlow(store, { ...provider, publish, installationId: connection.installationId, readInventory,
+    // The full sweep also revisits merge-risk decisions: late overrides and retryable merge failures.
+    ...(mergeRisk ? { afterSweep: () => mergeRisk.sweep() } : {}),
     workflowPr: async (runId, run) => {
       const reference=await provider.workflowReference(runId,run);if(!reference)return null;
       if ("pullRequestNumber" in reference && reference.pullRequestNumber) return reference.pullRequestNumber;
@@ -171,7 +175,7 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
       return value.status === "ready" && await planningDigest(await suitePlanningIdentity(value.input, value.policy)) === await planningDigest(plan.identity);
     }
   });
-  return { store, scope, provider, flow, display };
+  return { store, scope, provider, flow, display, mergeRisk, repositoryId: connection.repository.id };
 }
 export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWebhookEvent, eventName: string) {
   const repository = suiteRepositories(env).find(r => r.automaticPrPolicy.repositoryId === event.repositoryId);
@@ -219,8 +223,27 @@ export async function readAutomaticPrCi(env: BugsprayBindings, pr: number) {
 export async function scheduleAutomaticWorkflow(env: BugsprayBindings, raw: unknown) {
   const payload=z.object({action:z.string(),installation:z.object({id:z.number().int().positive()}),repository:z.object({id:z.number().int().positive(),full_name:z.string()}),workflow_run:z.looseObject({id:z.number().int().positive()})}).parse(raw);
   if (payload.action!=="completed") return {status:"not_triggered"};
+  await wakeMergeRiskCoverage(env, raw);
   const flow=(await repositoryContext(env,payload.repository.id))?.flow;if(!flow)return {status:"disabled"};
   const result=await flow.onWorkflow({installationId:payload.installation.id,repositoryId:payload.repository.id,repository:payload.repository.full_name,runId:payload.workflow_run.id,run:payload.workflow_run});
   if (result.status==="scheduled"&&"pullRequestNumber" in result) await env.REPRO_QUEUE.send({kind:"automatic-pr",tenantId:env.BUGSPRAY_TENANT_ID,pullRequestNumber:result.pullRequestNumber,repositoryId:payload.repository.id});
   return result;
+}
+
+// A completed workflow run may be the CI a merge-risk score was waiting on for coverage. Only heads still
+// waiting are queued; the suites wake is unaffected, and a failure here is logged and dropped.
+export async function wakeMergeRiskCoverage(env: BugsprayBindings, raw: unknown) {
+  if (env.BUGSPRAY_AUTOMATIC_PR_ENABLED !== "1") return;
+  try {
+    for (const wake of await mergeRiskCoverageWakes(createD1SuiteRegistryStore(env.DB), raw)) {
+      await env.REPRO_QUEUE.send({ kind: "merge-risk-coverage", tenantId: env.BUGSPRAY_TENANT_ID, repositoryId: wake.repositoryId, pullRequestNumber: wake.pr, candidate: wake.candidate });
+    }
+  } catch (error) { console.warn("Merge risk coverage wake unavailable", { kind: "merge_risk_coverage_wake_failed", cause: failureCode(error) }); }
+}
+
+/** The queued coverage re-score for one head, through the same publisher the suites flow uses. */
+export async function rescoreMergeRiskCoverage(env: BugsprayBindings, repositoryId: number, pr: number, candidate: string) {
+  const context = await repositoryContext(env, repositoryId);
+  if (!context?.mergeRisk || context.repositoryId !== repositoryId) return "disabled";
+  return context.mergeRisk.rescoreCoverage(pr, candidate);
 }

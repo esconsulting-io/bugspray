@@ -28,27 +28,38 @@ export async function publishMergeRiskDecision(options: {
   autoMerge?: MergeRiskMergeActions;
   check: CompletedCheck;
   signal: AbortSignal;
-}) {
+  /** An override the caller already read for this head; read here when absent. */
+  override?: string | null;
+}): Promise<{ check: CompletedCheck; outcome?: MergeRiskAutoMergeOutcome }> {
   const { actions, autoMerge, signal } = options;
   let check = options.check;
   // The override only matters when the threshold is the gate that failed. It is read in both modes so a
   // shadow check shows what enforce would do; it is never part of the score, so it never feeds calibration.
   if (autoMerge && check.eligibility.failedGate === "threshold") {
-    const login = await readOverride(autoMerge, check.pr, check.candidate, signal);
+    const login = options.override !== undefined ? options.override : await readOverride(autoMerge, check.pr, check.candidate, signal);
     if (login) {
       const eligibility = mergeRiskEligibility({ score: check.result.score, threshold: check.threshold, suites: { state: check.suites }, ticket: check.ticket, override: true });
       check = { ...check, eligibility, override: { login } };
     }
   }
   await actions(check, signal);
-  if (check.mode !== "enforce" || !autoMerge) return;
-  if (!check.eligibility.eligible) { await disableBotAutoMerge(autoMerge, check.pr, signal); return; }
+  if (check.mode !== "enforce" || !autoMerge) return { check };
+  if (!check.eligibility.eligible) { await disableBotAutoMerge(autoMerge, check.pr, signal); return { check }; }
+  return { check, outcome: await mergeAndReport(actions, autoMerge, check, signal) };
+}
+
+/**
+ * Requests the merge of a head already published as eligible in enforce mode, then publishes what Bugspray
+ * did. The broker re-verifies that published check before it merges anything.
+ */
+export async function mergeAndReport(actions: MergeRiskActions, autoMerge: MergeRiskMergeActions, check: CompletedCheck, signal: AbortSignal) {
   const outcome = await requestAutoMerge(autoMerge, check.pr, check.candidate, signal);
   try { await actions({ ...check, autoMerge: outcome }, signal); }
   catch (error) { console.warn("Merge risk outcome not published", { kind: "merge_risk_outcome_unpublished", pr: check.pr, status: outcome.status, cause: failureCode(error) }); }
+  return outcome;
 }
 
-async function readOverride(autoMerge: MergeRiskMergeActions, pr: number, candidate: string, signal: AbortSignal) {
+export async function readOverride(autoMerge: MergeRiskMergeActions, pr: number, candidate: string, signal: AbortSignal) {
   try { return mergeRiskOverrideResultSchema.parse(await autoMerge({ kind: "override", pr, candidate }, signal)).login; }
   catch (error) {
     // No override is the safe reading: the threshold gate keeps failing.
