@@ -74,7 +74,14 @@ try {
     ["an unexpected ticket field", { ...completed, ticket: { ...ticket, issueTitle: "Private roadmap item" } }],
     ["a conclusion", { kind: "merge-risk-check", pr: 42, candidate, state: "pending", conclusion: "failure" }],
     ["an unknown kind", { kind: "dispatch-registered", pr: 42 }],
-    ["a page past GitHub's cap", { kind: "pr-files", pr: 42, page: 31 }]
+    ["a page past GitHub's cap", { kind: "pr-files", pr: 42, page: 31 }],
+    ["a coverage read naming its own artifact", { kind: "coverage", pr: 42, candidate, artifact: "secrets" }],
+    ["a coverage read naming a run", { kind: "coverage", pr: 42, candidate, runId: 1 }],
+    ["a coverage read without a full head", { kind: "coverage", pr: 42, candidate: "abc" }],
+    ["test sources with free text", { ...completed, tests: { routeImpact: { status: "used", reached: 1, sourceFiles: 1, note: "**owned**" }, coverage: { status: "missing" } } }],
+    ["test sources reaching more files than exist", { ...completed, tests: { routeImpact: { status: "used", reached: 2, sourceFiles: 1 }, coverage: { status: "missing" } } }],
+    ["test sources covering more lines than changed", { ...completed, tests: { routeImpact: { status: "missing" }, coverage: { status: "used", files: 1, changedLines: 1, coveredChangedLines: 2, patchless: 0 } } }],
+    ["an unknown coverage status", { ...completed, tests: { routeImpact: { status: "missing" }, coverage: { status: "great" } } }]
   ] as const) {
     assert.deepEqual(await mergeRisk(operation), { status: 400, body: { error: "merge_risk_operation_invalid" } }, `${label} is refused by the strict schema`);
   }
@@ -87,11 +94,22 @@ try {
   assert.equal(github.writes().length, 0, "nothing was published for a stale head");
   github.state.pr.head.sha = candidate;
 
+  // The coverage read returns counts only, with an actions-read token for the approved repository.
+  github.state.files = [{ filename: "apps/web/src/export.tsx", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n a\n+b" }];
+  github.state.runs.push({ id: 10, head_sha: candidate, status: "completed", conclusion: "success" });
+  github.state.artifacts.push({ id: 60, runId: 10, name: "bugspray-coverage", file: "lcov.info", text: "SF:/ci/apps/web/src/export.tsx\nDA:2,3\nend_of_record\n" });
+  github.state.tokens.length = 0;
+  assert.deepEqual(await mergeRisk({ kind: "coverage", pr: 42, candidate }), { status: 200, body: { status: "found", runId: 10, patchless: 0,
+    files: [{ path: "apps/web/src/export.tsx", changedLines: 1, coveredChangedLines: 1 }] } });
+  assert.deepEqual(github.state.tokens.map(t => t.permissions), [{ actions: "read", pull_requests: "read" }]);
+
   // The current head publishes one neutral check, rendered by the broker.
   assert.deepEqual((await mergeRisk({ kind: "merge-risk-check", pr: 42, candidate, state: "pending" })).body, { accepted: true });
-  assert.deepEqual((await mergeRisk(completed)).body, { accepted: true });
+  const tests = { routeImpact: { status: "used", reached: 1, sourceFiles: 1 }, coverage: { status: "used", files: 1, changedLines: 1, coveredChangedLines: 1, patchless: 0 } };
+  assert.deepEqual((await mergeRisk({ ...completed, tests })).body, { accepted: true });
   assert.deepEqual(github.state.checks.map(c => `${c.name}|${c.status}|${c.conclusion}`), ["Bugspray / merge risk|completed|neutral"]);
   assert.match(github.state.checks[0].output!.summary, /Planned in ES-123/);
+  assert.match(github.state.checks[0].output!.summary, /\*\*Test confidence from:\*\* route impact: 1 of 1 source files reached; coverage: 100% of changed lines/);
   assert.deepEqual([...new Set(database.prepare("SELECT action FROM broker_audit_events WHERE tenant_id='esconsulting'").all().map(r => String(r.action)))].sort(),
     ["PUBLISH_MERGE_RISK_CHECK", "READ_MERGE_RISK"]);
   assert.ok(database.prepare("SELECT target FROM broker_audit_events WHERE action='PUBLISH_MERGE_RISK_CHECK'").all().every(r => r.target === `${MERGE_RISK_REPOSITORY.fullName}#42`));

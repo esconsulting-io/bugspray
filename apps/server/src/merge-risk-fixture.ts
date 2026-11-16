@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import type { GitHubAppConfig } from "./github-app.js";
-import { fakeCheckRunWrite, installFakeFetch, type FakeCheckRun } from "./registered-suites-fixture.js";
+import { fakeCheckRunWrite, installFakeFetch, storedZip, type FakeCheckRun } from "./registered-suites-fixture.js";
 
 // Synthetic offline GitHub for the merge-risk check self-checks; no real GitHub is reached.
 export const MERGE_RISK_API = "https://github.merge-risk.self-check";
@@ -27,7 +27,10 @@ export function fakeMergeRiskGitHub(repositories: string[] = [MERGE_RISK_REPOSIT
       { filename: "docs/export.md", status: "added", additions: 10, deletions: 0, patch: "@@ docs" }
     ] as Record<string, unknown>[],
     checks: [] as FakeCheck[], calls: [] as string[], tokens: [] as Record<string, unknown>[],
-    losePostResponse: false
+    losePostResponse: false,
+    // Workflow runs for any head and the artifacts they uploaded, each served as a stored one-file zip.
+    runs: [] as { id: number; head_sha: string; status: string; conclusion: string | null }[],
+    artifacts: [] as { id: number; runId: number; name: string; expired?: boolean; file: string; text: string }[]
   };
   const handler = async (url: URL, method: string, body: Record<string, unknown> | null): Promise<Response> => {
     state.calls.push(`${method} ${url.pathname}${url.search}`);
@@ -36,6 +39,15 @@ export function fakeMergeRiskGitHub(repositories: string[] = [MERGE_RISK_REPOSIT
     if (!repo) return Response.json({ message: "Not Found" }, { status: 404 });
     const path = url.pathname.slice(`/repos/${repo}`.length);
     if (path === `/pulls/${state.pr.number}`) return Response.json(state.pr);
+    if (path === "/actions/runs") return Response.json({ workflow_runs: state.runs.filter(r => r.head_sha === url.searchParams.get("head_sha")) });
+    const runArtifacts = /^\/actions\/runs\/([0-9]+)\/artifacts$/.exec(path);
+    if (runArtifacts) return Response.json({ artifacts: state.artifacts.filter(a => a.runId === Number(runArtifacts[1]) && a.name === url.searchParams.get("name"))
+      .map(a => ({ id: a.id, name: a.name, expired: a.expired ?? false })) });
+    const artifact = /^\/actions\/artifacts\/([0-9]+)(\/zip)?$/.exec(path), served = artifact && state.artifacts.find(a => a.id === Number(artifact[1]));
+    if (served) {
+      const zip = storedZip(served.file, served.text);
+      return artifact![2] ? new Response(zip) : Response.json({ id: served.id, expired: served.expired ?? false, workflow_run: { id: served.runId }, size_in_bytes: zip.length });
+    }
     if (path === `/pulls/${state.pr.number}/files`) {
       const page = Number(url.searchParams.get("page")), size = Number(url.searchParams.get("per_page"));
       return Response.json(state.files.slice((page - 1) * size, page * size));

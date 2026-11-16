@@ -75,9 +75,10 @@ export async function githubRepositoryClient(config: GitHubAppConfig, installati
     if (error instanceof Error && /^records_github_http_40[34]$/.test(error.message)) throw new Error("records_artifact_not_ready");
     throw error;
   };
-  async function artifact(runId: number, artifactId: number, file: string) {
+  // Suite evidence is small JSON; a caller reading a larger report (e.g. lcov) passes its own bounds.
+  async function artifact(runId: number, artifactId: number, file: string, limits = { archive: 1024 * 1024, file: 768 * 1024 }) {
     const metadata = await json(`/actions/artifacts/${artifactId}`).catch(notReady);
-    if (metadata.expired || metadata.workflow_run?.id !== runId || metadata.size_in_bytes > 1024 * 1024) throw new Error("records_artifact_binding_or_budget");
+    if (metadata.expired || metadata.workflow_run?.id !== runId || metadata.size_in_bytes > limits.archive) throw new Error("records_artifact_binding_or_budget");
     const response = await read(`/actions/artifacts/${artifactId}/zip`).catch(notReady);
     let archive = response;
     if (response.status === 302) {
@@ -87,7 +88,7 @@ export async function githubRepositoryClient(config: GitHubAppConfig, installati
       archive = await fetch(url, { signal, redirect: "manual" });
       if (!archive.ok) { await archive.body?.cancel(); throw new Error("records_artifact_download_failed"); }
     }
-    return { text: readActionsJsonZip(await boundedBytes(archive, 1024 * 1024), file, 768 * 1024) };
+    return { text: readActionsJsonZip(await boundedBytes(archive, limits.archive), file, limits.file) };
   }
   return { read, json, dispatch, artifact };
 }
