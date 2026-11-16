@@ -24,6 +24,7 @@ import { failureCode } from "./automatic-pr-evidence.js";
 import { githubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { directMergeRiskActions, type MergeRiskActions } from "./merge-risk-github.js";
 import { createMergeRiskPublisher, withMergeRisk } from "./merge-risk-runtime.js";
+import { workerMergeRiskMergeActions, workerMergeRiskRoute } from "./merge-risk-auto-merge.js";
 import { createLinearIssueReader } from "./merge-risk-ticket.js";
 import { linearApiUrl, workerLinearAuthorization } from "./worker-linear.js";
 
@@ -61,20 +62,13 @@ async function workerRegisteredSuiteActions(env: BugsprayBindings, policy: Regis
 
 // The merge-risk check for the same repository the suites check gates. A brokered tenant reaches only the
 // broker's merge-risk route, which re-checks that this repository is one its allow-list approves.
-async function workerMergeRiskActions(env: BugsprayBindings, connection: { installationId: number; repository: GitHubRepositoryRef }): Promise<MergeRiskActions | undefined> {
-  const broker = await readIntegrationBrokerConfig(env);
-  if (broker) return (operation, signal) => {
-    signal.throwIfAborted();
-    return brokerRequest(broker, "/internal/github/merge-risk", env.BUGSPRAY_TENANT_ID,
-      { installationId: connection.installationId, repositoryId: connection.repository.id, repository: connection.repository.fullName, operation }, { signal });
-  };
-  const config = githubAppConfig(env); if (!config) return undefined;
-  return directMergeRiskActions(config, connection.installationId, connection.repository);
+function workerMergeRiskActions(env: BugsprayBindings, connection: { installationId: number; repository: GitHubRepositoryRef }): Promise<MergeRiskActions | undefined> {
+  return workerMergeRiskRoute(env, connection, "/internal/github/merge-risk", directMergeRiskActions);
 }
 async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof createD1SuiteRegistryStore>, connection: { installationId: number; repository: GitHubRepositoryRef }, repository: string) {
   try {
     const actions = await workerMergeRiskActions(env, connection); if (!actions) return undefined;
-    return createMergeRiskPublisher({ actions, store, repositoryId: connection.repository.id, repository,
+    return createMergeRiskPublisher({ actions, store, repositoryId: connection.repository.id, repository, autoMerge: await workerMergeRiskMergeActions(env, connection),
       linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }) });
   } catch (error) {
     console.warn("Merge risk check disabled for this pass", { kind: "merge_risk_setup_failed", cause: failureCode(error) });

@@ -4,6 +4,7 @@ import { actionsId as id, githubRepositoryClient, writeCheckRun, type GitHubRepo
 import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from "./merge-risk.js";
 import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
+import { GITHUB_USER_LOGIN, MERGE_RISK_AUTO_MERGE_STATUSES, autoMergeHeadline, autoMergeSummary, renderMergeRiskMarker } from "./merge-risk-marker.js";
 
 // GitHub side of the "Bugspray / merge risk" check: reading the pull request and its changed files, and
 // publishing the check. The same operations run directly (self-hosted, with the App key) and inside the
@@ -61,6 +62,9 @@ export const mergeRiskTestSourcesSchema = z.object({
   ])
 }).strict();
 export type MergeRiskTestSources = z.infer<typeof mergeRiskTestSourcesSchema>;
+// A human override (see merge-risk-merge.ts) and, in enforce mode, what Bugspray did about auto-merge.
+const overrideSchema = z.object({ login: z.string().regex(GITHUB_USER_LOGIN) }).strict();
+const autoMergeSchema = z.object({ status: z.enum(MERGE_RISK_AUTO_MERGE_STATUSES), code: code.optional() }).strict();
 
 export const mergeRiskOperationSchema = z.union([
   z.object({ kind: z.literal("pr"), pr: id }).strict(),
@@ -71,7 +75,8 @@ export const mergeRiskOperationSchema = z.union([
   z.object({ ...checkTarget, state: z.literal("pending") }).strict(),
   z.object({ ...checkTarget, state: z.literal("completed"), mode: z.enum(["shadow", "enforce"]), threshold: score,
     suites: z.enum(["passed", "failed"]), result: mergeRiskResultSchema, eligibility: eligibilitySchema, ticket: mergeRiskTicketSchema,
-    files: z.object({ scored: fileCount, truncated: z.boolean() }).strict(), tests: mergeRiskTestSourcesSchema.optional() }).strict(),
+    files: z.object({ scored: fileCount, truncated: z.boolean() }).strict(), tests: mergeRiskTestSourcesSchema.optional(),
+    override: overrideSchema.optional(), autoMerge: autoMergeSchema.optional() }).strict(),
   // The score could not be computed for this head; completes the check so it is not left in progress.
   z.object({ ...checkTarget, state: z.literal("unavailable"), cause: code }).strict()
 ]);
@@ -81,7 +86,7 @@ export type MergeRiskActions = (operation: MergeRiskOperation, signal: AbortSign
 
 /** The part of a pull request the score needs. */
 export const mergeRiskPrSchema = z.object({
-  number: id, state: z.enum(["open", "closed"]), title: z.string().max(1024), created_at: z.iso.datetime({ offset: true }),
+  number: id, state: z.enum(["open", "closed"]), merged: z.boolean().optional(), title: z.string().max(1024), created_at: z.iso.datetime({ offset: true }),
   changed_files: z.number().int().min(0),
   head: z.object({ ref: z.string().max(255), sha })
 });
@@ -129,18 +134,21 @@ export function mergeRiskCheckOutput(operation: MergeRiskCheckOperation): { titl
     title: "Merge risk unavailable",
     summary: `Bugspray could not compute the merge risk score for this commit (cause \`${operation.cause}\`). It retries on the next update. This check is informational and never blocks a merge.`
   };
-  const rendered = renderMergeRiskCheck(operation.result, operation.eligibility, { threshold: operation.threshold });
+  const rendered = renderMergeRiskCheck(operation.result, operation.eligibility, { threshold: operation.threshold, override: Boolean(operation.override) });
   const ticket = plannedTicketMessage(operation.ticket as PlannedTicketResult);
   const summary = [
     rendered.summary,
     `**Planned ticket:** ${inline(ticket)}${operation.ticket.url ? ` ([Linear](${operation.ticket.url}))` : ""}`,
     operation.files.truncated ? `**Changed files:** GitHub listed only the first ${operation.files.scored}; the score covers those files and may understate the risk.` : null,
     operation.tests ? `**Test confidence from:** ${testSourcesMessage(operation.tests)}` : null,
-    operation.mode === "enforce"
-      ? "Enforce mode is saved for this repository, but nothing merges automatically yet: this check is informational and never blocks a merge."
-      : "Shadow mode: this check is informational and never blocks a merge."
+    operation.override ? `**Human override:** @${operation.override.login} approved this commit, so the threshold gate is bypassed. The override never stands in for the ticket or suites gates.` : null,
+    autoMergeSummary(operation.mode, operation.eligibility.eligible, operation.autoMerge)
   ].filter(Boolean).join("\n\n").slice(0, 65_535);
-  return { title: rendered.title, summary, text: rendered.text };
+  const verdict = `${autoMergeHeadline(operation.mode, operation.autoMerge)}${operation.override ? ` · override by @${operation.override.login}` : ""}`;
+  const title = operation.eligibility.eligible ? `Merge risk ${operation.result.score}/100 · ${verdict}`.slice(0, 255) : rendered.title;
+  // The broker reads this marker back before it merges anything; it is always the text's last line.
+  const marker = renderMergeRiskMarker({ pr: operation.pr, candidate: operation.candidate, mode: operation.mode, eligible: operation.eligibility.eligible, override: operation.override?.login ?? null });
+  return { title, summary, text: `${rendered.text.slice(0, 65_535 - marker.length - 2)}\n\n${marker}` };
 }
 
 const ROUTE_IMPACT_STATUS = { missing: "no analysis stored for this head", invalid: "the stored analysis is invalid",
@@ -207,8 +215,11 @@ async function readCoverage(client: GitHubRepositoryClient, repositoryId: number
 
 function assertConsistent(operation: MergeRiskCheckOperation) {
   if (operation.state !== "completed") return;
-  const expected = mergeRiskEligibility({ score: operation.result.score, threshold: operation.threshold, suites: { state: operation.suites }, ticket: operation.ticket, override: false });
+  const expected = mergeRiskEligibility({ score: operation.result.score, threshold: operation.threshold, suites: { state: operation.suites }, ticket: operation.ticket, override: Boolean(operation.override) });
   if (expected.eligible !== operation.eligibility.eligible || expected.failedGate !== operation.eligibility.failedGate) throw new Error("merge_risk_eligibility_inconsistent");
+  // An override only exists to bypass the threshold, and only an eligible enforce-mode head reports an auto-merge outcome.
+  if (operation.override && operation.result.score <= operation.threshold) throw new Error("merge_risk_eligibility_inconsistent");
+  if (operation.autoMerge && (operation.mode !== "enforce" || !operation.eligibility.eligible)) throw new Error("merge_risk_eligibility_inconsistent");
 }
 
 /**
@@ -220,7 +231,10 @@ function assertConsistent(operation: MergeRiskCheckOperation) {
 export async function publishMergeRiskCheck(client: GitHubRepositoryClient, appId: string, operation: MergeRiskCheckOperation) {
   assertConsistent(operation);
   const pr = mergeRiskPrSchema.parse(await client.json(`/pulls/${operation.pr}`));
-  if (pr.number !== operation.pr || pr.state !== "open" || pr.head.sha !== operation.candidate) throw new Error("merge_risk_pr_not_current");
+  // An auto-merge outcome may land after GitHub merged the head; a "merged" outcome needs a merged pull request.
+  const outcome = operation.state === "completed" ? operation.autoMerge?.status : undefined;
+  const open = pr.state === "open" || (outcome !== undefined && pr.merged === true);
+  if (pr.number !== operation.pr || pr.head.sha !== operation.candidate || !open || (outcome?.endsWith("merged") && pr.merged !== true)) throw new Error("merge_risk_pr_not_current");
   const externalId = `merge-risk:v1:${operation.pr}:${operation.candidate}`;
   const listChecks = async () => z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable(),
     status: z.enum(["queued", "in_progress", "completed"]), conclusion: z.string().nullable(), app: z.object({ id }) })).max(100) })

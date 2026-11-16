@@ -8,6 +8,8 @@ import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-ada
 import { brokerDispatchRegistered, brokerPublishRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
+import { directMergeRiskMergeActions, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
+import { AUTO_MERGE_PERMISSION_MISSING } from "../apps/server/src/merge-risk-marker.js";
 import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
 import { z } from "zod";
 import { jwtVerify, SignJWT } from "jose";
@@ -218,6 +220,7 @@ export default {
         }
         if (url.pathname === "/internal/github/suite-actions") return await registeredSuiteActions(request, env, tenant, body);
         if (url.pathname === "/internal/github/merge-risk") return await mergeRiskActions(request, env, tenant, body);
+        if (url.pathname === "/internal/github/merge-risk/auto-merge") return await mergeRiskAutoMerge(request, env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/suite-evidence") {
           const installationId = await tenantInstallation(env, tenant.id, body.installationId);
           const repository = githubRepositoryRef(body);
@@ -293,6 +296,45 @@ async function registeredSuiteActions(request: Request, env: BrokerBindings, ten
  * and refuses any head but its current open one.
  */
 async function mergeRiskActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const { installationId, repository } = await approvedMergeRiskRepository(env, tenant, body);
+  const parsed = mergeRiskOperationSchema.safeParse(body.operation);
+  if (!parsed.success) throw badRequest("merge_risk_operation_invalid");
+  const operation = parsed.data;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(recordsBrokerOperationMs(operation))]);
+  const result = await directMergeRiskActions(githubConfig(env), installationId, repository)(operation, signal);
+  await auditBestEffort(env, tenant.id, operation.kind === "merge-risk-check" ? "PUBLISH_MERGE_RISK_CHECK" : "READ_MERGE_RISK", `${repository.fullName}#${operation.pr}`, 200);
+  return json(result);
+}
+
+/**
+ * The merge step of the merge-risk check: the human override read, auto-merge, and turning off auto-merge
+ * this App enabled. Its own route and token scopes keep contents write away from the reading and publishing
+ * operations. The same allow-list as /internal/github/merge-risk decides the repository. `auto-merge` never
+ * takes the tenant's word that a head is eligible: merge-risk-merge.ts re-reads the pull request and this
+ * App's own merge-risk and registered-suites checks from GitHub first, and refuses anything else.
+ */
+async function mergeRiskAutoMerge(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const { installationId, repository } = await approvedMergeRiskRepository(env, tenant, body);
+  const parsed = mergeRiskMergeOperationSchema.safeParse(body.operation);
+  if (!parsed.success) throw badRequest("merge_risk_operation_invalid");
+  const operation = parsed.data;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
+  const action = operation.kind === "override" ? "READ_MERGE_RISK_OVERRIDE" : operation.kind === "auto-merge" ? "MERGE_PULL_REQUEST" : "DISABLE_AUTO_MERGE";
+  const target = `${repository.fullName}#${operation.pr}${"candidate" in operation ? `@${operation.candidate}` : ""}`;
+  try {
+    const result = await directMergeRiskMergeActions(githubConfig(env), installationId, repository)(operation, signal);
+    await auditBestEffort(env, tenant.id, action, target, 200);
+    return json(result);
+  } catch (error) {
+    // Every attempt is audited, refused or not; the error carries a stable code back to the tenant.
+    const code = error instanceof Error ? error.message : "";
+    await auditBestEffort(env, tenant.id, action, target, code === AUTO_MERGE_PERMISSION_MISSING ? 403 : 409);
+    throw error;
+  }
+}
+
+/** The installation and repository of a merge-risk request, when the automatic PR allow-list approves them for the tenant. */
+async function approvedMergeRiskRepository(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
   const entries = automaticPrTenants(env).filter(t => t.tenantId === tenant.id);
   if (!entries.length) throw badRequest("merge_risk_not_enabled");
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
@@ -302,13 +344,7 @@ async function mergeRiskActions(request: Request, env: BrokerBindings, tenant: B
     ? t.repositoryId === repository.id && t.installationId === installationId && t.repository.toLowerCase() === name
     : repository.id === RECORDS_REPOSITORY_ID && name === RECORDS_REPOSITORY);
   if (!approved) throw Object.assign(new Error("merge_risk_repository_not_approved"), { status: 403 });
-  const parsed = mergeRiskOperationSchema.safeParse(body.operation);
-  if (!parsed.success) throw badRequest("merge_risk_operation_invalid");
-  const operation = parsed.data;
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(recordsBrokerOperationMs(operation))]);
-  const result = await directMergeRiskActions(githubConfig(env), installationId, repository)(operation, signal);
-  await auditBestEffort(env, tenant.id, operation.kind === "merge-risk-check" ? "PUBLISH_MERGE_RISK_CHECK" : "READ_MERGE_RISK", `${repository.fullName}#${operation.pr}`, 200);
-  return json(result);
+  return { installationId, repository };
 }
 
 /** Resolve routing only from the authenticated Slack workspace, never a caller-supplied tenant URL. */
