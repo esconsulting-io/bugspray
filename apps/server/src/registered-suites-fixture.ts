@@ -47,6 +47,37 @@ export function storedZip(name: string, text: string) {
   return new Uint8Array(Buffer.concat([local, file, data, central, file, end]));
 }
 
+export type FakeCheckRun = { id: number; name: string; external_id: string; status: string; conclusion: string | null; head_sha: string;
+  output?: { title: string; summary: string; text?: string } };
+
+/** Answers POST /check-runs or PATCH /check-runs/{id} against an in-memory list; undefined for any other request. */
+export function fakeCheckRunWrite<C extends FakeCheckRun>(checks: C[], path: string, method: string, body: Record<string, unknown> | null): Response | undefined {
+  const written = applyFakeCheckRun(checks, path, method, body);
+  return written && Response.json(written, { status: method === "POST" ? 201 : 200 });
+}
+function applyFakeCheckRun<C extends FakeCheckRun>(checks: C[], path: string, method: string, body: Record<string, unknown> | null): C | undefined {
+  const fields = { status: String(body?.status), conclusion: (body?.conclusion as string) ?? null, external_id: String(body?.external_id),
+    ...(body?.output ? { output: body.output as FakeCheckRun["output"] } : {}) };
+  if (path === "/check-runs" && method === "POST") {
+    const check = { id: 900 + checks.length, name: String(body?.name), head_sha: String(body?.head_sha), ...fields } as C;
+    checks.push(check); return check;
+  }
+  const patch = /^\/check-runs\/([0-9]+)$/.exec(path);
+  const check = patch && method === "PATCH" ? checks.find(c => c.id === Number(patch[1])) : undefined;
+  return check ? Object.assign(check, fields) : undefined;
+}
+
+/** Routes every fetch to `origin` through `handler` (JSON bodies parsed); returns the restore function. */
+export function installFakeFetch(origin: string, handler: (url: URL, method: string, body: Record<string, unknown> | null) => Promise<Response>) {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== origin) return original(input, init);
+    return handler(url, (init?.method || "GET").toUpperCase(), init?.body ? JSON.parse(String(init.body)) : null);
+  };
+  return () => { globalThis.fetch = original; };
+}
+
 export type FakeRun = { id: number; path: string; event: string; created_at: string; head_sha: string; head_branch: string; display_title: string; status: string; conclusion: string | null;
   run_attempt: number; repository: { id: number; full_name: string }; actor: typeof FIXTURE_BOT; triggering_actor: typeof FIXTURE_BOT };
 
@@ -56,7 +87,7 @@ export function fakeGitHub(f: Awaited<ReturnType<typeof registeredSuitesFixture>
     main: f.runnerCommit,
     pr: { number: 42, state: "open", draft: false, base: { ref: "main", repo: { id: FIXTURE_REPOSITORY.id } }, head: { sha: f.candidate, repo: { id: FIXTURE_REPOSITORY.id } }, labels: [] as { name: string }[] },
     runs: [] as FakeRun[], dispatches: [] as Record<string, string>[], reports: new Map<number, string>(),
-    checks: [] as { id: number; name: string; external_id: string; status: string; conclusion: string | null; head_sha: string }[],
+    checks: [] as FakeCheckRun[],
     tokens: [] as Record<string, unknown>[], calls: [] as string[]
   };
   const repo = `/repos/${FIXTURE_REPOSITORY.fullName}`;
@@ -89,27 +120,10 @@ export function fakeGitHub(f: Awaited<ReturnType<typeof registeredSuitesFixture>
       return artifact[2] ? new Response(storedZip("result.json", report)) : Response.json({ id: Number(artifact[1]), expired: false, size_in_bytes: report.length, workflow_run: { id: runId } });
     }
     if (/^\/commits\/[0-9a-f]{40}\/check-runs$/.test(path)) return Response.json({ check_runs: state.checks.filter(c => path.includes(c.head_sha)).map(c => ({ ...c, app: { id: 77 } })) });
-    if (path === "/check-runs" && method === "POST") {
-      const check = { id: 900 + state.checks.length, name: String(body?.name), external_id: String(body?.external_id), status: String(body?.status), conclusion: (body?.conclusion as string) ?? null, head_sha: String(body?.head_sha) };
-      state.checks.push(check); return Response.json(check, { status: 201 });
-    }
-    const patch = /^\/check-runs\/([0-9]+)$/.exec(path);
-    if (patch && method === "PATCH") {
-      const check = state.checks.find(c => c.id === Number(patch[1]))!;
-      Object.assign(check, { status: String(body?.status), conclusion: (body?.conclusion as string) ?? null, external_id: String(body?.external_id) }); return Response.json(check);
-    }
-    return Response.json({ message: `Unexpected ${method} ${url.pathname}` }, { status: 418 });
+    return fakeCheckRunWrite(state.checks, path, method, body) ?? Response.json({ message: `Unexpected ${method} ${url.pathname}` }, { status: 418 });
   };
   /** Installs the fake for GitHub's origin and returns the restore function. */
-  function install() {
-    const original = globalThis.fetch;
-    globalThis.fetch = async (input, init) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (url.origin !== FIXTURE_API) return original(input, init);
-      return handler(url, (init?.method || "GET").toUpperCase(), init?.body ? JSON.parse(String(init.body)) : null);
-    };
-    return () => { globalThis.fetch = original; };
-  }
+  const install = () => installFakeFetch(FIXTURE_API, handler);
   /** Completes the newest run, optionally uploading the runner's result with the environment it observed. */
   function complete(conclusion: string, outcomes?: { suiteId: string; status: string; tests: number; skipped?: number }[], observed?: (environment: Record<string, unknown>) => Record<string, unknown>) {
     const run = state.runs[0]; run.status = "completed"; run.conclusion = conclusion;

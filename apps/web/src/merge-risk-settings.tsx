@@ -141,7 +141,7 @@ export function MergeRiskRepositoryForm({ initial, canManage }: { initial: Merge
             min="0" max="100" step="1" value={draft.threshold} disabled={!editable}
             aria-describedby={`${uid}-threshold-hint`} onChange={event => edit({ threshold: event.target.value })} />
           <span id={`${uid}-threshold-hint`} className="block text-xs leading-5 text-slate-500">
-            Scores 0–100; at or above this is risky. {DEFAULT_MERGE_RISK_THRESHOLD} is provisional until the backtest tunes it.
+            Scores 0–100; a score above the threshold needs a human. {DEFAULT_MERGE_RISK_THRESHOLD} is provisional until the backtest tunes it.
           </span>
         </label>
         <label className="block space-y-2" htmlFor={`${uid}-teams`}>

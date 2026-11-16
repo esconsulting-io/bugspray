@@ -5,6 +5,8 @@ import { suitePlanSchema } from "./suite-planning.js";
 import type { SuiteManifest } from "./suite-registry.js";
 
 export const RECORDS_REPOSITORY = "synclyus/snc-spa";
+/** GitHub's id for RECORDS_REPOSITORY; a name alone never approves it. */
+export const RECORDS_REPOSITORY_ID = 341532874;
 export const RECORDS_WORKFLOW = ".github/workflows/e2e-evals.yml";
 export const RECORDS_MANIFEST_PATH = ".bugspray/suites.json";
 // The standing job in RECORDS_WORKFLOW that runs the plan-selected registered suites. It was named

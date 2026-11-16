@@ -199,8 +199,9 @@ import {
   updateLinearFindingPriority,
   updateLinearFindingStatus
 } from "./linear.js";
-import { DEFAULT_LINEAR_API_URL, exchangeLinearCode, linearAuthorizationUrl } from "./linear.js";
-import { listLinearTeams, readLinearOAuthConfig, refreshLinearTokens, revokeLinearTokens } from "./linear.js";
+import { exchangeLinearCode, linearAuthorizationUrl } from "./linear.js";
+import { listLinearTeams, revokeLinearTokens } from "./linear.js";
+import { linearAccessToken, linearApiUrl, linearConfig, workerLinearAuthorization } from "./worker-linear.js";
 import type { LinearOAuthTokens } from "./linear.js";
 import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
@@ -1257,19 +1258,6 @@ function slackConfig(env: BugsprayBindings) {
 
 function slackApiUrl(env: BugsprayBindings) {
   return (env.SLACK_API_URL?.trim() || DEFAULT_SLACK_API_URL).replace(/\/$/, "");
-}
-
-function linearConfig(env: BugsprayBindings) {
-  return readLinearOAuthConfig({
-    clientId: env.BUGSPRAY_LINEAR_CLIENT_ID,
-    clientSecret: env.BUGSPRAY_LINEAR_CLIENT_SECRET,
-    apiUrl: env.LINEAR_API_URL,
-    oauthUrl: env.LINEAR_OAUTH_URL
-  });
-}
-
-function linearApiUrl(env: BugsprayBindings) {
-  return env.LINEAR_API_URL?.trim() || DEFAULT_LINEAR_API_URL;
 }
 
 async function getWorkerFinding(env: BugsprayBindings, id: string) {
@@ -5396,41 +5384,6 @@ function parseByteRange(value: string | undefined, size: number) {
   return { offset, length: end - offset + 1 };
 }
 
-async function linearAccessToken(env: BugsprayBindings) {
-  const row = await first(env.DB, "SELECT linear_oauth_tokens, linear_workspace_id FROM settings WHERE id = 1");
-  const encrypted = String(row?.linear_oauth_tokens || "");
-  const workspaceId = String(row?.linear_workspace_id || "");
-  if (!encrypted || !workspaceId) throw new HttpError(409, "Connect Linear before selecting a team or creating an issue.");
-  const tokens = await decryptJson<LinearOAuthTokens>(env.BUGSPRAY_DATA_KEY, encrypted);
-  if (!tokens.accessToken || !tokens.refreshToken || !Number.isFinite(tokens.expiresAt)) {
-    throw new Error("The stored Linear OAuth token is invalid.");
-  }
-  if (tokens.expiresAt > Date.now() + 60_000) return tokens.accessToken;
-  const broker = await readIntegrationBrokerConfig(env);
-  let refreshed: LinearOAuthTokens;
-  if (broker) {
-    refreshed = await brokerRequest<LinearOAuthTokens>(
-      broker,
-      "/internal/linear/refresh",
-      env.BUGSPRAY_TENANT_ID,
-      { refreshToken: tokens.refreshToken, workspaceId }
-    );
-  } else {
-    const config = linearConfig(env);
-    if (!config) throw new HttpError(409, "Restore the Linear OAuth deployment secrets before creating issues.");
-    refreshed = await refreshLinearTokens(config, tokens.refreshToken);
-  }
-  if (!refreshed.accessToken || !refreshed.refreshToken || !Number.isFinite(refreshed.expiresAt)) {
-    throw new Error("The Linear integration broker returned invalid OAuth tokens.");
-  }
-  await run(
-    env.DB,
-    "UPDATE settings SET linear_oauth_tokens = ? WHERE id = 1",
-    [await encryptJson(env.BUGSPRAY_DATA_KEY, refreshed)]
-  );
-  return refreshed.accessToken;
-}
-
 async function createLinearIssue(
   env: BugsprayBindings,
   finding: Finding,
@@ -5488,10 +5441,6 @@ async function reconcileWorkerLinearIssueStatus(env: BugsprayBindings, findingId
       (finding) => syncWorkerLinearIssueStatus(env, finding)),
     "Finding status kept changing. Retry the status update."
   );
-}
-
-function workerLinearAuthorization(env: BugsprayBindings) {
-  return async () => `Bearer ${await linearAccessToken(env)}`;
 }
 
 async function requireStableWorkerLinearIssue(stable: Promise<boolean>, message: string) {

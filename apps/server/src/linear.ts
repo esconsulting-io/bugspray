@@ -25,6 +25,11 @@ export type LinearConnection = {
   tokens: LinearOAuthTokens;
 };
 
+/** The Linear OAuth app from deployment secrets, shared by the Worker tenant and the broker; null when neither is set. */
+export function linearOAuthConfigFromEnv(env: { BUGSPRAY_LINEAR_CLIENT_ID?: string; BUGSPRAY_LINEAR_CLIENT_SECRET?: string; LINEAR_API_URL?: string; LINEAR_OAUTH_URL?: string }) {
+  return readLinearOAuthConfig({ clientId: env.BUGSPRAY_LINEAR_CLIENT_ID, clientSecret: env.BUGSPRAY_LINEAR_CLIENT_SECRET, apiUrl: env.LINEAR_API_URL, oauthUrl: env.LINEAR_OAUTH_URL });
+}
+
 export function readLinearOAuthConfig(values: {
   clientId?: string;
   clientSecret?: string;
