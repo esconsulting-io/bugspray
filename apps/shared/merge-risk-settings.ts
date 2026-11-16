@@ -72,8 +72,10 @@ export const mergeRiskAreaRuleSchema = z.object({
   reason: z.string().trim().min(1).max(MERGE_RISK_LIMITS.reasonLength)
 }).strict();
 
+// The planned-ticket parser (merge-risk-ticket.ts) only detects 2-7 letter team keys, so a stored key
+// outside that shape could never match a pull request.
 const linearTeamKey = z.string().trim().toUpperCase()
-  .regex(/^[A-Z][A-Z0-9]{0,9}$/, "Use a Linear team key such as ES.");
+  .regex(/^[A-Z]{2,7}$/, "Use a Linear team key of 2-7 letters such as ES.");
 
 export const mergeRiskSettingsSchema = z.object({
   mode: z.enum(MERGE_RISK_MODES),
