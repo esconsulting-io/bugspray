@@ -53,8 +53,8 @@ assert.ok(output.title.length <= 255 && output.summary.length <= 65_535 && (outp
 const shown = mergeRiskCheckOutput(completed());
 assert.match(shown.title, /^Merge risk 70\/100 · needs human review: score above threshold 30$/, "an untested migration is above the default threshold");
 assert.match(shown.summary, /\*\*Planned ticket:\*\* Planned in ES-123 \(In Progress\) \(\[Linear\]\(https:\/\/linear\.app\/esconsulting\/issue\/ES-123\/add-export\)\)/);
-assert.match(shown.summary, /Shadow mode: this check is informational and never blocks a merge\./);
-assert.match(mergeRiskCheckOutput(completed(engine, { mode: "enforce" })).summary, /nothing merges automatically yet/);
+assert.match(shown.summary, /Shadow mode: nothing merges automatically\. This check itself is informational and never blocks a merge\./);
+assert.match(mergeRiskCheckOutput(completed(engine, { mode: "enforce" })).summary, /Enforce mode: this commit is not eligible, so Bugspray does not merge it\./);
 assert.match(mergeRiskCheckOutput(completed(engine, { files: { scored: 3000, truncated: true } })).summary, /listed only the first 3000/);
 assert.match(mergeRiskCheckOutput(completed(engine, { ticket: { status: "inactive_state", key: "ES-123", stateName: "Done <b>`x`</b>" }, eligibility: { eligible: false, failedGate: "planned_ticket" } })).summary,
   /is Done \\<b\\>\\`x\\`\\<\/b\\>; it must be Todo/, "a Linear state name cannot inject markup");
