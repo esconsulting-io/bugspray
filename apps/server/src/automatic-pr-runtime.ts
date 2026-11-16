@@ -24,6 +24,7 @@ import { failureCode } from "./automatic-pr-evidence.js";
 import { githubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { directMergeRiskActions, type MergeRiskActions } from "./merge-risk-github.js";
 import { createMergeRiskPublisher, withMergeRisk } from "./merge-risk-runtime.js";
+import { workerMergeRiskMergeActions } from "./merge-risk-auto-merge.js";
 import { createLinearIssueReader } from "./merge-risk-ticket.js";
 import { linearApiUrl, workerLinearAuthorization } from "./worker-linear.js";
 
@@ -74,7 +75,7 @@ async function workerMergeRiskActions(env: BugsprayBindings, connection: { insta
 async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof createD1SuiteRegistryStore>, connection: { installationId: number; repository: GitHubRepositoryRef }, repository: string) {
   try {
     const actions = await workerMergeRiskActions(env, connection); if (!actions) return undefined;
-    return createMergeRiskPublisher({ actions, store, repositoryId: connection.repository.id, repository,
+    return createMergeRiskPublisher({ actions, store, repositoryId: connection.repository.id, repository, autoMerge: await workerMergeRiskMergeActions(env, connection),
       linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }) });
   } catch (error) {
     console.warn("Merge risk check disabled for this pass", { kind: "merge_risk_setup_failed", cause: failureCode(error) });

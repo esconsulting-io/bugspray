@@ -6,7 +6,7 @@ import { registryRepository } from "./suite-registry.js";
 // DEFAULT_MERGE_RISK_SETTINGS.
 
 export const MERGE_RISK_MODES = ["off", "shadow", "enforce"] as const;
-/** off: no check. shadow: post the check, informational only. enforce: may later gate auto-merge (stored only). */
+/** off: no check. shadow: post the check, informational only. enforce: also auto-merge an eligible head (apps/server/src/merge-risk-auto-merge.ts). */
 export type MergeRiskMode = (typeof MERGE_RISK_MODES)[number];
 
 /** Structurally identical to the score engine's server-side rule type. */

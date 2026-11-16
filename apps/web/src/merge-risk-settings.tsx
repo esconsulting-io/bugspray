@@ -18,7 +18,7 @@ import { Badge, Button, Card, CardDescription, CardHeader, CardTitle, Input, Men
 export const mergeRiskModeOptions: ReadonlyArray<{ value: MergeRiskMode; label: string; description: string }> = [
   { value: "off", label: "Off", description: "Bugspray does not post the merge risk check." },
   { value: "shadow", label: "Shadow", description: "Post the check for information only. It never blocks or merges." },
-  { value: "enforce", label: "Enforce", description: "Saved for the auto-merge gate. Until that ships, Enforce behaves like Shadow." }
+  { value: "enforce", label: "Enforce", description: "Auto-merges a pull request that passes every gate. Needs the GitHub App granted Contents: write; until then it reports that and merges nothing." }
 ];
 
 export type MergeRiskDraft = {

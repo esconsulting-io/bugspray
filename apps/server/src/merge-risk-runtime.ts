@@ -6,6 +6,8 @@ import {
 } from "./merge-risk-github.js";
 import { readMergeRiskRouteImpact } from "./merge-risk-route-impact.js";
 import { readMergeRiskSettings } from "./merge-risk-settings.js";
+import { disableBotAutoMerge, publishMergeRiskDecision } from "./merge-risk-auto-merge.js";
+import type { MergeRiskMergeActions } from "./merge-risk-merge.js";
 import { verifyPlannedTicket, type LinearIssueReader } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
@@ -33,6 +35,8 @@ export function createMergeRiskPublisher(options: {
   repository: string;
   /** Throws when Linear is not connected; the ticket gate then reads `linear_unavailable`. */
   linearReader: LinearIssueReader;
+  /** The merge step (merge-risk-merge.ts); without it nothing merges and no override is read. */
+  autoMerge?: MergeRiskMergeActions;
   budgetMs?: number;
   coverageBudgetMs?: number;
 }): MergeRiskPublisher {
@@ -105,19 +109,22 @@ export function createMergeRiskPublisher(options: {
     const result = coverage?.cause ? withReason(computed, { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${coverage.cause}`, points: 0 }) : computed;
     const tests = coverage && route ? { routeImpact: route.source, coverage: coverage.source } : undefined;
     const eligibility = mergeRiskEligibility({ score: result.score, threshold: settings.threshold, suites: { state: suites }, ticket, override: false });
-    // TODO(merge-risk enforce): when settings.mode === "enforce" && eligibility.eligible, this is where auto-merge
-    // would be requested. It needs GitHub App permissions Bugspray does not hold (contents/pull_requests write),
-    // so `enforce` is stored but nothing acts on it yet.
-    await actions({ kind: "merge-risk-check", pr, candidate, state: "completed", mode: settings.mode === "enforce" ? "enforce" : "shadow",
-      threshold: settings.threshold, suites, result: mergeRiskResultForCheck(result), eligibility, ticket: mergeRiskTicketForCheck(ticket),
-      files: { scored: files.length, truncated }, ...(tests ? { tests } : {}) }, signal);
+    // Publishes the check, applying a human override to the threshold gate, and in enforce mode requests the merge.
+    await publishMergeRiskDecision({ actions, autoMerge: options.autoMerge, signal, check: { kind: "merge-risk-check", pr, candidate, state: "completed",
+      mode: settings.mode === "enforce" ? "enforce" : "shadow", threshold: settings.threshold, suites, result: mergeRiskResultForCheck(result), eligibility,
+      ticket: mergeRiskTicketForCheck(ticket), files: { scored: files.length, truncated }, ...(tests ? { tests } : {}) } });
   }
 
   async function publish(pr: number, candidate: string, state: MergeRiskSuitesState) {
     const signal = AbortSignal.timeout(options.budgetMs ?? MERGE_RISK_BUDGET_MS);
     const settings = await readMergeRiskSettings(store, repository);
     if (settings.mode === "off") return;
-    if (state === "pending") { await actions({ kind: "merge-risk-check", pr, candidate, state: "pending" }, signal); return; }
+    if (state === "pending") {
+      await actions({ kind: "merge-risk-check", pr, candidate, state: "pending" }, signal);
+      // A new head starts unscored: auto-merge Bugspray enabled for an earlier head must not carry over.
+      if (settings.mode === "enforce") await disableBotAutoMerge(options.autoMerge, pr, signal);
+      return;
+    }
     try {
       await complete(pr, candidate, state, settings, signal);
     } catch (error) {
