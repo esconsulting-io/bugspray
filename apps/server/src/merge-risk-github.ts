@@ -3,6 +3,7 @@ import type { GitHubAppConfig, GitHubRepositoryRef } from "./github-app.js";
 import { actionsId as id, githubRepositoryClient, writeCheckRun, type GitHubRepositoryClient } from "./github-suite-actions.js";
 import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from "./merge-risk.js";
 import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
+import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
 
 // GitHub side of the "Bugspray / merge risk" check: reading the pull request and its changed files, and
 // publishing the check. The same operations run directly (self-hosted, with the App key) and inside the
@@ -40,15 +41,37 @@ export const mergeRiskTicketSchema = z.object({
 
 const eligibilitySchema = z.object({ eligible: z.boolean(), failedGate: z.enum(["planned_ticket", "suites", "threshold"]).nullable() }).strict();
 const checkTarget = { kind: z.literal("merge-risk-check"), pr: id, candidate: sha };
+const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const fileCount = z.number().int().min(0).max(MERGE_RISK_FILES_PER_PAGE * MERGE_RISK_FILE_PAGES);
+
+/**
+ * Where test confidence came from, for the check text: counts and status codes only.
+ * `routeImpact.reached` of `sourceFiles` are the route-reachable source files the stored analysis
+ * did not list as uncovered; `coverage` counts the changed lines lcov instruments and how many ran.
+ */
+export const mergeRiskTestSourcesSchema = z.object({
+  routeImpact: z.union([
+    z.object({ status: z.literal("used"), reached: fileCount, sourceFiles: fileCount }).strict().refine(r => r.reached <= r.sourceFiles, "Reached files cannot exceed source files."),
+    z.object({ status: z.enum(["missing", "invalid", "over_budget", "unavailable"]) }).strict()
+  ]),
+  coverage: z.union([
+    z.object({ status: z.literal("used"), files: fileCount, changedLines: count, coveredChangedLines: count, patchless: fileCount }).strict()
+      .refine(c => c.coveredChangedLines <= c.changedLines, "Covered lines cannot exceed changed lines."),
+    z.object({ status: z.enum(["missing", "pending", "unavailable", "untrusted"]) }).strict()
+  ])
+}).strict();
+export type MergeRiskTestSources = z.infer<typeof mergeRiskTestSourcesSchema>;
 
 export const mergeRiskOperationSchema = z.union([
   z.object({ kind: z.literal("pr"), pr: id }).strict(),
   z.object({ kind: z.literal("pr-files"), pr: id, page: z.number().int().min(1).max(MERGE_RISK_FILE_PAGES) }).strict(),
+  // Changed-line coverage from the head's `bugspray-coverage` artifact: per-file counts, never patches or lcov.
+  z.object({ kind: z.literal("coverage"), pr: id, candidate: sha }).strict(),
   // The registered suites are still running: no score yet.
   z.object({ ...checkTarget, state: z.literal("pending") }).strict(),
   z.object({ ...checkTarget, state: z.literal("completed"), mode: z.enum(["shadow", "enforce"]), threshold: score,
     suites: z.enum(["passed", "failed"]), result: mergeRiskResultSchema, eligibility: eligibilitySchema, ticket: mergeRiskTicketSchema,
-    files: z.object({ scored: z.number().int().min(0).max(MERGE_RISK_FILES_PER_PAGE * MERGE_RISK_FILE_PAGES), truncated: z.boolean() }).strict() }).strict(),
+    files: z.object({ scored: fileCount, truncated: z.boolean() }).strict(), tests: mergeRiskTestSourcesSchema.optional() }).strict(),
   // The score could not be computed for this head; completes the check so it is not left in progress.
   z.object({ ...checkTarget, state: z.literal("unavailable"), cause: code }).strict()
 ]);
@@ -63,14 +86,31 @@ export const mergeRiskPrSchema = z.object({
   head: z.object({ ref: z.string().max(255), sha })
 });
 export type MergeRiskPr = z.infer<typeof mergeRiskPrSchema>;
-export const mergeRiskFilesSchema = z.array(z.object({
+const prFileSchema = z.object({
   filename: z.string().min(1).max(4096), status: z.string().max(20), additions: z.number().int().min(0), deletions: z.number().int().min(0),
   previous_filename: z.string().min(1).max(4096).optional()
-})).max(MERGE_RISK_FILES_PER_PAGE);
+});
+export const mergeRiskFilesSchema = z.array(prFileSchema).max(MERGE_RISK_FILES_PER_PAGE);
 export type MergeRiskPrFile = z.infer<typeof mergeRiskFilesSchema>[number];
+// GitHub omits `patch` for a binary file or one whose diff is too large.
+const prFilesWithPatchSchema = z.array(prFileSchema.extend({ patch: z.string().optional() })).max(MERGE_RISK_FILES_PER_PAGE);
+
+/** What a `coverage` read returns: per-file changed-line counts, or why there are none. */
+export const mergeRiskCoverageSchema = z.union([
+  z.object({ status: z.enum(["missing", "pending", "untrusted"]) }).strict(),
+  z.object({ status: z.literal("found"), runId: id, patchless: fileCount,
+    files: z.array(z.object({ path: z.string().min(1).max(4096), changedLines: count, coveredChangedLines: count }).strict()
+      .refine(f => f.coveredChangedLines <= f.changedLines, "Covered lines cannot exceed changed lines.")).max(MERGE_RISK_FILES_PER_PAGE * MERGE_RISK_FILE_PAGES) }).strict()
+]);
+export type MergeRiskCoverageRead = z.infer<typeof mergeRiskCoverageSchema>;
+
+/** Bounds on the coverage artifact: the zip as downloaded, and `lcov.info` once inflated. */
+export const COVERAGE_ARTIFACT_LIMITS = { archive: 4 * 1024 * 1024, file: LCOV_LIMITS.bytes };
+/** How many of the newest successful runs for a head are searched for the artifact. */
+const COVERAGE_RUNS = 10;
 
 const permissions = (kind: MergeRiskOperation["kind"]): Record<string, "read" | "write"> =>
-  kind === "merge-risk-check" ? { checks: "write", pull_requests: "read" } : { pull_requests: "read" };
+  kind === "merge-risk-check" ? { checks: "write", pull_requests: "read" } : kind === "coverage" ? { actions: "read", pull_requests: "read" } : { pull_requests: "read" };
 
 const PENDING_OUTPUT = {
   title: "Merge risk: waiting for registered suites",
@@ -95,11 +135,74 @@ export function mergeRiskCheckOutput(operation: MergeRiskCheckOperation): { titl
     rendered.summary,
     `**Planned ticket:** ${inline(ticket)}${operation.ticket.url ? ` ([Linear](${operation.ticket.url}))` : ""}`,
     operation.files.truncated ? `**Changed files:** GitHub listed only the first ${operation.files.scored}; the score covers those files and may understate the risk.` : null,
+    operation.tests ? `**Test confidence from:** ${testSourcesMessage(operation.tests)}` : null,
     operation.mode === "enforce"
       ? "Enforce mode is saved for this repository, but nothing merges automatically yet: this check is informational and never blocks a merge."
       : "Shadow mode: this check is informational and never blocks a merge."
   ].filter(Boolean).join("\n\n").slice(0, 65_535);
   return { title: rendered.title, summary, text: rendered.text };
+}
+
+const ROUTE_IMPACT_STATUS = { missing: "no analysis stored for this head", invalid: "the stored analysis is invalid",
+  over_budget: "the stored analysis is too large to read", unavailable: "the stored analysis could not be read" } as const;
+const COVERAGE_STATUS = { missing: `no \`${COVERAGE_ARTIFACT}\` artifact for this head`, pending: "CI was still running for this head when scored",
+  unavailable: "the artifact could not be read in time", untrusted: "ignored, this PR changes the CI that produces it" } as const;
+
+/** e.g. "route impact: 12 of 14 source files reached; coverage: 83% of changed lines (40 of 48 instrumented, 5 files)". */
+export function testSourcesMessage(tests: MergeRiskTestSources): string {
+  const r = tests.routeImpact, c = tests.coverage;
+  const route = r.status === "used" ? `${r.reached} of ${r.sourceFiles} source files reached` : ROUTE_IMPACT_STATUS[r.status];
+  const coverage = c.status !== "used" ? COVERAGE_STATUS[c.status]
+    : (c.changedLines === 0 ? "no changed line is instrumented"
+      : `${Math.floor(c.coveredChangedLines / c.changedLines * 100)}% of changed lines (${c.coveredChangedLines} of ${c.changedLines} instrumented, ${c.files} files)`)
+      + (c.patchless ? `; ${c.patchless} files without a GitHub patch earn none` : "");
+  return `route impact: ${route}; coverage: ${coverage}`;
+}
+
+/**
+ * Changed-line coverage for the current head: the newest successful workflow run for the head SHA
+ * that uploaded `bugspray-coverage` (an `lcov.info`), joined with the lines the PR's patches add.
+ * Only counts leave this function. No such run while another is still going reads `pending`.
+ */
+async function readCoverage(client: GitHubRepositoryClient, repositoryId: number, operation: { pr: number; candidate: string }): Promise<MergeRiskCoverageRead> {
+  const pr = mergeRiskPrSchema.parse(await client.json(`/pulls/${operation.pr}`));
+  if (pr.number !== operation.pr || pr.head.sha !== operation.candidate) throw new Error("merge_risk_pr_not_current");
+  // Only this repository's own `pull_request` runs: never a fork's, and never another event's.
+  const runs = z.object({ workflow_runs: z.array(z.object({ id, head_sha: z.string(), status: z.string().nullable(), conclusion: z.string().nullable(),
+    event: z.string(), path: z.string().max(4096), head_repository: z.object({ id }).nullable() })).max(100) })
+    .parse(await client.json(`/actions/runs?head_sha=${operation.candidate}&per_page=100`)).workflow_runs
+    .filter(r => r.head_sha === operation.candidate && r.event === "pull_request" && r.head_repository?.id === repositoryId).sort((a, b) => b.id - a.id);
+  let found: { runId: number; artifactId: number; workflowPath: string } | undefined;
+  for (const run of runs.filter(r => r.status === "completed" && r.conclusion === "success").slice(0, COVERAGE_RUNS)) {
+    const { artifacts } = z.object({ artifacts: z.array(z.object({ id, name: z.string(), expired: z.boolean() })).max(100) })
+      .parse(await client.json(`/actions/runs/${run.id}/artifacts?name=${COVERAGE_ARTIFACT}&per_page=100`));
+    const artifact = artifacts.filter(a => a.name === COVERAGE_ARTIFACT && !a.expired).sort((a, b) => b.id - a.id)[0];
+    // `path` can carry a ref suffix (`.github/workflows/ci.yml@refs/...`); the file is what the PR could change.
+    if (artifact) { found = { runId: run.id, artifactId: artifact.id, workflowPath: run.path.split("@")[0] }; break; }
+  }
+  if (!found) return { status: runs.some(r => r.status !== "completed") ? "pending" : "missing" };
+
+  const changed = new Map<string, number[]>();
+  let patchless = 0, listed = 0, untrusted = false;
+  const pages = Math.min(MERGE_RISK_FILE_PAGES, Math.max(1, Math.ceil(pr.changed_files / MERGE_RISK_FILES_PER_PAGE)));
+  for (let page = 1; page <= pages; page++) {
+    const files = prFilesWithPatchSchema.parse(await client.json(`/pulls/${operation.pr}/files?per_page=${MERGE_RISK_FILES_PER_PAGE}&page=${page}`, 8 * 1024 * 1024));
+    listed += files.length;
+    for (const file of files) {
+      if ([file.filename, file.previous_filename].some(path => path !== undefined && changesCoverageProducer(path, found.workflowPath))) untrusted = true;
+      if (file.status === "removed" || file.additions === 0) continue;
+      const lines = changedLinesFromPatch(file.patch);
+      if (lines === null) patchless++;
+      else changed.set(file.filename, lines);
+    }
+    if (files.length < MERGE_RISK_FILES_PER_PAGE) break;
+  }
+  // A PR that changes the CI producing the artifact could have written it; so could one whose file list
+  // GitHub truncated, since the unlisted files cannot be checked.
+  if (untrusted || listed < pr.changed_files) return { status: "untrusted" };
+  const { text } = await client.artifact(found.runId, found.artifactId, COVERAGE_FILE, COVERAGE_ARTIFACT_LIMITS);
+  const lcov = parseLcov(text, sourceFilter(changed.keys()));
+  return { status: "found", runId: found.runId, patchless, files: combineCoverage(changed, lcov) };
 }
 
 function assertConsistent(operation: MergeRiskCheckOperation) {
@@ -158,6 +261,7 @@ export function directMergeRiskActions(config: GitHubAppConfig, installationId: 
         const files = mergeRiskFilesSchema.parse(await client.json(`/pulls/${operation.pr}/files?per_page=${MERGE_RISK_FILES_PER_PAGE}&page=${operation.page}`, 8 * 1024 * 1024));
         return files.map(({ filename, status, additions, deletions, previous_filename }) => ({ filename, status, additions, deletions, ...(previous_filename ? { previous_filename } : {}) }));
       }
+      case "coverage": return readCoverage(client, repository.id, operation);
       case "merge-risk-check": return publishMergeRiskCheck(client, config.appId, operation);
     }
   };

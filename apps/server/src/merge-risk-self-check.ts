@@ -59,8 +59,8 @@ const source: MergeRiskInput = { files: [file("apps/web/src/pages/findings.tsx",
 const sourcePassed = computeMergeRisk(source);
 const sourceFailed = computeMergeRisk({ ...source, suites: { state: "failed" } });
 const sourceMissing = computeMergeRisk({ ...source, suites: { state: "missing" } });
-assert.equal(sourcePassed.testConfidence, 1, "route-reachable source covered by passing suites is exercised");
-assert.equal(sourcePassed.score, 0);
+assert.equal(sourcePassed.testConfidence, 0.5, "route reach alone earns ROUTE_REACH_CREDIT, not full credit");
+assert.equal(sourcePassed.score, 13, "impact 26 x (1 - 0.5)");
 assert.equal(sourceFailed.testConfidence, 0);
 assert.ok(sourceFailed.score > sourcePassed.score, "failed suites raise the score");
 assert.equal(sourceMissing.score, sourceFailed.score, "missing suites count like failed ones");
@@ -75,12 +75,17 @@ const mixed: MergeRiskInput = {
 };
 const allReached = computeMergeRisk(mixed);
 const halfReached = computeMergeRisk({ ...mixed, routeImpact: { uncoveredChanges: [{ file: "apps/web/src/b.tsx", classification: "unreachable-source" }] } });
-assert.equal(allReached.testConfidence, 1);
-assert.equal(halfReached.testConfidence, 0.5, "an uncovered change pulls test confidence down");
+assert.equal(allReached.testConfidence, 0.5);
+assert.equal(halfReached.testConfidence, 0.25, "an uncovered change pulls test confidence down");
 assert.ok(halfReached.score > allReached.score);
 assertTraced(halfReached, "uncovered");
 // No route impact analysis proves nothing: fail closed.
 assert.equal(computeMergeRisk({ ...mixed, routeImpact: null }).testConfidence, 0);
+// Per file, the higher of route reach (0.5) and changed-line coverage (full strength) counts.
+const reachedAndCovered = (covered: number) => computeMergeRisk({ ...mixed, files: [file("apps/web/src/a.tsx")],
+  coverage: [{ path: "apps/web/src/a.tsx", changedLines: 10, coveredChangedLines: covered }] }).testConfidence;
+assert.equal(reachedAndCovered(9), 0.9, "coverage above route reach wins");
+assert.equal(reachedAndCovered(2), 0.5, "route reach above coverage wins");
 // Backend code is unexercised by suites unless coverage says otherwise.
 const backend: MergeRiskInput = { files: [file("server/routes.ts")], suites: passed, routeImpact: noUncovered };
 assert.equal(computeMergeRisk(backend).testConfidence, 0);

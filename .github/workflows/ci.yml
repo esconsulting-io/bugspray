@@ -26,4 +26,24 @@ jobs:
       - name: Install Chromium and browser dependencies
         run: pnpm exec playwright install --with-deps chromium
       - run: pnpm build
-      - run: pnpm test
+      # `pnpm test`, run under Node's built-in coverage so the merge risk check can read changed-line
+      # coverage (see scripts/test-coverage.mjs). The spec reporter prints the tests' own output, which the
+      # runner captures, and a coverage table; lcov.info is the artifact. About +10% wall time locally.
+      - name: pnpm test (with coverage)
+        run: >-
+          node --test --experimental-test-coverage --enable-source-maps
+          --test-coverage-include='apps/**' --test-coverage-include='cloudflare/**' --test-coverage-include='scripts/**'
+          --test-coverage-exclude='**/*self-check*' --test-coverage-exclude='**/*-fixture.ts' --test-coverage-exclude='scripts/test-coverage.mjs'
+          --test-reporter=spec --test-reporter-destination=stdout
+          --test-reporter=lcov --test-reporter-destination=lcov.info
+          scripts/test-coverage.mjs
+      # The convention Bugspray's merge risk check reads for any repository: an artifact named
+      # bugspray-coverage holding lcov.info at its root, uploaded for the pull request head SHA.
+      - name: Upload coverage for Bugspray merge risk
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bugspray-coverage
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 7
