@@ -93,7 +93,18 @@ assert.equal(
 
 // Sensitive areas carry their weight; a deploy workflow is not waved through as plain CI.
 assert.equal(computeMergeRisk({ files: [file(".github/workflows/release.yml")], suites: passed, routeImpact: noUncovered }).impact, 55);
-assert.equal(computeMergeRisk({ files: [file(".github/workflows/ci.yml")], suites: passed, routeImpact: noUncovered }).impact, 0);
+// Any other workflow carries ci-workflow impact, and no route sweep can exercise it, so it never scores 0.
+const ciWorkflow = computeMergeRisk({ files: [file(".github/workflows/ci.yml")], suites: passed, routeImpact: noUncovered });
+assert.equal(ciWorkflow.impact, 25);
+assert.equal(ciWorkflow.score, 25);
+assert.equal(ciWorkflow.reasons[0].signal, "area:ci-workflow");
+assert.equal(computeMergeRisk({ files: [file(".github/workflows/lint.yaml")], suites: passed }).impact, 25);
+// Both rules match a release workflow; the higher impact wins and ci-workflow adds no secondary points.
+const releaseWorkflow = computeMergeRisk({ files: [file(".github/workflows/release.yml")], suites: passed, routeImpact: noUncovered });
+assert.deepEqual(releaseWorkflow.reasons.map(({ signal }) => signal), ["area:ci-release"]);
+// Only top-level workflow files: an action's script or a nested file is not a workflow.
+assert.equal(computeMergeRisk({ files: [file(".github/actions/setup/action.yml")], suites: passed }).impact, 0);
+assert.equal(computeMergeRisk({ files: [file(".github/workflows/scripts/check.yml")], suites: passed }).impact, 0);
 assert.equal(computeMergeRisk({ files: [file("pnpm-lock.yaml")], suites: passed }).impact, 40);
 assert.equal(computeMergeRisk({ files: [file("apps/server/src/tenant-authorization.ts")], suites: { state: "failed" } }).score, 60);
 // A rename out of a migrations directory is still a migration.
