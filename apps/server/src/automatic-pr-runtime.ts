@@ -20,7 +20,12 @@ import { createRegisteredSuitesProvider, directRegisteredSuiteActions, registere
 import { repositoryRunUrlPattern } from "./github-suite-actions.js";
 import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker.js";
 import { recordsBrokerOperationMs } from "./records-ci-timing.js";
+import { failureCode } from "./automatic-pr-evidence.js";
 import { githubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
+import { directMergeRiskActions, type MergeRiskActions } from "./merge-risk-github.js";
+import { createMergeRiskPublisher, withMergeRisk } from "./merge-risk-runtime.js";
+import { createLinearIssueReader } from "./merge-risk-ticket.js";
+import { linearApiUrl, workerLinearAuthorization } from "./worker-linear.js";
 
 // Only the automatic runner uses this projection: the reviewed main policy's observation inventory decides
 // which Records-workflow suites (the standing job, named registered-suites or formerly records-preview, or opt-in
@@ -52,6 +57,29 @@ async function workerRegisteredSuiteActions(env: BugsprayBindings, policy: Regis
   };
   const config = githubAppConfig(env); if (!config) return undefined;
   return directRegisteredSuiteActions(config, connection.installationId, target);
+}
+
+// The merge-risk check for the same repository the suites check gates. A brokered tenant reaches only the
+// broker's merge-risk route, which re-checks that this repository is one its allow-list approves.
+async function workerMergeRiskActions(env: BugsprayBindings, connection: { installationId: number; repository: GitHubRepositoryRef }): Promise<MergeRiskActions | undefined> {
+  const broker = await readIntegrationBrokerConfig(env);
+  if (broker) return (operation, signal) => {
+    signal.throwIfAborted();
+    return brokerRequest(broker, "/internal/github/merge-risk", env.BUGSPRAY_TENANT_ID,
+      { installationId: connection.installationId, repositoryId: connection.repository.id, repository: connection.repository.fullName, operation }, { signal });
+  };
+  const config = githubAppConfig(env); if (!config) return undefined;
+  return directMergeRiskActions(config, connection.installationId, connection.repository);
+}
+async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof createD1SuiteRegistryStore>, connection: { installationId: number; repository: GitHubRepositoryRef }, repository: string) {
+  try {
+    const actions = await workerMergeRiskActions(env, connection); if (!actions) return undefined;
+    return createMergeRiskPublisher({ actions, store, repository,
+      linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }) });
+  } catch (error) {
+    console.warn("Merge risk check disabled for this pass", { kind: "merge_risk_setup_failed", cause: failureCode(error) });
+    return undefined;
+  }
 }
 
 /** The manifest's further repositories. An invalid list gates none of them; the Settings repository is unaffected. */
@@ -109,7 +137,10 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
   const readInventory: typeof registry.read = async binding => { const [inventory, project] = await Promise.all([registry.read(binding), projection()]); return project(inventory); };
   const prepare = async (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, await projection());
   const planningBlockers = new Map<string,string[]>();
-  const flow = createAutomaticPrFlow(store, { ...provider, installationId: connection.installationId, readInventory,
+  // "Bugspray / merge risk" follows every successful suites publication, for both providers. It is best-effort:
+  // it never changes what the suites check publishes, and a failed suites publication is not followed.
+  const publish = withMergeRisk(provider.publish, await workerMergeRisk(env, store, connection, scope.repository));
+  const flow = createAutomaticPrFlow(store, { ...provider, publish, installationId: connection.installationId, readInventory,
     workflowPr: async (runId, run) => {
       const reference=await provider.workflowReference(runId,run);if(!reference)return null;
       if ("pullRequestNumber" in reference && reference.pullRequestNumber) return reference.pullRequestNumber;
