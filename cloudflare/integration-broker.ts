@@ -7,6 +7,8 @@ import { directRecordsActions, recordsActionsOperationSchema } from "../apps/ser
 import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-adapter.js";
 import { brokerDispatchRegistered, brokerPublishRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
+import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
+import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
 import { z } from "zod";
 import { jwtVerify, SignJWT } from "jose";
 import type { FindingStatus, GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
@@ -215,6 +217,7 @@ export default {
           return json(result);
         }
         if (url.pathname === "/internal/github/suite-actions") return await registeredSuiteActions(request, env, tenant, body);
+        if (url.pathname === "/internal/github/merge-risk") return await mergeRiskActions(request, env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/suite-evidence") {
           const installationId = await tenantInstallation(env, tenant.id, body.installationId);
           const repository = githubRepositoryRef(body);
@@ -279,6 +282,32 @@ async function registeredSuiteActions(request: Request, env: BrokerBindings, ten
   else if (operation.kind === "suite-check") result = await brokerPublishRegistered(actions, target, operation, slug ? { login: `${slug}[bot]`, type: "Bot" } : null, signal);
   else result = await actions(operation, signal);
   await auditBestEffort(env, tenant.id, operation.kind === "dispatch-registered" ? "DISPATCH_REGISTERED_SUITES" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK" : "READ_REGISTERED_SUITES", repository.fullName, 200);
+  return json(result);
+}
+
+/**
+ * The "Bugspray / merge risk" check. It adds no repository of its own: a tenant may read pull requests and
+ * publish this one check only on a repository the automatic PR allow-list already approves for it -- a
+ * registered-suites entry's exact repository and installation, or the Records repository for the
+ * records-pilot tenant. The operation schema is strict and carries no markdown; the publish re-reads the PR
+ * and refuses any head but its current open one.
+ */
+async function mergeRiskActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const entries = automaticPrTenants(env).filter(t => t.tenantId === tenant.id);
+  if (!entries.length) throw badRequest("merge_risk_not_enabled");
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = githubRepositoryRef(body);
+  const name = repository.fullName.toLowerCase();
+  const approved = entries.some(t => t.mode === "registered-suites"
+    ? t.repositoryId === repository.id && t.installationId === installationId && t.repository.toLowerCase() === name
+    : repository.id === RECORDS_REPOSITORY_ID && name === RECORDS_REPOSITORY);
+  if (!approved) throw Object.assign(new Error("merge_risk_repository_not_approved"), { status: 403 });
+  const parsed = mergeRiskOperationSchema.safeParse(body.operation);
+  if (!parsed.success) throw badRequest("merge_risk_operation_invalid");
+  const operation = parsed.data;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(recordsBrokerOperationMs(operation))]);
+  const result = await directMergeRiskActions(githubConfig(env), installationId, repository)(operation, signal);
+  await auditBestEffort(env, tenant.id, operation.kind === "merge-risk-check" ? "PUBLISH_MERGE_RISK_CHECK" : "READ_MERGE_RISK", `${repository.fullName}#${operation.pr}`, 200);
   return json(result);
 }
 
