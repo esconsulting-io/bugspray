@@ -716,6 +716,7 @@ ensureColumn("settings", "slack_setup_state_hash", "TEXT");
 ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0051_slack_finding_actions.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0056_merge_risk_settings.sql"), "utf8"));
+db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0057_merge_risk_heads.sql"), "utf8"));
 db.prepare(`UPDATE repro_runs
   SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
   WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();
