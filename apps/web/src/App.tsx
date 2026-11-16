@@ -104,6 +104,7 @@ import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
 import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
+import { MergeRiskSettingsCard } from "./merge-risk-settings";
 import { activeReproStepIndex, formatVideoTime } from "@shared/video";
 import { findingSeverityClasses, findingSeverityPresentation } from "./finding-severity";
 import { findingStatuses, statusColor as findingStatusColor, statusLabel } from "./finding-status";
@@ -2550,6 +2551,8 @@ function SettingsPage({ session }: { session: Session }) {
               </label>
             </div>
           </SettingsSection>
+
+          <MergeRiskSettingsCard />
 
           {session.authMode === "cloudflare-access" && (
             <section>
