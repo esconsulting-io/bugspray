@@ -1,8 +1,8 @@
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
 import { computeMergeRisk, mergeRiskEligibility } from "./merge-risk.js";
 import { MERGE_RISK_CHECK, mergeRiskCheckOutput, mergeRiskResultForCheck, type MergeRiskCheckOperation } from "./merge-risk-github.js";
-import { MERGE_RISK_API, MERGE_RISK_APP_ID, MERGE_RISK_CANDIDATE, MERGE_RISK_REPOSITORY } from "./merge-risk-fixture.js";
-import { fakeCheckRunWrite, installFakeFetch } from "./registered-suites-fixture.js";
+import { MERGE_RISK_API, MERGE_RISK_CANDIDATE, MERGE_RISK_REPOSITORY, fakeInstallationToken, fakeMergeRiskCheckRuns } from "./merge-risk-fixture.js";
+import { installFakeFetch } from "./registered-suites-fixture.js";
 
 // Synthetic offline GitHub for the merge step's self-checks: one pull request, its reviews, collaborator
 // permissions, check runs, the auto-merge GraphQL mutations and the REST merge endpoint.
@@ -56,12 +56,8 @@ export function fakeMergeGitHub() {
     calls: [] as string[], tokens: [] as Record<string, unknown>[], graphql: [] as { query: string; variables: Record<string, unknown> }[], merges: [] as Record<string, unknown>[]
   };
   const handler = async (url: URL, method: string, body: Record<string, unknown> | null): Promise<Response> => {
-    state.calls.push(`${method} ${url.pathname}${url.search}`);
-    if (/^\/app\/installations\/[0-9]+\/access_tokens$/.test(url.pathname)) {
-      state.tokens.push({ installation: Number(url.pathname.split("/")[3]), ...body });
-      return state.tokenStatus === 201 ? Response.json({ token: "installation-token" }, { status: 201 })
-        : Response.json({ message: "The permissions requested are not granted to this installation." }, { status: state.tokenStatus });
-    }
+    const token = fakeInstallationToken(state, url, method, body, state.tokenStatus);
+    if (token) return token;
     if (url.pathname === "/graphql" && method === "POST") {
       const query = String(body?.query), variables = (body?.variables ?? {}) as Record<string, unknown>;
       state.graphql.push({ query, variables });
@@ -88,9 +84,6 @@ export function fakeMergeGitHub() {
     }
     const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(path);
     if (collaborator) return Response.json({ permission: state.permissions[decodeURIComponent(collaborator[1])] ?? "none" });
-    const list = /^\/commits\/([0-9a-f]{40})\/check-runs$/.exec(path);
-    if (list) return Response.json({ check_runs: state.checks.filter(c => c.head_sha === list[1] && c.name === url.searchParams.get("check_name"))
-      .map(({ appId, ...c }) => ({ ...c, app: { id: appId ?? MERGE_RISK_APP_ID } })) });
     if (path === "/pulls/42/merge" && method === "PUT") {
       state.merges.push(body ?? {});
       if (state.mergeStatus !== 200) return Response.json({ message: "refused" }, { status: state.mergeStatus });
@@ -98,10 +91,13 @@ export function fakeMergeGitHub() {
       state.pr.state = "closed"; state.pr.merged = true;
       return Response.json({ sha: "e".repeat(40), merged: true, message: "Pull Request successfully merged" });
     }
-    return fakeCheckRunWrite(state.checks, path, method, body) ?? Response.json({ message: `No fake for ${method} ${url.pathname}` }, { status: 418 });
+    // Check runs: listed per head and name, and written by the publish route.
+    return path.includes("check-runs") ? fakeMergeRiskCheckRuns(state.checks, url, path, method, body) : Response.json({ message: `Unexpected ${method} ${path}` }, { status: 418 });
   };
-  const install = () => installFakeFetch(MERGE_RISK_API, handler);
-  /** Anything that would change the pull request: a mutation or a merge. */
-  const mutations = () => [...state.graphql.map(g => g.query.includes("enablePullRequestAutoMerge") ? "enable" : g.query.includes("disablePullRequestAutoMerge") ? "disable" : "query"), ...state.merges.map(() => "merge")];
-  return { state, install, mutations };
+  return {
+    state,
+    install: () => installFakeFetch(MERGE_RISK_API, handler),
+    /** Anything that would change the pull request: a mutation or a merge. */
+    mutations: () => [...state.graphql.map(g => g.query.includes("enablePullRequestAutoMerge") ? "enable" : g.query.includes("disablePullRequestAutoMerge") ? "disable" : "query"), ...state.merges.map(() => "merge")]
+  };
 }

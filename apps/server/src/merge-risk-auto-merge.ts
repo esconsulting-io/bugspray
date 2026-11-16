@@ -1,6 +1,6 @@
 import { failureCode } from "./automatic-pr-evidence.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
-import { githubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
+import { githubAppConfig, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker.js";
 import { mergeRiskEligibility } from "./merge-risk.js";
 import type { MergeRiskActions, MergeRiskCheckOperation } from "./merge-risk-github.js";
@@ -78,14 +78,25 @@ export async function disableBotAutoMerge(autoMerge: MergeRiskMergeActions | und
   catch (error) { console.warn("Merge risk auto-merge not disabled", { kind: "merge_risk_auto_merge_disable_failed", pr, cause: failureCode(error) }); }
 }
 
-/** The merge-step operations for the gated repository: through the broker's own route, or directly with the App key. */
-export async function workerMergeRiskMergeActions(env: BugsprayBindings, connection: { installationId: number; repository: GitHubRepositoryRef }): Promise<MergeRiskMergeActions | undefined> {
+type MergeRiskConnection = { installationId: number; repository: GitHubRepositoryRef };
+
+/**
+ * Operations for the gated repository: a brokered tenant reaches only the broker `route`, which re-checks
+ * that this repository is one its allow-list approves; a self-hosted one runs `direct` with the App key.
+ */
+export async function workerMergeRiskRoute<O>(env: BugsprayBindings, connection: MergeRiskConnection, route: string,
+  direct: (config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) => (operation: O, signal: AbortSignal) => Promise<unknown>) {
   const broker = await readIntegrationBrokerConfig(env);
-  if (broker) return (operation, signal) => {
+  if (broker) return (operation: O, signal: AbortSignal) => {
     signal.throwIfAborted();
-    return brokerRequest(broker, "/internal/github/merge-risk/auto-merge", env.BUGSPRAY_TENANT_ID,
+    return brokerRequest(broker, route, env.BUGSPRAY_TENANT_ID,
       { installationId: connection.installationId, repositoryId: connection.repository.id, repository: connection.repository.fullName, operation }, { signal });
   };
   const config = githubAppConfig(env); if (!config) return undefined;
-  return directMergeRiskMergeActions(config, connection.installationId, connection.repository);
+  return direct(config, connection.installationId, connection.repository);
+}
+
+/** The merge-step operations for the gated repository. */
+export function workerMergeRiskMergeActions(env: BugsprayBindings, connection: MergeRiskConnection): Promise<MergeRiskMergeActions | undefined> {
+  return workerMergeRiskRoute(env, connection, "/internal/github/merge-risk/auto-merge", directMergeRiskMergeActions);
 }
