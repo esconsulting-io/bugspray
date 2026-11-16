@@ -220,16 +220,15 @@ function routeReachable(path: string): boolean {
 
 export function scorePr(pr: BacktestPr, routeCredit = 1): { live: MergeRiskResult; counterfactual: MergeRiskResult } {
   const live = computeMergeRisk({ files: pr.files, suites: { state: "passed" } });
-  const counterfactual =
-    routeCredit === 1
-      ? computeMergeRisk({ files: pr.files, suites: { state: "passed" }, routeImpact: { uncoveredChanges: [] } })
-      : computeMergeRisk({
-          files: pr.files,
-          suites: { state: "passed" },
-          coverage: pr.files
-            .filter((f) => routeReachable(f.path))
-            .map((f) => ({ path: f.path, changedLines: CREDIT_LINES, coveredChangedLines: Math.round(CREDIT_LINES * routeCredit) })),
-        });
+  // Always the coverage emulation: real route impact now earns the engine's own ROUTE_REACH_CREDIT,
+  // so passing it would ignore `routeCredit`.
+  const counterfactual = computeMergeRisk({
+    files: pr.files,
+    suites: { state: "passed" },
+    coverage: pr.files
+      .filter((f) => routeReachable(f.path))
+      .map((f) => ({ path: f.path, changedLines: CREDIT_LINES, coveredChangedLines: Math.round(CREDIT_LINES * routeCredit) })),
+  });
   return { live, counterfactual };
 }
 
