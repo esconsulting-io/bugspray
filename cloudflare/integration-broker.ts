@@ -39,7 +39,7 @@ import { parseFindingSeverity } from "../apps/server/src/finding-update.js";
 import {
   exchangeLinearCode,
   linearAuthorizationUrl,
-  readLinearOAuthConfig,
+  linearOAuthConfigFromEnv,
   refreshLinearTokens,
   revokeLinearTokens
 } from "../apps/server/src/linear.js";
@@ -950,12 +950,7 @@ function githubConfig(env: BrokerBindings) {
 }
 
 function linearConfig(env: BrokerBindings) {
-  const config = readLinearOAuthConfig({
-    clientId: env.BUGSPRAY_LINEAR_CLIENT_ID,
-    clientSecret: env.BUGSPRAY_LINEAR_CLIENT_SECRET,
-    apiUrl: env.LINEAR_API_URL,
-    oauthUrl: env.LINEAR_OAUTH_URL
-  });
+  const config = linearOAuthConfigFromEnv(env);
   if (!config) throw new Error("The broker Linear OAuth app is not configured.");
   return config;
 }

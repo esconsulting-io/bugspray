@@ -1,6 +1,6 @@
 import { type BugsprayBindings, decryptJson, encryptJson, first, run } from "./cloudflare-storage.js";
 import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker.js";
-import { DEFAULT_LINEAR_API_URL, readLinearOAuthConfig, refreshLinearTokens, type LinearOAuthTokens } from "./linear.js";
+import { DEFAULT_LINEAR_API_URL, linearOAuthConfigFromEnv, refreshLinearTokens, type LinearOAuthTokens } from "./linear.js";
 import { HttpError } from "./validation.js";
 
 // The Worker tenant's Linear OAuth connection, shared by findings (worker-app.ts) and the merge-risk
@@ -8,12 +8,7 @@ import { HttpError } from "./validation.js";
 // which worker-app imports dynamically, can use it without an import cycle.
 
 export function linearConfig(env: BugsprayBindings) {
-  return readLinearOAuthConfig({
-    clientId: env.BUGSPRAY_LINEAR_CLIENT_ID,
-    clientSecret: env.BUGSPRAY_LINEAR_CLIENT_SECRET,
-    apiUrl: env.LINEAR_API_URL,
-    oauthUrl: env.LINEAR_OAUTH_URL
-  });
+  return linearOAuthConfigFromEnv(env);
 }
 
 export function linearApiUrl(env: BugsprayBindings) {
@@ -32,19 +27,11 @@ export async function linearAccessToken(env: BugsprayBindings) {
   }
   if (tokens.expiresAt > Date.now() + 60_000) return tokens.accessToken;
   const broker = await readIntegrationBrokerConfig(env);
-  let refreshed: LinearOAuthTokens;
-  if (broker) {
-    refreshed = await brokerRequest<LinearOAuthTokens>(
-      broker,
-      "/internal/linear/refresh",
-      env.BUGSPRAY_TENANT_ID,
-      { refreshToken: tokens.refreshToken, workspaceId }
-    );
-  } else {
-    const config = linearConfig(env);
-    if (!config) throw new HttpError(409, "Restore the Linear OAuth deployment secrets before creating issues.");
-    refreshed = await refreshLinearTokens(config, tokens.refreshToken);
-  }
+  const config = broker ? null : linearConfig(env);
+  if (!broker && !config) throw new HttpError(409, "Restore the Linear OAuth deployment secrets before creating issues.");
+  const refreshed = broker
+    ? await brokerRequest<LinearOAuthTokens>(broker, "/internal/linear/refresh", env.BUGSPRAY_TENANT_ID, { refreshToken: tokens.refreshToken, workspaceId })
+    : await refreshLinearTokens(config!, tokens.refreshToken);
   if (!refreshed.accessToken || !refreshed.refreshToken || !Number.isFinite(refreshed.expiresAt)) {
     throw new Error("The Linear integration broker returned invalid OAuth tokens.");
   }
