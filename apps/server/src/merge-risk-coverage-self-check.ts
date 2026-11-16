@@ -147,6 +147,41 @@ try {
   assert.ok(!JSON.stringify(found).includes("@@") && !JSON.stringify(found).includes("SF:"), "no patch or lcov leaves the operation");
   assert.ok(github.state.tokens.every(t => JSON.stringify(t.permissions) === JSON.stringify({ actions: "read", pull_requests: "read" })), "read-only: actions and pull requests");
 
+  // Trust: a pull_request run executes the PR's own CI, so only this repository's pull_request runs count,
+  // and a PR that changes the CI producing the artifact gets no coverage at all.
+  const fabricated = "SF:apps/web/src/export.tsx\nDA:2,1\nDA:3,1\nend_of_record\n";
+  const run10 = github.state.runs.find(r => r.id === 10)!;
+  github.state.runs.push({ id: 20, head_sha: candidate, status: "completed", conclusion: "success", head_repository: { id: 999 } },
+    { id: 21, head_sha: candidate, status: "completed", conclusion: "success", event: "pull_request_target" },
+    { id: 22, head_sha: candidate, status: "completed", conclusion: "success", event: "workflow_dispatch" },
+    { id: 23, head_sha: candidate, status: "completed", conclusion: "success", head_repository: null });
+  for (const runId of [20, 21, 22, 23]) github.state.artifacts.push({ id: 100 + runId, runId, name: COVERAGE_ARTIFACT, file: COVERAGE_FILE, text: fabricated });
+  assert.deepEqual(await read(), found, "fork, deleted-fork, pull_request_target and dispatch runs are ignored even when newer");
+  run10.head_repository = { id: 999 };
+  assert.deepEqual(await read(), { status: "missing" }, "with only a fork's run, there is no coverage");
+  delete run10.head_repository;
+  const appsOnly = github.state.files;
+  for (const [label, touched] of [
+    ["the run's own workflow", { filename: ".github/workflows/ci.yml", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }],
+    ["another file under .github/", { filename: ".github/actions/setup/action.yml", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+a" }],
+    ["a workflow renamed away", { filename: "ci-old.yml", previous_filename: ".github/workflows/ci.yml", status: "renamed", additions: 0, deletions: 0 }],
+    ["the coverage wrapper", { filename: "scripts/test-coverage.mjs", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }],
+    ["package.json, whose scripts CI runs", { filename: "package.json", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }],
+    ["a workspace package.json", { filename: "apps/web/package.json", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }]
+  ] as const) {
+    github.state.files = [...appsOnly, touched]; github.state.pr.changed_files = github.state.files.length;
+    assert.deepEqual(await read(), { status: "untrusted" }, `a PR changing ${label} gets no coverage`);
+  }
+  run10.path = ".ci/coverage.yml@refs/heads/main";
+  github.state.files = [...appsOnly, { filename: ".ci/coverage.yml", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }];
+  github.state.pr.changed_files = github.state.files.length;
+  assert.deepEqual(await read(), { status: "untrusted" }, "a workflow outside .github/ is matched by the run's own path");
+  delete run10.path;
+  github.state.files = appsOnly; github.state.pr.changed_files = appsOnly.length + 1;
+  assert.deepEqual(await read(), { status: "untrusted" }, "a file list GitHub did not fully return cannot be checked, so coverage is ignored");
+  github.state.pr.changed_files = appsOnly.length;
+  assert.deepEqual(await read(), found, "a PR touching only application files keeps its coverage");
+
   // Malformed or wrongly packaged artifacts fail the read; they never become a pass.
   github.state.artifacts.find(a => a.id === 60)!.text = "SF:apps/web/src/export.tsx\nDA:2,lots\nend_of_record\n";
   await assert.rejects(actions({ kind: "coverage", pr: 42, candidate }, signal), /coverage_lcov_invalid_da:line_2/);

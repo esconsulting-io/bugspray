@@ -29,7 +29,8 @@ export function fakeMergeRiskGitHub(repositories: string[] = [MERGE_RISK_REPOSIT
     checks: [] as FakeCheck[], calls: [] as string[], tokens: [] as Record<string, unknown>[],
     losePostResponse: false,
     // Workflow runs for any head and the artifacts they uploaded, each served as a stored one-file zip.
-    runs: [] as { id: number; head_sha: string; status: string; conclusion: string | null }[],
+    // A run defaults to a same-repository `pull_request` run of .github/workflows/ci.yml.
+    runs: [] as { id: number; head_sha: string; status: string; conclusion: string | null; event?: string; path?: string; head_repository?: { id: number } | null }[],
     artifacts: [] as { id: number; runId: number; name: string; expired?: boolean; file: string; text: string }[]
   };
   const handler = async (url: URL, method: string, body: Record<string, unknown> | null): Promise<Response> => {
@@ -39,7 +40,8 @@ export function fakeMergeRiskGitHub(repositories: string[] = [MERGE_RISK_REPOSIT
     if (!repo) return Response.json({ message: "Not Found" }, { status: 404 });
     const path = url.pathname.slice(`/repos/${repo}`.length);
     if (path === `/pulls/${state.pr.number}`) return Response.json(state.pr);
-    if (path === "/actions/runs") return Response.json({ workflow_runs: state.runs.filter(r => r.head_sha === url.searchParams.get("head_sha")) });
+    if (path === "/actions/runs") return Response.json({ workflow_runs: state.runs.filter(r => r.head_sha === url.searchParams.get("head_sha"))
+      .map(r => ({ event: "pull_request", path: ".github/workflows/ci.yml", head_repository: { id: MERGE_RISK_REPOSITORY.id }, ...r })) });
     const runArtifacts = /^\/actions\/runs\/([0-9]+)\/artifacts$/.exec(path);
     if (runArtifacts) return Response.json({ artifacts: state.artifacts.filter(a => a.runId === Number(runArtifacts[1]) && a.name === url.searchParams.get("name"))
       .map(a => ({ id: a.id, name: a.name, expired: a.expired ?? false })) });

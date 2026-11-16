@@ -157,6 +157,11 @@ try {
     }
     const pending = await score(settingsStore(), fakeActions({ coverage: { status: "pending" } }));
     assert.match(mergeRiskCheckOutput(pending.check).summary, /route impact: no analysis stored for this head; coverage: CI was still running for this head when scored/);
+    // A PR that changes its own CI is scored without coverage; route impact, computed server-side, still counts.
+    const untrusted = await score(settingsStore(undefined, impact), fakeActions({ coverage: { status: "untrusted" } }));
+    assert.equal(untrusted.check.result.score, 15, "no coverage credit, route reach only");
+    assert.equal(untrusted.check.tests?.coverage.status, "untrusted");
+    assert.match(mergeRiskCheckOutput(untrusted.check).summary, /coverage: ignored, this PR changes the CI that produces it/);
 
     // Failed suites earn no test confidence, so nothing is read for it.
     const failed = await score(settingsStore(undefined, impact), fakeActions({ coverage }), {}, "failed");

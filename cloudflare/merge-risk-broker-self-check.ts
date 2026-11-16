@@ -96,6 +96,7 @@ try {
 
   // The coverage read returns counts only, with an actions-read token for the approved repository.
   github.state.files = [{ filename: "apps/web/src/export.tsx", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n a\n+b" }];
+  github.state.pr.changed_files = 1;
   github.state.runs.push({ id: 10, head_sha: candidate, status: "completed", conclusion: "success" });
   github.state.artifacts.push({ id: 60, runId: 10, name: "bugspray-coverage", file: "lcov.info", text: "SF:/ci/apps/web/src/export.tsx\nDA:2,3\nend_of_record\n" });
   github.state.tokens.length = 0;
