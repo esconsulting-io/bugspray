@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { suiteManifestSchema } from "../apps/shared/suite-registry.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiResult } from "../apps/shared/suite-ci.js";
+import { registeredSuiteRunUrl } from "../apps/shared/registered-suites.js";
 
 // Bugspray's own registered suites (.bugspray/suites.json), run by .github/workflows/bugspray-suites.yml.
 // Each suite is a list of package.json scripts or single commands from the candidate checkout; every leaf
@@ -57,7 +58,8 @@ export function result(rawRequest: string, reportsDir: string, run: { repository
   // Runner-local: the suites ran against this checkout of the candidate, so it is the served commit.
   const environment = { ...request.environment, services: request.environment.services.map(s => ({ ...s, servedCommit: request.identity.candidate.headCommit })) };
   return suiteCiResultSchema.parse({ schemaVersion: 1, requestId: request.requestId, attempt: request.attempt, runId: run.runId, runAttempt: run.runAttempt,
-    artifactUrl: `https://github.com/${run.repository}/actions/runs/${run.runId}`, before: environment, after: environment,
+    // The verifier binds the result to this exact run attempt (registered-suites.ts readUploadedResult).
+    artifactUrl: registeredSuiteRunUrl(run.repository, Number(run.runId), run.runAttempt), before: environment, after: environment,
     outcomes: request.selectedSuiteIds.map(suiteId => {
       const summary = read(suiteId);
       if (!summary) return { suiteId, status: "blocked", tests: 0, skipped: 0, durationMs: 0, detail: "The suite produced no report; see the run logs." };

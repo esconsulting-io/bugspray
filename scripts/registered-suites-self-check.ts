@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { check, leafCommands, REGISTERED_SUITES, result } from "./registered-suites.js";
 import { createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuiteTarget } from "../apps/server/src/registered-suites.js";
+import { registeredSuiteRunUrl } from "../apps/shared/registered-suites.js";
 import { FIXTURE_INSTALLATION, fakeGitHub, registeredSuitesFixture } from "../apps/server/src/registered-suites-fixture.js";
 import { suiteCiRequestId } from "../apps/server/src/suite-ci.js";
 import { planningDigest } from "../apps/server/src/suite-planning.js";
@@ -34,7 +35,8 @@ try {
   assert.equal(value.requestId, request.requestId);
   assert.deepEqual(value.outcomes.map(o => [o.suiteId, o.status, o.tests]), [[first, "passed", 3], [second, "blocked", 0]]);
   assert.ok(value.before.services.every(s => s.servedCommit === f.candidate), "Runner-local suites serve the candidate");
-  assert.equal(value.artifactUrl, "https://github.com/esconsulting-io/bugspray/actions/runs/123");
+  assert.equal(value.artifactUrl, "https://github.com/esconsulting-io/bugspray/actions/runs/123/attempts/1", "The result names the exact run attempt the verifier binds");
+  assert.equal(value.artifactUrl, registeredSuiteRunUrl(run.repository, 123, 1));
   mkdirSync(path.join(reports, second), { recursive: true });
   writeFileSync(path.join(reports, second, "summary.json"), JSON.stringify({ tests: 2, failed: ["tsx broken.ts"], durationMs: 10 }));
   value = result(JSON.stringify(request), reports, run);
