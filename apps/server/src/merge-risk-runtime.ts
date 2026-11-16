@@ -1,9 +1,10 @@
 import { failureCode } from "./automatic-pr-evidence.js";
-import { computeMergeRisk, mergeRiskEligibility } from "./merge-risk.js";
+import { computeMergeRisk, mergeRiskEligibility, routeImpactReach, type MergeRiskCoverage, type MergeRiskInput, type MergeRiskReason } from "./merge-risk.js";
 import {
-  MERGE_RISK_FILE_PAGES, MERGE_RISK_FILES_PER_PAGE, mergeRiskFilesSchema, mergeRiskPrSchema, mergeRiskResultForCheck, mergeRiskTicketForCheck,
-  type MergeRiskActions, type MergeRiskPrFile
+  MERGE_RISK_FILE_PAGES, MERGE_RISK_FILES_PER_PAGE, mergeRiskCoverageSchema, mergeRiskFilesSchema, mergeRiskPrSchema, mergeRiskResultForCheck, mergeRiskTicketForCheck,
+  type MergeRiskActions, type MergeRiskPrFile, type MergeRiskTestSources
 } from "./merge-risk-github.js";
+import { readMergeRiskRouteImpact } from "./merge-risk-route-impact.js";
 import { readMergeRiskSettings } from "./merge-risk-settings.js";
 import { verifyPlannedTicket, type LinearIssueReader } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
@@ -15,6 +16,11 @@ import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
 /** The most the merge-risk step may add to a suites publication. */
 export const MERGE_RISK_BUDGET_MS = 20_000;
+/**
+ * Coverage is best-effort within that budget: it runs beside the file and ticket reads and is abandoned
+ * after this long, leaving the rest of the budget to score and publish without it.
+ */
+export const MERGE_RISK_COVERAGE_BUDGET_MS = 12_000;
 
 export type MergeRiskSuitesState = "pending" | "passed" | "failed";
 export type MergeRiskPublisher = { onSuitesPublished(pr: number, candidate: string, state: MergeRiskSuitesState): Promise<void> };
@@ -22,13 +28,15 @@ export type MergeRiskPublisher = { onSuitesPublished(pr: number, candidate: stri
 export function createMergeRiskPublisher(options: {
   actions: MergeRiskActions;
   store: SuiteRegistryStore;
-  /** GitHub full name of the repository the suites check gates. */
+  /** GitHub id and full name of the repository the suites check gates. */
+  repositoryId: number;
   repository: string;
   /** Throws when Linear is not connected; the ticket gate then reads `linear_unavailable`. */
   linearReader: LinearIssueReader;
   budgetMs?: number;
+  coverageBudgetMs?: number;
 }): MergeRiskPublisher {
-  const { actions, store, repository, linearReader } = options;
+  const { actions, store, repositoryId, repository, linearReader } = options;
   // One publisher serves one pass of the flow, which can publish the same state several times (pending
   // before and after binding a request). The last state published per head is not published again.
   const published = new Map<string, MergeRiskSuitesState>();
@@ -45,28 +53,64 @@ export function createMergeRiskPublisher(options: {
     return { files, truncated: changedFiles > files.length };
   }
 
+  // Changed-line coverage from the head's CI artifact. Anything short of a parsed artifact is no coverage;
+  // a failure or timeout is also reported, so the check can say why.
+  async function readCoverage(pr: number, candidate: string, signal: AbortSignal): Promise<{ coverage: MergeRiskCoverage[] | null; source: MergeRiskTestSources["coverage"]; cause?: string }> {
+    try {
+      const read = mergeRiskCoverageSchema.parse(await actions({ kind: "coverage", pr, candidate },
+        AbortSignal.any([signal, AbortSignal.timeout(options.coverageBudgetMs ?? MERGE_RISK_COVERAGE_BUDGET_MS)])));
+      if (read.status !== "found") return { coverage: null, source: { status: read.status } };
+      const changedLines = read.files.reduce((sum, f) => sum + f.changedLines, 0), coveredChangedLines = read.files.reduce((sum, f) => sum + f.coveredChangedLines, 0);
+      return { coverage: read.files, source: { status: "used", files: read.files.length, changedLines, coveredChangedLines, patchless: read.patchless } };
+    } catch (error) {
+      const cause = failureCode(error);
+      // The whole step's budget is spent, or the head moved on: that is the step's failure, not coverage's.
+      if (signal.aborted || cause === "merge_risk_pr_not_current") throw error;
+      console.warn("Merge risk coverage unavailable", { kind: "merge_risk_coverage_unavailable", pr, cause });
+      return { coverage: null, source: { status: "unavailable" }, cause };
+    }
+  }
+
+  async function readRouteImpact(pr: number, candidate: string, files: MergeRiskPrFile[]): Promise<{ routeImpact: MergeRiskInput["routeImpact"]; source: MergeRiskTestSources["routeImpact"] }> {
+    try {
+      const read = await readMergeRiskRouteImpact(store, { repositoryId, repository, pr, head: candidate }, files.map(f => f.filename));
+      if (read.status !== "used") return { routeImpact: null, source: { status: read.status } };
+      return { routeImpact: read.routeImpact, source: { status: "used", ...routeImpactReach(files.map(f => f.filename), read.routeImpact) } };
+    } catch (error) {
+      console.warn("Merge risk route impact unavailable", { kind: "merge_risk_route_impact_unavailable", pr, cause: failureCode(error) });
+      return { routeImpact: null, source: { status: "unavailable" } };
+    }
+  }
+
   async function complete(pr: number, candidate: string, suites: "passed" | "failed", settings: Awaited<ReturnType<typeof readMergeRiskSettings>>, signal: AbortSignal) {
     const details = mergeRiskPrSchema.parse(await actions({ kind: "pr", pr }, signal));
     if (details.number !== pr || details.head.sha !== candidate) throw new Error("merge_risk_pr_not_current");
-    const [{ files, truncated }, ticket] = await Promise.all([
+    // Test evidence only earns credit behind passed suites, so a failed run reads none of it.
+    const passed = suites === "passed";
+    const [{ files, truncated }, ticket, coverage] = await Promise.all([
       readFiles(pr, details.changed_files, signal),
       verifyPlannedTicket({ title: details.title, branch: details.head.ref, prCreatedAt: details.created_at }, linearReader,
-        { allowedTeamKeys: settings.allowedLinearTeamKeys, signal })
+        { allowedTeamKeys: settings.allowedLinearTeamKeys, signal }),
+      passed ? readCoverage(pr, candidate, signal) : null
     ]);
-    // TODO(merge-risk): pass `coverage` (CI changed-line coverage) and `routeImpact` (route impact analysis)
-    // once they are available for automatic PRs; without them a passing suite earns no test confidence.
-    const result = computeMergeRisk({
+    const route = passed ? await readRouteImpact(pr, candidate, files) : null;
+    const computed = computeMergeRisk({
       files: files.map(f => ({ path: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.previous_filename ? { previousPath: f.previous_filename } : {}) })),
       suites: { state: suites },
+      coverage: coverage?.coverage ?? null,
+      routeImpact: route?.routeImpact ?? null,
       areaRules: settings.areaRules ?? undefined
     });
+    // A 0-point reason says why coverage earned nothing when it was there to read but could not be.
+    const result = coverage?.cause ? withReason(computed, { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${coverage.cause}`, points: 0 }) : computed;
+    const tests = coverage && route ? { routeImpact: route.source, coverage: coverage.source } : undefined;
     const eligibility = mergeRiskEligibility({ score: result.score, threshold: settings.threshold, suites: { state: suites }, ticket, override: false });
     // TODO(merge-risk enforce): when settings.mode === "enforce" && eligibility.eligible, this is where auto-merge
     // would be requested. It needs GitHub App permissions Bugspray does not hold (contents/pull_requests write),
     // so `enforce` is stored but nothing acts on it yet.
     await actions({ kind: "merge-risk-check", pr, candidate, state: "completed", mode: settings.mode === "enforce" ? "enforce" : "shadow",
       threshold: settings.threshold, suites, result: mergeRiskResultForCheck(result), eligibility, ticket: mergeRiskTicketForCheck(ticket),
-      files: { scored: files.length, truncated } }, signal);
+      files: { scored: files.length, truncated }, ...(tests ? { tests } : {}) }, signal);
   }
 
   async function publish(pr: number, candidate: string, state: MergeRiskSuitesState) {
@@ -103,6 +147,12 @@ export function createMergeRiskPublisher(options: {
       return attempt;
     }
   };
+}
+
+/** Adds a reason in the engine's order; a 0-point reason leaves the sum, and so the score, unchanged. */
+function withReason(result: ReturnType<typeof computeMergeRisk>, reason: MergeRiskReason): ReturnType<typeof computeMergeRisk> {
+  const reasons = [...result.reasons, reason].sort((a, b) => b.points - a.points || a.signal.localeCompare(b.signal) || a.evidence.localeCompare(b.evidence));
+  return { ...result, reasons };
 }
 
 /** Wraps a suites `publish` so the merge-risk check follows each successful publication, best-effort. */

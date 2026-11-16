@@ -274,6 +274,16 @@ function assessFiles(input: MergeRiskInput, areaRules: CompiledAreaRule[]): File
   });
 }
 
+/**
+ * Of `paths`, the route-reachable source files (the only ones route impact can credit) and how
+ * many of them the analysis did not list as uncovered. For the check text; scoring is computeMergeRisk's.
+ */
+export function routeImpactReach(paths: string[], routeImpact: { uncoveredChanges: { file: string }[] }): { reached: number; sourceFiles: number } {
+  const uncovered = new Set(routeImpact.uncoveredChanges.map(({ file }) => file));
+  const source = paths.filter((path) => SUITE_EXERCISABLE_CLASSIFICATIONS.has(taxonomyClassification(path, DEFAULT_CHANGED_FILE_RULES).id));
+  return { reached: source.filter((path) => !uncovered.has(path)).length, sourceFiles: source.length };
+}
+
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }

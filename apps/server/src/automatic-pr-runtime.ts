@@ -74,7 +74,7 @@ async function workerMergeRiskActions(env: BugsprayBindings, connection: { insta
 async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof createD1SuiteRegistryStore>, connection: { installationId: number; repository: GitHubRepositoryRef }, repository: string) {
   try {
     const actions = await workerMergeRiskActions(env, connection); if (!actions) return undefined;
-    return createMergeRiskPublisher({ actions, store, repository,
+    return createMergeRiskPublisher({ actions, store, repositoryId: connection.repository.id, repository,
       linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }) });
   } catch (error) {
     console.warn("Merge risk check disabled for this pass", { kind: "merge_risk_setup_failed", cause: failureCode(error) });

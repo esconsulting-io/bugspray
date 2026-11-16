@@ -1,16 +1,22 @@
 import assert from "node:assert/strict";
-import type { MergeRiskActions, MergeRiskOperation } from "./merge-risk-github.js";
+import { mergeRiskCheckOutput, mergeRiskOperationSchema, type MergeRiskActions, type MergeRiskOperation } from "./merge-risk-github.js";
 import { createMergeRiskPublisher, withMergeRisk, type MergeRiskSuitesState } from "./merge-risk-runtime.js";
 import type { LinearIssueReader, LinearPlannedIssue } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
 const candidate = "a".repeat(40);
 const repository = "esconsulting-io/agentflow";
+const repositoryId = 1236490570;
 
-// A store holding at most one merge_risk_settings row, the only table the publisher reads.
-function settingsStore(row?: { mode: string; threshold?: number; teams?: string[] }): SuiteRegistryStore {
+// A store holding at most one merge_risk_settings row and, optionally, the PR gate's stored route impact for this head.
+function settingsStore(row?: { mode: string; threshold?: number; teams?: string[] }, impact?: unknown): SuiteRegistryStore {
   return {
     all: async (sql, values) => {
+      if (/FROM pr_runs/.test(sql)) {
+        assert.deepEqual(values.slice(1), [repositoryId, repository, 42, candidate], "route impact is read for this repository, PR and head only");
+        if (impact instanceof Error) throw impact;
+        return impact === undefined ? [] : [{ id: "run-1", updated_at: "2026-11-10T10:05:00Z", bytes: 100, payload: typeof impact === "string" ? impact : JSON.stringify(impact) }];
+      }
       assert.match(sql, /FROM merge_risk_settings WHERE repository = \?/); assert.deepEqual(values, [repository]);
       return row ? [{ repository, mode: row.mode, threshold: row.threshold ?? 30, allowed_linear_team_keys: JSON.stringify(row.teams ?? []), area_rules: null,
         version: 1, updated_at: "2026-11-01T00:00:00.000Z", updated_by: "admin@example.com" }] : [];
@@ -20,11 +26,18 @@ function settingsStore(row?: { mode: string; threshold?: number; teams?: string[
 }
 
 type Pr = { title: string; ref: string; sha: string; changed_files: number };
-function fakeActions(options: { pr?: Partial<Pr>; files?: number; failFiles?: boolean } = {}) {
+function fakeActions(options: { pr?: Partial<Pr>; files?: number; failFiles?: boolean; coverage?: unknown } = {}) {
   const operations: MergeRiskOperation[] = [];
   const pr = { title: "ES-123: Add export", ref: "tobi/es-123-add-export", sha: candidate, changed_files: options.files ?? 2, ...options.pr };
-  const actions: MergeRiskActions = async (operation) => {
+  const actions: MergeRiskActions = async (operation, signal) => {
     operations.push(operation);
+    if (operation.kind === "coverage") {
+      const coverage = options.coverage ?? { status: "missing" };
+      // AbortSignal.timeout does not keep the process alive on its own; a slow broker would.
+      if (coverage === "hang") return new Promise((_, reject) => { const slow = setInterval(() => {}, 1000); signal.addEventListener("abort", () => { clearInterval(slow); reject(signal.reason); }); });
+      if (coverage instanceof Error) throw coverage;
+      return coverage;
+    }
     if (operation.kind === "pr") return { number: 42, state: "open", title: pr.title, created_at: "2026-11-10T10:00:00Z", changed_files: pr.changed_files, head: { ref: pr.ref, sha: pr.sha } };
     if (operation.kind === "pr-files") {
       if (options.failFiles) throw new Error("records_github_http_502");
@@ -47,7 +60,7 @@ try {
   // off publishes nothing at all.
   {
     const f = fakeActions();
-    const publisher = createMergeRiskPublisher({ actions: f.actions, store: settingsStore({ mode: "off" }), repository, linearReader: reader(issue()) });
+    const publisher = createMergeRiskPublisher({ actions: f.actions, store: settingsStore({ mode: "off" }), repositoryId, repository, linearReader: reader(issue()) });
     for (const state of ["pending", "passed", "failed"] as const) await publisher.onSuitesPublished(42, candidate, state);
     assert.equal(f.operations.length, 0, "off: no reads, no check");
   }
@@ -55,7 +68,7 @@ try {
   // shadow (the default with no saved row): pending is in progress, once per head and state.
   {
     const f = fakeActions();
-    const publisher = createMergeRiskPublisher({ actions: f.actions, store: settingsStore(), repository, linearReader: reader(issue()) });
+    const publisher = createMergeRiskPublisher({ actions: f.actions, store: settingsStore(), repositoryId, repository, linearReader: reader(issue()) });
     await Promise.all([publisher.onSuitesPublished(42, candidate, "pending"), publisher.onSuitesPublished(42, candidate, "pending")]);
     await publisher.onSuitesPublished(42, candidate, "pending");
     assert.deepEqual(f.operations, [{ kind: "merge-risk-check", pr: 42, candidate, state: "pending" }], "pending publishes in progress once, with no score");
@@ -85,6 +98,71 @@ try {
     assert.deepEqual(f.checks().at(-1), { kind: "merge-risk-check", pr: 42, candidate: "b".repeat(40), state: "pending" });
   }
 
+  // Test confidence: stored route impact and CI coverage both reach the engine, and both fail closed.
+  {
+    const files = ["apps/web/src/file-0.tsx", "apps/web/src/file-1.tsx"];
+    const impact = { coverage: "partial", uncoveredChanges: [{ file: files[1], classification: "source", reason: "no route" }], changedFiles: files, routePaths: [], impactedRoutes: [], warnings: [] };
+    const coverage = { status: "found", runId: 9001, patchless: 0, files: [{ path: files[1], changedLines: 4, coveredChangedLines: 3 }] };
+    const score = async (store: SuiteRegistryStore, actions = fakeActions(), extra: { coverageBudgetMs?: number } = {}, state: MergeRiskSuitesState = "passed") => {
+      await createMergeRiskPublisher({ actions: actions.actions, store, repositoryId, repository, linearReader: reader(issue()), ...extra }).onSuitesPublished(42, candidate, state);
+      const check = actions.checks().at(-1);
+      assert.ok(check?.state === "completed", "the check completes");
+      assert.equal(mergeRiskOperationSchema.safeParse(check).success, true, "the publish fits the strict broker schema");
+      return { check, operations: actions.operations };
+    };
+
+    // Both: file-0 reached by the route sweep, file-1 75% covered by changed-line coverage.
+    const both = await score(settingsStore(undefined, impact), fakeActions({ coverage }));
+    assert.equal(both.check.result.testConfidence, 0.88, "(20 x 1 + 20 x 0.75) / 40");
+    assert.equal(both.check.result.score, 2, "impact 20 x (1 - 0.88), rounded");
+    assert.deepEqual(both.check.tests, { routeImpact: { status: "used", reached: 1, sourceFiles: 2 },
+      coverage: { status: "used", files: 1, changedLines: 4, coveredChangedLines: 3, patchless: 0 } });
+    assert.deepEqual(both.operations.filter(o => o.kind === "coverage"), [{ kind: "coverage", pr: 42, candidate }]);
+    assert.match(mergeRiskCheckOutput(both.check).summary,
+      /\*\*Test confidence from:\*\* route impact: 1 of 2 source files reached; coverage: 75% of changed lines \(3 of 4 instrumented, 1 files\)/);
+
+    // Route impact alone credits the reached file; a file the analysis never saw is not credited.
+    const routeOnly = await score(settingsStore(undefined, impact));
+    assert.equal(routeOnly.check.result.score, 10); assert.equal(routeOnly.check.tests?.coverage.status, "missing");
+    const partial = await score(settingsStore(undefined, { ...impact, uncoveredChanges: [], changedFiles: [files[0]] }));
+    assert.equal(partial.check.result.score, 10, "a changed file missing from the stored analysis counts as uncovered");
+    assert.deepEqual(partial.check.tests?.routeImpact, { status: "used", reached: 1, sourceFiles: 2 });
+
+    // Missing, invalid and unreadable route impact earn nothing.
+    for (const [label, stored, status] of [
+      ["no stored analysis", undefined, "missing"],
+      ["unparseable JSON", "{not json", "invalid"],
+      ["a wrong shape", { uncoveredChanges: "all of them", changedFiles: files }, "invalid"],
+      ["an uncovered change without a file", { uncoveredChanges: [{ classification: "source" }], changedFiles: files }, "invalid"],
+      ["a store failure", new Error("D1_ERROR: no such table: pr_runs"), "unavailable"]
+    ] as const) {
+      const { check } = await score(settingsStore(undefined, stored));
+      assert.equal(check.result.score, 20, `${label}: no route credit`);
+      assert.equal(check.tests?.routeImpact.status, status, label);
+      assert.ok(check.result.reasons.some(r => r.signal === "tests:route_impact_missing"), `${label}: the engine says route impact is missing`);
+    }
+
+    // Coverage over its own budget, or malformed, is scored without, and the check says why at 0 points.
+    for (const [label, value, cause] of [
+      ["a timeout", "hang", "provider_timeout"],
+      ["a broker failure", new Error("records_github_http_502"), "records_github_http_502"],
+      ["more covered than changed lines", { ...coverage, files: [{ path: files[1], changedLines: 1, coveredChangedLines: 2 }] }, "invalid_provider_response"],
+      ["an unknown status", { status: "found-ish" }, "invalid_provider_response"]
+    ] as const) {
+      const { check } = await score(settingsStore(undefined, impact), fakeActions({ coverage: value }), { coverageBudgetMs: 50 });
+      assert.equal(check.result.score, 10, `${label}: route impact still counts`);
+      assert.equal(check.tests?.coverage.status, "unavailable", label);
+      assert.deepEqual(check.result.reasons.find(r => r.signal === "tests:coverage_unavailable"), { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${cause}`, points: 0 }, label);
+      assert.equal(check.result.reasons.reduce((sum, r) => sum + r.points, 0), check.result.score, `${label}: reasons still sum to the score`);
+    }
+    const pending = await score(settingsStore(), fakeActions({ coverage: { status: "pending" } }));
+    assert.match(mergeRiskCheckOutput(pending.check).summary, /route impact: no analysis stored for this head; coverage: CI was still running for this head when scored/);
+
+    // Failed suites earn no test confidence, so nothing is read for it.
+    const failed = await score(settingsStore(undefined, impact), fakeActions({ coverage }), {}, "failed");
+    assert.equal(failed.check.tests, undefined); assert.equal(failed.operations.filter(o => o.kind === "coverage").length, 0);
+  }
+
   // The ticket gate: missing key, Linear unavailable, and the repository's allowed teams.
   {
     const cases: [string, Partial<Pr>, LinearIssueReader, string[], string][] = [
@@ -95,7 +173,7 @@ try {
     ];
     for (const [label, pr, linearReader, teams, status] of cases) {
       const f = fakeActions({ pr });
-      await createMergeRiskPublisher({ actions: f.actions, store: settingsStore({ mode: "shadow", teams }), repository, linearReader }).onSuitesPublished(42, candidate, "passed");
+      await createMergeRiskPublisher({ actions: f.actions, store: settingsStore({ mode: "shadow", teams }), repositoryId, repository, linearReader }).onSuitesPublished(42, candidate, "passed");
       const check = f.checks()[0];
       assert.ok(check?.state === "completed", label);
       assert.equal(check.ticket.status, status, label);
@@ -106,7 +184,7 @@ try {
   // enforce is stored and shown, and still only informational.
   {
     const f = fakeActions();
-    await createMergeRiskPublisher({ actions: f.actions, store: settingsStore({ mode: "enforce", threshold: 10 }), repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "passed");
+    await createMergeRiskPublisher({ actions: f.actions, store: settingsStore({ mode: "enforce", threshold: 10 }), repositoryId, repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "passed");
     const check = f.checks()[0];
     assert.ok(check.state === "completed"); assert.equal(check.mode, "enforce");
     assert.deepEqual(check.eligibility, { eligible: false, failedGate: "threshold" });
@@ -115,7 +193,7 @@ try {
   // A pull request beyond GitHub's 3000-file listing reads 30 pages and says the list was truncated.
   {
     const f = fakeActions({ files: 3500 });
-    await createMergeRiskPublisher({ actions: f.actions, store: settingsStore(), repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "passed");
+    await createMergeRiskPublisher({ actions: f.actions, store: settingsStore(), repositoryId, repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "passed");
     assert.equal(f.operations.filter(o => o.kind === "pr-files").length, 30);
     const check = f.checks()[0];
     assert.ok(check.state === "completed"); assert.deepEqual(check.files, { scored: 3000, truncated: true });
@@ -125,7 +203,7 @@ try {
   {
     warnings.length = 0;
     const f = fakeActions({ failFiles: true });
-    const publisher = createMergeRiskPublisher({ actions: f.actions, store: settingsStore(), repository, linearReader: reader(issue()) });
+    const publisher = createMergeRiskPublisher({ actions: f.actions, store: settingsStore(), repositoryId, repository, linearReader: reader(issue()) });
     await publisher.onSuitesPublished(42, candidate, "passed");
     assert.deepEqual(f.checks().map(c => c.state === "unavailable" && c.cause), ["records_github_http_502"]);
     assert.ok(warnings.some(([, detail]) => (detail as { kind?: string }).kind === "merge_risk_failed" && (detail as { cause?: string }).cause === "records_github_http_502"));
@@ -133,13 +211,13 @@ try {
     assert.equal(f.checks().length, 2, "a failed attempt is not remembered as published, so the next call retries");
     // A head that moved on is not marked unavailable.
     const stale = fakeActions({ pr: { sha: "f".repeat(40) } });
-    await createMergeRiskPublisher({ actions: stale.actions, store: settingsStore(), repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "passed");
+    await createMergeRiskPublisher({ actions: stale.actions, store: settingsStore(), repositoryId, repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "passed");
     assert.equal(stale.checks().length, 0);
     // Unreadable settings, a broken broker: still nothing escapes.
     const broken: SuiteRegistryStore = { all: async () => { throw new Error("D1_ERROR: database is locked"); }, batch: async () => {} };
-    await createMergeRiskPublisher({ actions: f.actions, store: broken, repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "pending");
+    await createMergeRiskPublisher({ actions: f.actions, store: broken, repositoryId, repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "pending");
     const throwing: MergeRiskActions = async () => { throw new Error("The integration broker returned HTTP 500 for https://integrations.bugspray.io/internal/github/merge-risk?token=secret"); };
-    await createMergeRiskPublisher({ actions: throwing, store: settingsStore(), repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "pending");
+    await createMergeRiskPublisher({ actions: throwing, store: settingsStore(), repositoryId, repository, linearReader: reader(issue()) }).onSuitesPublished(42, candidate, "pending");
     const logged = JSON.stringify(warnings);
     assert.ok(!/https?:\/\/|token=|secret|D1_ERROR/.test(logged), "logs carry codes only: no URLs, tokens or provider messages");
     assert.ok(warnings.every(([, detail]) => /^[a-z0-9_:.-]+$/.test(String((detail as { cause?: string }).cause))));
@@ -163,4 +241,4 @@ try {
     assert.equal(withMergeRisk(publish, undefined), publish, "no merge risk leaves publish untouched");
   }
 } finally { console.warn = warn; }
-console.log("Merge risk runtime self-check passed: off/shadow/enforce, single in-progress then single score per head, ticket gate, truncated file lists, contained failures with code-only logs, wrapped publish");
+console.log("Merge risk runtime self-check passed: off/shadow/enforce, single in-progress then single score per head, ticket gate, stored route impact and CI coverage fed in and failing closed, truncated file lists, contained failures with code-only logs, wrapped publish");
