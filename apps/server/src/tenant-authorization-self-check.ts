@@ -40,6 +40,11 @@ assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/findings/finding_1/f
 assert.equal(tenantRoleAllowsRequest("reviewer", "GET", "/api/integrations/slack/install"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/integrations/slack/channels"), true);
 assert.equal(tenantRoleAllowsRequest("admin", "PATCH", "/api/settings"), true);
+for (const role of ["read_only", "reviewer", "admin", "owner"] as const) {
+  assert.equal(tenantRoleAllowsRequest(role, "GET", "/api/merge-risk-settings"), true);
+  assert.equal(tenantRoleAllowsRequest(role, "GET", "/api/merge-risk-settings/acme/app"), true);
+  assert.equal(tenantRoleAllowsRequest(role, "PUT", "/api/merge-risk-settings/acme/app"), role === "admin" || role === "owner");
+}
 assert.equal(tenantRoleAllowsRequest("owner", "GET", "/api/admin/metrics"), true);
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/admin/metrics"), true);
 assert.equal(tenantRoleAllowsRequest("reviewer", "GET", "/api/admin/metrics"), false);

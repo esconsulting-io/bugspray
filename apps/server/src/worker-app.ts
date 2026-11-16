@@ -8,6 +8,7 @@ import { SUITE_PLAN_MAX_BYTES } from "../../shared/suite-plan-bridge.js";
 import { registerSuitePlanRoutes, dispatchSuitePlanRoute, suitePlanRoutePattern } from "./suite-plan-routes.js";
 import { registerSuitePlanningRoute, planningRouteInput } from "./suite-planning-routes.js";
 import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
+import { createMergeRiskSettings, registerMergeRiskSettingsRoutes } from "./merge-risk-settings.js";
 import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
 import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator, workerSuitePlanRuntime } from "./suite-inventory-provider.js";
 import { catalogVideoJsonParser, catalogVideoPartParser } from "./catalog-video-body.js";
@@ -3296,6 +3297,14 @@ function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
   }));
   registerSuitePlanRoutes(app, suitePlanRuntime);
   registerSuiteDiscoveryRoutes(app, workerSuiteDiscovery(env), res => writeAuditEvent(env, responseActor(res), "UPDATE_SUITE_DISCOVERY", "/api/suite-discovery", 200));
+  registerMergeRiskSettingsRoutes(app, createMergeRiskSettings({ store: createD1SuiteRegistryStore(env.DB),
+    gatedRepositories: async () => {
+      const { suiteRepositories } = await import("./automatic-pr-runtime.js");
+      const row = await first(env.DB, "SELECT github_repository FROM settings WHERE id = 1");
+      return [...(row?.github_repository ? [String(row.github_repository)] : []),
+        ...suiteRepositories(env).map(repository => repository.automaticPrPolicy.scope.repository)];
+    }
+  }));
   app.get("/api/pr-runs/:id", asyncRoute(async (req, res) => {
     const detail = await getPrRunDetail(env, routeParam(req.params.id));
     if (!detail) return res.status(404).json({ error: "PR gate run not found." });
