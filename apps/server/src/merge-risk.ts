@@ -162,6 +162,12 @@ const UNLISTED_BLOCKING_IMPACT = 25;
 // Classifications a passing registered suite can reach through the route graph. Everything else
 // (backend, infrastructure, build-config, assets) is unexercised unless coverage says otherwise.
 const SUITE_EXERCISABLE_CLASSIFICATIONS = new Set(["source"]);
+// Exercise credit for a source file a passing route sweep reached, when no coverage says more. Reaching
+// a route is not running the changed lines: a backtest over 300 merged PRs each on snc-spa, bugspray
+// and agentflow found full credit (1) cut the strict-label AUC for PRs that later needed a fix from
+// 0.70 to 0.54, 0.80 to 0.72 and 0.74 to 0.63, because most of those PRs were plain source changes
+// the sweep "reached". Changed-line coverage keeps full strength; each file takes the higher of the two.
+const ROUTE_REACH_CREDIT = 0.5;
 
 // A second sensitive area compounds the first, but a PR touching auth and payments is not twice
 // as bad as one touching either: each further area adds this share of its own impact.
@@ -263,7 +269,7 @@ function assessFiles(input: MergeRiskInput, areaRules: CompiledAreaRule[]): File
     let exercised = 0;
     if (suitesPassed) {
       // A passing route sweep reached it: route-reachable source the analysis did not list as uncovered.
-      if (uncovered && SUITE_EXERCISABLE_CLASSIFICATIONS.has(taxonomy.id) && !uncovered.has(file.path)) exercised = 1;
+      if (uncovered && SUITE_EXERCISABLE_CLASSIFICATIONS.has(taxonomy.id) && !uncovered.has(file.path)) exercised = ROUTE_REACH_CREDIT;
       // Changed-line coverage from CI raises confidence for any file, including backend code.
       const lines = coverage.get(file.path);
       if (lines && lines.changedLines > 0) {

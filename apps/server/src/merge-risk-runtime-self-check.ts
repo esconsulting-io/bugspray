@@ -111,10 +111,10 @@ try {
       return { check, operations: actions.operations };
     };
 
-    // Both: file-0 reached by the route sweep, file-1 75% covered by changed-line coverage.
+    // Both: file-0 reached by the route sweep (half credit), file-1 75% covered by changed-line coverage.
     const both = await score(settingsStore(undefined, impact), fakeActions({ coverage }));
-    assert.equal(both.check.result.testConfidence, 0.88, "(20 x 1 + 20 x 0.75) / 40");
-    assert.equal(both.check.result.score, 2, "impact 20 x (1 - 0.88), rounded");
+    assert.equal(both.check.result.testConfidence, 0.63, "(20 x 0.5 + 20 x 0.75) / 40, rounded");
+    assert.equal(both.check.result.score, 7, "impact 20 x (1 - 0.63), rounded");
     assert.deepEqual(both.check.tests, { routeImpact: { status: "used", reached: 1, sourceFiles: 2 },
       coverage: { status: "used", files: 1, changedLines: 4, coveredChangedLines: 3, patchless: 0 } });
     assert.deepEqual(both.operations.filter(o => o.kind === "coverage"), [{ kind: "coverage", pr: 42, candidate }]);
@@ -123,9 +123,9 @@ try {
 
     // Route impact alone credits the reached file; a file the analysis never saw is not credited.
     const routeOnly = await score(settingsStore(undefined, impact));
-    assert.equal(routeOnly.check.result.score, 10); assert.equal(routeOnly.check.tests?.coverage.status, "missing");
+    assert.equal(routeOnly.check.result.score, 15, "route reach alone earns half credit"); assert.equal(routeOnly.check.tests?.coverage.status, "missing");
     const partial = await score(settingsStore(undefined, { ...impact, uncoveredChanges: [], changedFiles: [files[0]] }));
-    assert.equal(partial.check.result.score, 10, "a changed file missing from the stored analysis counts as uncovered");
+    assert.equal(partial.check.result.score, 15, "a changed file missing from the stored analysis counts as uncovered");
     assert.deepEqual(partial.check.tests?.routeImpact, { status: "used", reached: 1, sourceFiles: 2 });
 
     // Missing, invalid and unreadable route impact earn nothing.
@@ -150,7 +150,7 @@ try {
       ["an unknown status", { status: "found-ish" }, "invalid_provider_response"]
     ] as const) {
       const { check } = await score(settingsStore(undefined, impact), fakeActions({ coverage: value }), { coverageBudgetMs: 50 });
-      assert.equal(check.result.score, 10, `${label}: route impact still counts`);
+      assert.equal(check.result.score, 15, `${label}: route impact still counts`);
       assert.equal(check.tests?.coverage.status, "unavailable", label);
       assert.deepEqual(check.result.reasons.find(r => r.signal === "tests:coverage_unavailable"), { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${cause}`, points: 0 }, label);
       assert.equal(check.result.reasons.reduce((sum, r) => sum + r.points, 0), check.result.score, `${label}: reasons still sum to the score`);
