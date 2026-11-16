@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repository": "esconsulting-io/bugspray",
-  "productId": "00000000-0000-4000-8000-000000000000",
+  "productId": "0ba7776a-6f1c-40fb-98b6-2d0989dea5c5",
   "suites": [
     {
       "id": "smoke",
