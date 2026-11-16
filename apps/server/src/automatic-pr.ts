@@ -21,6 +21,8 @@ export type AutomaticPrProviders = {
   triggerActions?: readonly string[];
   planningBlockers?(pr: number, candidate: string): string[];
   listOpenPrs?(page: number): Promise<unknown[]>;
+  /** Runs at the end of every full sweep, after the suites work. Best-effort: it never changes the sweep's result. */
+  afterSweep?(): Promise<void>;
   executionState?(request: SuiteCiRequest): Promise<{ state: "pending" | "completed"; failed: boolean }>;
   publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail): Promise<void>;
   readPolicy(): Promise<{ policy: unknown; runnerCommit: string }>;
@@ -316,6 +318,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const inFlight = IN_FLIGHT.map(() => "?").join(","), retryBefore = new Date(now() - AUTOMATIC_SETTLED_RETRY_MS).toISOString();
       const rows = await store.all(`SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND (state IN (${inFlight}) OR (state IN ('failed','blocked') AND updated_at<?)) AND COALESCE(reason,'')<>'candidate_inventory_missing_or_invalid' ORDER BY CASE WHEN state IN (${inFlight}) THEN 0 ELSE 1 END, updated_at LIMIT 10`, [s.workspaceId,s.repository,s.productId,p.digest,...IN_FLIGHT,retryBefore,...IN_FLIGHT]);
       for (let i = 0; i < rows.length; i += SWEEP_CONCURRENCY) await Promise.all(rows.slice(i, i + SWEEP_CONCURRENCY).map(row => advance(p, Number(row.pull_request_number), String(row.candidate_commit))));
+      if (providers.afterSweep) await providers.afterSweep().catch(() => console.warn("Automatic PR after-sweep step failed", { kind: "after_sweep_failed" }));
       return "done";
     }
   };

@@ -1,4 +1,4 @@
-import { reconcileAutomaticPrs } from "../apps/server/src/automatic-pr-runtime.js";
+import { reconcileAutomaticPrs, rescoreMergeRiskCoverage } from "../apps/server/src/automatic-pr-runtime.js";
 import { cleanupCatalogVideos } from "../apps/server/src/catalog-videos.js";
 import { r2CatalogVideoStorage } from "../apps/server/src/catalog-video-storage.js";
 import { createD1CatalogStore } from "../apps/server/src/catalog-d1.js";
@@ -234,6 +234,14 @@ export default {
         // of waiting for the next sweep: a lost wake used to cost minutes of an idle check.
         try { if (await reconcileAutomaticPrs(requestBindings,message.body.pullRequestNumber,message.body.repositoryId) === "retry") message.retry({ delaySeconds: 15 }); else message.ack(); }
         catch { message.retry({ delaySeconds: 15 }); }
+        continue;
+      }
+      if (message.body?.kind === "merge-risk-coverage") {
+        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
+        // Best-effort and idempotent: the re-score is claimed once per head, and a failure inside it is
+        // contained there. Only a context that could not be built (a GitHub or D1 outage) is retried.
+        try { await rescoreMergeRiskCoverage(requestBindings, message.body.repositoryId, message.body.pullRequestNumber, message.body.candidate); message.ack(); }
+        catch { message.retry({ delaySeconds: 60 }); }
         continue;
       }
       if (message.body?.kind === "pr-gate-settle") {

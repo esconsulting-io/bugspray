@@ -17,7 +17,7 @@ function settingsStore(mode: string, threshold = 30): SuiteRegistryStore {
   return {
     // No stored route impact analysis: the score keeps only what the changed files give it.
     all: async (sql) => /FROM pr_runs/.test(sql) ? [] : [{ repository, mode, threshold, allowed_linear_team_keys: "[]", area_rules: null, version: 1, updated_at: "2026-11-01T00:00:00.000Z", updated_by: "admin@example.com" }],
-    batch: async () => { throw new Error("the publisher never writes settings"); }
+    batch: async (commands) => { if (!commands.every(c => /merge_risk_heads/.test(c.sql))) throw new Error("the publisher never writes settings"); }
   };
 }
 const linearReader: LinearIssueReader = { issueByKey: async () => ({ identifier: "ES-123", url: "https://linear.app/esconsulting/issue/ES-123/add-export",

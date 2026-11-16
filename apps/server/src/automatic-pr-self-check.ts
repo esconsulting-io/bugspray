@@ -273,4 +273,18 @@ for (const on of [undefined, "preview", "readResult"] as const) {
     assert.equal((await x.flow.report(x.snapshot.number))!.attempts.find(a=>a.request.requestId===original.requestId)!.status,"superseded");
   }finally{x.db.close();}
 }
+{
+  // The full sweep ends with the after-sweep step (merge-risk revisits); a targeted wake does not run it,
+  // and its failure never changes the sweep's result.
+  const x = await fixture();
+  try {
+    const { createSqliteSuiteRegistryStore } = await import("./suite-registry-sqlite.js");
+    let swept = 0;
+    const flow = createAutomaticPrFlow(createSqliteSuiteRegistryStore(x.db), { ...x.providers, afterSweep: async () => { swept++; } });
+    assert.equal(await flow.reconcile(), "done"); assert.equal(swept, 1, "the full sweep runs the after-sweep step once");
+    await flow.reconcile(x.snapshot.number); assert.equal(swept, 1, "a targeted wake does not");
+    const failing = createAutomaticPrFlow(createSqliteSuiteRegistryStore(x.db), { ...x.providers, afterSweep: async () => { throw new Error("merge_risk_sweep_failed"); } });
+    assert.equal(await failing.reconcile(), "done", "an after-sweep failure never changes the sweep's result");
+  } finally { x.db.close(); }
+}
 console.log("Automatic PR orchestration: durable per-environment dedupe, same-SHA selection transition, resumable open-PR discovery, bounded terminal failures, restart fallback, readiness join, scope/eligibility, expiry, supersession, ambiguous delivery, full-three result collection, runner-main moves re-plan instead of failing passed without reopening failed checks or extending waits; synthetic providers, no model or live executions");

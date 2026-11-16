@@ -21,7 +21,7 @@ function settingsStore(row?: { mode: string; threshold?: number; teams?: string[
       return row ? [{ repository, mode: row.mode, threshold: row.threshold ?? 30, allowed_linear_team_keys: JSON.stringify(row.teams ?? []), area_rules: null,
         version: 1, updated_at: "2026-11-01T00:00:00.000Z", updated_by: "admin@example.com" }] : [];
     },
-    batch: async () => { throw new Error("the publisher never writes settings"); }
+    batch: async (commands) => { if (!commands.every(c => /merge_risk_heads/.test(c.sql))) throw new Error("the publisher never writes settings"); }
   };
 }
 
