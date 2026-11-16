@@ -23,7 +23,7 @@ export type MergeRiskAreaRule = {
 
 export type MergeRiskSettings = {
   mode: MergeRiskMode;
-  /** 0–100 score at or above which a PR counts as risky. */
+  /** 0–100. A score at or below the threshold may auto-merge; a score above the threshold needs a human. */
   threshold: number;
   /** Linear team keys a linked ticket may belong to; empty means any team. */
   allowedLinearTeamKeys: string[];
