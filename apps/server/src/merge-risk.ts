@@ -120,6 +120,16 @@ export const DEFAULT_MERGE_RISK_AREA_RULES: MergeRiskAreaRule[] = [
     reason: "Release and deploy workflows decide what reaches production.",
   },
   {
+    id: "ci-workflow",
+    // Any other workflow. Its name says nothing about what its jobs do: a job added to `ci.yml`
+    // can deploy, request deployments or publish as easily as one in `release.yml`, and a PR that
+    // only did that was reverted while scoring 0. Below ci-release, so a named release workflow
+    // keeps its higher weight; both match it and the higher impact wins.
+    pattern: "^\\.github/workflows/[^/]+\\.ya?ml$",
+    impact: 25,
+    reason: "CI workflows run with repository credentials and can deploy or publish whatever their name says.",
+  },
+  {
     id: "infrastructure",
     pattern:
       "(^|/)(infra|infrastructure|terraform|deploy|deployment|charts?|helm|k8s)/|\\.tf$|" +
