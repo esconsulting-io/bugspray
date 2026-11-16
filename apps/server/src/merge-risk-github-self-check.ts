@@ -73,11 +73,11 @@ try {
   assert.ok(github.state.tokens.every(t => JSON.stringify(t.repository_ids) === JSON.stringify([MERGE_RISK_REPOSITORY.id])), "every token is scoped to the one repository");
 
   // A foreign App's check of the same name is never touched.
-  github.state.checks.push({ id: 1, name: MERGE_RISK_CHECK, external_id: externalId, status: "in_progress", conclusion: null, head_sha: candidate, app: { id: 99 } });
+  github.state.checks.push({ id: 1, name: MERGE_RISK_CHECK, external_id: externalId, status: "in_progress", conclusion: null, head_sha: candidate, appId: 99 });
   github.state.tokens.length = 0;
   assert.deepEqual(await actions({ kind: "merge-risk-check", pr: 42, candidate, state: "pending" }, signal), { accepted: true });
   assert.deepEqual(github.state.tokens.map(t => t.permissions), [{ checks: "write", pull_requests: "read" }]);
-  const ours = () => github.state.checks.filter(c => c.app.id === MERGE_RISK_APP_ID);
+  const ours = () => github.state.checks.filter(c => c.appId === undefined);
   assert.deepEqual(ours().map(c => `${c.name}|${c.external_id}|${c.status}|${c.conclusion}`), [`${MERGE_RISK_CHECK}|${externalId}|in_progress|null`], "pending creates one in-progress check");
   assert.equal(ours()[0].output?.title, "Merge risk: waiting for registered suites");
   const before = github.writes().length;

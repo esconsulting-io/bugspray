@@ -96,9 +96,29 @@ export const suiteCheckPermissions = (kind: string): Record<string, "read" | "wr
   ["main", "standing-policy", "standing-manifest"].includes(kind) ? { contents: "read" } : ["pr", "open-prs", "selection"].includes(kind) ? { pull_requests: "read" }
     : kind === "suite-check" ? { checks: "write" } : { actions: kind.startsWith("dispatch") ? "write" : "read" };
 
+type ObservedCheckRun = { id: number; status: string; conclusion: string | null; external_id: string | null };
+/**
+ * POSTs a new check run, or PATCHes `existingId`, and returns what GitHub applied. An accepted POST can lose its
+ * response: `observe` looks for it once, and the POST is never repeated; nothing found throws `unknownCode`.
+ */
+export async function writeCheckRun(client: GitHubRepositoryClient, existingId: number | undefined, body: string,
+  observe: () => Promise<ObservedCheckRun | undefined>, unknownCode: string): Promise<ObservedCheckRun> {
+  try {
+    const response = await client.read(existingId === undefined ? "/check-runs" : `/check-runs/${existingId}`,
+      { method: existingId === undefined ? "POST" : "PATCH", headers: { "Content-Type": "application/json" }, body });
+    return z.object({ id: actionsId, status: z.string(), conclusion: z.string().nullable(), external_id: z.string().nullable() })
+      .parse(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 1024 * 1024))));
+  } catch (error) {
+    if (existingId !== undefined) throw error;
+    const observed = await observe();
+    if (!observed) throw new Error(unknownCode);
+    return observed;
+  }
+}
+
 /** Publishes one generation of the check, bound to its request before dispatch so late older results cannot turn it green. */
 export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: string, operation: SuiteCheckOperation, copy: { pending: string; passed: string }) {
-  const { read, json } = client;
+  const { json } = client;
   const id = actionsId;
   const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
   const listChecks = async () => z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable(), status: z.enum(["queued","in_progress","completed"]), conclusion: z.string().nullable(), app: z.object({ id }) })).max(100) }).parse(await json(`/commits/${operation.candidate}/check-runs?check_name=${encodeURIComponent(AUTOMATIC_PR_CHECK)}&app_id=${encodeURIComponent(appId)}&filter=latest&per_page=100`)).check_runs.filter(r=>r.name === AUTOMATIC_PR_CHECK && r.app.id === Number(appId) && (r.external_id === externalId || /^:request:[a-f0-9]{64}$/.test(r.external_id?.slice(externalId.length) ?? "") && r.external_id?.startsWith(externalId))).sort((a,b)=>b.id-a.id);
@@ -118,16 +138,8 @@ export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: s
     ...(operation.detail?.reportUrl || (completed && operation.detail?.runUrl) ? { details_url: operation.detail?.reportUrl ?? operation.detail?.runUrl } : {}),
     output: operation.state === "failed" ? failedOutput(operation.reason, operation.detail)
       : { title: "Registered suite validation", summary: operation.state === "passed" ? copy.passed : copy.pending } });
-  let observed;
-  try {
-    const response = await read(create ? "/check-runs" : `/check-runs/${latest!.id}`, { method: create ? "POST" : "PATCH", headers: { "Content-Type": "application/json" }, body });
-    observed = z.object({ id, status: z.string(), conclusion: z.string().nullable(), external_id: z.string() }).parse(JSON.parse(new TextDecoder().decode(await boundedBytes(response,1024*1024))));
-  } catch (error) {
-    if (!create) throw error;
-    // An accepted POST can lose its response. Observe once; never repeat the POST.
-    observed = (await listChecks()).find(r=>r.id > (latest?.id ?? 0) && r.external_id === boundExternalId);
-    if (!observed) throw new Error("automatic_check_create_unknown");
-  }
+  const observed = await writeCheckRun(client, create ? undefined : latest!.id, body,
+    async () => (await listChecks()).find(r=>r.id > (latest?.id ?? 0) && r.external_id === boundExternalId), "automatic_check_create_unknown");
   if (observed.external_id !== boundExternalId || (completed ? observed.status !== "completed" || observed.conclusion !== (operation.state === "passed" ? "success" : "failure") : observed.status !== "in_progress" || observed.conclusion !== null)) throw new Error("automatic_check_state_not_applied");
   return { accepted: true };
 }

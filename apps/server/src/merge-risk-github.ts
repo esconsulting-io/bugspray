@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { GitHubAppConfig, GitHubRepositoryRef } from "./github-app.js";
-import { boundedBytes } from "./github-actions-artifact.js";
-import { actionsId as id, githubRepositoryClient, type GitHubRepositoryClient } from "./github-suite-actions.js";
+import { actionsId as id, githubRepositoryClient, writeCheckRun, type GitHubRepositoryClient } from "./github-suite-actions.js";
 import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from "./merge-risk.js";
 import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
 
@@ -133,15 +132,7 @@ export async function publishMergeRiskCheck(client: GitHubRepositoryClient, appI
   const create = !latest || (!completed && latest.status === "completed");
   const body = JSON.stringify({ name: MERGE_RISK_CHECK, head_sha: operation.candidate, external_id: externalId,
     status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: "neutral" } : {}), output: mergeRiskCheckOutput(operation) });
-  let observed: { id: number; status: string; conclusion: string | null; external_id: string | null } | undefined;
-  try {
-    const response = await client.read(create ? "/check-runs" : `/check-runs/${latest!.id}`, { method: create ? "POST" : "PATCH", headers: { "Content-Type": "application/json" }, body });
-    observed = z.object({ id, status: z.string(), conclusion: z.string().nullable(), external_id: z.string().nullable() }).parse(JSON.parse(new TextDecoder().decode(await boundedBytes(response, 1024 * 1024))));
-  } catch (error) {
-    if (!create) throw error;
-    observed = (await listChecks()).find(r => r.id > (latest?.id ?? 0));
-    if (!observed) throw new Error("merge_risk_check_create_unknown");
-  }
+  const observed = await writeCheckRun(client, create ? undefined : latest!.id, body, async () => (await listChecks()).find(r => r.id > (latest?.id ?? 0)), "merge_risk_check_create_unknown");
   if (observed.external_id !== externalId || (completed ? observed.status !== "completed" || observed.conclusion !== "neutral" : observed.status !== "in_progress" || observed.conclusion !== null)) {
     throw new Error("merge_risk_check_state_not_applied");
   }
