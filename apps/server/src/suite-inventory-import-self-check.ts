@@ -185,4 +185,22 @@ try {
   assert.equal((await fetch(`${base}/api/integrations/github/webhook`,{method:"POST",headers:{"Content-Type":"application/json","x-github-delivery":"local-1","x-github-event":"pull_request"},body:bytes})).status,401);
   const signed=await fetch(`${base}/api/integrations/github/webhook`,{method:"POST",headers:{"Content-Type":"application/json","x-github-delivery":"local-1","x-github-event":"pull_request","x-hub-signature-256":await githubWebhookSignature("synthetic-webhook-secret",bytes)},body:bytes});assert.equal(signed.status,202);
 }finally{await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));await checkAutomaticInventoryStore(store);database.close();}
+{
+  // A manifest repository beside the Settings one imports its own manifest on the Settings installation.
+  const second = { id: 789, fullName: "example/second-app" }, secondManifest = manifest.replace('"repository": "example/synthetic-app"', `"repository": "${second.fullName}"`);
+  const db = new DatabaseSync(":memory:"), seen: number[] = [];
+  for (const file of (await readdir(new URL("../../../migrations/", import.meta.url))).filter(f => f.endsWith(".sql")).sort()) db.exec(await readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8"));
+  db.prepare("INSERT INTO products (id,name,name_key,version,author,created_at,updated_at) VALUES (?,?,?,1,'check','now','now')").run(productId, "Synthetic", "synthetic");
+  db.exec("UPDATE settings SET github_installation_id=123,github_repository_id=456,github_repository='example/synthetic-app' WHERE id=1");
+  const settingsImports = createCandidateInventoryImports({ store: createSqliteSuiteRegistryStore(db), config, provider: async () => provider });
+  const own = createCandidateInventoryImports({ store: createSqliteSuiteRegistryStore(db), config, connection: async () => ({ installationId: 123, repository: second }),
+    provider: async () => ({ getPullRequestHead: async () => ({ headSha: c }), readManifest: async repo => { seen.push(repo.id); return { status: "found", text: secondManifest }; } }) });
+  assert.equal((await own.onEvent(event("opened", c), "pull_request")).status, "ignored", "The Settings repository's delivery is not this repository's");
+  const imported = await own.onEvent({ ...event("opened", c), repositoryId: second.id, repository: second.fullName }, "pull_request");
+  assert.equal(imported.status, "ready", JSON.stringify(imported)); assert.deepEqual(seen, [second.id]);
+  const view = await own.read(c, 7, second.fullName);
+  assert.equal(view.status, "ready"); assert.equal(view.scope?.repository, second.fullName); assert.equal(view.inventory?.manifest.repository, second.fullName);
+  assert.notEqual((await settingsImports.read(c, 7, "example/synthetic-app")).status, "ready", "The Settings repository never sees the other repository's import");
+  db.close();
+}
 console.log("Automatic suite inventory import self-check passed");

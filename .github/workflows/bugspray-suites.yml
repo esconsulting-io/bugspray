@@ -1,0 +1,107 @@
+name: Bugspray registered suites
+run-name: >-
+  ${{ format('Bugspray request {0}', fromJSON(inputs.request_json).requestId) }}
+
+# Bugspray gating its own PRs. The ES Consulting tenant dispatches this from main with the PR's
+# request (apps/shared/suite-ci.ts suiteCiRequestSchema); it checks out the candidate commit, runs
+# each selected suite from .bugspray/suites.json with the harness on main (scripts/registered-suites.ts)
+# and uploads bugspray-ci-<requestId>/result.json for the "Bugspray / registered suites" check.
+# Runner-local: no preview deployment, secrets or provider credentials.
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Dispatch profile
+        type: choice
+        options: [bugspray]
+        default: bugspray
+      request_json:
+        description: Bugspray CI request; runs selectedSuiteIds at identity.candidate.headCommit
+        required: true
+      standing_policy_json:
+        description: Standing policy metadata from the dispatcher (accepted for the shared contract)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bugspray-suites-${{ fromJSON(inputs.request_json).requestId }}
+  cancel-in-progress: true
+
+jobs:
+  registered-suites:
+    if: inputs.profile == 'bugspray' && github.ref == 'refs/heads/main'
+    name: registered-suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the Bugspray request
+        id: request
+        env:
+          REQUEST_JSON: ${{ inputs.request_json }}
+        run: |
+          node --input-type=module -e '
+            const request = JSON.parse(process.env.REQUEST_JSON);
+            const head = request.identity?.candidate?.headCommit, suites = request.selectedSuiteIds ?? [];
+            if (!/^[a-f0-9]{64}$/.test(request.requestId) || !/^[a-f0-9]{40}$/.test(head)) throw new Error("request_json needs a 64-hex requestId and a 40-hex identity.candidate.headCommit");
+            if (!suites.length || !suites.every(s => /^[a-z0-9][a-z0-9._-]{0,99}$/.test(s))) throw new Error("request_json needs selectedSuiteIds of suite keys");
+            const { appendFileSync } = await import("node:fs");
+            appendFileSync(process.env.GITHUB_OUTPUT, `request_id=${request.requestId}\nhead_sha=${head}\nsuites=${suites.join(" ")}\n`);'
+
+      - name: Check out the candidate commit
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ steps.request.outputs.head_sha }}
+          path: candidate
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6.0.10
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22.19.0'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            candidate/pnpm-lock.yaml
+
+      - name: Install the harness
+        run: pnpm install --frozen-lockfile
+
+      - name: Install and build the candidate
+        working-directory: candidate
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+          pnpm build
+
+      - name: Run the selected registered suites
+        timeout-minutes: 35
+        env:
+          SUITES: ${{ steps.request.outputs.suites }}
+        run: |
+          status=0
+          for suite in $SUITES; do
+            pnpm exec tsx scripts/registered-suites.ts run "$suite" candidate reports || status=1
+          done
+          exit "$status"
+
+      - name: Write the Bugspray result
+        if: always() && steps.request.outputs.request_id != ''
+        env:
+          REQUEST_JSON: ${{ inputs.request_json }}
+        run: pnpm exec tsx scripts/registered-suites.ts result reports bugspray-ci/result.json
+
+      - name: Upload the Bugspray result
+        if: always() && steps.request.outputs.request_id != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: bugspray-ci-${{ steps.request.outputs.request_id }}
+          path: bugspray-ci/result.json
+          if-no-files-found: error
+          retention-days: 14

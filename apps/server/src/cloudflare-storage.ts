@@ -11,6 +11,8 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   BUGSPRAY_AUTOMATIC_PR_ENABLED?: string;
   /** Tenant-manifest registered-suites policy (JSON). Absent: the Syncly standing policy path. */
   BUGSPRAY_AUTOMATIC_PR_POLICY?: string;
+  /** Tenant-manifest repositories gated beside the Settings one (JSON array of suiteRepositorySchema). */
+  BUGSPRAY_SUITE_REPOSITORIES?: string;
   BUGSPRAY_SUITE_HOSTED_AI_ENABLED?: string;
   ASSETS: Fetcher;
   ARTIFACTS: R2Bucket;
@@ -56,7 +58,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   QA_SUITE_TOKEN: string;
 };
 
-export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; jobId?: never; token?: never };
+export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; repositoryId?: number; jobId?: never; token?: never };
 export type SlackActionQueueMessage = { kind: "slack-action"; tenantId: string; actionId: string; jobId?: never; token?: never };
 /** Re-checks a gate run holding its replays for the preview; `poll` messages schedule the next check. */
 export type PrGatePreviewQueueMessage = { kind: "pr-gate-preview"; tenantId: string; prRunId: string; poll: boolean; jobId?: never; token?: never };

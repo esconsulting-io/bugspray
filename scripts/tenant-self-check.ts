@@ -160,9 +160,26 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
     save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy, automaticPrPolicy: invalid } });
     assert.notEqual(run("config", "--", externalId).status, 0, "A policy for another tenant, product or repository is rejected");
   }
+  // A further repository brings its own product and policies and renders as one more reviewed value.
+  const otherProduct = "22222222-2222-4222-8222-222222222222", otherScope = { workspaceId: externalId, repository: "example/other-app", productId: otherProduct };
+  const repository = { productId: otherProduct, planningPolicy: { ...planningPolicy, scope: otherScope },
+    automaticPrPolicy: { ...automaticPrPolicy, policyId: `${externalId}/registered-suites/v2`, repositoryId: automaticPrPolicy.repositoryId + 1, scope: otherScope } };
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy, automaticPrEnabled: true, automaticPrPolicy, repositories: [repository] } });
+  assert.equal(run("config", "--", externalId).status, 0);
+  const repositoriesVar = JSON.parse(readConfig(generated(externalId)).vars.BUGSPRAY_SUITE_REPOSITORIES);
+  assert.equal(repositoriesVar[0].automaticPrPolicy.scope.repository, "example/other-app"); assert.equal(repositoriesVar[0].manifestPath, ".bugspray/suites.json", "The manifest path defaults");
+  for (const invalid of [{ ...repository, productId: "33333333-3333-4333-8333-333333333333" }, { ...repository, automaticPrPolicy: { ...repository.automaticPrPolicy, repositoryId: automaticPrPolicy.repositoryId } },
+    { ...repository, automaticPrPolicy: { ...repository.automaticPrPolicy, policyId: "foreign/registered-suites/v1", scope: { ...otherScope, workspaceId: "foreign" } } },
+    { ...repository, planningPolicy: { ...repository.planningPolicy, scope: planningPolicy.scope } }]) {
+    save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy, automaticPrEnabled: true, automaticPrPolicy, repositories: [invalid] } });
+    assert.notEqual(run("config", "--", externalId).status, 0, "A repository for another product, tenant or the Settings repository is rejected");
+  }
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, planningPolicy, automaticPrEnabled: false, automaticPrPolicy, repositories: [repository] } });
+  assert.notEqual(run("config", "--", externalId).status, 0, "Manifest repositories need the automatic flow switched on");
   save(manifest);
   assert.equal(run("config", "--", externalId).status, 0);
   assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_AUTOMATIC_PR_POLICY, undefined, "No policy keeps the Syncly standing-policy path");
+  assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_SUITE_REPOSITORIES, undefined);
 
   assert.deepEqual(external.services, [{ binding: "INTEGRATION_BROKER", service: manifest.integrationBroker.serviceName }]);
   assert.equal(external.vars.BUGSPRAY_HUMAN_AUTH_MODE, "cloudflare-access");

@@ -6,7 +6,7 @@ import { readAutomaticCheck } from "./automatic-check-read.js";
 import { createAutomaticRecordsProvider } from "./automatic-pr-records.js";
 import { workerRecordsActions } from "./records-pilot-provider.js";
 import { githubRepositoryTarget } from "./github-app.js";
-import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
+import { suiteRepositoryBinding, workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
 import { RECORDS_SUITES, RECORDS_WORKFLOW, RECORDS_WORKFLOW_JOBS } from "../../shared/records-pilot.js";
 import { registryScopeSchema, type SuiteInventory } from "../../shared/suite-registry.js";
 import { createSuiteRegistry } from "./suite-registry.js";
@@ -15,7 +15,7 @@ import { createWorkersAiSuiteSampler } from "./suite-planning-workers-ai-host.js
 import { suitePlanningIdentity, planningDigest } from "./suite-planning.js";
 import { automaticPrActions } from "../../shared/automatic-pr.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
-import { registeredSuiteRunTitle, registeredSuitesPolicySchema, type RegisteredSuitesPolicy } from "../../shared/registered-suites.js";
+import { registeredSuiteRunTitle, registeredSuitesPolicySchema, suiteRepositoriesSchema, type RegisteredSuitesPolicy, type SuiteRepository } from "../../shared/registered-suites.js";
 import { createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget, type RegisteredSuiteActions } from "./registered-suites.js";
 import { repositoryRunUrlPattern } from "./github-suite-actions.js";
 import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker.js";
@@ -54,18 +54,38 @@ async function workerRegisteredSuiteActions(env: BugsprayBindings, policy: Regis
   return directRegisteredSuiteActions(config, connection.installationId, target);
 }
 
+/** The manifest's further repositories. An invalid list gates none of them; the Settings repository is unaffected. */
+export function suiteRepositories(env: Pick<BugsprayBindings, "BUGSPRAY_SUITE_REPOSITORIES">): SuiteRepository[] {
+  if (!env.BUGSPRAY_SUITE_REPOSITORIES) return [];
+  try { return suiteRepositoriesSchema.parse(JSON.parse(env.BUGSPRAY_SUITE_REPOSITORIES)); }
+  catch { console.warn("Suite repositories are invalid", { kind: "suite_repositories_invalid" }); return []; }
+}
+
 async function runtime(env: BugsprayBindings) { return (await runtimeContext(env))?.flow ?? null; }
-async function runtimeContext(env: BugsprayBindings) {
+/** Every gated repository: the Settings one, then each manifest repository. */
+async function runtimeContexts(env: BugsprayBindings) {
+  if (env.BUGSPRAY_AUTOMATIC_PR_ENABLED !== "1") return [];
+  const contexts = await Promise.all([runtimeContext(env), ...suiteRepositories(env).map(repository => runtimeContext(env, repository))]);
+  return contexts.filter(context => context !== null);
+}
+/** The context that owns a delivery's repository; anything else stays with the Settings repository, whose flow ignores it. */
+async function repositoryContext(env: BugsprayBindings, repositoryId: number) {
+  const repository = suiteRepositories(env).find(r => r.automaticPrPolicy.repositoryId === repositoryId);
+  return runtimeContext(env, repository);
+}
+async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepository) {
   if (env.BUGSPRAY_AUTOMATIC_PR_ENABLED !== "1") return null;
-  const store = createD1SuiteRegistryStore(env.DB), config = await workerSuiteDiscovery(env).configuration();
-  const connection = githubRepositoryTarget((await store.all("SELECT github_installation_id,github_repository_id,github_repository FROM settings WHERE id=1", []))[0] ?? {});
+  const binding = repository ? suiteRepositoryBinding(env, repository) : undefined;
+  const store = createD1SuiteRegistryStore(env.DB), config = binding?.config ?? await workerSuiteDiscovery(env).configuration();
+  const connection = binding ? await binding.connection()
+    : githubRepositoryTarget((await store.all("SELECT github_installation_id,github_repository_id,github_repository FROM settings WHERE id=1", []))[0] ?? {});
   if (!connection || !config.productId) return null;
   if (config.repositoryId !== undefined && (config.repositoryId !== connection.repository.id || config.installationId !== connection.installationId || config.repository?.toLowerCase() !== connection.repository.fullName.toLowerCase())) return null;
   const scope = registryScopeSchema.parse({ workspaceId: config.workspaceId, repository: connection.repository.fullName, productId: config.productId });
   // Only a tenant on bugspray.io gets a Details link; the broker rejects any other origin.
   const origin = /^https:\/\/[a-z0-9-]{1,63}\.bugspray\.io$/.test(env.QA_SUITE_PUBLIC_URL ?? "") ? env.QA_SUITE_PUBLIC_URL : undefined;
   const reportUrl = origin ? (pr: number, candidate: string) => `${origin}/automatic-checks/${pr}/${candidate}` : undefined;
-  const registered = registeredSuitesPolicy(env);
+  const registered = repository ? repository.automaticPrPolicy : registeredSuitesPolicy(env);
   if (registered === undefined) return null;
   let provider: ReturnType<typeof createAutomaticRecordsProvider> | ReturnType<typeof createRegisteredSuitesProvider>, projection: () => Promise<(inventory: SuiteInventory) => SuiteInventory>;
   let display: Parameters<typeof readAutomaticCheck>[0]["display"];
@@ -85,7 +105,7 @@ async function runtimeContext(env: BugsprayBindings) {
     // The projection follows the policy on reviewed main, so plan and policy inventories always agree.
     projection = async () => { const observed = await records.observedSuiteIds(); return inventory => standingRecordsInventory(inventory, observed); };
   }
-  const coordinator = workerSuitePlanningCoordinator(env), registry = createSuiteRegistry(store, { scope, canImport: false });
+  const coordinator = workerSuitePlanningCoordinator(env, binding), registry = createSuiteRegistry(store, { scope, canImport: false });
   const readInventory: typeof registry.read = async binding => { const [inventory, project] = await Promise.all([registry.read(binding), projection()]); return project(inventory); };
   const prepare = async (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, await projection());
   const planningBlockers = new Map<string,string[]>();
@@ -101,7 +121,7 @@ async function runtimeContext(env: BugsprayBindings) {
     plan: async (pr, candidate, allowModel) => {
       await provider.current(pr, candidate);
       // Recover inventory provider outages durably; webhook acceptance alone is not an import receipt.
-      await workerCandidateInventoryImports(env).onEvent({ action: "synchronize", installationId: connection.installationId,
+      await workerCandidateInventoryImports(env, binding).onEvent({ action: "synchronize", installationId: connection.installationId,
         repositoryId: connection.repository.id, repository: scope.repository, pullRequestNumber: pr,
         pullRequestUrl: `https://github.com/${scope.repository}/pull/${pr}`, headSha: candidate,
         trigger: "ignored", reason: null, triggerSource: null, triggeredBy: null }, "pull_request");
@@ -129,23 +149,42 @@ async function runtimeContext(env: BugsprayBindings) {
   return { store, scope, provider, flow, display };
 }
 export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWebhookEvent, eventName: string) {
-  const triggers: readonly string[] = registeredSuitesPolicy(env)?.allowedEventActions ?? automaticPrActions;
+  const repository = suiteRepositories(env).find(r => r.automaticPrPolicy.repositoryId === event.repositoryId);
+  const triggers: readonly string[] = repository?.automaticPrPolicy.allowedEventActions ?? registeredSuitesPolicy(env)?.allowedEventActions ?? automaticPrActions;
   if (!(eventName === "issue_comment" && event.previewSelectionRequested) && (eventName !== "pull_request" || !triggers.some(action=>action===event.action))) return { status: "not_triggered" };
-  const flow = await runtime(env);
+  const flow = (await runtimeContext(env, repository))?.flow;
   const result = flow ? await flow.onEvent(event, eventName) : { status: "disabled" };
   // Durable queue wakeup starts planning independently of the frontend preview workflow.
   // If send fails, webhook retry and scheduled reconciliation recover the already stored work.
-  if (result.status === "scheduled") await env.REPRO_QUEUE.send({ kind: "automatic-pr", tenantId: env.BUGSPRAY_TENANT_ID, pullRequestNumber: event.pullRequestNumber });
+  if (result.status === "scheduled") await env.REPRO_QUEUE.send({ kind: "automatic-pr", tenantId: env.BUGSPRAY_TENANT_ID, pullRequestNumber: event.pullRequestNumber, repositoryId: event.repositoryId });
   return result;
 }
-export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: number) {
-  const flow = await runtime(env); return flow ? flow.reconcile(targetPr) : "done";
+/**
+ * One PR when the wake names it; a wake without a repository predates manifest repositories and is the
+ * Settings repository's, since PR numbers repeat across repositories. No target sweeps every repository.
+ */
+export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: number, repositoryId?: number) {
+  if (targetPr !== undefined) {
+    const flow = repositoryId === undefined ? await runtime(env) : (await repositoryContext(env, repositoryId))?.flow;
+    return flow ? flow.reconcile(targetPr) : "done";
+  }
+  // One repository's provider outage must not starve the others' sweep; its error still surfaces.
+  let status: "done" | "retry" = "done", failure: unknown;
+  for (const context of await runtimeContexts(env)) {
+    try { if (await context.flow.reconcile() === "retry") status = "retry"; }
+    catch (error) { failure ??= error; }
+  }
+  if (failure) throw failure;
+  return status;
 }
 
-/** Scope comes from tenant settings, never the request. */
+/** Scope comes from tenant settings and manifest, never the request. A full commit SHA names one repository's work. */
 export async function readAutomaticPrCheck(env: BugsprayBindings, pr: number, candidate: string) {
-  const context = await runtimeContext(env); if (!context) return null;
-  return readAutomaticCheck({ store: context.store, scope: context.scope, pr, candidate, report: () => context.flow.report(pr), runs: context.provider.recordsRuns, display: context.display });
+  for (const context of await runtimeContexts(env)) {
+    const check = await readAutomaticCheck({ store: context.store, scope: context.scope, pr, candidate, report: () => context.flow.report(pr), runs: context.provider.recordsRuns, display: context.display });
+    if (check) return check;
+  }
+  return null;
 }
 
 export async function readAutomaticPrCi(env: BugsprayBindings, pr: number) {
@@ -155,8 +194,8 @@ export async function readAutomaticPrCi(env: BugsprayBindings, pr: number) {
 export async function scheduleAutomaticWorkflow(env: BugsprayBindings, raw: unknown) {
   const payload=z.object({action:z.string(),installation:z.object({id:z.number().int().positive()}),repository:z.object({id:z.number().int().positive(),full_name:z.string()}),workflow_run:z.looseObject({id:z.number().int().positive()})}).parse(raw);
   if (payload.action!=="completed") return {status:"not_triggered"};
-  const flow=await runtime(env);if(!flow)return {status:"disabled"};
+  const flow=(await repositoryContext(env,payload.repository.id))?.flow;if(!flow)return {status:"disabled"};
   const result=await flow.onWorkflow({installationId:payload.installation.id,repositoryId:payload.repository.id,repository:payload.repository.full_name,runId:payload.workflow_run.id,run:payload.workflow_run});
-  if (result.status==="scheduled"&&"pullRequestNumber" in result) await env.REPRO_QUEUE.send({kind:"automatic-pr",tenantId:env.BUGSPRAY_TENANT_ID,pullRequestNumber:result.pullRequestNumber});
+  if (result.status==="scheduled"&&"pullRequestNumber" in result) await env.REPRO_QUEUE.send({kind:"automatic-pr",tenantId:env.BUGSPRAY_TENANT_ID,pullRequestNumber:result.pullRequestNumber,repositoryId:payload.repository.id});
   return result;
 }

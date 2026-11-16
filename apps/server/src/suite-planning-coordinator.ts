@@ -3,7 +3,7 @@ import { preparedPlanningSchema, planningCandidateSchema, type PreparedPlanning 
 import { suitePlanningPolicySchema } from "../../shared/suite-planning.js";
 import type { SuiteInventory } from "../../shared/suite-registry.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
-import type { createCandidateInventoryImports } from "./suite-inventory-import.js";
+import type { createCandidateInventoryImports, RepositoryConnection } from "./suite-inventory-import.js";
 import { githubRepositoryTarget } from "./github-app.js";
 import { collectSuitePlanningInput } from "./suite-planning-model.js";
 import { planningDigest } from "./suite-planning.js";
@@ -14,6 +14,7 @@ import { HttpError } from "./validation.js";
 export function createSuitePlanningCoordinator(context: {
   store: SuiteRegistryStore; imports: ReturnType<typeof createCandidateInventoryImports>; catalog: PlanningCatalogReader;
   readPolicy(): string | undefined; provider(installationId: number): Promise<SuiteEvidenceProvider | null>;
+  connection?(): Promise<RepositoryConnection | null>;
 }) {
   return { async prepare(raw: unknown, scopeInventory: (inventory: SuiteInventory) => SuiteInventory = inventory => inventory): Promise<PreparedPlanning> {
     const parsed = planningCandidateSchema.safeParse(raw);
@@ -33,8 +34,8 @@ export function createSuitePlanningCoordinator(context: {
     if (inventory.candidateCommit !== request.candidate || inventory.repository !== request.repository) return blocked("inventory_scope_mismatch");
     const scope = { workspaceId: inventory.workspaceId, repository: inventory.repository, productId: inventory.productId };
     if (await planningDigest(policy.scope) !== await planningDigest(scope)) return blocked("trusted_planning_policy_scope_mismatch");
-    const settings = (await context.store.all("SELECT github_installation_id,github_repository_id,github_repository FROM settings WHERE id=1", []))[0] ?? {};
-    const connection = githubRepositoryTarget(settings);
+    const connection = context.connection ? await context.connection()
+      : githubRepositoryTarget((await context.store.all("SELECT github_installation_id,github_repository_id,github_repository FROM settings WHERE id=1", []))[0] ?? {});
     if (!connection || connection.repository.fullName.toLowerCase() !== scope.repository) return blocked("repository_connection_unavailable");
     if (!(await context.store.all("SELECT id FROM products WHERE id=? AND archived_at IS NULL", [scope.productId]))[0]) return blocked("product_inactive_or_unavailable");
     let provider: SuiteEvidenceProvider | null;

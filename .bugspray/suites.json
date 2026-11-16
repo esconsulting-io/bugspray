@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "repository": "esconsulting-io/bugspray",
+  "productId": "0ba7776a-6f1c-40fb-98b6-2d0989dea5c5",
+  "suites": [
+    {
+      "id": "smoke",
+      "name": "Server, API and MCP smoke",
+      "description": "The local server boots and its core findings, HTTP API and MCP self-checks pass. Mandatory on every PR.",
+      "workflowIds": [],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/bugspray-suites.yml",
+        "job": "registered-suites",
+        "suite": "smoke"
+      },
+      "fixtures": [],
+      "environment": [
+        {
+          "service": "bugspray-app",
+          "revision": "candidate",
+          "description": "Bugspray server, worker, broker and web app from the exact candidate commit, built with pnpm build and exercised in-process by its tsx self-checks on the runner."
+        }
+      ]
+    },
+    {
+      "id": "automatic-pr",
+      "name": "Automatic PR check and suite CI contract",
+      "description": "Registered-suite orchestration: automatic PR work, records and registered-suites providers, the broker route, suite CI delivery and the automatic check page.",
+      "workflowIds": [],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/bugspray-suites.yml",
+        "job": "registered-suites",
+        "suite": "automatic-pr"
+      },
+      "fixtures": [],
+      "environment": [
+        {
+          "service": "bugspray-app",
+          "revision": "candidate",
+          "description": "Bugspray server, worker, broker and web app from the exact candidate commit, built with pnpm build and exercised in-process by its tsx self-checks on the runner."
+        }
+      ]
+    },
+    {
+      "id": "suite-planning",
+      "name": "Suite planning, registry and discovery",
+      "description": "Suite planning (deterministic and hosted model), the coordinator and evidence provider, the suite registry and its D1 store, and repository discovery settings.",
+      "workflowIds": [],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/bugspray-suites.yml",
+        "job": "registered-suites",
+        "suite": "suite-planning"
+      },
+      "fixtures": [],
+      "environment": [
+        {
+          "service": "bugspray-app",
+          "revision": "candidate",
+          "description": "Bugspray server, worker, broker and web app from the exact candidate commit, built with pnpm build and exercised in-process by its tsx self-checks on the runner."
+        }
+      ]
+    },
+    {
+      "id": "pr-suite-report",
+      "name": "PR suite report",
+      "description": "The PR suite report API and its web page, including the browser check.",
+      "workflowIds": [],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/bugspray-suites.yml",
+        "job": "registered-suites",
+        "suite": "pr-suite-report"
+      },
+      "fixtures": [
+        {
+          "id": "playwright-chromium",
+          "version": "lockfile",
+          "description": "Chromium installed by pnpm exec playwright install --with-deps chromium at the candidate's locked Playwright version."
+        }
+      ],
+      "environment": [
+        {
+          "service": "bugspray-app",
+          "revision": "candidate",
+          "description": "Bugspray server, worker, broker and web app from the exact candidate commit, built with pnpm build and exercised in-process by its tsx self-checks on the runner."
+        }
+      ]
+    },
+    {
+      "id": "catalog",
+      "name": "Product catalog",
+      "description": "Products, areas and workflows, history, search, video transfer and the catalog web pages, including browser checks.",
+      "workflowIds": [],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/bugspray-suites.yml",
+        "job": "registered-suites",
+        "suite": "catalog"
+      },
+      "fixtures": [
+        {
+          "id": "playwright-chromium",
+          "version": "lockfile",
+          "description": "Chromium installed by pnpm exec playwright install --with-deps chromium at the candidate's locked Playwright version."
+        }
+      ],
+      "environment": [
+        {
+          "service": "bugspray-app",
+          "revision": "candidate",
+          "description": "Bugspray server, worker, broker and web app from the exact candidate commit, built with pnpm build and exercised in-process by its tsx self-checks on the runner."
+        }
+      ]
+    }
+  ]
+}

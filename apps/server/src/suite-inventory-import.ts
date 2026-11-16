@@ -16,7 +16,10 @@ export type InventoryImportContext = {
   store: SuiteRegistryStore;
   config: InventoryImportConfig | (() => Promise<InventoryImportConfig>);
   provider(installationId: number): Promise<InventoryProvider | null>;
+  /** A manifest-configured repository beside the Settings one; absent reads the Settings connection. */
+  connection?(): Promise<RepositoryConnection | null>;
 };
+export type RepositoryConnection = NonNullable<ReturnType<typeof githubRepositoryTarget>>;
 const automaticActions = new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
 
 export function createCandidateInventoryImports(context: InventoryImportContext) {
@@ -24,8 +27,8 @@ export function createCandidateInventoryImports(context: InventoryImportContext)
   async function target(requireActive = true) {
     const config = typeof context.config === "function" ? await context.config() : context.config;
     if (!config.productId && !config.manifestPath) return null;
-    const settings = (await store.all("SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1", []))[0] || {};
-    const connection = githubRepositoryTarget(settings);
+    const connection = context.connection ? await context.connection()
+      : githubRepositoryTarget((await store.all("SELECT github_installation_id, github_repository_id, github_repository FROM settings WHERE id = 1", []))[0] || {});
     if (!connection) throw new Error("Select a connected GitHub repository before enabling automatic suite inventory.");
     if (config.repositoryId !== undefined && (config.repositoryId !== connection.repository.id || config.installationId !== connection.installationId || config.repository?.toLowerCase() !== connection.repository.fullName.toLowerCase())) throw new Error("The GitHub connection changed. Review and save the repository-to-product binding again.");
     const scope = registryScopeSchema.parse({ workspaceId: config.workspaceId, repository: connection.repository.fullName, productId: config.productId });

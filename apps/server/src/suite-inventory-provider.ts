@@ -12,7 +12,8 @@ import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { getGitHubManifestBlob, getGitHubPullRequestHead, githubAppConfig } from "./github-app.js";
 import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker.js";
 import type { GitHubManifestBlob } from "./github-app.js";
-import type { InventoryProvider } from "./suite-inventory-import.js";
+import type { InventoryImportConfig, InventoryProvider, RepositoryConnection } from "./suite-inventory-import.js";
+import type { SuiteRepository } from "../../shared/registered-suites.js";
 
 export async function readInventoryProvider(env: BugsprayBindings, installationId: number): Promise<InventoryProvider | null> {
   const broker = await readIntegrationBrokerConfig(env);
@@ -38,16 +39,32 @@ export function workerSuiteDiscovery(env: BugsprayBindings) {
     webhookReady: Boolean(env.BUGSPRAY_GITHUB_WEBHOOK_SECRET?.trim())
   });
 }
-export function workerCandidateInventoryImports(env: BugsprayBindings) {
+/**
+ * A repository from the tenant manifest's `suiteInventory.repositories`, gated beside the one selected in
+ * Settings: its own product, manifest and planning policy, on the Settings GitHub installation.
+ */
+export type SuiteRepositoryBinding = { config: InventoryImportConfig; planningPolicy?: string; connection(): Promise<RepositoryConnection | null> };
+export function suiteRepositoryBinding(env: BugsprayBindings, repository: SuiteRepository): SuiteRepositoryBinding {
+  const store = createD1SuiteRegistryStore(env.DB), policy = repository.automaticPrPolicy;
+  return { config: { workspaceId: env.BUGSPRAY_TENANT_ID, productId: repository.productId, manifestPath: repository.manifestPath },
+    ...(repository.planningPolicy ? { planningPolicy: JSON.stringify(repository.planningPolicy) } : {}),
+    connection: async () => {
+      const installationId = Number((await store.all("SELECT github_installation_id FROM settings WHERE id = 1", []))[0]?.github_installation_id);
+      return Number.isSafeInteger(installationId) && installationId > 0 ? { installationId, repository: { id: policy.repositoryId, fullName: policy.scope.repository } } : null;
+    } };
+}
+
+export function workerCandidateInventoryImports(env: BugsprayBindings, repository?: SuiteRepositoryBinding) {
   return createCandidateInventoryImports({ store: createD1SuiteRegistryStore(env.DB),
-    config: workerSuiteDiscovery(env).configuration,
+    config: repository?.config ?? workerSuiteDiscovery(env).configuration, connection: repository?.connection,
     provider: installationId => readInventoryProvider(env, installationId) });
 }
 
-export function workerSuitePlanningCoordinator(env: BugsprayBindings) {
-  return createSuitePlanningCoordinator({ store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env),
+export function workerSuitePlanningCoordinator(env: BugsprayBindings, repository?: SuiteRepositoryBinding) {
+  return createSuitePlanningCoordinator({ store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env, repository),
     catalog: createCatalog(createD1CatalogStore(env.DB), { principal: "suite-planner", canWrite: false, baseUrl: env.QA_SUITE_PUBLIC_URL }),
-    readPolicy: () => env.BUGSPRAY_SUITE_PLANNING_POLICY, provider: installationId => readSuiteEvidenceProvider(env, installationId) });
+    readPolicy: () => repository ? repository.planningPolicy : env.BUGSPRAY_SUITE_PLANNING_POLICY, connection: repository?.connection,
+    provider: installationId => readSuiteEvidenceProvider(env, installationId) });
 }
 
 export function workerSuitePlanRuntime(env: BugsprayBindings, ci?: SuitePlanCiAdapters) {

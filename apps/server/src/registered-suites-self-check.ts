@@ -8,7 +8,7 @@ import { registeredSuitesPolicySchema } from "../../shared/registered-suites.js"
 import { createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget } from "./registered-suites.js";
 import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture } from "./registered-suites-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
-import { registeredSuitesPolicy } from "./automatic-pr-runtime.js";
+import { registeredSuitesPolicy, suiteRepositories } from "./automatic-pr-runtime.js";
 import { planningDigest } from "./suite-planning.js";
 
 // Policy contract: tenant-bound, mandatory ⊆ observed, labels with a labeled trigger, disabled template stays inert.
@@ -24,6 +24,14 @@ assert.equal(standingExecutionPolicySchema.safeParse(f0.policy).success, false, 
 assert.equal(automaticPrPolicySchema.parse(f0.policy).schemaVersion, 3);
 assert.equal(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: undefined } as never), null, "No policy keeps the Syncly path");
 assert.equal(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: "{\"schemaVersion\":3}" } as never), undefined, "An invalid policy disables the flow");
+{
+  // Manifest repositories: each names its own product and repository once; an invalid list gates none of them.
+  const second = { productId: f0.policy.scope.productId, automaticPrPolicy: f0.policy };
+  assert.equal(suiteRepositories({ BUGSPRAY_SUITE_REPOSITORIES: JSON.stringify([second]) })[0].manifestPath, ".bugspray/suites.json");
+  assert.deepEqual(suiteRepositories({}), []);
+  for (const bad of [[second, second], [{ ...second, productId: "11111111-1111-4111-8111-111111111111" }], [{ ...second, token: "x" }], { not: "a list" }])
+    assert.deepEqual(suiteRepositories({ BUGSPRAY_SUITE_REPOSITORIES: JSON.stringify(bad) }), [], JSON.stringify(bad).slice(0, 80));
+}
 assert.deepEqual(registeredSuitesInventory(f0.policy)(f0.full).manifest.suites.map(s => s.id), f0.policy.observationSuiteIds, "Unlisted registered suites are not dispatched");
 
 async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
