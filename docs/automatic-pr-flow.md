@@ -81,4 +81,6 @@ With `resultMode: "artifact"` the result is required. With `"conclusion"` it is 
 
 Each suite in `.bugspray/suites.json` must use runner `{ provider: "github-actions", workflow: <policy workflow>, job: <policy job>, suite: <its id> }`, and any `environment` entry must name the policy `serviceId` with `revision: "candidate"`. Suites the policy does not observe are not dispatched.
 
+**Bugspray gates itself.** The ES Consulting tenant runs this repository's own registered suites on every PR, as a second repository beside its primary one (tenant manifest `suiteInventory.repositories`, rendered to `BUGSPRAY_SUITE_REPOSITORIES`). The suites are in [`.bugspray/suites.json`](../.bugspray/suites.json), and `.github/workflows/bugspray-suites.yml` runs them with the harness in `scripts/registered-suites.ts`. Each suite runs the package scripts it names from the candidate checkout, and `smoke` is mandatory. To add a check, add it to `REGISTERED_SUITES` and the manifest together; `scripts/registered-suites-self-check.ts` fails when they drift apart.
+
 The PR quality gate's route analysis needs a Vue router manifest (`src/router/routes.ts`). On a repository without one, the gate concludes **neutral — Route analysis not applicable** at once instead of queueing an analysis container.
