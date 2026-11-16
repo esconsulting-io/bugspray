@@ -3,6 +3,7 @@ import {
   labelOutcomes,
   parseArgs,
   renderSummaryMarkdown,
+  scorePr,
   scoreRows,
   summarize,
   type BacktestCommit,
@@ -133,6 +134,25 @@ for (const heading of ["## Score distribution", "## Threshold rates: live, bad l
 }
 for (const t of [5, 30, 60]) assert.match(markdown, new RegExp(`^\\| ${t} \\|`, "m"));
 
+// Partial route credit: a coverage emulation of route reach at a given credit.
+const mixed = pr(60, 0, "Mixed", [file("src/a.tsx", { additions: 100 }), file("server/b.ts", { additions: 100 }), file("src/a.test.tsx")]);
+const viaRoute = scorePr(mixed, 1).counterfactual;
+const viaCoverageAtOne = scorePr({ ...mixed }, 0.999999).counterfactual;
+assert.equal(viaCoverageAtOne.score, viaRoute.score, "the coverage emulation at ~1 matches real route impact");
+assert.equal(viaCoverageAtOne.testConfidence, viaRoute.testConfidence);
+const half = scorePr(mixed, 0.5).counterfactual;
+const none = scorePr(mixed, 0).counterfactual;
+assert.ok(half.score > viaRoute.score && half.score < none.score, "half credit sits between full and none");
+// Weights: source 20 exercised at 0.5, backend 25 not at all -> T = 10 / 45.
+assert.equal(half.testConfidence, Math.round((10 / 45) * 100) / 100);
+assert.equal(none.score, scorePr(mixed).live.score, "zero credit is the live score");
+const halfRows = scoreRows(raw, 0.5);
+assert.equal(halfRows.find((r) => r.number === 9)!.counterfactual.score, 10, "plain source at half credit scores half its impact");
+const halfSummary = summarize("acme/web", halfRows, 0.5);
+assert.equal(halfSummary.routeCredit, 0.5);
+assert.ok(halfSummary.counterfactualRecommendation.reasoning.length > 0);
+assert.match(renderSummaryMarkdown(halfSummary, { fetchedAt: raw.fetchedAt, defaultBranch: "main", rows: halfRows }), /### Counterfactual \(route credit 0\.5\): threshold/);
+
 // Empty input never divides by zero.
 const empty = summarize("acme/empty", []);
 assert.equal(empty.recommendation.threshold, null);
@@ -140,7 +160,9 @@ assert.equal(empty.live.label.rates[0].passShare, 0);
 assert.equal(empty.live.strict.auc, null);
 
 // Arguments.
-assert.deepEqual(parseArgs(["--repo", "a/b", "--repo", "c/d", "--limit", "50", "--out", "/tmp/x"]), { repos: ["a/b", "c/d"], limit: 50, out: "/tmp/x", fromRaw: false });
+assert.deepEqual(parseArgs(["--repo", "a/b", "--repo", "c/d", "--limit", "50", "--out", "/tmp/x"]), { repos: ["a/b", "c/d"], limit: 50, out: "/tmp/x", fromRaw: false, routeCredit: 1 });
+assert.equal(parseArgs(["--repo", "a/b", "--out", "x", "--route-credit", "0.5"]).routeCredit, 0.5);
+assert.throws(() => parseArgs(["--repo", "a/b", "--out", "x", "--route-credit", "1.5"]), /--route-credit/);
 assert.throws(() => parseArgs(["--repo", "a/b"]), /--out/);
 assert.throws(() => parseArgs(["--repo", "nope", "--out", "x"]), /owner\/name/);
 assert.throws(() => parseArgs(["--repo", "a/b", "--limit", "0", "--out", "x"]), /--limit/);

@@ -12,8 +12,11 @@
 //   live            suites passed, no coverage, no route impact analysis -- today's conditions, so
 //                   test confidence T is 0 and the score is max(floor, impact).
 //   counterfactual  suites passed and a route impact analysis that left nothing uncovered, so every
-//                   route-reachable `source` file counts as exercised. That is the best T the route
-//                   sweep can earn; backend, config and dependency files still need coverage.
+//                   route-reachable `source` file counts as exercised at --route-credit (default 1,
+//                   the engine today). That is the best T the route sweep can earn; backend, config
+//                   and dependency files still need coverage. A credit below 1 is emulated without
+//                   touching the engine: each route-reachable file gets changed-line coverage equal to
+//                   the credit (and no route impact), which the engine reads as exercised = credit.
 // The `floor` field is the score with T = 1 everywhere (full changed-line coverage).
 //
 // Outcome labels, each cheap and explainable:
@@ -35,6 +38,7 @@
 //                    docs, CI or lockfile by the changed-file taxonomy, and not a self-check -- and
 //                    (b) is not a hub: at most 5 of the sampled PRs touch it.
 //
+// Pass --route-credit <0..1> to give route reach partial credit in the counterfactual.
 // Pass --from-raw to re-score a previously fetched `<repo>.raw.json` without any network calls.
 
 import { execFileSync } from "node:child_process";
@@ -206,17 +210,34 @@ export function labelOutcomes(prs: BacktestPr[], commits: BacktestCommit[]): Map
 
 // --- Scoring ---
 
-export function scorePr(pr: BacktestPr): { live: MergeRiskResult; counterfactual: MergeRiskResult } {
+// Coverage granularity for emulating partial route credit: covered / total = credit to 0.001.
+const CREDIT_LINES = 1000;
+
+/** Route-reachable files: those the engine's route sweep can exercise (taxonomy `source`). */
+function routeReachable(path: string): boolean {
+  return !DEFAULT_CHANGED_FILE_RULES.some(({ pattern }) => pattern.test(path));
+}
+
+export function scorePr(pr: BacktestPr, routeCredit = 1): { live: MergeRiskResult; counterfactual: MergeRiskResult } {
   const live = computeMergeRisk({ files: pr.files, suites: { state: "passed" } });
-  const counterfactual = computeMergeRisk({ files: pr.files, suites: { state: "passed" }, routeImpact: { uncoveredChanges: [] } });
+  const counterfactual =
+    routeCredit === 1
+      ? computeMergeRisk({ files: pr.files, suites: { state: "passed" }, routeImpact: { uncoveredChanges: [] } })
+      : computeMergeRisk({
+          files: pr.files,
+          suites: { state: "passed" },
+          coverage: pr.files
+            .filter((f) => routeReachable(f.path))
+            .map((f) => ({ path: f.path, changedLines: CREDIT_LINES, coveredChangedLines: Math.round(CREDIT_LINES * routeCredit) })),
+        });
   return { live, counterfactual };
 }
 
-export function scoreRows(raw: BacktestRaw): ScoredRow[] {
+export function scoreRows(raw: BacktestRaw, routeCredit = 1): ScoredRow[] {
   const outcomes = labelOutcomes(raw.prs, raw.commits);
   const fetched = Date.parse(raw.fetchedAt);
   return raw.prs.map((pr) => {
-    const { live, counterfactual } = scorePr(pr);
+    const { live, counterfactual } = scorePr(pr, routeCredit);
     const outcome: Outcome = outcomes.get(pr.number) ?? { label: "clean", evidence: [], strictBad: false, strictEvidence: [] };
     return {
       number: pr.number,
@@ -291,6 +312,9 @@ export type BacktestSummary = {
   counterfactual: ScoreViews;
   signals: SignalRow[];
   recommendation: { threshold: number | null; reasoning: string[] };
+  // The same rule applied to the counterfactual score.
+  counterfactualRecommendation: { threshold: number | null; reasoning: string[] };
+  routeCredit: number;
   ruleSuggestions: string[];
 };
 
@@ -374,7 +398,7 @@ function pct(value: number | null): string {
   return value === null ? "n/a" : `${Math.round(value * 100)}%`;
 }
 
-function recommend(rows: ScoredRow[], views: ScoreViews): BacktestSummary["recommendation"] {
+function recommend(rows: ScoredRow[], views: ScoreViews, scoreOf: (row: ScoredRow) => number): BacktestSummary["recommendation"] {
   const view = views.strict;
   const bad = rows.filter(strictBad).length;
   const overall = share(bad, rows.length);
@@ -386,7 +410,7 @@ function recommend(rows: ScoredRow[], views: ScoreViews): BacktestSummary["recom
   const labelAt = (t: number) => views.label.rates.find((r) => r.threshold === t)!;
   const unreachable = view.rates[0]?.revertedUnder ?? 0;
   if (unreachable > 0) {
-    const low = rows.filter((r) => r.label === "reverted" && r.score <= view.rates[0].threshold).map((r) => `#${r.number} (score ${r.score})`);
+    const low = rows.filter((r) => r.label === "reverted" && scoreOf(r) <= view.rates[0].threshold).map((r) => `#${r.number} (score ${scoreOf(r)})`);
     reasoning.push(`${low.join(", ")} was reverted yet scores at or under every candidate threshold: no threshold can catch it, so it is treated as a missing rule (see below), not a reason to stay in shadow.`);
   }
   const candidates = view.rates.filter((r) => r.threshold <= MAX_RECOMMENDED_THRESHOLD && r.revertedUnder <= unreachable && r.passShare > 0);
@@ -447,7 +471,7 @@ function ruleSuggestions(rows: ScoredRow[], signals: SignalRow[]): string[] {
   return suggestions;
 }
 
-export function summarize(repo: string, rows: ScoredRow[]): BacktestSummary {
+export function summarize(repo: string, rows: ScoredRow[], routeCredit = 1): BacktestSummary {
   const counts: Record<OutcomeLabel, number> = { reverted: 0, followed_by_fix: 0, clean: 0 };
   for (const r of rows) counts[r.label] += 1;
   const live = scoreViews(rows, (r) => r.score);
@@ -463,7 +487,9 @@ export function summarize(repo: string, rows: ScoredRow[]): BacktestSummary {
     live,
     counterfactual,
     signals,
-    recommendation: recommend(rows, live),
+    recommendation: recommend(rows, live, (r) => r.score),
+    counterfactualRecommendation: recommend(rows, counterfactual, (r) => r.counterfactual.score),
+    routeCredit,
     ruleSuggestions: ruleSuggestions(rows, signals),
   };
 }
@@ -502,7 +528,8 @@ export function renderSummaryMarkdown(summary: BacktestSummary, meta: { fetchedA
       `Strict flag: ${s.strictBad} (${pct(share(s.strictBad, s.total))}).`,
     `${s.windowOpen} PRs merged within the last ${FIX_WINDOW_DAYS} days, so their label window is still open. ${s.truncated} PRs had their file list truncated.`,
     "",
-    "**Live** = suites passed, no coverage, no route impact (T = 0, score = max(floor, impact)). **Counterfactual** = route impact left nothing uncovered, so every route-reachable `source` file is exercised.",
+    "**Live** = suites passed, no coverage, no route impact (T = 0, score = max(floor, impact)). " +
+      `**Counterfactual** = route impact left nothing uncovered, so every route-reachable \`source\` file is exercised at route credit ${s.routeCredit}.`,
     `**Bad** = reverted or followed_by_fix. **Strict** = reverted, or a fix-titled PR within ${STRICT_FIX_WINDOW_DAYS} days sharing a behaviour-changing file touched by at most ${STRICT_HUB_MAX_PRS} sampled PRs.`,
     "",
     "## Score distribution",
@@ -549,6 +576,10 @@ export function renderSummaryMarkdown(summary: BacktestSummary, meta: { fetchedA
     `**Threshold: ${s.recommendation.threshold ?? "none (stay in shadow)"}**`,
     "",
     ...s.recommendation.reasoning.map((r) => `- ${r}`),
+    "",
+    `### Counterfactual (route credit ${s.routeCredit}): threshold ${s.counterfactualRecommendation.threshold ?? "none (stay in shadow)"}`,
+    "",
+    ...s.counterfactualRecommendation.reasoning.map((r) => `- ${r}`),
     "",
     "### Rule and weight changes the data suggests (not applied)",
     "",
@@ -696,11 +727,12 @@ async function fetchRaw(client: GitHubClient, repo: string, limit: number): Prom
 
 // --- CLI ---
 
-export function parseArgs(argv: string[]): { repos: string[]; limit: number; out: string; fromRaw: boolean } {
+export function parseArgs(argv: string[]): { repos: string[]; limit: number; out: string; fromRaw: boolean; routeCredit: number } {
   const repos: string[] = [];
   let limit = 300;
   let out = "";
   let fromRaw = false;
+  let routeCredit = 1;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => {
@@ -712,27 +744,29 @@ export function parseArgs(argv: string[]): { repos: string[]; limit: number; out
     else if (arg === "--limit") limit = Number(value());
     else if (arg === "--out") out = value();
     else if (arg === "--from-raw") fromRaw = true;
-    else throw new Error(`Unknown argument ${arg}. Usage: --repo owner/name [--repo ...] [--limit 300] --out <dir> [--from-raw]`);
+    else if (arg === "--route-credit") routeCredit = Number(value());
+    else throw new Error(`Unknown argument ${arg}. Usage: --repo owner/name [--repo ...] [--limit 300] --out <dir> [--from-raw] [--route-credit 0..1]`);
   }
   if (repos.length === 0) throw new Error("Pass at least one --repo owner/name.");
   for (const repo of repos) if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(`Invalid repository ${repo}; use owner/name.`);
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("--limit must be an integer from 1 through 1000.");
   if (!out) throw new Error("Pass --out <dir>. Results name private PR titles and paths: keep them outside the repository.");
-  return { repos, limit, out, fromRaw };
+  if (!Number.isFinite(routeCredit) || routeCredit < 0 || routeCredit > 1) throw new Error("--route-credit must be a number from 0 through 1.");
+  return { repos, limit, out, fromRaw, routeCredit };
 }
 
 async function main() {
-  const { repos, limit, out, fromRaw } = parseArgs(process.argv.slice(2));
+  const { repos, limit, out, fromRaw, routeCredit } = parseArgs(process.argv.slice(2));
   await mkdir(out, { recursive: true });
   const client = fromRaw ? null : createClient();
-  const overview: string[] = ["# Merge risk backtest overview", "", "| Repo | PRs | Bad (label) | Strict-bad | Live distribution | Pass / strict caught @10 | @20 | @30 | @40 | Recommended |", "| --- | ---: | ---: | ---: | --- | --- | --- | --- | --- | ---: |"];
+  const overview: string[] = ["# Merge risk backtest overview", "", "| Repo | PRs | Bad (label) | Strict-bad | Live distribution | Pass / strict caught @10 | @20 | @30 | @40 | Recommended (live) | Recommended (counterfactual) |", "| --- | ---: | ---: | ---: | --- | --- | --- | --- | --- | ---: | ---: |"];
   for (const repo of repos) {
     const slug = repo.replace("/", "__");
     const rawPath = path.join(out, `${slug}.raw.json`);
     const raw: BacktestRaw = fromRaw ? JSON.parse(await readFile(rawPath, "utf8")) : await fetchRaw(client!, repo, limit);
     if (!fromRaw) await writeFile(rawPath, JSON.stringify(raw));
-    const rows = scoreRows(raw);
-    const summary = summarize(repo, rows);
+    const rows = scoreRows(raw, routeCredit);
+    const summary = summarize(repo, rows, routeCredit);
     await writeFile(path.join(out, `${slug}.results.json`), JSON.stringify({ repo, defaultBranch: raw.defaultBranch, fetchedAt: raw.fetchedAt, summary, prs: rows }, null, 2));
     const markdownPath = path.join(out, `${slug}.summary.md`);
     await writeFile(markdownPath, renderSummaryMarkdown(summary, { fetchedAt: raw.fetchedAt, defaultBranch: raw.defaultBranch, rows }));
@@ -740,7 +774,7 @@ async function main() {
       const r = summary.live.strict.rates.find((x) => x.threshold === t)!;
       return `${pct(r.passShare)} / ${pct(r.badCaughtShare)}`;
     };
-    overview.push(`| ${repo} | ${summary.total} | ${summary.counts.reverted + summary.counts.followed_by_fix} | ${summary.strictBad} | ${distributionLine(summary.live.label)} | ${at(10)} | ${at(20)} | ${at(30)} | ${at(40)} | ${summary.recommendation.threshold ?? "none"} |`);
+    overview.push(`| ${repo} | ${summary.total} | ${summary.counts.reverted + summary.counts.followed_by_fix} | ${summary.strictBad} | ${distributionLine(summary.live.label)} | ${at(10)} | ${at(20)} | ${at(30)} | ${at(40)} | ${summary.recommendation.threshold ?? "none"} | ${summary.counterfactualRecommendation.threshold ?? "none"} |`);
     console.error(`${repo}: wrote ${markdownPath}`);
   }
   await writeFile(path.join(out, "overview.md"), overview.join("\n") + "\n");
