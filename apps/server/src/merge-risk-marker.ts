@@ -9,6 +9,7 @@
 // tenant-supplied value can forge a line that starts with the marker.
 
 export const AUTO_MERGE_PERMISSION_MISSING = "auto_merge_permission_missing";
+export const AUTO_MERGE_REQUIRES_BRANCH_PROTECTION = "auto_merge_requires_branch_protection";
 
 export const MERGE_RISK_AUTO_MERGE_STATUSES = ["enabled", "already_enabled", "merged", "already_merged", "failed"] as const;
 export type MergeRiskAutoMergeStatus = (typeof MERGE_RISK_AUTO_MERGE_STATUSES)[number];
@@ -62,6 +63,8 @@ export function autoMergeSummary(mode: "shadow" | "enforce", eligible: boolean, 
     case "already_merged": return `Enforce mode: the pull request was already merged, so Bugspray changed nothing. ${informational}`;
     case "failed": return outcome.code === AUTO_MERGE_PERMISSION_MISSING
       ? `Eligible, but Bugspray lacks permission to merge: an org owner must grant the GitHub App Contents: write. ${informational}`
+      : outcome.code === AUTO_MERGE_REQUIRES_BRANCH_PROTECTION
+        ? `Eligible, but this repository's default branch has no required status checks, so Bugspray will not merge it: protect the branch with required checks. ${informational}`
       : `Enforce mode: eligible, but auto-merge failed (cause \`${outcome.code ?? "unexpected_error"}\`). Bugspray does not retry it for this commit; merge by hand or push a new commit. ${informational}`;
   }
 }

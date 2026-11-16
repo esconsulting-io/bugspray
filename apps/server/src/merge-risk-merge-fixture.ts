@@ -37,7 +37,14 @@ export function fakeMergeGitHub() {
     repository: { id: MERGE_RISK_REPOSITORY.id, full_name: MERGE_RISK_REPOSITORY.fullName, default_branch: "main" },
     pr: { number: 42, node_id: "PR_kwDOfixture42", state: "open", draft: false, merged: false, title: "ES-123: Add export", created_at: "2026-11-10T10:00:00Z", changed_files: 1,
       head: { ref: "tobi/es-123-add-export", sha: MERGE_RISK_CANDIDATE, repo: { id: MERGE_RISK_REPOSITORY.id } as { id: number } | null }, base: { ref: "main", repo: { id: MERGE_RISK_REPOSITORY.id } },
-      auto_merge: null as null | { enabled_by: { login: string; type: string }; merge_method: string } },
+      auto_merge: null as null | { enabled_by: { login: string; type: string }; merge_method: string }, mergeable_state: "clean" as string | null },
+    /** mergeable_state answers for the next pull request reads, before falling back to pr.mergeable_state. */
+    mergeableStates: [] as (string | null)[],
+    /** Classic branch protection on main, as GET /branches/main shows it. Null is an unprotected branch. */
+    protection: { enabled: true, required_status_checks: { enforcement_level: "everyone", contexts: ["Build and test (Node 22)"], checks: [{ context: "Build and test (Node 22)" }] } } as
+      null | { enabled: boolean; required_status_checks: null | { enforcement_level: string; contexts: string[]; checks: { context: string }[] } },
+    /** Ruleset rules on main, as GET /rules/branches/main shows them. */
+    rules: [] as { type: string; parameters?: Record<string, unknown> }[],
     reviews: [] as FakeReview[],
     permissions: {} as Record<string, string>,
     checks: [publishedMergeRiskCheck(mergeRiskCompleted()), suitesCheck()],
@@ -72,7 +79,9 @@ export function fakeMergeGitHub() {
     if (!url.pathname.startsWith(prefix)) return Response.json({ message: "Not Found" }, { status: 404 });
     const path = url.pathname.slice(prefix.length);
     if (path === "" && method === "GET") return Response.json(state.repository);
-    if (path === "/pulls/42" && method === "GET") return Response.json(state.pr);
+    if (path === "/pulls/42" && method === "GET") return Response.json(state.mergeableStates.length ? { ...state.pr, mergeable_state: state.mergeableStates.shift() } : state.pr);
+    if (path === "/branches/main" && method === "GET") return Response.json({ name: "main", protected: Boolean(state.protection), ...(state.protection ? { protection: state.protection } : {}) });
+    if (path === "/rules/branches/main" && method === "GET") return Response.json(state.rules);
     if (path === "/pulls/42/reviews") {
       const page = Number(url.searchParams.get("page")), size = Number(url.searchParams.get("per_page"));
       return Response.json(state.reviews.slice((page - 1) * size, page * size));

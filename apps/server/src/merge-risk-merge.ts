@@ -4,7 +4,7 @@ import { createInstallationToken, type GitHubAppConfig, type GitHubRepositoryRef
 import { boundedBytes } from "./github-actions-artifact.js";
 import { RECORDS_CI_LEAF_MS } from "./records-ci-timing.js";
 import { MERGE_RISK_CHECK } from "./merge-risk-github.js";
-import { AUTO_MERGE_PERMISSION_MISSING, GITHUB_USER_LOGIN, parseMergeRiskMarker } from "./merge-risk-marker.js";
+import { AUTO_MERGE_PERMISSION_MISSING, AUTO_MERGE_REQUIRES_BRANCH_PROTECTION, GITHUB_USER_LOGIN, parseMergeRiskMarker } from "./merge-risk-marker.js";
 
 // The merge step of the "Bugspray / merge risk" check, and the human override that bypasses its threshold
 // gate. It is its own set of operations, with its own broker route, so the reading and publishing
@@ -29,9 +29,19 @@ import { AUTO_MERGE_PERMISSION_MISSING, GITHUB_USER_LOGIN, parseMergeRiskMarker 
 // Mechanism. By default Bugspray enables GitHub's native auto-merge (squash, bound to the head with
 // expectedHeadOid), so GitHub merges only once branch protection is satisfied. When the repository does not
 // allow auto-merge, or the pull request is not in a state auto-merge accepts (for example it is already
-// mergeable, "clean"), it falls back to the REST merge endpoint with `sha` = candidate, so a different
+// mergeable, "clean"), it may fall back to the REST merge endpoint with `sha` = candidate, so a different
 // commit can never be merged. A pull request already merged, or with auto-merge already enabled, is left
 // alone: Bugspray never merges twice.
+//
+// The merge-risk check completes when the registered suites settle, not when all of the repository's CI
+// does, so the REST fallback must never get around that CI. It merges only when the base branch requires
+// status checks and GitHub reports the pull request `clean` (every required check passed, nothing blocking).
+// Required checks are read with endpoints the App's existing permissions cover (metadata/contents read):
+// `GET /branches/{base}` for classic branch protection (its `protection.required_status_checks`), and
+// `GET /rules/branches/{base}` for rulesets (a `required_status_checks` rule). The dedicated
+// `/branches/{base}/protection` endpoints need Administration read, which the App does not hold. With no
+// required checks it fails closed with `auto_merge_requires_branch_protection`; anything but `clean` (after
+// one re-read of GitHub's lazily computed `unknown`) fails with `auto_merge_not_mergeable`.
 //
 // GitHub keeps native auto-merge enabled when a collaborator pushes a new commit, so a head Bugspray did
 // not score could merge. `auto-merge-disable` closes that gap: the tenant calls it when a new head starts
@@ -68,14 +78,22 @@ export const mergeRiskMergePermissions = (kind: MergeRiskMergeOperation["kind"])
 /** Most reviews read when looking for an override, and most collaborator permission lookups. */
 export const OVERRIDE_REVIEW_PAGES = 5;
 export const OVERRIDE_PERMISSION_LOOKUPS = 10;
+/** How long to wait before re-reading a mergeable_state GitHub has not computed yet. */
+export const MERGEABLE_STATE_RETRY_MS = 1_000;
 const OVERRIDE_PERMISSIONS = new Set(["admin", "maintain", "write"]);
 
 const prSchema = z.object({
   number: id, node_id: z.string().min(1).max(200), state: z.enum(["open", "closed"]), draft: z.boolean().optional(), merged: z.boolean().optional(),
   head: z.object({ sha, repo: z.object({ id }).nullable() }),
   base: z.object({ ref: z.string().min(1).max(255), repo: z.object({ id }) }),
-  auto_merge: z.object({ enabled_by: z.object({ login: z.string(), type: z.string() }).nullable().optional() }).nullable().optional()
+  auto_merge: z.object({ enabled_by: z.object({ login: z.string(), type: z.string() }).nullable().optional() }).nullable().optional(),
+  mergeable_state: z.string().max(40).nullable().optional()
 });
+const branchSchema = z.object({ protection: z.object({ enabled: z.boolean().optional(), required_status_checks: z.object({
+  enforcement_level: z.string().optional(), contexts: z.array(z.string()).optional(), checks: z.array(z.object({ context: z.string() })).optional()
+}).nullable().optional() }).nullable().optional() });
+const branchRulesSchema = z.array(z.object({ type: z.string(), parameters: z.object({
+  required_status_checks: z.array(z.object({ context: z.string() })).optional() }).optional() })).max(500);
 const reviewsSchema = z.array(z.object({
   id, state: z.string().max(40), commit_id: z.string().nullable().optional(),
   user: z.object({ login: z.string().max(60), type: z.string().max(40) }).nullable()
@@ -190,7 +208,30 @@ async function enableAutoMerge(client: MergeClient, nodeId: string, candidate: s
   return "enabled";
 }
 
-async function mergeNow(client: MergeClient, pr: number, candidate: string) {
+/** Whether the base branch requires at least one status check, through classic protection or a ruleset. */
+async function requiresStatusChecks(client: MergeClient, base: string) {
+  const branch = encodeURIComponent(base);
+  const classic = branchSchema.parse(await client.json(`/branches/${branch}`)).protection?.required_status_checks;
+  if (classic && classic.enforcement_level !== "off" && ((classic.contexts?.length ?? 0) > 0 || (classic.checks?.length ?? 0) > 0)) return true;
+  const rules = branchRulesSchema.parse(await client.json(`/rules/branches/${branch}?per_page=100`));
+  return rules.some(rule => rule.type === "required_status_checks" && (rule.parameters?.required_status_checks?.length ?? 0) > 0);
+}
+
+/** The head's mergeable_state, re-read once when it has not been computed yet. */
+async function mergeableState(client: MergeClient, pr: number, candidate: string) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, MERGEABLE_STATE_RETRY_MS));
+    const details = prSchema.parse(await client.json(`/pulls/${pr}`));
+    if (details.head.sha !== candidate) fail("auto_merge_head_moved");
+    if (details.mergeable_state && details.mergeable_state !== "unknown") return details.mergeable_state;
+  }
+  return "unknown";
+}
+
+async function mergeNow(client: MergeClient, pr: number, candidate: string, base: string) {
+  // Never around the repository's own CI: required checks must exist, and every one must have passed.
+  if (!await requiresStatusChecks(client, base)) fail(AUTO_MERGE_REQUIRES_BRANCH_PROTECTION);
+  if (await mergeableState(client, pr, candidate) !== "clean") fail("auto_merge_not_mergeable");
   // `sha` makes GitHub refuse (409) unless the head is still exactly the candidate.
   const { status, body } = await client.rest(`/pulls/${pr}/merge`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sha: candidate, merge_method: "squash" }) });
   if (status === 200 && (body as { merged?: unknown } | null)?.merged === true) return;
@@ -204,7 +245,7 @@ export async function autoMergePullRequest(client: MergeClient, config: GitHubAp
   if (alreadyMerged) return { status: "already_merged", mechanism: "none" };
   if (details.auto_merge) return { status: "already_enabled", mechanism: "none" };
   if (await enableAutoMerge(client, details.node_id, candidate) === "enabled") return { status: "enabled", mechanism: "auto_merge" };
-  await mergeNow(client, pr, candidate);
+  await mergeNow(client, pr, candidate, details.base.ref);
   return { status: "merged", mechanism: "merge" };
 }
 
@@ -213,7 +254,8 @@ async function disableAutoMerge(client: MergeClient, config: GitHubAppConfig, pr
   if (details.state !== "open" || !details.auto_merge) return { status: "not_enabled" as const };
   // A human's own auto-merge is theirs to keep.
   const by = details.auto_merge.enabled_by;
-  if (!by || by.type !== "Bot" || by.login.toLowerCase() !== `${config.slug}[bot]`.toLowerCase()) return { status: "not_ours" as const };
+  // readGitHubAppConfig always sets the slug; without one nothing can be proven ours, so nothing is disabled.
+  if (!config.slug.trim() || !by || by.type !== "Bot" || by.login.toLowerCase() !== `${config.slug}[bot]`.toLowerCase()) return { status: "not_ours" as const };
   const { status, errors } = await client.graphql("mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }", { id: details.node_id });
   if (status === 401 || status === 403 || errors.some(e => e.type === "FORBIDDEN" || PERMISSION_MESSAGE.test(e.message ?? ""))) fail(AUTO_MERGE_PERMISSION_MISSING);
   if (status !== 200 || errors.length) fail("auto_merge_disable_failed");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { MERGE_RISK_CHECK, mergeRiskCheckOutput } from "./merge-risk-github.js";
 import { MERGE_RISK_CANDIDATE as candidate, MERGE_RISK_INSTALLATION, MERGE_RISK_REPOSITORY, mergeRiskAppConfig } from "./merge-risk-fixture.js";
 import { fakeMergeGitHub, mergeRiskCompleted, publishedMergeRiskCheck, suitesCheck } from "./merge-risk-merge-fixture.js";
-import { AUTO_MERGE_PERMISSION_MISSING, parseMergeRiskMarker, renderMergeRiskMarker } from "./merge-risk-marker.js";
+import { AUTO_MERGE_PERMISSION_MISSING, AUTO_MERGE_REQUIRES_BRANCH_PROTECTION, parseMergeRiskMarker, renderMergeRiskMarker } from "./merge-risk-marker.js";
 import { directMergeRiskMergeActions, mergeRiskMergeOperationSchema } from "./merge-risk-merge.js";
 import { mergeRiskEligibility } from "./merge-risk.js";
 
@@ -106,6 +106,45 @@ await scenario("fallback refused for a moved head", g => { g.state.enableErrors 
   await assert.rejects(autoMerge(), /auto_merge_head_moved/);
 });
 
+// --- The REST fallback never gets around the repository's own CI. ---
+const noProtection = "Pull request Protected branch rules not configured for this branch";
+for (const [label, setup] of [
+  ["an unprotected branch", (g: ReturnType<typeof fakeMergeGitHub>) => { g.state.protection = null; }],
+  ["protection without required checks", (g: ReturnType<typeof fakeMergeGitHub>) => { g.state.protection = { enabled: true, required_status_checks: null }; }],
+  ["required checks switched off", (g: ReturnType<typeof fakeMergeGitHub>) => { g.state.protection = { enabled: true, required_status_checks: { enforcement_level: "off", contexts: ["ci"], checks: [] } }; }],
+  ["a ruleset with no required checks", (g: ReturnType<typeof fakeMergeGitHub>) => { g.state.protection = null; g.state.rules = [{ type: "pull_request" }, { type: "required_status_checks", parameters: { required_status_checks: [] } }]; }]
+] as const) {
+  await scenario(`fallback: ${label}`, g => { setup(g); g.state.enableErrors = [{ type: "UNPROCESSABLE", message: noProtection }]; }, async g => {
+    await assert.rejects(autoMerge(), new RegExp(`^Error: ${AUTO_MERGE_REQUIRES_BRANCH_PROTECTION}$`), label);
+    assert.deepEqual(g.state.merges, [], `${label}: no merge call`);
+  });
+}
+const unprotected = mergeRiskCheckOutput({ ...eligible, autoMerge: { status: "failed", code: AUTO_MERGE_REQUIRES_BRANCH_PROTECTION } });
+assert.match(unprotected.title, /eligible, but auto-merge failed: auto_merge_requires_branch_protection$/);
+assert.match(unprotected.summary, /Eligible, but this repository's default branch has no required status checks, so Bugspray will not merge it: protect the branch with required checks\./);
+for (const mergeable of ["blocked", "unstable", "behind", "dirty", "draft", "has_hooks"]) {
+  await scenario(`fallback: protected but ${mergeable}`, g => { g.state.pr.mergeable_state = mergeable; g.state.enableErrors = [{ message: "Pull request Auto merge is not allowed for this repository" }]; }, async g => {
+    await assert.rejects(autoMerge(), /auto_merge_not_mergeable/, mergeable);
+    assert.deepEqual(g.state.merges, [], `${mergeable}: no merge call`);
+  });
+}
+await scenario("fallback: required checks from a ruleset, clean", g => {
+  g.state.protection = null; g.state.rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "Build and test (Node 22)" }] } }];
+  g.state.enableErrors = [{ message: "Pull request Auto merge is not allowed for this repository" }];
+}, async g => {
+  assert.deepEqual(await autoMerge(), { status: "merged", mechanism: "merge" });
+  assert.deepEqual(g.state.merges, [{ sha: candidate, merge_method: "squash" }]);
+});
+await scenario("fallback: mergeable_state computed lazily", g => { g.state.mergeableStates = ["clean", "unknown", "clean"]; g.state.enableErrors = [{ message: "Pull request is in clean status" }]; }, async g => {
+  // The first read is verification; the fallback re-reads, gets unknown, waits once and reads clean.
+  assert.deepEqual(await autoMerge(), { status: "merged", mechanism: "merge" });
+  assert.deepEqual(g.state.merges, [{ sha: candidate, merge_method: "squash" }]);
+});
+await scenario("fallback: mergeable_state never computed", g => { g.state.pr.mergeable_state = "unknown"; g.state.enableErrors = [{ message: "Pull request is in clean status" }]; }, async g => {
+  await assert.rejects(autoMerge(), /auto_merge_not_mergeable/);
+  assert.deepEqual(g.state.merges, []);
+});
+
 // --- The broker's independent re-verification: every refusal leaves the pull request untouched. ---
 const refusals: [string, (g: ReturnType<typeof fakeMergeGitHub>) => void, RegExp][] = [
   ["the check says ineligible", g => { g.state.checks[0] = publishedMergeRiskCheck(mergeRiskCompleted({ highRisk: true })); }, /auto_merge_check_not_eligible/],
@@ -164,5 +203,10 @@ await scenario("disable", g => { g.state.pr.auto_merge = { enabled_by: { login: 
   assert.deepEqual(await actions({ kind: "auto-merge-disable", pr: 42 }, signal), { status: "not_ours" }, "a human's auto-merge is left alone");
   assert.deepEqual(g.mutations(), ["disable"]);
 });
+await scenario("disable without a slug", g => { g.state.pr.auto_merge = { enabled_by: { login: "[bot]", type: "Bot" }, merge_method: "squash" }; }, async g => {
+  const slugless = directMergeRiskMergeActions({ ...config, slug: "" }, MERGE_RISK_INSTALLATION, MERGE_RISK_REPOSITORY);
+  assert.deepEqual(await slugless({ kind: "auto-merge-disable", pr: 42 }, signal), { status: "not_ours" }, "without a slug nothing is disabled");
+  assert.deepEqual(g.mutations(), []);
+});
 assert.equal(MERGE_RISK_CHECK, "Bugspray / merge risk");
-console.log("Merge risk merge self-check passed: marker round trip and forgery, check copy, override (stale head, bot, read-only, withdrawn), squash auto-merge bound to the head, REST fallback with sha, independent re-verification refusals, no double merge, auto_merge_permission_missing, bot-only disable");
+console.log("Merge risk merge self-check passed: marker round trip and forgery, check copy, override (stale head, bot, read-only, withdrawn), squash auto-merge bound to the head, REST fallback only on a protected clean branch with sha, independent re-verification refusals, no double merge, auto_merge_permission_missing, bot-only disable");
