@@ -2,6 +2,7 @@ import { reportCommandFailure } from "./command-line.js";
 import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchema } from "./tenant-policy.js";
 import { tenantManifestPath } from "./operations-paths.js";
 import { registryPath } from "../apps/shared/suite-registry.js";
+import { uiReviewProjectsSchema } from "../apps/shared/ui-review.js";
 import { suitePlanningPolicySchema } from "../apps/shared/suite-planning.js";
 import { registeredSuitesPolicySchema, suiteRepositoriesSchema } from "../apps/shared/registered-suites.js";
 import { spawnSync } from "node:child_process";
@@ -67,6 +68,7 @@ const manifestSchema = z.object({
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && url.pathname !== "/";
   }, "repository must be an HTTPS repository URL without credentials"), baseBranch: z.string().trim().min(1).max(255).default("main") }).strict().optional(),
+  uiReviewProjects: uiReviewProjectsSchema.optional(),
   suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional(), automaticPrEnabled: z.boolean().default(false),
     // Registered-suites policy for any repository; absent keeps the Syncly standing policy read from snc-spa main.
     automaticPrPolicy: registeredSuitesPolicySchema.optional(), hostedAiEnabled: z.boolean().default(false),
@@ -517,8 +519,10 @@ function renderConfig(manifest: TenantManifest) {
     r2_buckets: [{ binding: "ARTIFACTS", bucket_name: manifest.artifactsBucket }],
     // Workers AI serves suite planning (hostedAiEnabled) and the "Bugspray / AI review" of every automatic-PR
     // tenant. The binding alone runs nothing: suite planning still needs its own opt-in var, and the review
-    // its repository's merge risk settings.
-    ...(manifest.suiteInventory?.hostedAiEnabled || manifest.suiteInventory?.automaticPrEnabled ? { ai: { binding: "AI" } } : {}),
+    // its repository's merge risk settings. Pre-PR UI review uses it for configured Jev rules.
+    ...(manifest.suiteInventory?.hostedAiEnabled || manifest.suiteInventory?.automaticPrEnabled ||
+      manifest.uiReviewProjects?.some(project => project.rules.some(rule => rule.method === "jev"))
+      ? { ai: { binding: "AI" } } : {}),
     queues: {
       producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }, { binding: "SLACK_ACTION_QUEUE", queue: manifest.slackQueue }],
       consumers: [{
@@ -544,6 +548,7 @@ function renderConfig(manifest: TenantManifest) {
       BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
       BUGSPRAY_HUMAN_AUTH_MODE: manifest.humanAccess.mode,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
+      ...(manifest.uiReviewProjects ? { BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify(manifest.uiReviewProjects) } : {}),
       ...(manifest.fixAgent ? { BUGSPRAY_FIX_AGENT: manifest.fixAgent.provider,
         BUGSPRAY_FIX_REPOSITORY: manifest.fixAgent.repository, BUGSPRAY_FIX_BASE_BRANCH: manifest.fixAgent.baseBranch } : {}),
       ...(manifest.suiteInventory ? { BUGSPRAY_SUITE_PRODUCT_ID: manifest.suiteInventory.productId, BUGSPRAY_SUITE_MANIFEST_PATH: manifest.suiteInventory.manifestPath } : {}),

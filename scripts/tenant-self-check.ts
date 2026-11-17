@@ -134,6 +134,19 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
   assert.equal(fixConfig.vars.BUGSPRAY_FIX_REPOSITORY, "https://github.com/example/product");
   assert.equal(fixConfig.vars.BUGSPRAY_FIX_BASE_BRANCH, "develop");
   assert.equal(fixConfig.vars.BUGSPRAY_CURSOR_API_KEY, undefined, "Provider secrets never enter generated configuration");
+  const uiReviewProjects = [{ id: "delivery-settings", rules: [{
+    id: "help-copy", scope: "form", criterion: "Helper copy adds information.",
+    source: { url: "https://example.test/form-guidance", revision: "guidance-v1" },
+    method: "jev", requiredText: ["label", "helper"]
+  }] }];
+  save({ ...manifest, uiReviewProjects });
+  assert.equal(run("config", "--", externalId).status, 0);
+  const uiReviewConfig = readConfig(generated(externalId));
+  assert.deepEqual(JSON.parse(uiReviewConfig.vars.BUGSPRAY_UI_REVIEW_PROJECTS!), uiReviewProjects);
+  assert.deepEqual(uiReviewConfig.ai, { binding: "AI" });
+  assert.equal(uiReviewConfig.vars.BUGSPRAY_AUTOMATIC_PR_ENABLED, undefined);
+  assert.equal(uiReviewConfig.vars.BUGSPRAY_SUITE_HOSTED_AI_ENABLED, undefined);
+
   // Automatic PRs alone bind Workers AI for the AI review, without opting suite planning into the model.
   save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, automaticPrEnabled: true } });
   assert.equal(run("config", "--", externalId).status, 0);

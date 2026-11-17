@@ -32,6 +32,7 @@ import {
   sweepWorkerPrGateRuns,
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
+import { createHostedUiReview } from "../apps/server/src/ui-review-hosted.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
   authenticateMcpOAuthToken,
@@ -535,6 +536,7 @@ async function handleMcpRequest(
           : { type: "service", id: "bootstrap-service-token", name: "Default service token" }
     ),
     artifactMode: "inline",
+    reviewUi: createHostedUiReview(requestBindings),
     authenticatedDiscovery: true,
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,

@@ -8,6 +8,7 @@ export const RUNNER_CLAIM_TTL_SECONDS = 2 * 60;
 
 export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   AI?: Ai;
+  BUGSPRAY_UI_REVIEW_PROJECTS?: string;
   BUGSPRAY_AUTOMATIC_PR_ENABLED?: string;
   /** Tenant-manifest registered-suites policy (JSON). Absent: the Syncly standing policy path. */
   BUGSPRAY_AUTOMATIC_PR_POLICY?: string;

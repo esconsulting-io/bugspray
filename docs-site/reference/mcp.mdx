@@ -16,9 +16,46 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | History and bounded retrieval | `list_workflow_definitions`, `get_workflow_definition`, `resolve_current_workflows`, `resolve_workflow_definitions` |
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
+| Local UI review | `review_ui` when workspace guidance is configured |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
+
+## Review an uncommitted UI change
+
+Start the app in your development workspace and use your local Playwright browser to exercise the changed flow. Submit the resulting evidence through your authenticated hosted Bugspray connection. The app can stay on localhost with uncommitted changes. Bugspray reads the submitted observations and has no need to reach the app.
+
+Ask your workspace administrator for the configured project and evidence scope. An empty observation and text bundle returns the configured rules for that scope with the expected probe IDs and missing text IDs. Optional `focus` matches a configured rule ID or topic. If it does not match, the response includes a notice and reviews the submitted scope.
+
+Use the [Playwright capture adapter](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-browser.ts) with existing tests, or send equivalent observations from your local browser. Start each action from a verified baseline and measure the outcome after the app has had time to respond. The adapter defaults to a 1.5-second observation window after each successful action and takes an optional duration in milliseconds. Capture a table row click on a noninteractive cell and exercise the name link independently. Use a destination locator specific to the expected record.
+
+```ts
+const capture = createUiReviewCapture(page, "Service catalog", "catalog");
+await capture.observe(
+  "Click the Production cell in the Inbound webhooks row",
+  () => page.getByRole("cell", { name: "Production" }).click(),
+  [{
+    id: "row-click-detail",
+    target: "Inbound webhooks details heading",
+    state: "visible",
+    locator: page.getByRole("heading", { name: "Inbound webhooks details" })
+  }]
+);
+await client.callTool({
+  name: "review_ui",
+  arguments: { project: "service-catalog", evidence: await capture.evidence(), focus: "row activation" }
+});
+```
+
+The response includes each rule's verdict, source revision and evidence. A completed action with the wrong measured outcome fails. A missing baseline, failed capture, unsupported criterion, or unavailable Jev decision is unverified. Jev receives the configured rule and the required visible text. Keep screenshots in the development workspace, and use synthetic or shareable data for text evidence. The review has no finding or PR side effects.
+
+Workspace operators configure `uiReviewProjects` in the tenant manifest. Each entry has an `id` and `rules`. Map each supported rule to existing guidance with a source URL including the section and a known revision. Give each rule an `id`, `scope`, `criterion`, and optional `topics`. Choose the method that matches the evidence:
+
+- `browser` uses `probes` with an observation `id`, a `state` of `visible` or `focused`, and expected boolean `before` and `after` states.
+- `jev` uses `requiredText` IDs for the visible copy needed to interpret the rule. These rules enable the existing Workers AI binding for the tenant.
+- `unsupported` uses a `reason` that explains the missing capability.
+
+The [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) contains example project mappings and runs with `pnpm test:ui-review`. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the two synthetic copy cases against Workers AI using your existing Wrangler sign-in.
 
 ## Reporting resources
 
