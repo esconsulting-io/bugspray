@@ -177,7 +177,7 @@ function numberedPatch(patch: string): string {
   }).join("\n");
 }
 
-export const AI_REVIEW_LIMITS = { findings: 20, summary: 600, title: 120, body: 2000, path: 400 } as const;
+export const AI_REVIEW_LIMITS = { findings: 20, summary: 600, title: 120, body: 2000, path: 400, riskReason: 240 } as const;
 
 export const AI_REVIEW_SYSTEM_PROMPT = [
   "You are a senior engineer giving a second-opinion code review of a pull request diff.",
@@ -190,8 +190,11 @@ export const AI_REVIEW_SYSTEM_PROMPT = [
   "Each diff line is prefixed with its line number in the NEW file, then +, - or a space. A finding's line must be one of those numbered lines (an added or context line) in the file it names. Removed lines have no number and cannot be cited.",
   "",
   "JSON shape (no other keys):",
-  '{"summary": string (at most ' + AI_REVIEW_LIMITS.summary + ' characters), "verdict": "no_concerns" | "concerns" | "critical", "findings": [{"severity": "critical" | "warning" | "suggestion", "path": string, "line": integer, "title": string (at most ' + AI_REVIEW_LIMITS.title + ' characters), "body": string (at most ' + AI_REVIEW_LIMITS.body + " characters)}]}",
-  `At most ${AI_REVIEW_LIMITS.findings} findings, most severe first. critical: will break production, lose data or open a security hole. warning: likely bug. suggestion: worth a look. An empty findings list with verdict no_concerns is a good answer.`
+  '{"summary": string (at most ' + AI_REVIEW_LIMITS.summary + ' characters), "risk": integer 0-100, "riskReason": string (at most ' + AI_REVIEW_LIMITS.riskReason + ' characters), "verdict": "no_concerns" | "concerns" | "critical", "findings": [{"severity": "critical" | "warning" | "suggestion", "path": string, "line": integer, "title": string (at most ' + AI_REVIEW_LIMITS.title + ' characters), "body": string (at most ' + AI_REVIEW_LIMITS.body + " characters)}]}",
+  `At most ${AI_REVIEW_LIMITS.findings} findings, most severe first. critical: will break production, lose data or open a security hole. warning: likely bug. suggestion: worth a look. An empty findings list with verdict no_concerns is a good answer.`,
+  "risk is how likely this change is to cause a production incident or regression if merged without a human reading it, judged from what the diff does and what it touches:",
+  "0-10 trivial (docs, copy, tests only, isolated styling). 11-30 low (small, contained logic change). 31-60 moderate (shared code paths, data handling, behaviour users will notice). 61-85 high (auth, payments, migrations, concurrency, infrastructure, broad refactors). 86-100 severe (a critical finding, or a change that will very likely break production).",
+  "riskReason is one sentence naming what drives the score. Score the change, not the quality of the code: a clean change to a dangerous area still scores high." 
 ].join("\n");
 
 /** The user message: every reviewed file's numbered patch between delimiters the diff cannot forge. */
