@@ -4,11 +4,16 @@ import { DEFAULT_MERGE_RISK_SETTINGS, type MergeRiskRepositorySettings } from ".
 import { MergeRiskRepositoryForm, mergeRiskDraft, mergeRiskUpdate } from "./merge-risk-settings.js";
 
 const defaults = mergeRiskDraft({ ...DEFAULT_MERGE_RISK_SETTINGS, allowedLinearTeamKeys: [] });
-assert.deepEqual(defaults, { mode: "shadow", threshold: "30", teamKeys: "", useDefaultAreaRules: true, areaRulesJson: "[]" });
-assert.deepEqual(mergeRiskUpdate(defaults, 0), { body: { mode: "shadow", threshold: 30, allowedLinearTeamKeys: [], areaRules: null, expectedVersion: 0 } });
+assert.deepEqual(defaults, { mode: "shadow", threshold: "30", teamKeys: "", useDefaultAreaRules: true, areaRulesJson: "[]",
+  aiMode: "shadow", aiLink: "independent", aiSmallModel: "", aiLargeModel: "" });
+assert.deepEqual(mergeRiskUpdate(defaults, 0), { body: { mode: "shadow", threshold: 30, allowedLinearTeamKeys: [], areaRules: null,
+  aiReview: { mode: "shadow", link: "independent" }, expectedVersion: 0 } });
+const ai = mergeRiskUpdate({ ...defaults, aiMode: "on", aiLink: "block_on_critical", aiSmallModel: " @cf/openai/gpt-oss-20b ", aiLargeModel: "" }, 1);
+assert.ok("body" in ai);
+assert.deepEqual(ai.body.aiReview, { mode: "on", link: "block_on_critical", smallModel: "@cf/openai/gpt-oss-20b" }, "blank model overrides use the defaults");
 
 const custom = mergeRiskUpdate({
-  mode: "enforce", threshold: "55", teamKeys: " es,ops  QA ", useDefaultAreaRules: false,
+  ...defaults, mode: "enforce", threshold: "55", teamKeys: " es,ops  QA ", useDefaultAreaRules: false,
   areaRulesJson: JSON.stringify([{ id: "auth", pattern: "^apps/server/src/access", impact: 50, reason: "Access control" }])
 }, 4);
 assert.ok("body" in custom);
@@ -21,7 +26,8 @@ for (const [label, patch, message] of [
   ["threshold over 100", { threshold: "120" }, /threshold/],
   ["invalid JSON", { useDefaultAreaRules: false, areaRulesJson: "[{" }, /valid JSON/],
   ["invalid pattern", { useDefaultAreaRules: false, areaRulesJson: JSON.stringify([{ id: "x", pattern: "(", impact: 1, reason: "r" }]) }, /areaRules\.0\.pattern/],
-  ["bad team key", { teamKeys: "e-s" }, /allowedLinearTeamKeys/]
+  ["bad team key", { teamKeys: "e-s" }, /allowedLinearTeamKeys/],
+  ["bad model id", { aiLargeModel: "gpt-4" }, /aiReview\.largeModel/]
 ] as const) {
   const result = mergeRiskUpdate({ ...defaults, ...patch }, 0);
   assert.ok("error" in result, `${label} is rejected before saving`);
@@ -29,7 +35,8 @@ for (const [label, patch, message] of [
 }
 
 const repository: MergeRiskRepositorySettings = {
-  repository: "acme/app", settings: { mode: "enforce", threshold: 40, allowedLinearTeamKeys: ["ES"], areaRules: [{ id: "a", pattern: "^a/", impact: 10, reason: "A" }] },
+  repository: "acme/app", settings: { mode: "enforce", threshold: 40, allowedLinearTeamKeys: ["ES"], areaRules: [{ id: "a", pattern: "^a/", impact: 10, reason: "A" }],
+    aiReview: { mode: "on", link: "block_on_critical", largeModel: "@cf/moonshotai/kimi-k2.6" } },
   source: "saved", version: 2, updatedAt: "2026-11-16T00:00:00.000Z", updatedBy: "admin@example.com", gated: true
 };
 const admin = renderToStaticMarkup(<MergeRiskRepositoryForm initial={repository} canManage />);
@@ -39,6 +46,9 @@ assert.match(admin, /data-testid="merge-risk-threshold"/);
 assert.match(admin, /provisional until the backtest tunes it/);
 assert.match(admin, /data-testid="merge-risk-area-rules"/, "custom area rules show the JSON editor");
 assert.match(admin, /Saved · v2/);
+assert.match(admin, /aria-label="AI review mode for acme\/app"/);
+assert.match(admin, /data-testid="ai-review-link"/);
+assert.match(admin, /value="@cf\/moonshotai\/kimi-k2.6"/, "a saved model override is shown");
 assert.match(admin, /data-testid="merge-risk-save"/);
 const viewer = renderToStaticMarkup(<MergeRiskRepositoryForm initial={{ ...repository, settings: DEFAULT_MERGE_RISK_SETTINGS, source: "default", version: 0, gated: false }} canManage={false} />);
 assert.doesNotMatch(viewer, /merge-risk-save/, "viewers cannot save");

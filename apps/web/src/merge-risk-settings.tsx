@@ -1,8 +1,13 @@
 import { useEffect, useId, useState } from "react";
 import { Check, GitPullRequestArrow, Plus } from "lucide-react";
 import {
+  AI_REVIEW_LINKS,
+  AI_REVIEW_MODES,
   DEFAULT_MERGE_RISK_THRESHOLD,
   MERGE_RISK_MODES,
+  defaultMergeRiskSettings,
+  type AiReviewLink,
+  type AiReviewMode,
   mergeRiskIssues,
   mergeRiskRepositorySchema,
   mergeRiskSettingsSchema,
@@ -21,12 +26,27 @@ export const mergeRiskModeOptions: ReadonlyArray<{ value: MergeRiskMode; label: 
   { value: "enforce", label: "Enforce", description: "Auto-merges a pull request that passes every gate. Needs the GitHub App granted Contents: write; until then it reports that and merges nothing." }
 ];
 
+export const aiReviewModeOptions: ReadonlyArray<{ value: AiReviewMode; label: string; description: string }> = [
+  { value: "off", label: "Off", description: "No model review." },
+  { value: "shadow", label: "Shadow", description: "Review each pull request and record the result in Bugspray. Nothing is posted to GitHub." },
+  { value: "on", label: "On", description: "Also post a “Bugspray / AI review” check. It is always neutral and never fails a pull request." }
+];
+
+export const aiReviewLinkOptions: ReadonlyArray<{ value: AiReviewLink; label: string; description: string }> = [
+  { value: "independent", label: "Independent", description: "The review never changes the merge risk score." },
+  { value: "block_on_critical", label: "Block on critical", description: "In enforce mode with the review on, a critical finding lifts the score above the threshold so a human decides." }
+];
+
 export type MergeRiskDraft = {
   mode: MergeRiskMode;
   threshold: string;
   teamKeys: string;
   useDefaultAreaRules: boolean;
   areaRulesJson: string;
+  aiMode: AiReviewMode;
+  aiLink: AiReviewLink;
+  aiSmallModel: string;
+  aiLargeModel: string;
 };
 
 export function mergeRiskDraft(settings: MergeRiskSettings): MergeRiskDraft {
@@ -35,7 +55,11 @@ export function mergeRiskDraft(settings: MergeRiskSettings): MergeRiskDraft {
     threshold: String(settings.threshold),
     teamKeys: settings.allowedLinearTeamKeys.join(", "),
     useDefaultAreaRules: settings.areaRules === null,
-    areaRulesJson: JSON.stringify(settings.areaRules ?? [], null, 2)
+    areaRulesJson: JSON.stringify(settings.areaRules ?? [], null, 2),
+    aiMode: settings.aiReview.mode,
+    aiLink: settings.aiReview.link,
+    aiSmallModel: settings.aiReview.smallModel ?? "",
+    aiLargeModel: settings.aiReview.largeModel ?? ""
   };
 }
 
@@ -50,7 +74,13 @@ export function mergeRiskUpdate(draft: MergeRiskDraft, expectedVersion: number):
     mode: draft.mode,
     threshold: draft.threshold.trim() === "" ? Number.NaN : Number(draft.threshold),
     allowedLinearTeamKeys: draft.teamKeys.split(/[\s,]+/).filter(Boolean),
-    areaRules
+    areaRules,
+    aiReview: {
+      mode: draft.aiMode,
+      link: draft.aiLink,
+      ...(draft.aiSmallModel.trim() ? { smallModel: draft.aiSmallModel.trim() } : {}),
+      ...(draft.aiLargeModel.trim() ? { largeModel: draft.aiLargeModel.trim() } : {})
+    }
   };
   const parsed = mergeRiskSettingsSchema.safeParse(candidate);
   if (!parsed.success) return { error: mergeRiskIssues(parsed.error) };
@@ -59,13 +89,14 @@ export function mergeRiskUpdate(draft: MergeRiskDraft, expectedVersion: number):
 
 function draftsEqual(left: MergeRiskDraft, right: MergeRiskDraft) {
   return left.mode === right.mode && left.threshold === right.threshold && left.teamKeys === right.teamKeys &&
-    left.useDefaultAreaRules === right.useDefaultAreaRules && (left.useDefaultAreaRules || left.areaRulesJson === right.areaRulesJson);
+    left.useDefaultAreaRules === right.useDefaultAreaRules && (left.useDefaultAreaRules || left.areaRulesJson === right.areaRulesJson) &&
+    left.aiMode === right.aiMode && left.aiLink === right.aiLink && left.aiSmallModel === right.aiSmallModel && left.aiLargeModel === right.aiLargeModel;
 }
 
 function blankRepository(repository: string): MergeRiskRepositorySettings {
   return {
     repository,
-    settings: { mode: "shadow", threshold: DEFAULT_MERGE_RISK_THRESHOLD, allowedLinearTeamKeys: [], areaRules: null },
+    settings: defaultMergeRiskSettings(),
     source: "default", version: 0, updatedAt: null, updatedBy: null, gated: false
   };
 }
@@ -108,6 +139,8 @@ export function MergeRiskRepositoryForm({ initial, canManage }: { initial: Merge
   }
 
   const mode = mergeRiskModeOptions.find(option => option.value === draft.mode);
+  const aiMode = aiReviewModeOptions.find(option => option.value === draft.aiMode);
+  const aiLink = aiReviewLinkOptions.find(option => option.value === draft.aiLink);
   return (
     <section className="space-y-4 border-t border-slate-200 pt-5" data-testid={`merge-risk-repository-${slug}`} aria-labelledby={`${uid}-title`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -167,6 +200,44 @@ export function MergeRiskRepositoryForm({ initial, canManage }: { initial: Merge
             </span>
           </label>
         )}
+      </div>
+      <div className="grid gap-4 sm:grid-cols-[12rem_12rem_minmax(0,1fr)_minmax(0,1fr)]" data-testid="ai-review-settings">
+        <div className="space-y-2">
+          <span className="block text-sm font-medium text-slate-700">AI review</span>
+          <MenuSelect
+            data-testid="ai-review-mode"
+            aria-label={`AI review mode for ${current.repository}`}
+            className="w-full"
+            value={draft.aiMode}
+            disabled={!editable}
+            options={aiReviewModeOptions.map(({ value, label }) => ({ value, label }))}
+            onValueChange={value => edit({ aiMode: AI_REVIEW_MODES.find(candidate => candidate === value) ?? draft.aiMode })}
+          />
+          <span className="block text-xs leading-5 text-slate-500">{aiMode?.description}</span>
+        </div>
+        <div className="space-y-2">
+          <span className="block text-sm font-medium text-slate-700">Link to merge risk</span>
+          <MenuSelect
+            data-testid="ai-review-link"
+            aria-label={`AI review link for ${current.repository}`}
+            className="w-full"
+            value={draft.aiLink}
+            disabled={!editable}
+            options={aiReviewLinkOptions.map(({ value, label }) => ({ value, label }))}
+            onValueChange={value => edit({ aiLink: AI_REVIEW_LINKS.find(candidate => candidate === value) ?? draft.aiLink })}
+          />
+          <span className="block text-xs leading-5 text-slate-500">{aiLink?.description}</span>
+        </div>
+        <label className="block space-y-2" htmlFor={`${uid}-ai-small`}>
+          <span className="block text-sm font-medium text-slate-700">Small-diff model</span>
+          <Input id={`${uid}-ai-small`} data-testid="ai-review-small-model" className="w-full font-mono text-xs" placeholder="Default"
+            value={draft.aiSmallModel} disabled={!editable} maxLength={120} onChange={event => edit({ aiSmallModel: event.target.value })} />
+        </label>
+        <label className="block space-y-2" htmlFor={`${uid}-ai-large`}>
+          <span className="block text-sm font-medium text-slate-700">Large or sensitive-diff model</span>
+          <Input id={`${uid}-ai-large`} data-testid="ai-review-large-model" className="w-full font-mono text-xs" placeholder="Default"
+            value={draft.aiLargeModel} disabled={!editable} maxLength={120} onChange={event => edit({ aiLargeModel: event.target.value })} />
+        </label>
       </div>
       {error && (
         <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">

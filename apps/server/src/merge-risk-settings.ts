@@ -36,7 +36,9 @@ function settingsFromRow(row: Row): MergeRiskSettings | null {
       mode: row.mode,
       threshold: Number(row.threshold),
       allowedLinearTeamKeys: JSON.parse(String(row.allowed_linear_team_keys)),
-      areaRules: row.area_rules == null ? null : JSON.parse(String(row.area_rules))
+      areaRules: row.area_rules == null ? null : JSON.parse(String(row.area_rules)),
+      // Absent before migration 0058 and null for rows saved before it: the schema supplies the defaults.
+      aiReview: row.ai_review == null ? undefined : JSON.parse(String(row.ai_review))
     });
     return parsed.success ? parsed.data : null;
   } catch {
@@ -123,16 +125,16 @@ export function createMergeRiskSettings(context: MergeRiskSettingsContext) {
     await store.batch([
       {
         sql: `INSERT INTO merge_risk_settings
-          (repository, mode, threshold, allowed_linear_team_keys, area_rules, version, update_token, updated_by, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (repository, mode, threshold, allowed_linear_team_keys, area_rules, ai_review, version, update_token, updated_by, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(repository) DO UPDATE SET mode = excluded.mode, threshold = excluded.threshold,
-            allowed_linear_team_keys = excluded.allowed_linear_team_keys, area_rules = excluded.area_rules,
+            allowed_linear_team_keys = excluded.allowed_linear_team_keys, area_rules = excluded.area_rules, ai_review = excluded.ai_review,
             version = excluded.version, update_token = excluded.update_token,
             updated_by = excluded.updated_by, updated_at = excluded.updated_at
           WHERE merge_risk_settings.version = ?`,
         values: [
           name, settings.mode, settings.threshold, JSON.stringify(settings.allowedLinearTeamKeys),
-          settings.areaRules === null ? null : JSON.stringify(settings.areaRules),
+          settings.areaRules === null ? null : JSON.stringify(settings.areaRules), JSON.stringify(settings.aiReview),
           expectedVersion + 1, token, actor, new Date().toISOString(), expectedVersion
         ]
       },

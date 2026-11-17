@@ -442,9 +442,10 @@ const GATE_LABEL: Record<MergeRiskGate, string> = {
 };
 
 // Check output is public on the PR and rendered as markdown: neutralise table, code and HTML syntax.
-function cell(value: string): string {
+// Shared with the AI review check (ai-review.ts), whose model text is just as untrusted.
+export function cell(value: string, max = EVIDENCE_MAX): string {
   const flat = value.replace(/[\r\n\t]+/g, " ").replace(/`/g, "'").replace(/\|/g, "\\|").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return flat.length > EVIDENCE_MAX ? `${flat.slice(0, EVIDENCE_MAX - 1)}…` : flat;
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 function signed(points: number): string {

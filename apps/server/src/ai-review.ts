@@ -1,0 +1,356 @@
+// "Bugspray / AI review": a second-opinion model review of a pull request's diff, published as its own
+// always-neutral GitHub check beside "Bugspray / merge risk".
+//
+//   planAiReview (ai-review-diff.ts)  ->  provider.review  ->  validated findings  ->  renderAiReviewCheck
+//
+// The model's answer is untrusted output. It must satisfy a strict schema, and then every finding must
+// point at a file this review sent and at a line that file's patch adds or shows; anything else is
+// dropped. The verdict is recomputed from the surviving findings, never read from the model.
+//
+// The review is independent of the score by default. Only when a repository links them
+// (aiReviewLinkApplies) does a critical finding become a merge risk raise, and then only by lifting
+// the floor just above the threshold: a human override still clears it, as it clears any threshold failure.
+//
+// Nothing here is wired into the runtime yet: the caller decides when a head is reviewed (once, after
+// its registered suites finish, with a valid planned ticket), stores the result (ai-review-store.ts) and
+// publishes the rendered check through the broker.
+
+import { z } from "zod";
+import { aiReviewLinkApplies, type AiReviewSettings, type MergeRiskSettings } from "../../shared/merge-risk-settings.js";
+import {
+  AI_REVIEW_LIMITS,
+  buildAiReviewPrompt,
+  planAiReview,
+  type AiReviewFile,
+  type AiReviewPlan,
+  type AiReviewSkipReason,
+  type AiReviewStripped,
+  type AiReviewTier
+} from "./ai-review-diff.js";
+import { cell, type MergeRiskAreaRule, type MergeRiskRaise } from "./merge-risk.js";
+import type { WorkersAiSuiteRequest } from "./suite-planning-workers-ai-host.js";
+
+// Default Workers AI models, checked against the Workers AI catalog on 2026-11-17. Both are served through
+// the OpenAI-compatible chat envelope and accept response_format; the parser below also takes the legacy
+// { response, usage } envelope. A repository can override either in its merge risk settings.
+//   small: OpenAI gpt-oss-120b ($0.35/M in, $0.75/M out, 128k context). A strong reasoning model at the
+//          lowest price of the capable options, for small diffs in no sensitive area.
+//   large: Moonshot Kimi K2.6 ($0.95/M in, $4.00/M out, 262k context, structured outputs). The strongest
+//          coding model in the catalog with documented structured output, and the only one whose context
+//          comfortably holds AI_REVIEW_MAX_DIFF_BYTES plus the answer. Llama 3.3 70B (used for suite
+//          planning) is on the JSON-mode list but noticeably weaker at finding bugs in code.
+export const AI_REVIEW_DEFAULT_MODELS: Readonly<Record<AiReviewTier, string>> = Object.freeze({
+  small: "@cf/openai/gpt-oss-120b",
+  large: "@cf/moonshotai/kimi-k2.6"
+});
+
+/** Generation cap per review. Reasoning models spend part of it thinking, so it is generous. */
+export const AI_REVIEW_MAX_OUTPUT_TOKENS = 8_192;
+/**
+ * Per-review token cap: estimated prompt tokens plus the generation cap. The estimate charges one token per
+ * AI_REVIEW_BYTES_PER_TOKEN bytes, which over-counts code slightly, so the cap errs towards not reviewing.
+ */
+export const AI_REVIEW_MAX_TOKENS_PER_REVIEW = 120_000;
+export const AI_REVIEW_BYTES_PER_TOKEN = 3;
+/** Model reviews (reviewed or failed, i.e. a provider was called) a tenant may run per UTC day. */
+export const AI_REVIEW_DAILY_CAP_PER_TENANT = 200;
+/** One review's wall clock, including the provider call. */
+export const AI_REVIEW_TIMEOUT_MS = 120_000;
+
+const severity = z.enum(["critical", "warning", "suggestion"]);
+export type AiReviewSeverity = z.infer<typeof severity>;
+export type AiReviewVerdict = "no_concerns" | "concerns" | "critical";
+
+/** What the model must return. Strict: an unknown key, an over-long string or a 21st finding rejects it all. */
+export const aiReviewOutputSchema = z.object({
+  summary: z.string().trim().max(AI_REVIEW_LIMITS.summary),
+  verdict: z.enum(["no_concerns", "concerns", "critical"]),
+  findings: z.array(z.object({
+    severity,
+    path: z.string().min(1).max(AI_REVIEW_LIMITS.path),
+    line: z.number().int().positive(),
+    title: z.string().trim().min(1).max(AI_REVIEW_LIMITS.title),
+    body: z.string().trim().max(AI_REVIEW_LIMITS.body)
+  }).strict()).max(AI_REVIEW_LIMITS.findings)
+}).strict();
+
+export type AiReviewFinding = { severity: AiReviewSeverity; path: string; line: number; title: string; body: string };
+
+// --- Providers ---
+
+export type AiReviewRequest = { model: string; tier: AiReviewTier; system: string; user: string; maxOutputTokens: number };
+/** A provider's answer: the decoded JSON value (validated by the caller) and the token usage it reported. */
+export type AiReviewRaw = { output: unknown; usage: { promptTokens: number; completionTokens: number }; reportedModel?: string };
+
+/**
+ * A model provider. It gets no tools and no credentials in the request, and must throw AiReviewProviderError
+ * (never a provider message) on failure. Workers AI is the one implementation; an Anthropic model through
+ * AI Gateway would be a second, behind the same interface.
+ */
+export interface AiReviewProvider {
+  id: string;
+  review(request: AiReviewRequest, signal: AbortSignal): Promise<AiReviewRaw>;
+}
+
+export type AiReviewFailureCode =
+  | "provider_unavailable" | "provider_aborted" | "response_too_large" | "response_invalid" | "response_truncated" | "output_not_json" | "output_invalid";
+
+export class AiReviewProviderError extends Error {
+  constructor(readonly code: AiReviewFailureCode) { super(`ai_review_${code}`); }
+}
+
+/** The same bounded, tool-free JSON-mode request suite planning sends. */
+export type WorkersAiReviewBody = WorkersAiSuiteRequest;
+/** An authorized Workers AI transport, e.g. (model, body, signal) => env.AI.run(model, body, { signal }). */
+export type WorkersAiReviewInvoker = (model: string, body: WorkersAiReviewBody, signal: AbortSignal) => Promise<unknown>;
+
+const RESPONSE_MAX_BYTES = 256 * 1024;
+// Only the counters are read; cache and neuron accounting are ignored.
+const usageSchema = z.object({
+  prompt_tokens: z.number().int().nonnegative(), completion_tokens: z.number().int().positive(), total_tokens: z.number().int().positive().optional()
+});
+// Either envelope Workers AI returns: legacy { response, usage } or OpenAI-style { choices, usage }. A
+// tool call in either is rejected outright: nothing here can execute one.
+const envelopeSchema = z.object({
+  response: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
+  choices: z.array(z.object({
+    finish_reason: z.string().nullable().optional(),
+    message: z.object({ content: z.string().nullable().optional(), tool_calls: z.array(z.unknown()).max(0).nullable().optional() }).optional()
+  })).min(1).max(1).optional(),
+  tool_calls: z.array(z.unknown()).max(0).optional(),
+  usage: usageSchema,
+  model: z.string().trim().min(1).max(200).optional()
+});
+
+function decodeOutput(content: string | Record<string, unknown>): unknown {
+  if (typeof content !== "string") return content;
+  // JSON mode answers are bare JSON; tolerate exactly one surrounding code fence and nothing else.
+  const fenced = /^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/.exec(content);
+  try { return JSON.parse(fenced ? fenced[1] : content); } catch { throw new AiReviewProviderError("output_not_json"); }
+}
+
+export function createWorkersAiReviewProvider(options: { invoke: WorkersAiReviewInvoker }): AiReviewProvider {
+  return {
+    id: "cloudflare-workers-ai",
+    async review(request, signal) {
+      const body: WorkersAiReviewBody = {
+        messages: [{ role: "system", content: request.system }, { role: "user", content: request.user }],
+        max_tokens: request.maxOutputTokens, temperature: 0, stream: false, response_format: { type: "json_object" }
+      };
+      if (signal.aborted) throw new AiReviewProviderError("provider_aborted");
+      let onAbort = () => {};
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new AiReviewProviderError("provider_aborted"));
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      let upstream: unknown;
+      try {
+        upstream = await Promise.race([options.invoke(request.model, body, signal), aborted]);
+      } catch (error) {
+        throw error instanceof AiReviewProviderError ? error : new AiReviewProviderError("provider_unavailable");
+      } finally { signal.removeEventListener("abort", onAbort); }
+      if (signal.aborted) throw new AiReviewProviderError("provider_aborted");
+      // Normalise binding proxies to inert JSON before reading them, and bound what is read.
+      let serialized: string;
+      try { serialized = JSON.stringify(upstream) ?? ""; } catch { throw new AiReviewProviderError("response_invalid"); }
+      if (new TextEncoder().encode(serialized).length > RESPONSE_MAX_BYTES) throw new AiReviewProviderError("response_too_large");
+      const envelope = envelopeSchema.safeParse(serialized ? JSON.parse(serialized) : null);
+      if (!envelope.success) throw new AiReviewProviderError("response_invalid");
+      const { usage, choices, response, model } = envelope.data;
+      const choice = choices?.[0];
+      const content = response ?? choice?.message?.content;
+      if (content === undefined || content === null) throw new AiReviewProviderError("response_invalid");
+      if (usage.total_tokens !== undefined && usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) throw new AiReviewProviderError("response_invalid");
+      // A generation that hit its cap is cut off JSON at best: fail closed.
+      if ((choice?.finish_reason != null && choice.finish_reason !== "stop") || usage.completion_tokens >= request.maxOutputTokens) {
+        throw new AiReviewProviderError("response_truncated");
+      }
+      return {
+        output: decodeOutput(content),
+        usage: { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens },
+        ...(model ? { reportedModel: model } : {})
+      };
+    }
+  };
+}
+
+// --- The review ---
+
+export type AiReviewUsage = { promptTokens: number; completionTokens: number };
+
+export type AiReviewResult =
+  | {
+    status: "reviewed"; provider: string; model: string; tier: AiReviewTier; summary: string; verdict: AiReviewVerdict;
+    findings: AiReviewFinding[]; droppedFindings: number; reviewedFiles: string[]; stripped: AiReviewStripped[]; usage: AiReviewUsage;
+  }
+  | { status: "not_reviewed"; reason: AiReviewSkipReason; detail: string; stripped: AiReviewStripped[] }
+  | { status: "failed"; reason: AiReviewFailureCode; provider: string; model: string; tier: AiReviewTier; usage: AiReviewUsage | null };
+
+/** The model a tier uses: the repository's override, else the default. */
+export function aiReviewModel(tier: AiReviewTier, settings?: Pick<AiReviewSettings, "smallModel" | "largeModel">): string {
+  return (tier === "small" ? settings?.smallModel : settings?.largeModel) ?? AI_REVIEW_DEFAULT_MODELS[tier];
+}
+
+export function aiReviewDailyCapReached(reviewsToday: number, cap = AI_REVIEW_DAILY_CAP_PER_TENANT): boolean {
+  return !Number.isInteger(reviewsToday) || reviewsToday < 0 || reviewsToday >= cap;
+}
+
+const SEVERITY_ORDER: Record<AiReviewSeverity, number> = { critical: 0, warning: 1, suggestion: 2 };
+
+/** The verdict the findings support, whatever the model said: critical if any critical, concerns if any warning. */
+export function aiReviewVerdict(findings: Pick<AiReviewFinding, "severity">[]): AiReviewVerdict {
+  if (findings.some(finding => finding.severity === "critical")) return "critical";
+  if (findings.some(finding => finding.severity === "warning")) return "concerns";
+  return "no_concerns";
+}
+
+/**
+ * Keeps only findings that name a reviewed file and a line its patch adds or shows, de-duplicated and
+ * ordered most severe first. Returns how many were dropped.
+ */
+export function validateAiReviewFindings(findings: AiReviewFinding[], plan: Extract<AiReviewPlan, { kind: "review" }>): { findings: AiReviewFinding[]; dropped: number } {
+  const lines = new Map(plan.files.map(file => [file.path, file.lines]));
+  const seen = new Set<string>();
+  const kept = findings.filter(finding => {
+    const key = `${finding.path}\n${finding.line}\n${finding.title}`;
+    if (!lines.get(finding.path)?.has(finding.line) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  kept.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity] || a.path.localeCompare(b.path) || a.line - b.line);
+  return { findings: kept, dropped: findings.length - kept.length };
+}
+
+export type AiReviewInput = {
+  files: AiReviewFile[];
+  /** The repository's merge risk area rules; null or absent uses the engine defaults. Decides the tier only. */
+  areaRules?: MergeRiskAreaRule[] | null;
+  settings?: Pick<AiReviewSettings, "smallModel" | "largeModel">;
+  provider: AiReviewProvider;
+  /** The tenant's model reviews so far today (AiReviewStore.countToday); omitted skips the cap check. */
+  reviewsToday?: number;
+  dailyCap?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+};
+
+/** Runs one review. Never throws for provider or model trouble: that is a `failed` result with a code. */
+export async function runAiReview(input: AiReviewInput): Promise<AiReviewResult> {
+  const plan = planAiReview(input.files, input.areaRules);
+  if (plan.kind === "skip") return { status: "not_reviewed", reason: plan.reason, detail: plan.detail, stripped: plan.stripped };
+  const prompt = buildAiReviewPrompt(plan);
+  const estimated = Math.ceil(new TextEncoder().encode(prompt.system + prompt.user).length / AI_REVIEW_BYTES_PER_TOKEN) + AI_REVIEW_MAX_OUTPUT_TOKENS;
+  if (estimated > AI_REVIEW_MAX_TOKENS_PER_REVIEW) {
+    return { status: "not_reviewed", reason: "diff_too_large", detail: `about ${estimated} tokens; the per-review cap is ${AI_REVIEW_MAX_TOKENS_PER_REVIEW}`, stripped: plan.stripped };
+  }
+  if (input.reviewsToday !== undefined && aiReviewDailyCapReached(input.reviewsToday, input.dailyCap)) {
+    return { status: "not_reviewed", reason: "daily_cap_reached", detail: `${input.reviewsToday} reviews today; the daily cap is ${input.dailyCap ?? AI_REVIEW_DAILY_CAP_PER_TENANT}`, stripped: plan.stripped };
+  }
+  const model = aiReviewModel(plan.tier, input.settings);
+  const failed = (reason: AiReviewFailureCode, usage: AiReviewUsage | null = null): AiReviewResult =>
+    ({ status: "failed", reason, provider: input.provider.id, model, tier: plan.tier, usage });
+  // A plain timer rather than AbortSignal.timeout, whose unreferenced timer would not keep Node alive.
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), input.timeoutMs ?? AI_REVIEW_TIMEOUT_MS);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout.signal]) : timeout.signal;
+  let raw: AiReviewRaw;
+  try {
+    raw = await input.provider.review({ model, tier: plan.tier, system: prompt.system, user: prompt.user, maxOutputTokens: AI_REVIEW_MAX_OUTPUT_TOKENS }, signal);
+  } catch (error) {
+    return failed(signal.aborted ? "provider_aborted" : error instanceof AiReviewProviderError ? error.code : "provider_unavailable");
+  } finally { clearTimeout(timer); }
+  const output = aiReviewOutputSchema.safeParse(raw.output);
+  if (!output.success) return failed("output_invalid", raw.usage);
+  const { findings, dropped } = validateAiReviewFindings(output.data.findings, plan);
+  return {
+    status: "reviewed", provider: input.provider.id, model, tier: plan.tier, summary: output.data.summary,
+    verdict: aiReviewVerdict(findings), findings, droppedFindings: dropped,
+    reviewedFiles: plan.files.map(file => file.path), stripped: plan.stripped, usage: raw.usage
+  };
+}
+
+// --- Coupling to merge risk ---
+
+/**
+ * The merge risk raise a linked review contributes: a critical finding lifts the floor to threshold + 1,
+ * the least that fails the threshold gate. Not 100: the review is one model's opinion, the check text
+ * should not read as maximal risk, and a human override still clears it like any threshold failure.
+ * At threshold 100 nothing can exceed the threshold, so a linked review cannot block either. Null when
+ * there is no critical finding. The caller passes it only when aiReviewLinkApplies.
+ */
+export function aiReviewRaise(result: AiReviewResult, threshold: number): MergeRiskRaise | null {
+  if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) throw new Error("ai review: threshold must be an integer from 0 through 100");
+  if (result.status !== "reviewed") return null;
+  const critical = result.findings.find(finding => finding.severity === "critical");
+  if (!critical) return null;
+  return { signal: "ai-review", evidence: `${critical.path}:${critical.line} ${critical.title}`, floor: Math.min(100, threshold + 1) };
+}
+
+/**
+ * Whether a linked review still holds a head back from auto-merge: the link applies and the head has no
+ * completed review. A not_reviewed outcome is complete (nothing reviewable; merge risk still scores the
+ * diff); a failed one or none at all is not, and fails closed.
+ */
+export function aiReviewAwaited(settings: Pick<MergeRiskSettings, "mode" | "aiReview">, review: { status: AiReviewResult["status"] } | null): boolean {
+  return aiReviewLinkApplies(settings) && (review === null || review.status === "failed");
+}
+
+// --- Check rendering ---
+
+export type AiReviewAnnotation = {
+  path: string; start_line: number; end_line: number;
+  annotation_level: "failure" | "warning" | "notice"; title: string; message: string;
+};
+export type AiReviewCheckOutput = { conclusion: "neutral"; title: string; summary: string; text: string; annotations: AiReviewAnnotation[] };
+
+const CHECK_TITLE_MAX = 255;
+const CHECK_OUTPUT_MAX = 65_535;
+const ANNOTATION_MESSAGE_MAX = 4_000;
+const LEVEL: Record<AiReviewSeverity, AiReviewAnnotation["annotation_level"]> = { critical: "failure", warning: "warning", suggestion: "notice" };
+
+const SKIP_LABEL: Record<AiReviewSkipReason, string> = {
+  no_reviewable_changes: "no reviewable changes",
+  incomplete_diff: "incomplete diff",
+  diff_too_large: "diff too large",
+  daily_cap_reached: "daily review cap reached"
+};
+
+// Model and diff text is public on the PR and rendered as markdown: merge-risk.ts's cell neutralises it.
+const inline = cell;
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function counts(findings: AiReviewFinding[]): string {
+  const of = (level: AiReviewSeverity) => findings.filter(finding => finding.severity === level).length;
+  return [[of("critical"), "critical", "critical"], [of("warning"), "warning", "warnings"], [of("suggestion"), "suggestion", "suggestions"]]
+    .filter(([count]) => (count as number) > 0).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`).join(", ");
+}
+
+/** The "Bugspray / AI review" check: always neutral. Annotations are all of them; the publisher batches by 50. */
+export function renderAiReviewCheck(result: AiReviewResult): AiReviewCheckOutput {
+  const advisory = "Advisory second opinion from a model; this check never fails a pull request.";
+  if (result.status === "not_reviewed" || result.status === "failed") {
+    const label = result.status === "failed" ? "review failed" : SKIP_LABEL[result.reason];
+    const detail = result.status === "failed" ? `The model review did not complete (${result.reason}). Nothing was concluded about this diff.` : `${inline(result.detail, 300)}.`;
+    const text = result.status === "failed"
+      ? `Model: \`${inline(result.model, 120)}\` (${result.tier} tier, ${inline(result.provider, 60)}).`
+      : result.stripped.length ? `Left out as noise: ${plural(result.stripped.length, "file")}.` : "";
+    return { conclusion: "neutral", title: `AI review · not reviewed: ${label}`.slice(0, CHECK_TITLE_MAX), summary: `${detail}\n\n${advisory}`.slice(0, CHECK_OUTPUT_MAX), text, annotations: [] };
+  }
+  const title = `AI review · ${result.findings.length ? counts(result.findings) : "no concerns"}`.slice(0, CHECK_TITLE_MAX);
+  const summary = [result.summary ? inline(result.summary, AI_REVIEW_LIMITS.summary) : null, advisory].filter(Boolean).join("\n\n").slice(0, CHECK_OUTPUT_MAX);
+  const rows = result.findings.map(finding => `| ${finding.severity} | \`${inline(finding.path, 160)}:${finding.line}\` | ${inline(finding.title, AI_REVIEW_LIMITS.title)} |`);
+  const text = [
+    `Model: \`${inline(result.model, 120)}\` (${result.tier} tier, ${inline(result.provider, 60)}). Reviewed ${plural(result.reviewedFiles.length, "file")}` +
+      `${result.stripped.length ? `; left out ${plural(result.stripped.length, "noise file")}` : ""}. Tokens: ${result.usage.promptTokens} in, ${result.usage.completionTokens} out.`,
+    result.droppedFindings ? `${plural(result.droppedFindings, "finding")} that did not point at a changed line ${result.droppedFindings === 1 ? "was" : "were"} discarded.` : null,
+    rows.length ? ["| Severity | Location | Finding |", "| --- | --- | --- |", ...rows].join("\n") : null
+  ].filter(Boolean).join("\n\n").slice(0, CHECK_OUTPUT_MAX);
+  const annotations = result.findings.map(finding => ({
+    path: finding.path, start_line: finding.line, end_line: finding.line, annotation_level: LEVEL[finding.severity],
+    title: finding.title.slice(0, CHECK_TITLE_MAX), message: (finding.body || finding.title).slice(0, ANNOTATION_MESSAGE_MAX)
+  }));
+  return { conclusion: "neutral", title, summary, text, annotations };
+}
