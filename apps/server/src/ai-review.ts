@@ -66,6 +66,8 @@ export type AiReviewVerdict = "no_concerns" | "concerns" | "critical";
 /** What the model must return. Strict: an unknown key, an over-long string or a 21st finding rejects it all. */
 export const aiReviewModelOutputSchema = z.object({
   summary: z.string().trim().max(AI_REVIEW_LIMITS.summary),
+  risk: z.number().int().min(0).max(100),
+  riskReason: z.string().trim().max(AI_REVIEW_LIMITS.riskReason),
   verdict: z.enum(["no_concerns", "concerns", "critical"]),
   findings: z.array(z.object({
     severity,
@@ -183,6 +185,8 @@ export type AiReviewUsage = { promptTokens: number; completionTokens: number };
 export type AiReviewResult =
   | {
     status: "reviewed"; provider: string; model: string; tier: AiReviewTier; summary: string; verdict: AiReviewVerdict;
+    /** 0-100, from aiReviewRisk: the model's score, never below what its surviving findings imply. */
+    risk: number; riskReason: string;
     findings: AiReviewFinding[]; droppedFindings: number; reviewedFiles: string[]; stripped: AiReviewStripped[]; usage: AiReviewUsage;
   }
   | { status: "not_reviewed"; reason: AiReviewSkipReason; detail: string; stripped: AiReviewStripped[] }
@@ -204,6 +208,19 @@ export function aiReviewVerdict(findings: Pick<AiReviewFinding, "severity">[]): 
   if (findings.some(finding => finding.severity === "critical")) return "critical";
   if (findings.some(finding => finding.severity === "warning")) return "concerns";
   return "no_concerns";
+}
+
+/** The least risk a surviving finding implies, so a score cannot contradict its own findings. */
+export const AI_REVIEW_RISK_FLOOR: Readonly<Record<AiReviewSeverity, number>> = Object.freeze({ critical: 86, warning: 31, suggestion: 0 });
+
+/**
+ * The published risk: the model's 0-100 score, raised to the floor of its most severe surviving finding.
+ * Only raised, never lowered: a finding dropped as unanchored does not argue the score down, and a model
+ * that scores a risky area high without a line to cite is still heard.
+ */
+export function aiReviewRisk(modelRisk: number, findings: Pick<AiReviewFinding, "severity">[]): number {
+  const score = Number.isFinite(modelRisk) ? Math.min(100, Math.max(0, Math.round(modelRisk))) : 0;
+  return findings.reduce((risk, finding) => Math.max(risk, AI_REVIEW_RISK_FLOOR[finding.severity]), score);
 }
 
 /**
@@ -266,6 +283,7 @@ export async function runAiReview(input: AiReviewInput): Promise<AiReviewResult>
   const { findings, dropped } = validateAiReviewFindings(output.data.findings, plan);
   return {
     status: "reviewed", provider: input.provider.id, model, tier: plan.tier, summary: output.data.summary,
+    risk: aiReviewRisk(output.data.risk, findings), riskReason: output.data.riskReason,
     verdict: aiReviewVerdict(findings), findings, droppedFindings: dropped,
     reviewedFiles: plan.files.map(file => file.path), stripped: plan.stripped, usage: raw.usage
   };
@@ -331,6 +349,11 @@ function counts(findings: AiReviewFinding[]): string {
 // An annotation title is one line of printable text.
 const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
 
+/** The band the system prompt defines for a score. */
+export function aiReviewRiskBand(risk: number): "trivial" | "low" | "moderate" | "high" | "severe" {
+  return risk <= 10 ? "trivial" : risk <= 30 ? "low" : risk <= 60 ? "moderate" : risk <= 85 ? "high" : "severe";
+}
+
 /** The "Bugspray / AI review" check output. Annotations are all of them; the publisher batches by 50. */
 export function renderAiReviewCheck(result: AiReviewResult): AiReviewCheckOutput {
   const advisory = "Advisory second opinion from a model; this check never fails a pull request.";
@@ -342,8 +365,10 @@ export function renderAiReviewCheck(result: AiReviewResult): AiReviewCheckOutput
       : result.stripped.length ? `Left out as noise: ${plural(result.stripped.length, "file")}.` : "";
     return { title: `AI review · not reviewed: ${label}`.slice(0, CHECK_TITLE_MAX), summary: `${detail}\n\n${advisory}`.slice(0, CHECK_OUTPUT_MAX), ...(text ? { text } : {}), annotations: [] };
   }
-  const title = `AI review · ${result.findings.length ? counts(result.findings) : "no concerns"}`.slice(0, CHECK_TITLE_MAX);
-  const summary = [result.summary ? inline(result.summary, AI_REVIEW_LIMITS.summary) : null, advisory].filter(Boolean).join("\n\n").slice(0, CHECK_OUTPUT_MAX);
+  const title = `AI review · risk ${result.risk}/100 · ${result.findings.length ? counts(result.findings) : "no concerns"}`.slice(0, CHECK_TITLE_MAX);
+  const reason = result.riskReason ? ` ${inline(result.riskReason, AI_REVIEW_LIMITS.riskReason)}` : "";
+  const summary = [`**Risk ${result.risk}/100** (${aiReviewRiskBand(result.risk)}).${reason}`, result.summary ? inline(result.summary, AI_REVIEW_LIMITS.summary) : null,
+    "This score is the model's own and is separate from the Bugspray merge risk score.", advisory].filter(Boolean).join("\n\n").slice(0, CHECK_OUTPUT_MAX);
   const rows = result.findings.map(finding => `| ${finding.severity} | \`${inline(finding.path, 160)}:${finding.line}\` | ${inline(finding.title, AI_REVIEW_LIMITS.title)} |`);
   const text = [
     `Model: \`${inline(result.model, 120)}\` (${result.tier} tier, ${inline(result.provider, 60)}). Reviewed ${plural(result.reviewedFiles.length, "file")}` +

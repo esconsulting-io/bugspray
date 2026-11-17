@@ -15,6 +15,9 @@ export type AiReviewRecord = {
   reason: string | null;
   verdict: "no_concerns" | "concerns" | "critical" | null;
   summary: string | null;
+  /** 0-100; null for not_reviewed and failed outcomes and rows recorded before migration 0061. */
+  risk: number | null;
+  riskReason: string | null;
   findings: AiReviewFinding[];
   provider: string | null;
   model: string | null;
@@ -33,21 +36,22 @@ const nullableCount = z.coerce.number().int().nonnegative().nullable();
 const rowSchema = z.object({
   repository: z.string(), pull_request_number: z.coerce.number().int().positive(), head_sha: sha,
   status: z.enum(["reviewed", "not_reviewed", "failed"]), reason: z.string().nullable(),
-  verdict: z.enum(["no_concerns", "concerns", "critical"]).nullable(), summary: z.string().nullable(), findings_json: z.string(),
+  verdict: z.enum(["no_concerns", "concerns", "critical"]).nullable(), summary: z.string().nullable(),
+  risk: z.coerce.number().int().min(0).max(100).nullable(), risk_reason: z.string().nullable(), findings_json: z.string(),
   provider: z.string().nullable(), model: z.string().nullable(), tier: z.enum(["small", "large"]).nullable(),
   prompt_tokens: nullableCount, completion_tokens: nullableCount, created_at: z.string(), updated_at: z.string()
 });
 
 function parseRow(raw: Record<string, unknown> | undefined): AiReviewRecord | null {
   if (!raw) return null;
-  const row = rowSchema.safeParse({ ...raw, prompt_tokens: raw.prompt_tokens ?? null, completion_tokens: raw.completion_tokens ?? null });
+  const row = rowSchema.safeParse({ ...raw, prompt_tokens: raw.prompt_tokens ?? null, completion_tokens: raw.completion_tokens ?? null, risk: raw.risk ?? null, risk_reason: raw.risk_reason ?? null });
   if (!row.success) return null;
   let findings: AiReviewFinding[];
   try { findings = z.array(findingSchema).parse(JSON.parse(row.data.findings_json)); } catch { return null; }
   const r = row.data;
   return {
     repository: r.repository, pr: r.pull_request_number, headSha: r.head_sha, status: r.status, reason: r.reason, verdict: r.verdict,
-    summary: r.summary, findings, provider: r.provider, model: r.model, tier: r.tier,
+    summary: r.summary, risk: r.risk, riskReason: r.risk_reason, findings, provider: r.provider, model: r.model, tier: r.tier,
     promptTokens: r.prompt_tokens, completionTokens: r.completion_tokens, createdAt: r.created_at, updatedAt: r.updated_at
   };
 }
@@ -98,14 +102,14 @@ export function createAiReviewStore(store: SuiteRegistryStore, now: () => number
       const called = result.status === "not_reviewed" ? null : result;
       const usage = reviewed?.usage ?? (result.status === "failed" ? result.usage : null);
       await store.batch([{
-        sql: `INSERT INTO ai_reviews (repository,pull_request_number,head_sha,status,reason,verdict,summary,findings_json,provider,model,tier,prompt_tokens,completion_tokens,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        sql: `INSERT INTO ai_reviews (repository,pull_request_number,head_sha,status,reason,verdict,summary,risk,risk_reason,findings_json,provider,model,tier,prompt_tokens,completion_tokens,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT (repository,pull_request_number,head_sha) DO UPDATE SET status=excluded.status,reason=excluded.reason,verdict=excluded.verdict,
-            summary=excluded.summary,findings_json=excluded.findings_json,provider=excluded.provider,model=excluded.model,tier=excluded.tier,
+            summary=excluded.summary,risk=excluded.risk,risk_reason=excluded.risk_reason,findings_json=excluded.findings_json,provider=excluded.provider,model=excluded.model,tier=excluded.tier,
             prompt_tokens=excluded.prompt_tokens,completion_tokens=excluded.completion_tokens,created_at=excluded.created_at,updated_at=excluded.updated_at`,
         values: [
           repository.toLowerCase(), pr, headSha, result.status, result.status === "reviewed" ? null : result.reason,
-          reviewed?.verdict ?? null, reviewed?.summary ?? null, JSON.stringify(reviewed?.findings ?? []),
+          reviewed?.verdict ?? null, reviewed?.summary ?? null, reviewed?.risk ?? null, reviewed?.riskReason ?? null, JSON.stringify(reviewed?.findings ?? []),
           called?.provider ?? null, called?.model ?? null, called?.tier ?? null,
           usage?.promptTokens ?? null, usage?.completionTokens ?? null, time, time
         ]

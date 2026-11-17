@@ -25,12 +25,12 @@ const linearReader: LinearIssueReader = { issueByKey: async () => ({ identifier:
 const file = "apps/web/src/export.tsx";
 const patch = "@@ -0,0 +1,3 @@\n+const a = 1;\n+export function f(x) { return x.y; }\n+export default f;";
 const critical = { severity: "critical", path: file, line: 2, title: "Null dereference", body: "x may be undefined here." } as const;
-const answer = (findings: object[]) => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ summary: "Checked.", verdict: "concerns", findings }) } }],
+const answer = (findings: object[]) => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ summary: "Checked.", risk: 40, riskReason: "Touches a shared helper.", verdict: "concerns", findings }) } }],
   usage: { prompt_tokens: 900, completion_tokens: 60, total_tokens: 960 } });
 
 function world(options: { mode?: MergeRiskMode; aiReview?: AiReviewSettings; planned?: boolean; ai?: boolean; dailyCap?: number; rescoreFails?: boolean } = {}) {
   const db = new DatabaseSync(":memory:");
-  for (const migration of ["0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0058_merge_risk_ai_review_settings.sql", "0059_ai_reviews.sql", "0060_ai_review_claims.sql"]) {
+  for (const migration of ["0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0058_merge_risk_ai_review_settings.sql", "0059_ai_reviews.sql", "0060_ai_review_claims.sql", "0061_ai_review_risk.sql"]) {
     db.exec(readFileSync(new URL(`../../../migrations/${migration}`, import.meta.url), "utf8"));
   }
   db.prepare(`INSERT INTO merge_risk_settings (repository,mode,threshold,allowed_linear_team_keys,ai_review,version,update_token,updated_by,updated_at)
@@ -116,7 +116,7 @@ try {
     assert.equal(w.merges(), 1, "the eligible head merges without waiting for the review");
     const scored = w.completed().length;
     assert.equal(await w.runner.run(42, candidate), "reviewed");
-    assert.deepEqual(w.titles(), ["in_progress", "AI review · 1 critical"], "in progress, then the result");
+    assert.deepEqual(w.titles(), ["in_progress", "AI review · risk 86/100 · 1 critical"], "in progress, then the result");
     const result = w.published[1];
     assert.ok(result.status === "completed" && result.output.annotations[0].annotation_level === "failure" && result.output.annotations[0].start_line === 2);
     assert.deepEqual(await w.read().then(r => [r?.status, r?.verdict, r?.model]), ["reviewed", "critical", "@cf/openai/gpt-oss-120b"]);
@@ -133,7 +133,7 @@ try {
     await w.mergeRisk.onSuitesPublished(42, candidate, "passed");
     const scored = w.completed().length;
     assert.equal(await w.runner.run(42, candidate), "reviewed");
-    assert.deepEqual(w.titles(), ["in_progress", "AI review · 1 critical"]);
+    assert.deepEqual(w.titles(), ["in_progress", "AI review · risk 86/100 · 1 critical"]);
     assert.equal(w.completed().length, scored);
     assert.ok(!w.completed()[0].result.reasons.some(r => r.signal.includes("ai-review")));
   }
@@ -171,7 +171,7 @@ try {
     const outcomes = await Promise.all([w.runner.run(42, candidate), w.runner.run(42, candidate)]);
     assert.deepEqual(outcomes.sort(), ["claimed_elsewhere", "reviewed"], "a duplicate delivery does not review twice");
     assert.equal(w.models.length, 2, "one failed call and one retry");
-    assert.equal(w.titles().at(-1), "AI review · no concerns");
+    assert.equal(w.titles().at(-1), "AI review · risk 40/100 · no concerns");
     assert.equal(await w.runner.run(42, candidate), "already_reviewed");
   }
 
