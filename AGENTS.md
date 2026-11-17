@@ -8,6 +8,10 @@
 - This repository uses `origin` for its remote workflow. Push task branches and open pull requests against `main`; never push implementation commits directly to `main`.
 - `CONCEPTS.md` defines shared domain vocabulary; `docs/solutions/` stores searchable past solutions and practices by category with YAML frontmatter such as `module`, `tags`, and `problem_type`.
 
+## UI Review Before Push
+
+- Before pushing or handing off a user-facing UI change, follow the [Bugspray UI review skill](plugins/bugspray/skills/review-ui-before-push/SKILL.md) on the affected screen and report the result.
+
 ## Cloud QA Automation Instructions
 
 - `docs/cloud-agent-instructions.md` is the canonical paste-ready prompt for the scheduled Cursor cloud QA automation against Syncly Next.
