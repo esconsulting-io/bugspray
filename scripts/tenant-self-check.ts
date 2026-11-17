@@ -134,6 +134,12 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
   assert.equal(fixConfig.vars.BUGSPRAY_FIX_REPOSITORY, "https://github.com/example/product");
   assert.equal(fixConfig.vars.BUGSPRAY_FIX_BASE_BRANCH, "develop");
   assert.equal(fixConfig.vars.BUGSPRAY_CURSOR_API_KEY, undefined, "Provider secrets never enter generated configuration");
+  // Automatic PRs alone bind Workers AI for the AI review, without opting suite planning into the model.
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, automaticPrEnabled: true } });
+  assert.equal(run("config", "--", externalId).status, 0);
+  const reviewOnly = readConfig(generated(externalId));
+  assert.deepEqual(reviewOnly.ai, { binding: "AI" });
+  assert.equal(reviewOnly.vars.BUGSPRAY_SUITE_HOSTED_AI_ENABLED, undefined);
   save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, automaticPrEnabled: true, hostedAiEnabled: true } });
   assert.equal(run("config", "--", externalId).status, 0);
   const automatic = readConfig(generated(externalId));

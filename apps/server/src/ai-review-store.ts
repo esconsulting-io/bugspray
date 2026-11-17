@@ -60,9 +60,33 @@ export function aiReviewDayStart(now: number): string {
 
 export type AiReviewStore = ReturnType<typeof createAiReviewStore>;
 
+/** A claim older than this is stale: its holder outlived the review's own time limit and the publishes around it. */
+export const AI_REVIEW_CLAIM_STALE_MS = 5 * 60_000;
+const CLAIM_RETENTION_MS = 24 * 60 * 60_000;
+
 export function createAiReviewStore(store: SuiteRegistryStore, now: () => number = Date.now) {
   const where = "repository=? AND pull_request_number=? AND head_sha=?";
+  const iso = (offsetMs = 0) => new Date(now() - offsetMs).toISOString();
   return {
+    /**
+     * Claims the head's review for this caller (migration 0060): false while another caller holds a claim
+     * that is not yet stale, so a duplicate delivery never runs a second model call beside the first.
+     */
+    async claim(repository: string, pr: number, headSha: string, staleMs = AI_REVIEW_CLAIM_STALE_MS): Promise<boolean> {
+      const token = crypto.randomUUID(), key = [repository.toLowerCase(), pr, headSha];
+      await store.batch([
+        { sql: "DELETE FROM ai_review_claims WHERE claimed_at<?", values: [iso(CLAIM_RETENTION_MS)] },
+        { sql: `INSERT INTO ai_review_claims (repository,pull_request_number,head_sha,claim,claimed_at) VALUES (?,?,?,?,?)
+          ON CONFLICT (repository,pull_request_number,head_sha) DO UPDATE SET claim=excluded.claim,claimed_at=excluded.claimed_at WHERE ai_review_claims.claimed_at<?`,
+        values: [...key, token, iso(), iso(staleMs)] }
+      ]);
+      const [row] = await store.all(`SELECT claim FROM ai_review_claims WHERE ${where}`, key);
+      return row?.claim === token;
+    },
+    /** Gives the head's claim up, e.g. after a failed review, so its retry can take it at once. */
+    async release(repository: string, pr: number, headSha: string): Promise<void> {
+      await store.batch([{ sql: `DELETE FROM ai_review_claims WHERE ${where}`, values: [repository.toLowerCase(), pr, headSha] }]);
+    },
     async read(repository: string, pr: number, headSha: string): Promise<AiReviewRecord | null> {
       return parseRow((await store.all(`SELECT * FROM ai_reviews WHERE ${where}`, [repository.toLowerCase(), pr, headSha]))[0]);
     },

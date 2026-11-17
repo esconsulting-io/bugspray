@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { computeMergeRisk, mergeRiskEligibility, type MergeRiskResult } from "./merge-risk.js";
 import {
-  MERGE_RISK_CHECK, MERGE_RISK_REASONS_MAX, directMergeRiskActions, mergeRiskCheckOutput, mergeRiskOperationSchema, mergeRiskResultForCheck, mergeRiskTicketForCheck,
+  AI_REVIEW_DIFF_PAGE_BYTES, MERGE_RISK_CHECK, MERGE_RISK_REASONS_MAX, aiReviewDiffPageSchema, directMergeRiskActions, mergeRiskCheckOutput, mergeRiskOperationSchema, mergeRiskResultForCheck, mergeRiskTicketForCheck,
   type MergeRiskCheckOperation
 } from "./merge-risk-github.js";
 import { MERGE_RISK_APP_ID, MERGE_RISK_CANDIDATE as candidate, MERGE_RISK_INSTALLATION, MERGE_RISK_REPOSITORY, fakeMergeRiskGitHub, mergeRiskAppConfig } from "./merge-risk-fixture.js";
@@ -32,10 +32,23 @@ for (const [label, value] of [
   ["the Linear issue title", { ...completed(), ticket: { ...ticket, issueTitle: "Private roadmap item" } }],
   ["a control character in evidence", { ...completed(), result: { ...mergeRiskResultForCheck(engine), reasons: mergeRiskResultForCheck(engine).reasons.map((r, i) => i ? r : { ...r, evidence: "a\nb" }) } }],
   ["too many reasons", { ...completed(), result: { score: 0, impact: 0, testConfidence: 0, floor: 0, reasons: Array.from({ length: MERGE_RISK_REASONS_MAX + 1 }, () => ({ signal: "size", evidence: "x", points: 0 })) } }],
-  ["a free-text cause", { kind: "merge-risk-check", pr: 42, candidate, state: "unavailable", cause: "Token ghs_123 expired" }]
+  ["a free-text cause", { kind: "merge-risk-check", pr: 42, candidate, state: "unavailable", cause: "Token ghs_123 expired" }],
+  ["a diff page past the AI review's 300 files", { kind: "pr-diff", pr: 42, candidate, page: 4 }],
+  ["a diff read without its head", { kind: "pr-diff", pr: 42, page: 1 }],
+  ["an AI review wait that is not true", { ...completed(), aiReviewAwaited: false }]
 ] as const) {
   assert.equal(mergeRiskOperationSchema.safeParse(value).success, false, `${label} is refused`);
 }
+
+// A linked AI review that has not completed holds an otherwise eligible head, and says so; the wait must be declared to be claimed.
+const waiting = completed(computeMergeRisk({ files: [{ path: "docs/a.md", status: "modified", additions: 1, deletions: 0 }], suites: { state: "passed" } }));
+assert.deepEqual(mergeRiskEligibility({ score: 0, threshold: 30, suites: { state: "passed" }, ticket, override: false, aiReviewAwaited: true }), { eligible: false, failedGate: "ai_review" });
+assert.deepEqual(mergeRiskEligibility({ score: 70, threshold: 30, suites: { state: "passed" }, ticket, override: false, aiReviewAwaited: true }), { eligible: false, failedGate: "threshold" }, "a human decision comes first");
+const awaitedCheck = { ...waiting, aiReviewAwaited: true as const, eligibility: { eligible: false, failedGate: "ai_review" as const } };
+assert.equal(mergeRiskOperationSchema.safeParse(awaitedCheck).success, true);
+assert.match(mergeRiskCheckOutput(awaitedCheck).title, /^Merge risk \d+\/100 · waiting for AI review$/);
+assert.match(mergeRiskCheckOutput(awaitedCheck).summary, /Waiting for AI review: auto-merge waits for the Bugspray \/ AI review check/);
+assert.match(mergeRiskCheckOutput(awaitedCheck).text ?? "", / eligible=false /, "the merge marker reads not eligible, so the broker refuses to merge");
 
 // --- Bounding helpers keep the score explainable and nothing private. ---
 const many: MergeRiskResult = { score: 0, impact: 0, testConfidence: 0, floor: 0,
@@ -71,6 +84,17 @@ try {
   assert.ok(github.state.calls.some(c => c.endsWith("/pulls/42/files?per_page=100&page=1")));
   assert.deepEqual(github.state.tokens.map(t => t.permissions), [{ pull_requests: "read" }, { pull_requests: "read" }], "reads only read pull requests");
   assert.ok(github.state.tokens.every(t => JSON.stringify(t.repository_ids) === JSON.stringify([MERGE_RISK_REPOSITORY.id])), "every token is scoped to the one repository");
+
+  // The AI review's diff read: patches for the current head only, lockfile and minified patches left out, an oversize page refused.
+  github.state.files.push({ filename: "pnpm-lock.yaml", status: "modified", additions: 400, deletions: 10, patch: "@@ -1 +1 @@\n-a\n+b" });
+  const diff = aiReviewDiffPageSchema.parse(await actions({ kind: "pr-diff", pr: 42, candidate, page: 1 }, signal));
+  assert.equal(diff.status, "ok");
+  assert.deepEqual(diff.status === "ok" && diff.files.map(f => [f.filename, typeof f.patch]), [["apps/web/src/export.tsx", "string"], ["docs/export.md", "string"], ["pnpm-lock.yaml", "undefined"]]);
+  await assert.rejects(actions({ kind: "pr-diff", pr: 42, candidate: "f".repeat(40), page: 1 }, signal), /merge_risk_pr_not_current/, "a head that moved on reads no diff");
+  github.state.files.push({ filename: "src/huge.ts", status: "added", additions: 1, deletions: 0, patch: "x".repeat(AI_REVIEW_DIFF_PAGE_BYTES) });
+  assert.equal(aiReviewDiffPageSchema.parse(await actions({ kind: "pr-diff", pr: 42, candidate, page: 1 }, signal)).status, "too_large");
+  github.state.files.splice(2);
+  github.state.tokens.length = 0;
 
   // A foreign App's check of the same name is never touched.
   github.state.checks.push({ id: 1, name: MERGE_RISK_CHECK, external_id: externalId, status: "in_progress", conclusion: null, head_sha: candidate, appId: 99 });

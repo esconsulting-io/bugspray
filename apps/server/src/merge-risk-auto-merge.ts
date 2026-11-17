@@ -38,7 +38,8 @@ export async function publishMergeRiskDecision(options: {
   if (autoMerge && check.eligibility.failedGate === "threshold") {
     const login = options.override !== undefined ? options.override : await readOverride(autoMerge, check.pr, check.candidate, signal);
     if (login) {
-      const eligibility = mergeRiskEligibility({ score: check.result.score, threshold: check.threshold, suites: { state: check.suites }, ticket: check.ticket, override: true });
+      const eligibility = mergeRiskEligibility({ score: check.result.score, threshold: check.threshold, suites: { state: check.suites }, ticket: check.ticket, override: true,
+        aiReviewAwaited: check.aiReviewAwaited === true });
       check = { ...check, eligibility, override: { login } };
     }
   }

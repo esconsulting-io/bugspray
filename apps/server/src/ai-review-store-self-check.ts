@@ -10,7 +10,8 @@ import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
-const migration = await readFile(new URL("../../../migrations/0059_ai_reviews.sql", import.meta.url), "utf8");
+const migration = (await Promise.all(["0059_ai_reviews.sql", "0060_ai_review_claims.sql"]
+  .map(file => readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8")))).join("\n");
 const head = "a".repeat(40), other = "b".repeat(40), third = "c".repeat(40);
 const finding = { severity: "critical", path: "src/a.ts", line: 3, title: "Null deref", body: "x may be null" } as const;
 const reviewed: AiReviewResult = {
@@ -61,6 +62,19 @@ async function checkStore(store: SuiteRegistryStore, label: string) {
   await assert.rejects(() => reviews.record("acme/app", 9, "short", reviewed), /head SHA/);
   await assert.rejects(() => store.batch([{ sql: "INSERT INTO ai_reviews (repository,pull_request_number,head_sha,status,created_at,updated_at) VALUES ('acme/app',1,?, 'maybe','t','t')", values: [head] }]),
     `${label}: the table rejects unknown statuses`);
+  // One in-flight review per head: a second claim fails until the first is released or goes stale.
+  assert.equal(await reviews.claim("Acme/App", 10, head), true, `${label}: the first claim wins`);
+  assert.equal(await reviews.claim("acme/app", 10, head), false, `${label}: a duplicate delivery does not`);
+  assert.equal(await reviews.claim("acme/app", 10, other), true, "another head is claimed independently");
+  await reviews.release("acme/app", 10, head);
+  assert.equal(await reviews.claim("acme/app", 10, head), true, `${label}: a released claim can be taken again`);
+  now += 5 * 60_000 + 1;
+  assert.equal(await reviews.claim("acme/app", 10, head), true, `${label}: a stale claim is taken over`);
+  now += 25 * 60 * 60_000;
+  await reviews.claim("acme/app", 11, head);
+  assert.equal((await store.all("SELECT COUNT(*) AS count FROM ai_review_claims", []))[0]?.count, 1, `${label}: day-old claims are pruned`);
+  now -= 25 * 60 * 60_000 + 5 * 60_000 + 1;
+
   // A row that no longer satisfies the contract reads as absent rather than as a review.
   await store.batch([{ sql: "UPDATE ai_reviews SET findings_json='[{\"severity\":\"blocker\"}]' WHERE pull_request_number=9", values: [] }]);
   assert.equal(await reviews.read("acme/app", 9, head), null);
@@ -81,4 +95,4 @@ try {
   await checkStore(createD1SuiteRegistryStore(proxy.env.DB), "D1");
 } finally { await proxy.dispose(); await rm(directory, { recursive: true, force: true }); }
 
-console.log("AI review store self-check passed: SQLite and D1 round-trip, one row per head, daily count");
+console.log("AI review store self-check passed: SQLite and D1 round-trip, one row per head, daily count, one claim per head");

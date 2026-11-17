@@ -515,7 +515,10 @@ function renderConfig(manifest: TenantManifest) {
       migrations_dir: "../../migrations"
     }],
     r2_buckets: [{ binding: "ARTIFACTS", bucket_name: manifest.artifactsBucket }],
-    ...(manifest.suiteInventory?.hostedAiEnabled ? { ai: { binding: "AI" } } : {}),
+    // Workers AI serves suite planning (hostedAiEnabled) and the "Bugspray / AI review" of every automatic-PR
+    // tenant. The binding alone runs nothing: suite planning still needs its own opt-in var, and the review
+    // its repository's merge risk settings.
+    ...(manifest.suiteInventory?.hostedAiEnabled || manifest.suiteInventory?.automaticPrEnabled ? { ai: { binding: "AI" } } : {}),
     queues: {
       producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }, { binding: "SLACK_ACTION_QUEUE", queue: manifest.slackQueue }],
       consumers: [{

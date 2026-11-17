@@ -24,10 +24,14 @@ import { failureCode } from "./automatic-pr-evidence.js";
 import { githubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { directMergeRiskActions, type MergeRiskActions } from "./merge-risk-github.js";
 import { createMergeRiskPublisher, withMergeRisk } from "./merge-risk-runtime.js";
-import { mergeRiskCoverageWakes } from "./merge-risk-heads.js";
+import { createMergeRiskHeads, mergeRiskCoverageWakes } from "./merge-risk-heads.js";
 import { workerMergeRiskMergeActions, workerMergeRiskRoute } from "./merge-risk-auto-merge.js";
 import { createLinearIssueReader } from "./merge-risk-ticket.js";
 import { linearApiUrl, workerLinearAuthorization } from "./worker-linear.js";
+import { createAiReviewPublisher, directAiReviewActions, type AiReviewActions } from "./ai-review-github.js";
+import { createAiReviewStore } from "./ai-review-store.js";
+import { createAiReviewRunner } from "./ai-review-runtime.js";
+import type { WorkersAiReviewInvoker } from "./ai-review.js";
 
 // Only the automatic runner uses this projection: the reviewed main policy's observation inventory decides
 // which Records-workflow suites (the standing job, named registered-suites or formerly records-preview, or opt-in
@@ -66,11 +70,32 @@ async function workerRegisteredSuiteActions(env: BugsprayBindings, policy: Regis
 function workerMergeRiskActions(env: BugsprayBindings, connection: { installationId: number; repository: GitHubRepositoryRef }): Promise<MergeRiskActions | undefined> {
   return workerMergeRiskRoute(env, connection, "/internal/github/merge-risk", directMergeRiskActions);
 }
+/**
+ * The Workers AI transport for the AI review, as suite planning uses it; undefined without an `AI` binding,
+ * which the review then reports as "not reviewed: AI unavailable". The review provider races the call
+ * against its own abort signal.
+ */
+function workerAiReviewInvoke(env: BugsprayBindings): WorkersAiReviewInvoker | undefined {
+  const ai = env.AI; if (!ai) return undefined;
+  return (model, body, signal) => { signal.throwIfAborted(); return ai.run(model, body); };
+}
+/**
+ * Merge risk for the gated repository, with its AI review: a scored head with a valid planned ticket is
+ * queued for review ("ai-review"), and the runner re-scores the head through merge risk when linked.
+ */
 async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof createD1SuiteRegistryStore>, connection: { installationId: number; repository: GitHubRepositoryRef }, repository: string) {
   try {
     const actions = await workerMergeRiskActions(env, connection); if (!actions) return undefined;
-    return createMergeRiskPublisher({ actions, store, repositoryId: connection.repository.id, repository, autoMerge: await workerMergeRiskMergeActions(env, connection),
-      linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }) });
+    const reviews = createAiReviewStore(store), repositoryId = connection.repository.id;
+    const mergeRisk = createMergeRiskPublisher({ actions, store, repositoryId, repository, autoMerge: await workerMergeRiskMergeActions(env, connection),
+      linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }),
+      aiReviews: reviews,
+      requestAiReview: (pr, candidate) => env.REPRO_QUEUE.send({ kind: "ai-review", tenantId: env.BUGSPRAY_TENANT_ID, repositoryId, pullRequestNumber: pr, candidate }) });
+    const reviewActions = await workerMergeRiskRoute<Parameters<AiReviewActions>[0]>(env, connection, "/internal/github/ai-review", directAiReviewActions);
+    const aiReview = reviewActions ? createAiReviewRunner({ actions, publisher: createAiReviewPublisher({ actions: reviewActions }), reviews,
+      heads: createMergeRiskHeads(store, repository), store, repository, invoke: workerAiReviewInvoke(env),
+      rescore: (pr, candidate) => mergeRisk.rescoreAiReview(pr, candidate) }) : undefined;
+    return { mergeRisk, aiReview };
   } catch (error) {
     console.warn("Merge risk check disabled for this pass", { kind: "merge_risk_setup_failed", cause: failureCode(error) });
     return undefined;
@@ -134,7 +159,7 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
   const planningBlockers = new Map<string,string[]>();
   // "Bugspray / merge risk" follows every successful suites publication, for both providers. It is best-effort:
   // it never changes what the suites check publishes, and a failed suites publication is not followed.
-  const mergeRisk = await workerMergeRisk(env, store, connection, scope.repository);
+  const { mergeRisk, aiReview } = await workerMergeRisk(env, store, connection, scope.repository) ?? {};
   const publish = withMergeRisk(provider.publish, mergeRisk);
   const flow = createAutomaticPrFlow(store, { ...provider, publish, installationId: connection.installationId, readInventory,
     // The full sweep also revisits merge-risk decisions: late overrides and retryable merge failures.
@@ -175,7 +200,7 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
       return value.status === "ready" && await planningDigest(await suitePlanningIdentity(value.input, value.policy)) === await planningDigest(plan.identity);
     }
   });
-  return { store, scope, provider, flow, display, mergeRisk, repositoryId: connection.repository.id };
+  return { store, scope, provider, flow, display, mergeRisk, aiReview, repositoryId: connection.repository.id };
 }
 export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWebhookEvent, eventName: string) {
   const repository = suiteRepositories(env).find(r => r.automaticPrPolicy.repositoryId === event.repositoryId);
@@ -239,6 +264,16 @@ export async function wakeMergeRiskCoverage(env: BugsprayBindings, raw: unknown)
       await env.REPRO_QUEUE.send({ kind: "merge-risk-coverage", tenantId: env.BUGSPRAY_TENANT_ID, repositoryId: wake.repositoryId, pullRequestNumber: wake.pr, candidate: wake.candidate });
     }
   } catch (error) { console.warn("Merge risk coverage wake unavailable", { kind: "merge_risk_coverage_wake_failed", cause: failureCode(error) }); }
+}
+
+/**
+ * The queued AI review for one head ("ai-review" message). `failed` asks the queue for a later retry; a
+ * thrown error (GitHub or D1 unavailable before anything was recorded) is retried by the consumer too.
+ */
+export async function runAiReviewForHead(env: BugsprayBindings, repositoryId: number, pr: number, candidate: string) {
+  const context = await repositoryContext(env, repositoryId);
+  if (!context?.aiReview || context.repositoryId !== repositoryId) return "disabled";
+  return context.aiReview.run(pr, candidate);
 }
 
 /** The queued coverage re-score for one head, through the same publisher the suites flow uses. */

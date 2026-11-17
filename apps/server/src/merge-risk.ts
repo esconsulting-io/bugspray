@@ -397,14 +397,15 @@ export function computeMergeRisk(input: MergeRiskInput): MergeRiskResult {
   return { score, impact, testConfidence, floor, reasons };
 }
 
-export type MergeRiskGate = "planned_ticket" | "suites" | "threshold";
+export type MergeRiskGate = "planned_ticket" | "suites" | "threshold" | "ai_review";
 
 export type MergeRiskEligibility = { eligible: boolean; failedGate: MergeRiskGate | null };
 
 /**
  * Whether a pull request may auto-merge. Gates run in order: a valid planned ticket, then passed
- * registered suites, then the score at or under the threshold. A human override bypasses only the
- * threshold gate; it never stands in for a ticket or a passing suite.
+ * registered suites, then the score at or under the threshold, then (only when the repository links the
+ * AI review to merge risk) a completed AI review. A human override bypasses only the threshold gate; it
+ * never stands in for a ticket, a passing suite or an awaited review.
  */
 export function mergeRiskEligibility({
   score,
@@ -412,16 +413,20 @@ export function mergeRiskEligibility({
   suites,
   ticket,
   override,
+  aiReviewAwaited = false,
 }: {
   score: number;
   threshold: number;
   suites: { state: MergeRiskSuiteState };
   ticket: { status: "valid" | string };
   override: boolean;
+  /** A linked AI review has not completed for this head (ai-review.ts aiReviewAwaited). */
+  aiReviewAwaited?: boolean;
 }): MergeRiskEligibility {
   if (ticket.status !== "valid") return { eligible: false, failedGate: "planned_ticket" };
   if (suites.state !== "passed") return { eligible: false, failedGate: "suites" };
   if (score > threshold && !override) return { eligible: false, failedGate: "threshold" };
+  if (aiReviewAwaited) return { eligible: false, failedGate: "ai_review" };
   return { eligible: true, failedGate: null };
 }
 
@@ -439,6 +444,7 @@ const GATE_LABEL: Record<MergeRiskGate, string> = {
   planned_ticket: "no valid planned ticket",
   suites: "registered suites did not pass",
   threshold: "score above threshold",
+  ai_review: "waiting for AI review",
 };
 
 // Check output is public on the PR and rendered as markdown: neutralise table, code and HTML syntax.
@@ -458,15 +464,19 @@ export function renderMergeRiskCheck(
   opts: { threshold?: number; override?: boolean; maxReasons?: number } = {}
 ): MergeRiskCheckOutput {
   const threshold = opts.threshold;
+  // Waiting for the AI review is not a human decision: the head merges once the review completes clean.
   const verdict = eligibility.eligible
     ? `eligible for auto-merge${opts.override && threshold !== undefined && result.score > threshold ? " (human override)" : ""}`
+    : eligibility.failedGate === "ai_review" ? GATE_LABEL.ai_review
     : `needs human review: ${eligibility.failedGate === "threshold" && threshold !== undefined ? `score above threshold ${threshold}` : GATE_LABEL[eligibility.failedGate ?? "threshold"]}`;
   const title = `Merge risk ${result.score}/100 · ${verdict}`.slice(0, CHECK_TITLE_MAX);
 
   const summary = [
     `**Merge risk ${result.score}/100** = max(floor ${result.floor}, round(impact ${result.impact} × (1 − test confidence ${Math.round(result.testConfidence * 100)}%)))`,
     threshold !== undefined ? `Auto-merge threshold: ${threshold}.` : null,
-    eligibility.eligible ? "Eligible for auto-merge." : `Needs human review: ${verdict.replace(/^needs human review: /, "")}.`,
+    eligibility.eligible ? "Eligible for auto-merge."
+      : eligibility.failedGate === "ai_review" ? "Waiting for AI review: auto-merge waits for the Bugspray / AI review check to complete for this commit."
+      : `Needs human review: ${verdict.replace(/^needs human review: /, "")}.`,
   ]
     .filter(Boolean)
     .join("\n\n")

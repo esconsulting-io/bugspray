@@ -17,7 +17,7 @@ import { DEFAULT_MERGE_RISK_AREA_RULES, type MergeRiskAreaRule, type MergeRiskFi
 export type AiReviewFile = MergeRiskFile & { patch?: string | null };
 
 export type AiReviewTier = "small" | "large";
-export type AiReviewSkipReason = "no_reviewable_changes" | "incomplete_diff" | "diff_too_large" | "daily_cap_reached";
+export type AiReviewSkipReason = "no_reviewable_changes" | "incomplete_diff" | "diff_too_large" | "daily_cap_reached" | "ai_unavailable";
 export type AiReviewStripped = { path: string; reason: "lockfile" | "minified" | "generated" | "binary" | "no_changes" };
 
 /** A file the model reviews: its patch, and the new-file lines a finding may point at (added or context). */
@@ -90,6 +90,12 @@ export function patchNewLines(lines: PatchLine[]): Set<number> {
   return new Set(lines.flatMap(line => (line.newLine === null ? [] : [line.newLine])));
 }
 
+/** A file left out of every review by its path alone, whatever its patch: a lockfile or a minified bundle. Never a migration. */
+export function aiReviewPathNoise(path: string): "lockfile" | "minified" | null {
+  if (MIGRATION.test(path)) return null;
+  return LOCKFILE.test(path) ? "lockfile" : MINIFIED.test(path) ? "minified" : null;
+}
+
 function isGenerated(lines: PatchLine[]): boolean {
   const first = lines.find(line => line.kind === "hunk");
   if (!first || Number(HUNK_HEADER.exec(first.text)?.[1]) !== 1) return false;
@@ -123,8 +129,8 @@ export function planAiReview(files: AiReviewFile[], areaRules?: MergeRiskAreaRul
   }
   for (const file of files) {
     const neverNoise = MIGRATION.test(file.path);
-    if (!neverNoise && LOCKFILE.test(file.path)) { stripped.push({ path: file.path, reason: "lockfile" }); continue; }
-    if (!neverNoise && MINIFIED.test(file.path)) { stripped.push({ path: file.path, reason: "minified" }); continue; }
+    const noise = aiReviewPathNoise(file.path);
+    if (noise) { stripped.push({ path: file.path, reason: noise }); continue; }
     if (typeof file.patch !== "string" || file.patch === "") {
       if (file.additions + file.deletions === 0) stripped.push({ path: file.path, reason: "no_changes" });
       else if (!neverNoise && BINARY.test(file.path)) stripped.push({ path: file.path, reason: "binary" });

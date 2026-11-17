@@ -61,13 +61,15 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
 export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; repositoryId?: number; jobId?: never; token?: never };
 /** Re-scores one merge-risk head whose score read CI coverage as pending, after a workflow run for it completed. */
 export type MergeRiskCoverageQueueMessage = { kind: "merge-risk-coverage"; tenantId: string; repositoryId: number; pullRequestNumber: number; candidate: string; jobId?: never; token?: never };
+/** Runs the "Bugspray / AI review" for one merge-risk head with a valid planned ticket (ai-review-runtime.ts). */
+export type AiReviewQueueMessage = { kind: "ai-review"; tenantId: string; repositoryId: number; pullRequestNumber: number; candidate: string; jobId?: never; token?: never };
 export type SlackActionQueueMessage = { kind: "slack-action"; tenantId: string; actionId: string; jobId?: never; token?: never };
 /** Re-checks a gate run holding its replays for the preview; `poll` messages schedule the next check. */
 export type PrGatePreviewQueueMessage = { kind: "pr-gate-preview"; tenantId: string; prRunId: string; poll: boolean; jobId?: never; token?: never };
 /** Settles a gate run again after a replay report left it open. */
 export type PrGateSettleQueueMessage = { kind: "pr-gate-settle"; tenantId: string; prRunId: string; jobId?: never; token?: never };
 export type ReproQueueMessage =
-  RunnerQueueMessage | AutomaticPrQueueMessage | MergeRiskCoverageQueueMessage | SlackActionQueueMessage | PrGatePreviewQueueMessage | PrGateSettleQueueMessage;
+  RunnerQueueMessage | AutomaticPrQueueMessage | MergeRiskCoverageQueueMessage | AiReviewQueueMessage | SlackActionQueueMessage | PrGatePreviewQueueMessage | PrGateSettleQueueMessage;
 export type RunnerQueueMessage = {
   kind?: "runner";
   jobId: string;

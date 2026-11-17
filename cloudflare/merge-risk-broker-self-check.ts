@@ -72,6 +72,14 @@ try {
     files: [{ path: "apps/web/src/export.tsx", changedLines: 1, coveredChangedLines: 1 }] } });
   assert.deepEqual(github.state.tokens.map(t => t.permissions), [{ actions: "read", pull_requests: "read" }]);
 
+  // The AI review's diff read: the approved repository's patches for the current head only, read-only.
+  github.state.tokens.length = 0;
+  assert.deepEqual(await mergeRisk({ kind: "pr-diff", pr: 42, candidate, page: 1 }), { status: 200, body: { status: "ok",
+    files: [{ filename: "apps/web/src/export.tsx", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n a\n+b" }] } });
+  assert.deepEqual(github.state.tokens.map(t => t.permissions), [{ pull_requests: "read" }]);
+  assert.deepEqual(await mergeRisk({ kind: "pr-diff", pr: 42, candidate: "f".repeat(40), page: 1 }), { status: 500, body: { error: "merge_risk_pr_not_current" } });
+  assert.equal((await mergeRisk({ kind: "pr-diff", pr: 42, candidate, page: 1 }, "esconsulting", { repositoryId: 1 })).status, 403, "only the allow-listed repository's diff");
+
   // The current head publishes one neutral check, rendered by the broker.
   assert.deepEqual((await mergeRisk({ kind: "merge-risk-check", pr: 42, candidate, state: "pending" })).body, { accepted: true });
   const tests = { routeImpact: { status: "used", reached: 1, sourceFiles: 1 }, coverage: { status: "used", files: 1, changedLines: 1, coveredChangedLines: 1, patchless: 0 } };
