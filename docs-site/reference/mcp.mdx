@@ -16,46 +16,99 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | History and bounded retrieval | `list_workflow_definitions`, `get_workflow_definition`, `resolve_current_workflows`, `resolve_workflow_definitions` |
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
-| Local UI review | `review_ui` when workspace guidance is configured |
+| Local UI review | `select_ui_rules`, `review_ui` when workspace guidance is configured |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
 
 ## Review an uncommitted UI change
 
-Start the app in your development workspace and use your local Playwright browser to exercise the changed flow. Submit the resulting evidence through your authenticated hosted Bugspray connection. The app can stay on localhost with uncommitted changes. Bugspray reads the submitted observations and has no need to reach the app.
+Start the app in your development workspace and use your local Playwright browser to exercise the changed flow. Submit the evidence through your authenticated hosted Bugspray connection. The app can stay on localhost with uncommitted changes. Bugspray reads only the submitted evidence and never reaches the app.
 
-Ask your workspace administrator for the configured project and evidence scope. An empty observation and text bundle returns the configured rules for that scope with the expected probe IDs and missing text IDs. Optional `focus` matches a configured rule ID or topic. If it does not match, the response includes a notice and reviews the submitted scope.
+### Where the rules come from
 
-Use the [Playwright capture adapter](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-browser.ts) with existing tests, or send equivalent observations from your local browser. Start each action from a verified baseline and measure the outcome after the app has had time to respond. The adapter defaults to a 1.5-second observation window after each successful action and takes an optional duration in milliseconds. Capture a table row click on a noninteractive cell and exercise the name link independently. Use a destination locator specific to the expected record.
+A project's rules live in a repository-owned **design rule manifest** (`rules.json`, contract version 1) next to the design prose. Each rule has a stable ID, a source anchor, a priority, an `appliesTo` selector and one enforcement tier: `lint`, `probe`, `judge` or `agent`. Bugspray reads the manifest through the workspace's GitHub App installation (`contents: read`, the same path that reads suite manifests) at a **full commit SHA you supply**, so every result cites the exact revision. Use a commit already on GitHub, usually the merge base of your branch with the default branch. A tenant can pin the commit for a repository you do not have checked out, such as a shared design system.
+
+When your change edits the manifest itself or the repository is not connected, pass the manifest text as `content`. Bugspray validates it the same way and labels those results `provenance: "submitted"`. Only repositories configured for the project are accepted either way.
+
+### Select the rules for a change
+
+Call `select_ui_rules` with the project, your `changedFiles`, and the design-system `components` and `surfaces` you detected. Set `styleChanged` when a single-file component's `<style>` block changed. `appliesTo` conditions are OR-ed, and a rule without conditions applies to every change.
 
 ```ts
-const capture = createUiReviewCapture(page, "Service catalog", "catalog");
-await capture.observe(
-  "Click the Production cell in the Inbound webhooks row",
-  () => page.getByRole("cell", { name: "Production" }).click(),
-  [{
-    id: "row-click-detail",
-    target: "Inbound webhooks details heading",
-    state: "visible",
-    locator: page.getByRole("heading", { name: "Inbound webhooks details" })
-  }]
-);
-await client.callTool({
-  name: "review_ui",
-  arguments: { project: "service-catalog", evidence: await capture.evidence(), focus: "row activation" }
-});
+await client.callTool({ name: "select_ui_rules", arguments: {
+  project: "acorn-app",
+  manifests: [{ repository: "esconsulting-io/agentflow-ui-neutral", commit: mergeBaseSha }],
+  change: { changedFiles: ["src/views/Webhooks.vue"], components: ["Table", "ConfirmationDialog"], surfaces: ["table"] }
+} });
 ```
 
-The response includes each rule's verdict, source revision and evidence. A completed action with the wrong measured outcome fails. A missing baseline, failed capture, unsupported criterion, or unavailable Clef decision is unverified. Clef receives the configured rule and the required visible text. Keep screenshots in the development workspace, and use synthetic or shareable data for text evidence. The review has no finding or PR side effects.
+The response groups the selected rules by tier. Each rule includes its source URL at the commit, `matchedBy`, and instructions:
 
-Workspace operators configure `uiReviewProjects` in the tenant manifest. Each entry has an `id` and `rules`. Map each supported rule to existing guidance with a source URL including the section and a known revision. Give each rule an `id`, `scope`, `criterion`, and optional `topics`. Choose the method that matches the evidence:
+| Tier | Instructions | Who checks |
+| --- | --- | --- |
+| `lint` | `tool`, `rule`, the matching changed `files`, and a `command` such as `pnpm exec stylelint src/app.css` | You, locally. Bugspray does not run lint. |
+| `probe` | `probeId`, `helperVersion`, the locators to `supply`, and the stamped `observations` the helper records | Bugspray's helper measures; `review_ui` decides |
+| `judge` | `criterion`, `requiredText` IDs, optional `requiredImages` and `appliesWhen` | Cloudflare Clef via `review_ui` |
+| `agent` | `check`: what to inspect in the rendered flow | You. Report it with evidence. |
 
-- `browser` uses `probes` with an observation `id`, a `state` of `visible` or `focused`, and expected boolean `before` and `after` states.
-- `judge` uses Clef with `requiredText` IDs for the visible copy needed to interpret the rule. These rules enable the existing Workers AI binding for the tenant.
-- `unsupported` uses a `reason` that explains the missing capability.
+`collect` lists every observation, text ID and image ID to gather. A probe ID without a Bugspray helper is reported as `canonical: false`, and `review_ui` marks that rule unverified.
 
-The [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) contains example project mappings and runs with `pnpm test:ui-review`. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the two synthetic copy cases against Workers AI using your existing Wrangler sign-in.
+### Capture evidence with canonical probes
+
+For probe rules, run Bugspray's [canonical probe helpers](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-probes.ts). You supply locators, and the helper performs the action, waits 1.5 seconds and measures. It stamps each observation with the probe ID, the helper version and method facts, such as whether the click landed outside any link or control, or whether Tab reached the target. `review_ui` accepts only stamped observations from the supported helper version for canonical-probe rules. Hand-written observations, or a manifest expectation that differs from the helper's, are unverified. Stamping keeps the measurement method uniform; it is not a signature against deliberate forgery.
+
+| Probe ID | Supply | Observations |
+| --- | --- | --- |
+| `row-opens-record` | `cell`, `destination`, optional `keyboardTarget`, `cellControl`, `reset` | `record-detail`, `record-detail-via-keyboard`, `record-detail-from-cell-control` (must stay closed) |
+| `keyboard-opens-record` | `keyboardTarget`, `destination` | `record-detail-via-keyboard` |
+| `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` | `confirm-dialog`, `target-record` (still present) |
+| `dialog-restores-focus` / `dismiss-returns-focus` | `launcher`, `dialog`, `dismiss` (a locator or `"Escape"`) | `dialog` (closed), `launcher` (focused) / `launcher` only |
+| `disabled-when-unavailable` | `control`, `makeUnavailable` callback | `control-disabled` |
+
+```ts
+const capture = createUiReviewCapture(page, "Webhooks", "records");
+const probes = createUiReviewProbes(capture);
+const confirmation = page.getByRole("dialog", { name: "Delete Inbound webhooks?" });
+await probes.run("destructive-opens-confirmation", {
+  trigger: page.getByRole("button", { name: "Delete" }),
+  confirmation,
+  targetRecord: page.getByRole("row", { name: /Inbound webhooks/ })
+});
+await capture.readText("action-label", confirmation.getByRole("button", { name: "Delete webhook" }));
+await capture.readText("confirmation-body", confirmation.locator("p"));
+await capture.readImage("confirmation", confirmation); // only for rules that list requiredImages
+await client.callTool({ name: "review_ui", arguments: {
+  project: "acorn-app", manifests, change, evidence: await capture.evidence()
+} });
+```
+
+### Review
+
+`review_ui` takes the project, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus `manifests`. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Each result has a verdict:
+
+- `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
+- `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
+- `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false.
+
+Clef receives only each rule's required text, as `state`. Element screenshots go to Clef only when a rule lists `requiredImages`. Use synthetic or shareable data for any text or image you submit. The review has no finding or PR side effects.
+
+### Clef capabilities
+
+Judge rules use [`@cf/cloudflare/clef`](https://developers.cloudflare.com/workers-ai/models/clef/) as its published input and output schemas define it:
+
+- **Questions:** 1 to 64 per request, of type `noul` (probability of yes), `choice` (option with per-option `probabilities` and a `confidence`) or `score`.
+- **Images:** up to 4 embedded PNG, JPEG or WebP images, sent as data URLs or `{ content_type, base64 }`. Each is limited to 4 MiB and 16 megapixels, with 8 MiB decoded in total. Remote URLs are not accepted. Bugspray caps each image at 2 MiB.
+- **No conditional questions.** Every question is answered independently in one call. Bugspray stages a rule by sending its `appliesWhen` as a `noul` question beside the criterion in the same request. It applies the criterion only when the probability of yes is at or above the confidence threshold. At or below one minus the threshold, the result is `not_applicable`; between the two, it is unverified.
+
+### Configure projects
+
+Workspace operators configure `uiReviewProjects` in the tenant manifest. Each project has an `id`, optional `clefMinConfidence` (0.5 to 0.99), and `manifests`, `rules`, or both:
+
+- `manifests`: up to 4 `{ repository, repositoryId, path, commit? }` sources read through the workspace's GitHub installation. When two manifests share a rule ID, the first listed wins.
+- `rules`: hand-configured rules, kept as a fallback. They are selected by evidence `scope` and optional `focus`. `browser` rules compare `probes` against observations you measured yourself, so results are marked `measurement: "agent-reported"`. `judge` rules use `requiredText`, with optional `requiredImages` and `appliesWhen`. `unsupported` rules carry a `reason`. An empty evidence bundle lists their expected observations.
+
+The [selection unit check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/design-rule-selection-self-check.ts) and the [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) run with `pnpm test:ui-review` against a fixture manifest and fixture app. Set `BUGSPRAY_DESIGN_RULES_FILE` to a local `rules.json` to also validate a real manifest and print its selection for sample changes. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the Clef cases against Workers AI with your existing Wrangler sign-in.
 
 ## Reporting resources
 

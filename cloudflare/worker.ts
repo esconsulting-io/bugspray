@@ -33,6 +33,7 @@ import {
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
 import { createHostedUiReview } from "../apps/server/src/ui-review-hosted.js";
+import { workerUiRuleManifestReader } from "../apps/server/src/suite-inventory-provider.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
   authenticateMcpOAuthToken,
@@ -536,7 +537,7 @@ async function handleMcpRequest(
           : { type: "service", id: "bootstrap-service-token", name: "Default service token" }
     ),
     artifactMode: "inline",
-    reviewUi: createHostedUiReview(requestBindings),
+    ...hostedUiReviewTools(requestBindings),
     authenticatedDiscovery: true,
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
@@ -546,6 +547,11 @@ async function handleMcpRequest(
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   await server.connect(transport);
   return withMcpHeaders(await transport.handleRequest(boundedRequest));
+}
+
+function hostedUiReviewTools(requestBindings: WorkerBindings) {
+  const uiReview = createHostedUiReview(requestBindings, workerUiRuleManifestReader(requestBindings));
+  return uiReview ? { reviewUi: uiReview.review, selectUiRules: uiReview.select } : {};
 }
 
 function mcpTokenKind(token: string, bootstrapToken: string) {
