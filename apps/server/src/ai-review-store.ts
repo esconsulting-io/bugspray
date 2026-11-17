@@ -1,0 +1,99 @@
+import { z } from "zod";
+import type { AiReviewFinding, AiReviewResult } from "./ai-review.js";
+import type { SuiteRegistryStore } from "./suite-registry-store.js";
+
+// Durable "Bugspray / AI review" outcomes, one per pull request head (migration 0059). The head SHA is the
+// key, so a re-delivered event finds the review already done instead of paying for a second one, and the
+// per-tenant daily cap counts today's rows. Works against the SQLite and D1 stores alike; each tenant has
+// its own database, so "per tenant" is "in this store".
+
+export type AiReviewRecord = {
+  repository: string;
+  pr: number;
+  headSha: string;
+  status: AiReviewResult["status"];
+  reason: string | null;
+  verdict: "no_concerns" | "concerns" | "critical" | null;
+  summary: string | null;
+  findings: AiReviewFinding[];
+  provider: string | null;
+  model: string | null;
+  tier: "small" | "large" | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+const sha = z.string().regex(/^[a-f0-9]{40}$/);
+const findingSchema = z.object({
+  severity: z.enum(["critical", "warning", "suggestion"]), path: z.string(), line: z.number().int().positive(), title: z.string(), body: z.string()
+}).strict();
+const nullableCount = z.coerce.number().int().nonnegative().nullable();
+const rowSchema = z.object({
+  repository: z.string(), pull_request_number: z.coerce.number().int().positive(), head_sha: sha,
+  status: z.enum(["reviewed", "not_reviewed", "failed"]), reason: z.string().nullable(),
+  verdict: z.enum(["no_concerns", "concerns", "critical"]).nullable(), summary: z.string().nullable(), findings_json: z.string(),
+  provider: z.string().nullable(), model: z.string().nullable(), tier: z.enum(["small", "large"]).nullable(),
+  prompt_tokens: nullableCount, completion_tokens: nullableCount, created_at: z.string(), updated_at: z.string()
+});
+
+function parseRow(raw: Record<string, unknown> | undefined): AiReviewRecord | null {
+  if (!raw) return null;
+  const row = rowSchema.safeParse({ ...raw, prompt_tokens: raw.prompt_tokens ?? null, completion_tokens: raw.completion_tokens ?? null });
+  if (!row.success) return null;
+  let findings: AiReviewFinding[];
+  try { findings = z.array(findingSchema).parse(JSON.parse(row.data.findings_json)); } catch { return null; }
+  const r = row.data;
+  return {
+    repository: r.repository, pr: r.pull_request_number, headSha: r.head_sha, status: r.status, reason: r.reason, verdict: r.verdict,
+    summary: r.summary, findings, provider: r.provider, model: r.model, tier: r.tier,
+    promptTokens: r.prompt_tokens, completionTokens: r.completion_tokens, createdAt: r.created_at, updatedAt: r.updated_at
+  };
+}
+
+/** The start of `now`'s UTC day, as stored timestamps compare. */
+export function aiReviewDayStart(now: number): string {
+  const day = new Date(now);
+  return new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate())).toISOString();
+}
+
+export type AiReviewStore = ReturnType<typeof createAiReviewStore>;
+
+export function createAiReviewStore(store: SuiteRegistryStore, now: () => number = Date.now) {
+  const where = "repository=? AND pull_request_number=? AND head_sha=?";
+  return {
+    async read(repository: string, pr: number, headSha: string): Promise<AiReviewRecord | null> {
+      return parseRow((await store.all(`SELECT * FROM ai_reviews WHERE ${where}`, [repository.toLowerCase(), pr, headSha]))[0]);
+    },
+    /** Records a head's outcome, replacing an earlier one for the same head (e.g. a retry after `failed`). */
+    async record(repository: string, pr: number, headSha: string, result: AiReviewResult): Promise<void> {
+      if (!sha.safeParse(headSha).success) throw new Error("ai review: head SHA must be 40 lowercase hex characters");
+      const time = new Date(now()).toISOString();
+      const reviewed = result.status === "reviewed" ? result : null;
+      const called = result.status === "not_reviewed" ? null : result;
+      const usage = reviewed?.usage ?? (result.status === "failed" ? result.usage : null);
+      await store.batch([{
+        sql: `INSERT INTO ai_reviews (repository,pull_request_number,head_sha,status,reason,verdict,summary,findings_json,provider,model,tier,prompt_tokens,completion_tokens,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT (repository,pull_request_number,head_sha) DO UPDATE SET status=excluded.status,reason=excluded.reason,verdict=excluded.verdict,
+            summary=excluded.summary,findings_json=excluded.findings_json,provider=excluded.provider,model=excluded.model,tier=excluded.tier,
+            prompt_tokens=excluded.prompt_tokens,completion_tokens=excluded.completion_tokens,created_at=excluded.created_at,updated_at=excluded.updated_at`,
+        values: [
+          repository.toLowerCase(), pr, headSha, result.status, result.status === "reviewed" ? null : result.reason,
+          reviewed?.verdict ?? null, reviewed?.summary ?? null, JSON.stringify(reviewed?.findings ?? []),
+          called?.provider ?? null, called?.model ?? null, called?.tier ?? null,
+          usage?.promptTokens ?? null, usage?.completionTokens ?? null, time, time
+        ]
+      }]);
+    },
+    /**
+     * Model reviews this tenant ran today (UTC): every reviewed or failed row, since either called a provider.
+     * A re-record moves a row to today, so a retried head counts once, on the day of its last attempt.
+     */
+    async countToday(): Promise<number> {
+      const [row] = await store.all("SELECT COUNT(*) AS count FROM ai_reviews WHERE created_at>=? AND status IN ('reviewed','failed')", [aiReviewDayStart(now())]);
+      return Number(row?.count ?? 0);
+    }
+  };
+}
