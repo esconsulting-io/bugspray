@@ -519,9 +519,9 @@ function renderConfig(manifest: TenantManifest) {
     r2_buckets: [{ binding: "ARTIFACTS", bucket_name: manifest.artifactsBucket }],
     // Workers AI serves suite planning (hostedAiEnabled) and the "Bugspray / AI review" of every automatic-PR
     // tenant. The binding alone runs nothing: suite planning still needs its own opt-in var, and the review
-    // its repository's merge risk settings. Pre-PR UI review uses it for configured Jev rules.
+    // its repository's merge risk settings. Pre-PR UI review uses it for configured Clef rules.
     ...(manifest.suiteInventory?.hostedAiEnabled || manifest.suiteInventory?.automaticPrEnabled ||
-      manifest.uiReviewProjects?.some(project => project.rules.some(rule => rule.method === "jev"))
+      manifest.uiReviewProjects?.some(project => project.rules.some(rule => rule.method === "judge"))
       ? { ai: { binding: "AI" } } : {}),
     queues: {
       producers: [{ binding: "REPRO_QUEUE", queue: manifest.reproQueue }, { binding: "SLACK_ACTION_QUEUE", queue: manifest.slackQueue }],

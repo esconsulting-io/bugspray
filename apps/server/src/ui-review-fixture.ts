@@ -30,7 +30,7 @@ export const uiReviewFixtureProjects = uiReviewProjectsSchema.parse([
         { id: "dialog-dismissed", state: "visible", before: true, after: false },
         { id: "launcher-focus", state: "focused", before: false, after: true }
       ] },
-    { id: "helper-adds-information", scope: "settings", method: "jev",
+    { id: "helper-adds-information", scope: "settings", method: "judge",
       criterion: "Visible helper text should add needed information beyond the heading, field label, control affordance and visible state. Fail when the helper only repeats information already clear from that UI.",
       source: {
         url: `https://github.com/esconsulting-io/agentflow-ui-neutral/blob/${acornRevision}/context/product-design/information-clarity.md#use-concise-specific-copy`,

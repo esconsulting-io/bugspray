@@ -47,12 +47,12 @@ await client.callTool({
 });
 ```
 
-The response includes each rule's verdict, source revision and evidence. A completed action with the wrong measured outcome fails. A missing baseline, failed capture, unsupported criterion, or unavailable Jev decision is unverified. Jev receives the configured rule and the required visible text. Keep screenshots in the development workspace, and use synthetic or shareable data for text evidence. The review has no finding or PR side effects.
+The response includes each rule's verdict, source revision and evidence. A completed action with the wrong measured outcome fails. A missing baseline, failed capture, unsupported criterion, or unavailable Clef decision is unverified. Clef receives the configured rule and the required visible text. Keep screenshots in the development workspace, and use synthetic or shareable data for text evidence. The review has no finding or PR side effects.
 
 Workspace operators configure `uiReviewProjects` in the tenant manifest. Each entry has an `id` and `rules`. Map each supported rule to existing guidance with a source URL including the section and a known revision. Give each rule an `id`, `scope`, `criterion`, and optional `topics`. Choose the method that matches the evidence:
 
 - `browser` uses `probes` with an observation `id`, a `state` of `visible` or `focused`, and expected boolean `before` and `after` states.
-- `jev` uses `requiredText` IDs for the visible copy needed to interpret the rule. These rules enable the existing Workers AI binding for the tenant.
+- `judge` uses Clef with `requiredText` IDs for the visible copy needed to interpret the rule. These rules enable the existing Workers AI binding for the tenant.
 - `unsupported` uses a `reason` that explains the missing capability.
 
 The [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) contains example project mappings and runs with `pnpm test:ui-review`. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the two synthetic copy cases against Workers AI using your existing Wrangler sign-in.

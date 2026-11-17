@@ -29,7 +29,7 @@ async function runSelfCheck() {
   const browser = await chromium.launch();
   const accountId = process.env.BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT;
   const workerUrl = process.env.BUGSPRAY_UI_REVIEW_LOCAL_MCP_URL;
-  assert(!(workerUrl && accountId), "Select the local Worker or live Jev mode.");
+  assert(!(workerUrl && accountId), "Select the local Worker or live Clef mode.");
   if (workerUrl) {
     assert.equal(new URL(workerUrl).hostname, "127.0.0.1");
     assert(process.env.BUGSPRAY_UI_REVIEW_LOCAL_MCP_TOKEN);
@@ -80,8 +80,9 @@ async function runSelfCheck() {
     assert.deepEqual([nameLink?.before, nameLink?.after], [false, true]);
 
     let providerMode: "choice" | "error" | "invalid" = "choice";
-    const fakeAi = { async run(model: string, input: { state: string; questions: { criterion: { type: string } } }) {
-      assert.equal(model, "typesafe/jev");
+    const fakeAi = { async run(model: string, input: { model: string; state: string; questions: { criterion: { type: string } } }) {
+      assert.equal(model, "@cf/cloudflare/clef");
+      assert.equal(input.model, "clef");
       assert.equal(input.questions.criterion.type, "choice");
       const state = JSON.parse(input.state);
       assert.deepEqual(Object.keys(state).sort(), ["control", "heading", "helper", "label"]);
@@ -126,7 +127,7 @@ async function runSelfCheck() {
       const result = await client!.callTool({ name: "review_ui", arguments: { project, evidence, focus } });
       assert(!result.isError, JSON.stringify(result.content));
       return result.structuredContent as { notices: string[]; results: {
-        id: string; verdict: string; reason?: string; source: { revision: string }; jev?: { confidence: number; model: string }
+        id: string; verdict: string; reason?: string; source: { revision: string }; judge?: { confidence: number; model: string }
       }[] };
     };
     const statuses = (result: Awaited<ReturnType<typeof call>>) => result.results.map(rule => rule.verdict);
@@ -143,7 +144,7 @@ async function runSelfCheck() {
     const brokenForm = await call("delivery-settings", form.broken);
     console.log(JSON.stringify({ table: { working: "pass", broken: "fail", linkStillWorks: nameLink?.after },
       settings: { working: statuses(workingForm), broken: statuses(brokenForm) },
-      jev: [workingForm.results[1], brokenForm.results[1]].map(({ jev, reason }) => ({ jev, reason })), liveJev: Boolean(live) }, null, 2));
+      judge: [workingForm.results[1], brokenForm.results[1]].map(({ judge, reason }) => ({ judge, reason })), liveClef: Boolean(live) }, null, 2));
     assert.deepEqual(statuses(workingForm), ["pass", workerUrl ? "unverified" : "pass"]);
     assert.deepEqual(statuses(brokenForm), ["fail", workerUrl ? "unverified" : "fail"]);
     assert.deepEqual(statuses(await call("delivery-settings", { ...form.working, observations: [], text: [] })), ["unverified", "unverified"]);

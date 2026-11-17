@@ -53,7 +53,7 @@ const uiReviewRuleSchema = z.discriminatedUnion("method", [
     probes: z.array(browserProbe).min(1).max(6).refine(uniqueIds, "Probe IDs must be unique.")
   }),
   rule.extend({
-    method: z.literal("jev"),
+    method: z.literal("judge"),
     requiredText: z.array(key).min(1).max(6)
       .refine(fields => new Set(fields).size === fields.length, "Required text IDs must be unique.")
   }),

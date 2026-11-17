@@ -1,10 +1,10 @@
 import { uiReviewProjectsSchema, type UiReviewInput } from "../../shared/ui-review.js";
-import { reviewUi, type JevInvoker } from "./ui-review.js";
+import { reviewUi, type ClefInvoker } from "./ui-review.js";
 
 type UiReviewBindings = {
   BUGSPRAY_UI_REVIEW_PROJECTS?: string;
   AI?: {
-    run(model: Parameters<JevInvoker>[0], body: Parameters<JevInvoker>[1], options: { signal: AbortSignal }): Promise<unknown>;
+    run(model: Parameters<ClefInvoker>[0], body: Parameters<ClefInvoker>[1], options: { signal: AbortSignal }): Promise<unknown>;
   };
 };
 

@@ -137,7 +137,7 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
   const uiReviewProjects = [{ id: "delivery-settings", rules: [{
     id: "help-copy", scope: "form", criterion: "Helper copy adds information.",
     source: { url: "https://example.test/form-guidance", revision: "guidance-v1" },
-    method: "jev", requiredText: ["label", "helper"]
+    method: "judge", requiredText: ["label", "helper"]
   }] }];
   save({ ...manifest, uiReviewProjects });
   assert.equal(run("config", "--", externalId).status, 0);

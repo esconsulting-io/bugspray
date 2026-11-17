@@ -1,11 +1,12 @@
 import { z } from "zod";
 import type { UiReviewEvidence, UiReviewInput, UiReviewProjects, UiReviewRule } from "../../shared/ui-review.js";
 
-export const JEV_MODEL = "typesafe/jev";
+export const CLEF_MODEL = "@cf/cloudflare/clef";
 const verdictSchema = z.enum(["pass", "fail", "unverified"]);
 type Verdict = z.infer<typeof verdictSchema>;
 
-type JevRequest = {
+type ClefRequest = {
+  model: "clef";
   state: string;
   questions: Record<"criterion", {
     type: "choice";
@@ -13,9 +14,9 @@ type JevRequest = {
     criteria: Record<Verdict, string>;
   }>;
 };
-export type JevInvoker = (model: typeof JEV_MODEL, input: JevRequest, signal: AbortSignal) => Promise<unknown>;
+export type ClefInvoker = (model: typeof CLEF_MODEL, input: ClefRequest, signal: AbortSignal) => Promise<unknown>;
 
-const jevResponse = z.object({
+const clefResponse = z.object({
   model: z.string().min(1).max(120),
   answers: z.object({
     criterion: z.object({
@@ -26,7 +27,7 @@ const jevResponse = z.object({
   })
 });
 
-export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects, invoke?: JevInvoker) {
+export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects, invoke?: ClefInvoker) {
   const project = projects.find(project => project.id === input.project);
   if (!project) throw new Error("UI review guidance is unavailable for that project in this workspace.");
   const { evidence } = input;
@@ -57,7 +58,7 @@ export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects,
   };
 }
 
-async function evaluateRule(rule: UiReviewRule, evidence: UiReviewEvidence, invoke?: JevInvoker) {
+async function evaluateRule(rule: UiReviewRule, evidence: UiReviewEvidence, invoke?: ClefInvoker) {
   if (rule.method === "unsupported") {
     return { verdict: "unverified", reason: rule.reason, evidence: [] };
   }
@@ -80,12 +81,13 @@ async function evaluateRule(rule: UiReviewRule, evidence: UiReviewEvidence, invo
   const missing = rule.requiredText.filter(id => !text.some(item => item.id === id));
   if (missing.length) return { verdict: "unverified", reason: "Required visible text is missing.", missing, evidence: text };
   if (!invoke) return { verdict: "unverified", reason: "Workers AI is unavailable.", evidence: text };
-  const decision = await evaluateWithJev(rule.criterion, text, invoke);
+  const decision = await evaluateWithClef(rule.criterion, text, invoke);
   return { ...decision, evidence: text };
 }
 
-async function evaluateWithJev(criterion: string, text: UiReviewEvidence["text"], invoke: JevInvoker) {
-  const input: JevRequest = {
+async function evaluateWithClef(criterion: string, text: UiReviewEvidence["text"], invoke: ClefInvoker) {
+  const input: ClefRequest = {
+    model: "clef",
     state: JSON.stringify(Object.fromEntries(text.map(({ id, text }) => [id, text]))),
     questions: {
       criterion: {
@@ -100,28 +102,28 @@ async function evaluateWithJev(criterion: string, text: UiReviewEvidence["text"]
     }
   };
   const signal = AbortSignal.timeout(8_000);
-  const expired = () => ({ verdict: "unverified", reason: "Jev timed out." });
+  const expired = () => ({ verdict: "unverified", reason: "Clef timed out." });
   let onAbort = () => {};
   try {
     const timeout = new Promise<undefined>(resolve => {
       onAbort = () => resolve(undefined);
       signal.addEventListener("abort", onAbort, { once: true });
     });
-    const raw = await Promise.race([invoke(JEV_MODEL, input, signal), timeout]);
+    const raw = await Promise.race([invoke(CLEF_MODEL, input, signal), timeout]);
     if (signal.aborted) return expired();
     // Normalise Workers AI binding responses before checking the provider shape.
     const reply: unknown = JSON.parse(JSON.stringify(raw) ?? "null");
-    const direct = jevResponse.safeParse(reply);
+    const direct = clefResponse.safeParse(reply);
     const wrapped = z.object({
       state: z.literal("Completed"),
-      result: jevResponse
+      result: clefResponse
     }).safeParse(reply);
     const response = direct.data ?? wrapped.data?.result;
-    if (!response) return { verdict: "unverified", reason: "Jev returned an invalid or incomplete decision." };
+    if (!response) return { verdict: "unverified", reason: "Clef returned an invalid or incomplete decision." };
     const { choice, confidence } = response.answers.criterion;
-    return { verdict: choice, jev: { choice, confidence, model: response.model } };
+    return { verdict: choice, judge: { choice, confidence, model: response.model } };
   } catch {
-    return signal.aborted ? expired() : { verdict: "unverified", reason: "Jev request failed." };
+    return signal.aborted ? expired() : { verdict: "unverified", reason: "Clef request failed." };
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
