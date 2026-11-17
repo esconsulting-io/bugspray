@@ -92,6 +92,9 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): { reas
 }
 
 function ruleSource(loaded: LoadedManifest, source: string): RuleSource {
+  if (source.startsWith("https://")) {
+    return { url: source, revision: "external", provenance: loaded.provenance, manifest: `${loaded.repository}:${loaded.path}` };
+  }
   const [file, anchor] = source.split("#");
   const directory = loaded.path.split("/").slice(0, -1);
   const relative = [...directory, ...file.split("/")].filter(part => part && part !== ".").join("/");
@@ -114,7 +117,7 @@ function instructionsFor(rule: DesignRule, files: string[]): Record<string, unkn
         files: targets,
         command: targets.length ? `pnpm exec ${rule.lint.tool} ${targets.map(shellQuote).join(" ")}` : null,
         check: targets.length
-          ? `Run locally and confirm ${rule.lint.rule} reports nothing. Bugspray does not run lint.`
+          ? `Run locally and confirm ${[rule.lint.rule].flat().join(", ")} report nothing. Bugspray does not run lint.`
           : `No changed file is linted by ${rule.lint.tool}; nothing to run.`
       };
     }

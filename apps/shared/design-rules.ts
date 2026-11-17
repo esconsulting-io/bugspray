@@ -30,14 +30,18 @@ const base = {
   id: ruleId,
   summary: longText,
   // Path relative to the manifest plus the heading anchor holding the prose.
-  source: z.string().regex(/^[A-Za-z0-9._/-]+\.md(?:#[a-z0-9-]+)?$/).max(200)
+  // A manifest-relative prose file, or an https GitHub link when the prose lives in another repository.
+  source: z.union([
+    z.string().regex(/^[A-Za-z0-9._/-]+\.md(?:#[a-z0-9-]+)?$/).max(200),
+    z.string().regex(/^https:\/\/github\.com\/[A-Za-z0-9._/-]+\.md(?:#[a-z0-9-]+)?$/).max(400)
+  ])
     .refine(value => !value.split("#")[0].split("/").includes(".."), "Rule sources stay inside the manifest directory."),
   priority: z.enum(["P0", "P1", "P2", "P3"]),
   appliesTo: appliesToSchema.nullish().transform(value => value ?? undefined)
 };
 
 export const designRuleSchema = z.discriminatedUnion("enforcement", [
-  z.object({ ...base, enforcement: z.literal("lint"), lint: z.object({ tool: z.enum(["eslint", "stylelint"]), rule: z.string().trim().min(1).max(120) }) }),
+  z.object({ ...base, enforcement: z.literal("lint"), lint: z.object({ tool: z.enum(["eslint", "stylelint"]), rule: z.union([z.string().trim().min(1).max(120), z.array(z.string().trim().min(1).max(120)).min(1).max(12)]) }) }),
   z.object({ ...base, enforcement: z.literal("probe"), probe: z.object({
     id: evidenceId,
     steps: longText,
