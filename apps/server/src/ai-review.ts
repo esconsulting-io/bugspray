@@ -28,6 +28,7 @@ import {
   type AiReviewTier
 } from "./ai-review-diff.js";
 import { cell, type MergeRiskAreaRule, type MergeRiskRaise } from "./merge-risk.js";
+import type { AiReviewAnnotation, AiReviewRendered } from "./ai-review-github.js";
 import type { WorkersAiSuiteRequest } from "./suite-planning-workers-ai-host.js";
 
 // Default Workers AI models, checked against the Workers AI catalog on 2026-11-17. Both are served through
@@ -62,7 +63,7 @@ export type AiReviewSeverity = z.infer<typeof severity>;
 export type AiReviewVerdict = "no_concerns" | "concerns" | "critical";
 
 /** What the model must return. Strict: an unknown key, an over-long string or a 21st finding rejects it all. */
-export const aiReviewOutputSchema = z.object({
+export const aiReviewModelOutputSchema = z.object({
   summary: z.string().trim().max(AI_REVIEW_LIMITS.summary),
   verdict: z.enum(["no_concerns", "concerns", "critical"]),
   findings: z.array(z.object({
@@ -259,7 +260,7 @@ export async function runAiReview(input: AiReviewInput): Promise<AiReviewResult>
   } catch (error) {
     return failed(signal.aborted ? "provider_aborted" : error instanceof AiReviewProviderError ? error.code : "provider_unavailable");
   } finally { clearTimeout(timer); }
-  const output = aiReviewOutputSchema.safeParse(raw.output);
+  const output = aiReviewModelOutputSchema.safeParse(raw.output);
   if (!output.success) return failed("output_invalid", raw.usage);
   const { findings, dropped } = validateAiReviewFindings(output.data.findings, plan);
   return {
@@ -297,11 +298,8 @@ export function aiReviewAwaited(settings: Pick<MergeRiskSettings, "mode" | "aiRe
 
 // --- Check rendering ---
 
-export type AiReviewAnnotation = {
-  path: string; start_line: number; end_line: number;
-  annotation_level: "failure" | "warning" | "notice"; title: string; message: string;
-};
-export type AiReviewCheckOutput = { conclusion: "neutral"; title: string; summary: string; text: string; annotations: AiReviewAnnotation[] };
+/** Exactly the completed output the broker publishes (ai-review-github.ts); the broker fixes the neutral conclusion. */
+export type AiReviewCheckOutput = AiReviewRendered;
 
 const CHECK_TITLE_MAX = 255;
 const CHECK_OUTPUT_MAX = 65_535;
@@ -328,7 +326,10 @@ function counts(findings: AiReviewFinding[]): string {
     .filter(([count]) => (count as number) > 0).map(([count, one, many]) => `${count} ${count === 1 ? one : many}`).join(", ");
 }
 
-/** The "Bugspray / AI review" check: always neutral. Annotations are all of them; the publisher batches by 50. */
+// An annotation title is one line of printable text.
+const oneLine = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+
+/** The "Bugspray / AI review" check output. Annotations are all of them; the publisher batches by 50. */
 export function renderAiReviewCheck(result: AiReviewResult): AiReviewCheckOutput {
   const advisory = "Advisory second opinion from a model; this check never fails a pull request.";
   if (result.status === "not_reviewed" || result.status === "failed") {
@@ -337,7 +338,7 @@ export function renderAiReviewCheck(result: AiReviewResult): AiReviewCheckOutput
     const text = result.status === "failed"
       ? `Model: \`${inline(result.model, 120)}\` (${result.tier} tier, ${inline(result.provider, 60)}).`
       : result.stripped.length ? `Left out as noise: ${plural(result.stripped.length, "file")}.` : "";
-    return { conclusion: "neutral", title: `AI review · not reviewed: ${label}`.slice(0, CHECK_TITLE_MAX), summary: `${detail}\n\n${advisory}`.slice(0, CHECK_OUTPUT_MAX), text, annotations: [] };
+    return { title: `AI review · not reviewed: ${label}`.slice(0, CHECK_TITLE_MAX), summary: `${detail}\n\n${advisory}`.slice(0, CHECK_OUTPUT_MAX), ...(text ? { text } : {}), annotations: [] };
   }
   const title = `AI review · ${result.findings.length ? counts(result.findings) : "no concerns"}`.slice(0, CHECK_TITLE_MAX);
   const summary = [result.summary ? inline(result.summary, AI_REVIEW_LIMITS.summary) : null, advisory].filter(Boolean).join("\n\n").slice(0, CHECK_OUTPUT_MAX);
@@ -348,9 +349,12 @@ export function renderAiReviewCheck(result: AiReviewResult): AiReviewCheckOutput
     result.droppedFindings ? `${plural(result.droppedFindings, "finding")} that did not point at a changed line ${result.droppedFindings === 1 ? "was" : "were"} discarded.` : null,
     rows.length ? ["| Severity | Location | Finding |", "| --- | --- | --- |", ...rows].join("\n") : null
   ].filter(Boolean).join("\n\n").slice(0, CHECK_OUTPUT_MAX);
-  const annotations = result.findings.map(finding => ({
-    path: finding.path, start_line: finding.line, end_line: finding.line, annotation_level: LEVEL[finding.severity],
-    title: finding.title.slice(0, CHECK_TITLE_MAX), message: (finding.body || finding.title).slice(0, ANNOTATION_MESSAGE_MAX)
-  }));
-  return { conclusion: "neutral", title, summary, text, annotations };
+  const annotations = result.findings.map((finding): AiReviewAnnotation => {
+    const heading = oneLine(finding.title).slice(0, CHECK_TITLE_MAX);
+    return {
+      path: finding.path, start_line: finding.line, end_line: finding.line, annotation_level: LEVEL[finding.severity],
+      ...(heading ? { title: heading } : {}), message: (finding.body || heading || finding.severity).slice(0, ANNOTATION_MESSAGE_MAX)
+    };
+  });
+  return { title, summary, text, annotations };
 }

@@ -18,6 +18,7 @@ import {
   type WorkersAiReviewInvoker
 } from "./ai-review.js";
 import type { AiReviewFile } from "./ai-review-diff.js";
+import { aiReviewOutputSchema as publishableSchema } from "./ai-review-github.js";
 import { computeMergeRisk } from "./merge-risk.js";
 
 // apps/web/src/export.tsx: new lines 10-13 (11-12 added); apps/server/src/session-auth.ts: new line 1.
@@ -155,11 +156,11 @@ assert.equal(aiReviewDailyCapReached(Number.NaN), true, "an unreadable count fai
 
 // --- Rendering ---
 const rendered = renderAiReviewCheck(reviewed);
-assert.equal(rendered.conclusion, "neutral");
+assert.equal("conclusion" in rendered, false, "the broker fixes the neutral conclusion");
 assert.equal(rendered.title, "AI review · 2 critical, 1 warning, 1 suggestion");
-assert.match(rendered.text, /@cf\/openai\/gpt-oss-120b/);
-assert.match(rendered.text, /small tier/);
-assert.match(rendered.text, /4 findings that did not point at a changed line were discarded/);
+assert.match(rendered.text ?? "", /@cf\/openai\/gpt-oss-120b/);
+assert.match(rendered.text ?? "", /small tier/);
+assert.match(rendered.text ?? "", /4 findings that did not point at a changed line were discarded/);
 assert.deepEqual(rendered.annotations.map(a => [a.annotation_level, a.start_line, a.end_line]), [["failure", 11, 11], ["failure", 13, 13], ["warning", 12, 12], ["notice", 10, 10]]);
 assert.equal(rendered.annotations[3].message, "Name a", "an empty body falls back to the title");
 assert.equal(renderAiReviewCheck({ ...reviewed, findings: [], verdict: "no_concerns", droppedFindings: 0 }).title, "AI review · no concerns");
@@ -168,7 +169,13 @@ assert.equal(renderAiReviewCheck(incomplete).title, "AI review · not reviewed: 
 assert.equal(renderAiReviewCheck(capped).title, "AI review · not reviewed: daily review cap reached");
 const failedCheck = renderAiReviewCheck(hung);
 assert.equal(failedCheck.title, "AI review · not reviewed: review failed");
-assert.equal(failedCheck.conclusion, "neutral");
+for (const output of [rendered, failedCheck, renderAiReviewCheck(noiseOnly), renderAiReviewCheck(incomplete), renderAiReviewCheck(capped)]) {
+  assert.deepEqual(publishableSchema.parse(output), output, "every rendered check is exactly what the broker route accepts");
+}
+// A model title with control characters still renders a single-line annotation title.
+const multiline = renderAiReviewCheck({ ...reviewed, findings: [{ ...reviewed.findings[0], title: "line one\nline\ttwo", body: "" }] });
+assert.equal(multiline.annotations[0].title, "line one line two");
+assert.equal(publishableSchema.safeParse(multiline).success, true);
 assert.deepEqual(failedCheck.annotations, []);
 // Model text is public markdown: neutralised.
 const hostile = renderAiReviewCheck({ ...reviewed, summary: "<img src=x onerror=alert(1)> | `code`", findings: [{ ...reviewed.findings[0], title: "a | b <script>" }] });
