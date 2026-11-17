@@ -9,8 +9,11 @@ import { readMergeRiskSettings } from "./merge-risk-settings.js";
 import { disableBotAutoMerge, mergeAndReport, publishMergeRiskDecision, readOverride } from "./merge-risk-auto-merge.js";
 import { MERGE_RISK_OVERRIDE_POLL_MS, MERGE_RISK_RETRY_INTERVAL_MS, createMergeRiskHeads, type MergeRiskHead } from "./merge-risk-heads.js";
 import type { MergeRiskMergeActions } from "./merge-risk-merge.js";
-import { verifyPlannedTicket, type LinearIssueReader } from "./merge-risk-ticket.js";
+import { verifyPlannedTicket, type LinearIssueReader, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
+import { aiReviewAwaited, aiReviewRaise } from "./ai-review.js";
+import type { AiReviewStore } from "./ai-review-store.js";
+import { aiReviewLinkApplies } from "../../shared/merge-risk-settings.js";
 
 // The tenant side of the "Bugspray / merge risk" check. It follows the registered-suites check: while the
 // suites run the check is in progress with no score; once they settle it completes with one score. It is
@@ -32,6 +35,8 @@ export type MergeRiskPublisher = {
   rescoreCoverage(pr: number, candidate: string): Promise<MergeRiskRescore>;
   /** One reconcile pass in enforce mode: late overrides and retryable merge failures, bounded. */
   sweep(): Promise<void>;
+  /** The head's AI review completed in linked mode: re-scores it so the review's raise or release applies. */
+  rescoreAiReview(pr: number, candidate: string): Promise<MergeRiskRescore>;
 };
 export type MergeRiskRescore = "off" | "not_waiting" | "not_current" | "still_pending" | "claimed_elsewhere" | "rescored" | "failed";
 
@@ -45,6 +50,13 @@ export function createMergeRiskPublisher(options: {
   linearReader: LinearIssueReader;
   /** The merge step (merge-risk-merge.ts); without it nothing merges and no override is read. */
   autoMerge?: MergeRiskMergeActions;
+  /**
+   * The "Bugspray / AI review" (ai-review-runtime.ts): the head's stored review, read in linked mode for
+   * its raise or its wait, and the queue request for a scored head with a valid planned ticket. Without
+   * them no review is requested, and a linked repository waits.
+   */
+  aiReviews?: Pick<AiReviewStore, "read">;
+  requestAiReview?: (pr: number, candidate: string) => Promise<unknown>;
   budgetMs?: number;
   coverageBudgetMs?: number;
   now?: () => number;
@@ -109,35 +121,58 @@ export function createMergeRiskPublisher(options: {
     return details.number === pr && details.state === "open" && details.head.sha === candidate;
   }
 
+  /** The head's AI review, when one can matter: requested (any mode but off) and only for a valid planned ticket. */
+  async function readAiReview(pr: number, candidate: string, settings: Settings, ticket: PlannedTicketResult) {
+    if (settings.aiReview.mode === "off" || ticket.status !== "valid" || !options.aiReviews) return null;
+    return options.aiReviews.read(repository, pr, candidate);
+  }
+
+  /** Queues the head's one AI review; a head already reviewed (or not reviewable) is not queued again. Best-effort. */
+  async function requestAiReview(pr: number, candidate: string, settings: Settings, ticket: PlannedTicketResult, review: Awaited<ReturnType<typeof readAiReview>>) {
+    if (settings.aiReview.mode === "off" || ticket.status !== "valid" || !options.requestAiReview || (review && review.status !== "failed")) return;
+    try { await options.requestAiReview(pr, candidate); }
+    catch (error) { console.warn("AI review not requested", { kind: "ai_review_request_failed", pr, cause: failureCode(error) }); }
+  }
+
+  type Settings = Awaited<ReturnType<typeof readMergeRiskSettings>>;
   type Coverage = Awaited<ReturnType<typeof readCoverage>>;
-  async function complete(pr: number, candidate: string, suites: "passed" | "failed", settings: Awaited<ReturnType<typeof readMergeRiskSettings>>, signal: AbortSignal, preread?: Coverage) {
+  async function complete(pr: number, candidate: string, suites: "passed" | "failed", settings: Settings, signal: AbortSignal, preread?: Coverage, preticket?: PlannedTicketResult) {
     const details = mergeRiskPrSchema.parse(await actions({ kind: "pr", pr }, signal));
     if (details.number !== pr || details.head.sha !== candidate) throw new Error("merge_risk_pr_not_current");
     // Test evidence only earns credit behind passed suites, so a failed run reads none of it.
     const passed = suites === "passed";
     const [{ files, truncated }, ticket, coverage] = await Promise.all([
       readFiles(pr, details.changed_files, signal),
-      verifyPlannedTicket({ title: details.title, branch: details.head.ref, prCreatedAt: details.created_at }, linearReader,
+      // A re-score keeps the ticket verdict already published for this head rather than asking Linear again.
+      preticket ?? verifyPlannedTicket({ title: details.title, branch: details.head.ref, prCreatedAt: details.created_at }, linearReader,
         { allowedTeamKeys: settings.allowedLinearTeamKeys, signal }),
       passed ? (preread ?? readCoverage(pr, candidate, signal)) : null
     ]);
+    // Linked mode only: a critical finding raises the score above the threshold, and no completed review yet holds auto-merge.
+    const review = await readAiReview(pr, candidate, settings, ticket);
+    const linked = aiReviewLinkApplies(settings);
+    const raise = linked && review ? aiReviewRaise(review, settings.threshold) : null;
+    const awaited = linked && ticket.status === "valid" && aiReviewAwaited(settings, review);
     const route = passed ? await readRouteImpact(pr, candidate, files) : null;
     const computed = computeMergeRisk({
       files: files.map(f => ({ path: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.previous_filename ? { previousPath: f.previous_filename } : {}) })),
       suites: { state: suites },
       coverage: coverage?.coverage ?? null,
       routeImpact: route?.routeImpact ?? null,
-      areaRules: settings.areaRules ?? undefined
+      areaRules: settings.areaRules ?? undefined,
+      ...(raise ? { raises: [raise] } : {})
     });
     // A 0-point reason says why coverage earned nothing when it was there to read but could not be.
     const result = coverage?.cause ? withReason(computed, { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${coverage.cause}`, points: 0 }) : computed;
     const tests = coverage && route ? { routeImpact: route.source, coverage: coverage.source } : undefined;
-    const eligibility = mergeRiskEligibility({ score: result.score, threshold: settings.threshold, suites: { state: suites }, ticket, override: false });
+    const eligibility = mergeRiskEligibility({ score: result.score, threshold: settings.threshold, suites: { state: suites }, ticket, override: false, aiReviewAwaited: awaited });
     // Publishes the check, applying a human override to the threshold gate, and in enforce mode requests the merge.
     const decided = await publishMergeRiskDecision({ actions, autoMerge: options.autoMerge, signal, check: { kind: "merge-risk-check", pr, candidate, state: "completed",
       mode: settings.mode === "enforce" ? "enforce" : "shadow", threshold: settings.threshold, suites, result: mergeRiskResultForCheck(result), eligibility,
-      ticket: mergeRiskTicketForCheck(ticket), files: { scored: files.length, truncated }, ...(tests ? { tests } : {}) } });
+      ticket: mergeRiskTicketForCheck(ticket), files: { scored: files.length, truncated }, ...(tests ? { tests } : {}), ...(awaited ? { aiReviewAwaited: true as const } : {}) } });
     await remember(pr, () => heads.record(decided.check, decided.outcome));
+    // After the head is recorded: the review reads the ticket verdict from that row.
+    await requestAiReview(pr, candidate, settings, ticket, review);
   }
 
   async function publish(pr: number, candidate: string, state: MergeRiskSuitesState) {
@@ -183,6 +218,21 @@ export function createMergeRiskPublisher(options: {
     return "rescored";
   }
 
+  // The review finished after the score: the same publisher path runs with the stored suites state and the
+  // ticket verdict already published, now reading the review. Only linked mode lets a review change the
+  // decision, so only linked mode re-scores.
+  async function rescoreAiReview(pr: number, candidate: string): Promise<MergeRiskRescore> {
+    const signal = budget();
+    const settings = await readMergeRiskSettings(store, repository);
+    if (settings.mode === "off") return "off";
+    if (!aiReviewLinkApplies(settings)) return "not_waiting";
+    const head = await heads.read(pr, candidate);
+    if (!head) return "not_waiting";
+    if (!await currentHead(pr, candidate, signal)) { await heads.forget(pr, candidate); return "not_current"; }
+    await complete(pr, candidate, head.suites, settings, signal, undefined, head.check.ticket);
+    return "rescored";
+  }
+
   // One head the sweep revisits. A threshold failure re-reads the override and, with one, publishes the
   // stored decision again with the override applied, which in enforce mode requests the merge. A retryable
   // merge failure requests the merge again for the stored eligible decision. A head that moved or closed
@@ -219,16 +269,20 @@ export function createMergeRiskPublisher(options: {
     }
   }
 
+  /** A late re-score never throws: a head that moved is forgotten, and any other failure is logged and reported. */
+  async function contained(pr: number, candidate: string, rescore: () => Promise<MergeRiskRescore>): Promise<MergeRiskRescore> {
+    try { return await rescore(); }
+    catch (error) {
+      const cause = failureCode(error);
+      if (cause === "merge_risk_pr_not_current") { await heads.forget(pr, candidate).catch(() => {}); return "not_current"; }
+      console.warn("Merge risk re-score failed", { kind: "merge_risk_rescore_failed", pr, cause });
+      return "failed";
+    }
+  }
+
   return {
-    async rescoreCoverage(pr, candidate) {
-      try { return await rescoreCoverage(pr, candidate); }
-      catch (error) {
-        const cause = failureCode(error);
-        if (cause === "merge_risk_pr_not_current") { await heads.forget(pr, candidate).catch(() => {}); return "not_current"; }
-        console.warn("Merge risk coverage re-score failed", { kind: "merge_risk_rescore_failed", pr, cause });
-        return "failed";
-      }
-    },
+    rescoreCoverage: (pr, candidate) => contained(pr, candidate, () => rescoreCoverage(pr, candidate)),
+    rescoreAiReview: (pr, candidate) => contained(pr, candidate, () => rescoreAiReview(pr, candidate)),
     async sweep() {
       try { await sweep(); }
       catch (error) { console.warn("Merge risk sweep failed", { kind: "merge_risk_sweep_failed", cause: failureCode(error) }); }

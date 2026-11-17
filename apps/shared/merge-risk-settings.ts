@@ -23,8 +23,9 @@ export type MergeRiskAreaRule = {
 
 export const AI_REVIEW_MODES = ["off", "shadow", "on"] as const;
 /**
- * off: no AI review. shadow: review each eligible head and record it, but publish nothing on the pull
- * request and never affect merging. on: also publish the "Bugspray / AI review" check (always neutral).
+ * off: no AI review. shadow: review each eligible head, record it and publish the "Bugspray / AI review"
+ * check (always neutral), but never affect merging, whatever the link. on: the same, and a
+ * block_on_critical link applies in enforce mode.
  */
 export type AiReviewMode = (typeof AI_REVIEW_MODES)[number];
 export const AI_REVIEW_LINKS = ["independent", "block_on_critical"] as const;

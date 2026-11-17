@@ -1,4 +1,4 @@
-import { reconcileAutomaticPrs, rescoreMergeRiskCoverage } from "../apps/server/src/automatic-pr-runtime.js";
+import { reconcileAutomaticPrs, rescoreMergeRiskCoverage, runAiReviewForHead } from "../apps/server/src/automatic-pr-runtime.js";
 import { cleanupCatalogVideos } from "../apps/server/src/catalog-videos.js";
 import { r2CatalogVideoStorage } from "../apps/server/src/catalog-video-storage.js";
 import { createD1CatalogStore } from "../apps/server/src/catalog-d1.js";
@@ -242,6 +242,16 @@ export default {
         // contained there. Only a context that could not be built (a GitHub or D1 outage) is retried.
         try { await rescoreMergeRiskCoverage(requestBindings, message.body.repositoryId, message.body.pullRequestNumber, message.body.candidate); message.ack(); }
         catch { message.retry({ delaySeconds: 60 }); }
+        continue;
+      }
+      if (message.body?.kind === "ai-review") {
+        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
+        // The review is recorded once per head; a failed model call asks for one later attempt (the queue's
+        // max_retries bounds them), and a failure before anything was recorded is retried the same way.
+        try {
+          const outcome = await runAiReviewForHead(requestBindings, message.body.repositoryId, message.body.pullRequestNumber, message.body.candidate);
+          if (outcome === "failed") message.retry({ delaySeconds: 300 }); else message.ack();
+        } catch { message.retry({ delaySeconds: 120 }); }
         continue;
       }
       if (message.body?.kind === "pr-gate-settle") {

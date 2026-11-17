@@ -4,6 +4,7 @@ import { actionsId as id, githubRepositoryClient, listAppCheckRuns, neutralCheck
 import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from "./merge-risk.js";
 import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
+import { AI_REVIEW_MAX_FILES, aiReviewPathNoise } from "./ai-review-diff.js";
 import { GITHUB_USER_LOGIN, MERGE_RISK_AUTO_MERGE_STATUSES, autoMergeHeadline, autoMergeSummary, renderMergeRiskMarker } from "./merge-risk-marker.js";
 
 // GitHub side of the "Bugspray / merge risk" check: reading the pull request and its changed files, and
@@ -19,6 +20,8 @@ export const MERGE_RISK_CHECK = "Bugspray / merge risk";
 export const MERGE_RISK_FILES_PER_PAGE = 100;
 export const MERGE_RISK_FILE_PAGES = 30;
 export const MERGE_RISK_REASONS_MAX = 200;
+/** The AI review reads at most AI_REVIEW_MAX_FILES files, so at most this many pages of them. */
+export const AI_REVIEW_DIFF_PAGES = Math.ceil(AI_REVIEW_MAX_FILES / MERGE_RISK_FILES_PER_PAGE);
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const code = z.string().regex(/^[a-z0-9_:.-]{1,120}$/);
@@ -40,7 +43,7 @@ export const mergeRiskTicketSchema = z.object({
   source: z.enum(["title", "branch"]).optional(), ignoredBranchKey: ticketKey.optional()
 }).strict();
 
-const eligibilitySchema = z.object({ eligible: z.boolean(), failedGate: z.enum(["planned_ticket", "suites", "threshold"]).nullable() }).strict();
+const eligibilitySchema = z.object({ eligible: z.boolean(), failedGate: z.enum(["planned_ticket", "suites", "threshold", "ai_review"]).nullable() }).strict();
 const checkTarget = { kind: z.literal("merge-risk-check"), pr: id, candidate: sha };
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const fileCount = z.number().int().min(0).max(MERGE_RISK_FILES_PER_PAGE * MERGE_RISK_FILE_PAGES);
@@ -69,6 +72,8 @@ const autoMergeSchema = z.object({ status: z.enum(MERGE_RISK_AUTO_MERGE_STATUSES
 export const mergeRiskOperationSchema = z.union([
   z.object({ kind: z.literal("pr"), pr: id }).strict(),
   z.object({ kind: z.literal("pr-files"), pr: id, page: z.number().int().min(1).max(MERGE_RISK_FILE_PAGES) }).strict(),
+  // The head's changed files with their patches, for the AI review (ai-review-runtime.ts). Refused unless `candidate` is the current head.
+  z.object({ kind: z.literal("pr-diff"), pr: id, candidate: sha, page: z.number().int().min(1).max(AI_REVIEW_DIFF_PAGES) }).strict(),
   // Changed-line coverage from the head's `bugspray-coverage` artifact: per-file counts, never patches or lcov.
   z.object({ kind: z.literal("coverage"), pr: id, candidate: sha }).strict(),
   // The registered suites are still running: no score yet.
@@ -76,6 +81,8 @@ export const mergeRiskOperationSchema = z.union([
   z.object({ ...checkTarget, state: z.literal("completed"), mode: z.enum(["shadow", "enforce"]), threshold: score,
     suites: z.enum(["passed", "failed"]), result: mergeRiskResultSchema, eligibility: eligibilitySchema, ticket: mergeRiskTicketSchema,
     files: z.object({ scored: fileCount, truncated: z.boolean() }).strict(), tests: mergeRiskTestSourcesSchema.optional(),
+    // A linked AI review (aiReviewLinkApplies) has not completed for this head: auto-merge waits for it.
+    aiReviewAwaited: z.literal(true).optional(),
     override: overrideSchema.optional(), autoMerge: autoMergeSchema.optional() }).strict(),
   // The score could not be computed for this head; completes the check so it is not left in progress.
   z.object({ ...checkTarget, state: z.literal("unavailable"), cause: code }).strict()
@@ -100,6 +107,15 @@ export type MergeRiskPrFile = z.infer<typeof mergeRiskFilesSchema>[number];
 // GitHub omits `patch` for a binary file or one whose diff is too large.
 const prFilesWithPatchSchema = z.array(prFileSchema.extend({ patch: z.string().optional() })).max(MERGE_RISK_FILES_PER_PAGE);
 
+/** A page whose patches exceed this cannot fit a review (AI_REVIEW_MAX_DIFF_BYTES) and is not returned. */
+export const AI_REVIEW_DIFF_PAGE_BYTES = 1024 * 1024;
+/** What a `pr-diff` read returns: one page of changed files with their patches, or that the page is too large to carry. */
+export const aiReviewDiffPageSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), files: prFilesWithPatchSchema }).strict(),
+  z.object({ status: z.literal("too_large"), patchBytes: z.number().int().positive() }).strict()
+]);
+export type AiReviewDiffPage = z.infer<typeof aiReviewDiffPageSchema>;
+
 /** What a `coverage` read returns: per-file changed-line counts, or why there are none. */
 export const mergeRiskCoverageSchema = z.union([
   z.object({ status: z.enum(["missing", "pending", "untrusted"]) }).strict(),
@@ -113,6 +129,20 @@ export type MergeRiskCoverageRead = z.infer<typeof mergeRiskCoverageSchema>;
 export const COVERAGE_ARTIFACT_LIMITS = { archive: 4 * 1024 * 1024, file: LCOV_LIMITS.bytes };
 /** How many of the newest successful runs for a head are searched for the artifact. */
 const COVERAGE_RUNS = 10;
+
+/**
+ * One page of the head's changed files with their patches. Lockfile and minified patches are dropped (the
+ * review strips those files by path, patch or not), which keeps the response to what a review can use.
+ */
+async function readDiffPage(client: GitHubRepositoryClient, operation: { pr: number; candidate: string; page: number }): Promise<AiReviewDiffPage> {
+  const pr = mergeRiskPrSchema.parse(await client.json(`/pulls/${operation.pr}`));
+  if (pr.number !== operation.pr || pr.state !== "open" || pr.head.sha !== operation.candidate) throw new Error("merge_risk_pr_not_current");
+  const files = prFilesWithPatchSchema.parse(await client.json(`/pulls/${operation.pr}/files?per_page=${MERGE_RISK_FILES_PER_PAGE}&page=${operation.page}`, 8 * 1024 * 1024))
+    .map(({ filename, status, additions, deletions, previous_filename, patch }) => ({ filename, status, additions, deletions,
+      ...(previous_filename ? { previous_filename } : {}), ...(patch !== undefined && !aiReviewPathNoise(filename) ? { patch } : {}) }));
+  const patchBytes = files.reduce((sum, file) => sum + new TextEncoder().encode(file.patch ?? "").length, 0);
+  return patchBytes > AI_REVIEW_DIFF_PAGE_BYTES ? { status: "too_large", patchBytes } : { status: "ok", files };
+}
 
 const permissions = (kind: MergeRiskOperation["kind"]): Record<string, "read" | "write"> =>
   kind === "merge-risk-check" ? { checks: "write", pull_requests: "read" } : kind === "coverage" ? { actions: "read", pull_requests: "read" } : { pull_requests: "read" };
@@ -215,7 +245,8 @@ async function readCoverage(client: GitHubRepositoryClient, repositoryId: number
 
 function assertConsistent(operation: MergeRiskCheckOperation) {
   if (operation.state !== "completed") return;
-  const expected = mergeRiskEligibility({ score: operation.result.score, threshold: operation.threshold, suites: { state: operation.suites }, ticket: operation.ticket, override: Boolean(operation.override) });
+  const expected = mergeRiskEligibility({ score: operation.result.score, threshold: operation.threshold, suites: { state: operation.suites }, ticket: operation.ticket,
+    override: Boolean(operation.override), aiReviewAwaited: operation.aiReviewAwaited === true });
   if (expected.eligible !== operation.eligibility.eligible || expected.failedGate !== operation.eligibility.failedGate) throw new Error("merge_risk_eligibility_inconsistent");
   // An override only exists to bypass the threshold, and only an eligible enforce-mode head reports an auto-merge outcome.
   if (operation.override && operation.result.score <= operation.threshold) throw new Error("merge_risk_eligibility_inconsistent");
@@ -270,6 +301,7 @@ export function directMergeRiskActions(config: GitHubAppConfig, installationId: 
         const files = mergeRiskFilesSchema.parse(await client.json(`/pulls/${operation.pr}/files?per_page=${MERGE_RISK_FILES_PER_PAGE}&page=${operation.page}`, 8 * 1024 * 1024));
         return files.map(({ filename, status, additions, deletions, previous_filename }) => ({ filename, status, additions, deletions, ...(previous_filename ? { previous_filename } : {}) }));
       }
+      case "pr-diff": return readDiffPage(client, operation);
       case "coverage": return readCoverage(client, repository.id, operation);
       case "merge-risk-check": return publishMergeRiskCheck(client, config.appId, operation);
     }

@@ -11,9 +11,9 @@
 // (aiReviewLinkApplies) does a critical finding become a merge risk raise, and then only by lifting
 // the floor just above the threshold: a human override still clears it, as it clears any threshold failure.
 //
-// Nothing here is wired into the runtime yet: the caller decides when a head is reviewed (once, after
-// its registered suites finish, with a valid planned ticket), stores the result (ai-review-store.ts) and
-// publishes the rendered check through the broker.
+// ai-review-runtime.ts decides when a head is reviewed (once, after its registered suites finish, with a
+// valid planned ticket), stores the result (ai-review-store.ts) and publishes the rendered check through
+// the broker, in shadow and on mode alike.
 
 import { z } from "zod";
 import { aiReviewLinkApplies, type AiReviewSettings, type MergeRiskSettings } from "../../shared/merge-risk-settings.js";
@@ -31,18 +31,19 @@ import { cell, type MergeRiskAreaRule, type MergeRiskRaise } from "./merge-risk.
 import type { AiReviewAnnotation, AiReviewRendered } from "./ai-review-github.js";
 import type { WorkersAiSuiteRequest } from "./suite-planning-workers-ai-host.js";
 
-// Default Workers AI models, checked against the Workers AI catalog on 2026-11-17. Both are served through
-// the OpenAI-compatible chat envelope and accept response_format; the parser below also takes the legacy
-// { response, usage } envelope. A repository can override either in its merge risk settings.
-//   small: OpenAI gpt-oss-120b ($0.35/M in, $0.75/M out, 128k context). A strong reasoning model at the
-//          lowest price of the capable options, for small diffs in no sensitive area.
-//   large: Moonshot Kimi K2.6 ($0.95/M in, $4.00/M out, 262k context, structured outputs). The strongest
-//          coding model in the catalog with documented structured output, and the only one whose context
-//          comfortably holds AI_REVIEW_MAX_DIFF_BYTES plus the answer. Llama 3.3 70B (used for suite
-//          planning) is on the JSON-mode list but noticeably weaker at finding bugs in code.
+// Default Workers AI models, checked against the Workers AI catalog on 2026-11-17 and smoke-tested live
+// through this provider. Served through the OpenAI-compatible chat envelope with response_format; the
+// parser below also takes the legacy { response, usage } envelope. A repository can override either tier
+// in its merge risk settings.
+//   Both tiers use OpenAI gpt-oss-120b ($0.35/M in, $0.75/M out, 128k context): live it answered
+//   schema-valid JSON on 3-100 KB diffs in 18-75 s with 1-3k output tokens. Its 128k context holds
+//   AI_REVIEW_MAX_TOKENS_PER_REVIEW. Moonshot Kimi K2.6, first chosen for the large tier, spent the whole
+//   AI_REVIEW_MAX_OUTPUT_TOKENS on reasoning and returned empty content (finish_reason "length") even on
+//   a 3 KB diff, so it fails every review as response_truncated. The tiers stay separate so the large
+//   one can move to a stronger model without touching small diffs.
 export const AI_REVIEW_DEFAULT_MODELS: Readonly<Record<AiReviewTier, string>> = Object.freeze({
   small: "@cf/openai/gpt-oss-120b",
-  large: "@cf/moonshotai/kimi-k2.6"
+  large: "@cf/openai/gpt-oss-120b"
 });
 
 /** Generation cap per review. Reasoning models spend part of it thinking, so it is generous. */
@@ -279,10 +280,10 @@ export async function runAiReview(input: AiReviewInput): Promise<AiReviewResult>
  * At threshold 100 nothing can exceed the threshold, so a linked review cannot block either. Null when
  * there is no critical finding. The caller passes it only when aiReviewLinkApplies.
  */
-export function aiReviewRaise(result: AiReviewResult, threshold: number): MergeRiskRaise | null {
+export function aiReviewRaise(result: { status: AiReviewResult["status"]; findings?: readonly AiReviewFinding[] }, threshold: number): MergeRiskRaise | null {
   if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100) throw new Error("ai review: threshold must be an integer from 0 through 100");
   if (result.status !== "reviewed") return null;
-  const critical = result.findings.find(finding => finding.severity === "critical");
+  const critical = result.findings?.find(finding => finding.severity === "critical");
   if (!critical) return null;
   return { signal: "ai-review", evidence: `${critical.path}:${critical.line} ${critical.title}`, floor: Math.min(100, threshold + 1) };
 }
@@ -310,7 +311,8 @@ const SKIP_LABEL: Record<AiReviewSkipReason, string> = {
   no_reviewable_changes: "no reviewable changes",
   incomplete_diff: "incomplete diff",
   diff_too_large: "diff too large",
-  daily_cap_reached: "daily review cap reached"
+  daily_cap_reached: "daily review cap reached",
+  ai_unavailable: "AI unavailable"
 };
 
 // Model and diff text is public on the PR and rendered as markdown: merge-risk.ts's cell neutralises it.

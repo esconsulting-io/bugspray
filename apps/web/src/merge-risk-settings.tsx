@@ -28,8 +28,8 @@ export const mergeRiskModeOptions: ReadonlyArray<{ value: MergeRiskMode; label: 
 
 export const aiReviewModeOptions: ReadonlyArray<{ value: AiReviewMode; label: string; description: string }> = [
   { value: "off", label: "Off", description: "No model review." },
-  { value: "shadow", label: "Shadow", description: "Review each pull request and record the result in Bugspray. Nothing is posted to GitHub." },
-  { value: "on", label: "On", description: "Also post a “Bugspray / AI review” check. It is always neutral and never fails a pull request." }
+  { value: "shadow", label: "Shadow", description: "Post a “Bugspray / AI review” check on each pull request with a planned ticket. It is always neutral and never affects merging." },
+  { value: "on", label: "On", description: "Post the same check, and let “Block on critical” hold auto-merge in enforce mode." }
 ];
 
 export const aiReviewLinkOptions: ReadonlyArray<{ value: AiReviewLink; label: string; description: string }> = [

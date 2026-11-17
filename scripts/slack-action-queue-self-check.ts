@@ -42,7 +42,8 @@ const bundle = await build({
         const response = await fetch("https://pr-work.test/reconcile");
         if (!response.ok) throw new Error("PR provider unavailable");
       }
-      export async function rescoreMergeRiskCoverage() { return "disabled"; }`, loader: "js" }));
+      export async function rescoreMergeRiskCoverage() { return "disabled"; }
+      export async function runAiReviewForHead() { return "disabled"; }`, loader: "js" }));
   } }]
 });
 const runtime = new Miniflare({
