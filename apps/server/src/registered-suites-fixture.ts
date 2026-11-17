@@ -64,7 +64,8 @@ function applyFakeCheckRun<C extends FakeCheckRun>(checks: C[], path: string, me
   }
   const patch = /^\/check-runs\/([0-9]+)$/.exec(path);
   const check = patch && method === "PATCH" ? checks.find(c => c.id === Number(patch[1])) : undefined;
-  return check ? Object.assign(check, fields) : undefined;
+  // Like GitHub, a PATCH changes only the fields it sends.
+  return check ? Object.assign(check, Object.fromEntries(Object.entries(fields).filter(([key]) => body && key in body))) : undefined;
 }
 
 /** Routes every fetch to `origin` through `handler` (JSON bodies parsed); returns the restore function. */

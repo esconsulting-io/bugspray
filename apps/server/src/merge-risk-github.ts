@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { GitHubAppConfig, GitHubRepositoryRef } from "./github-app.js";
-import { actionsId as id, githubRepositoryClient, writeCheckRun, type GitHubRepositoryClient } from "./github-suite-actions.js";
+import { actionsId as id, githubRepositoryClient, listAppCheckRuns, neutralCheckApplied, writeCheckRun, type GitHubRepositoryClient } from "./github-suite-actions.js";
 import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from "./merge-risk.js";
 import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
@@ -236,10 +236,7 @@ export async function publishMergeRiskCheck(client: GitHubRepositoryClient, appI
   const open = pr.state === "open" || (outcome !== undefined && pr.merged === true);
   if (pr.number !== operation.pr || pr.head.sha !== operation.candidate || !open || (outcome?.endsWith("merged") && pr.merged !== true)) throw new Error("merge_risk_pr_not_current");
   const externalId = `merge-risk:v1:${operation.pr}:${operation.candidate}`;
-  const listChecks = async () => z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable(),
-    status: z.enum(["queued", "in_progress", "completed"]), conclusion: z.string().nullable(), app: z.object({ id }) })).max(100) })
-    .parse(await client.json(`/commits/${operation.candidate}/check-runs?check_name=${encodeURIComponent(MERGE_RISK_CHECK)}&app_id=${encodeURIComponent(appId)}&filter=latest&per_page=100`))
-    .check_runs.filter(r => r.name === MERGE_RISK_CHECK && r.app.id === Number(appId) && r.external_id === externalId).sort((a, b) => b.id - a.id);
+  const listChecks = () => listAppCheckRuns(client, appId, operation.candidate, MERGE_RISK_CHECK, externalId);
   const latest = (await listChecks())[0];
   const completed = operation.state !== "pending";
   // A run already in progress needs no write to say it is in progress.
@@ -250,9 +247,7 @@ export async function publishMergeRiskCheck(client: GitHubRepositoryClient, appI
   const body = JSON.stringify({ name: MERGE_RISK_CHECK, head_sha: operation.candidate, external_id: externalId,
     status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: "neutral" } : {}), output: mergeRiskCheckOutput(operation) });
   const observed = await writeCheckRun(client, create ? undefined : latest!.id, body, async () => (await listChecks()).find(r => r.id > (latest?.id ?? 0)), "merge_risk_check_create_unknown");
-  if (observed.external_id !== externalId || (completed ? observed.status !== "completed" || observed.conclusion !== "neutral" : observed.status !== "in_progress" || observed.conclusion !== null)) {
-    throw new Error("merge_risk_check_state_not_applied");
-  }
+  if (!neutralCheckApplied(observed, externalId, completed)) throw new Error("merge_risk_check_state_not_applied");
   return { accepted: true };
 }
 

@@ -8,6 +8,7 @@ import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-ada
 import { brokerDispatchRegistered, brokerPublishRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
+import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSchema, directAiReviewActions } from "../apps/server/src/ai-review-github.js";
 import { directMergeRiskMergeActions, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
 import { AUTO_MERGE_PERMISSION_MISSING } from "../apps/server/src/merge-risk-marker.js";
 import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
@@ -172,7 +173,8 @@ export default {
       }
       if (request.method === "POST" && url.pathname.startsWith("/internal/")) {
         const tenant = await authenticateTenant(request, env);
-        const body = await smallJson(request);
+        // An AI review carries its rendered output and annotations; every other internal request is small.
+        const body = await smallJson(request, url.pathname === "/internal/github/ai-review" ? AI_REVIEW_REQUEST_MAX_BYTES : undefined);
         if (url.pathname.startsWith("/internal/mcp/")) {
           return await handleMcpGatewayInternalRequest(url.pathname, env, tenant, body);
         }
@@ -221,6 +223,7 @@ export default {
         if (url.pathname === "/internal/github/suite-actions") return await registeredSuiteActions(request, env, tenant, body);
         if (url.pathname === "/internal/github/merge-risk") return await mergeRiskActions(request, env, tenant, body);
         if (url.pathname === "/internal/github/merge-risk/auto-merge") return await mergeRiskAutoMerge(request, env, tenant, body);
+        if (url.pathname === "/internal/github/ai-review") return await aiReviewActions(request, env, tenant, body);
         if (url.pathname === "/internal/github/pull-request/suite-evidence") {
           const installationId = await tenantInstallation(env, tenant.id, body.installationId);
           const repository = githubRepositoryRef(body);
@@ -295,14 +298,34 @@ async function registeredSuiteActions(request: Request, env: BrokerBindings, ten
  * records-pilot tenant. The operation schema is strict and carries no markdown; the publish re-reads the PR
  * and refuses any head but its current open one.
  */
-async function mergeRiskActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
-  const { installationId, repository } = await approvedMergeRiskRepository(env, tenant, body);
-  const parsed = mergeRiskOperationSchema.safeParse(body.operation);
-  if (!parsed.success) throw badRequest("merge_risk_operation_invalid");
+function mergeRiskActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  return pullRequestCheckRoute(request, env, tenant, body, { code: "merge_risk", schema: mergeRiskOperationSchema, direct: directMergeRiskActions,
+    timeoutMs: recordsBrokerOperationMs, audit: (operation, repository) => [operation.kind === "merge-risk-check" ? "PUBLISH_MERGE_RISK_CHECK" : "READ_MERGE_RISK", `${repository}#${operation.pr}`] });
+}
+
+/**
+ * The "Bugspray / AI review" check: a second-opinion model review, informational like merge risk and gated by
+ * the same allow-list. The tenant supplies only the check's output for a pull request head; the check name,
+ * the `neutral` conclusion and the external id are fixed by ai-review-github.ts, which re-reads the pull
+ * request and refuses any head but its current open one.
+ */
+function aiReviewActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  return pullRequestCheckRoute(request, env, tenant, body, { code: "ai_review", schema: aiReviewOperationSchema, direct: directAiReviewActions,
+    timeoutMs: () => AI_REVIEW_BUDGET_MS, audit: (operation, repository) => ["PUBLISH_AI_REVIEW_CHECK", `${repository}#${operation.pullNumber}@${operation.headSha}`] });
+}
+
+/** One informational pull request check route: an allow-listed repository, a strict operation, run with a bounded signal and audited. */
+async function pullRequestCheckRoute<O>(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>, route: {
+  code: string; schema: z.ZodType<O>; timeoutMs: (operation: O) => number; audit: (operation: O, repository: string) => [action: string, target: string];
+  direct: (config: ReturnType<typeof githubConfig>, installationId: number, repository: GitHubRepositoryRef) => (operation: O, signal: AbortSignal) => Promise<unknown>;
+}) {
+  const { installationId, repository } = await approvedMergeRiskRepository(env, tenant, body, route.code);
+  const parsed = route.schema.safeParse(body.operation);
+  if (!parsed.success) throw badRequest(`${route.code}_operation_invalid`);
   const operation = parsed.data;
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(recordsBrokerOperationMs(operation))]);
-  const result = await directMergeRiskActions(githubConfig(env), installationId, repository)(operation, signal);
-  await auditBestEffort(env, tenant.id, operation.kind === "merge-risk-check" ? "PUBLISH_MERGE_RISK_CHECK" : "READ_MERGE_RISK", `${repository.fullName}#${operation.pr}`, 200);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(route.timeoutMs(operation))]);
+  const result = await route.direct(githubConfig(env), installationId, repository)(operation, signal);
+  await auditBestEffort(env, tenant.id, ...route.audit(operation, repository.fullName), 200);
   return json(result);
 }
 
@@ -333,17 +356,20 @@ async function mergeRiskAutoMerge(request: Request, env: BrokerBindings, tenant:
   }
 }
 
-/** The installation and repository of a merge-risk request, when the automatic PR allow-list approves them for the tenant. */
-async function approvedMergeRiskRepository(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+/**
+ * The installation and repository of a merge-risk (or AI review) request, when the automatic PR allow-list
+ * approves them for the tenant. Refusals carry the route's `code` prefix.
+ */
+async function approvedMergeRiskRepository(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>, code = "merge_risk") {
   const entries = automaticPrTenants(env).filter(t => t.tenantId === tenant.id);
-  if (!entries.length) throw badRequest("merge_risk_not_enabled");
+  if (!entries.length) throw badRequest(`${code}_not_enabled`);
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
   const repository = githubRepositoryRef(body);
   const name = repository.fullName.toLowerCase();
   const approved = entries.some(t => t.mode === "registered-suites"
     ? t.repositoryId === repository.id && t.installationId === installationId && t.repository.toLowerCase() === name
     : repository.id === RECORDS_REPOSITORY_ID && name === RECORDS_REPOSITORY);
-  if (!approved) throw Object.assign(new Error("merge_risk_repository_not_approved"), { status: 403 });
+  if (!approved) throw Object.assign(new Error(`${code}_repository_not_approved`), { status: 403 });
   return { installationId, repository };
 }
 
@@ -991,10 +1017,10 @@ function linearConfig(env: BrokerBindings) {
   return config;
 }
 
-async function smallJson(request: Request) {
-  if (Number(request.headers.get("content-length") || 0) > 64 * 1024) throw Object.assign(new Error("Request body is too large."), { status: 413 });
+async function smallJson(request: Request, maxBytes = 64 * 1024) {
+  if (Number(request.headers.get("content-length") || 0) > maxBytes) throw Object.assign(new Error("Request body is too large."), { status: 413 });
   const bytes = await request.arrayBuffer();
-  if (bytes.byteLength > 64 * 1024) throw Object.assign(new Error("Request body is too large."), { status: 413 });
+  if (bytes.byteLength > maxBytes) throw Object.assign(new Error("Request body is too large."), { status: 413 });
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder().decode(bytes));

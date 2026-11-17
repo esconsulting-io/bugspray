@@ -117,6 +117,22 @@ export async function writeCheckRun(client: GitHubRepositoryClient, existingId: 
   }
 }
 
+/**
+ * This App's runs of check `name` on `sha` carrying `externalId`, newest first. Shared by the informational
+ * checks that keep one run per head (merge risk, AI review).
+ */
+export async function listAppCheckRuns(client: GitHubRepositoryClient, appId: string, sha: string, name: string, externalId: string) {
+  return z.object({ check_runs: z.array(z.object({ id: actionsId, name: z.string(), external_id: z.string().nullable(),
+    status: z.enum(["queued", "in_progress", "completed"]), conclusion: z.string().nullable(), app: z.object({ id: actionsId }) })).max(100) })
+    .parse(await client.json(`/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${encodeURIComponent(appId)}&filter=latest&per_page=100`))
+    .check_runs.filter(r => r.name === name && r.app.id === Number(appId) && r.external_id === externalId).sort((a, b) => b.id - a.id);
+}
+
+/** Whether GitHub applied an informational write: the run is ours, and either completed `neutral` or still in progress. */
+export function neutralCheckApplied(observed: ObservedCheckRun, externalId: string, completed: boolean) {
+  return observed.external_id === externalId && (completed ? observed.status === "completed" && observed.conclusion === "neutral" : observed.status === "in_progress" && observed.conclusion === null);
+}
+
 /** Publishes one generation of the check, bound to its request before dispatch so late older results cannot turn it green. */
 export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: string, operation: SuiteCheckOperation, copy: { pending: string; passed: string }) {
   const { json } = client;

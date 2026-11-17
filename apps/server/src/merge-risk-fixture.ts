@@ -46,6 +46,8 @@ export function fakeMergeRiskGitHub(repositories: string[] = [MERGE_RISK_REPOSIT
       { filename: "docs/export.md", status: "added", additions: 10, deletions: 0, patch: "@@ docs" }
     ] as Record<string, unknown>[],
     checks: [] as FakeCheck[], calls: [] as string[], tokens: [] as Record<string, unknown>[],
+    // Every check-run write's path and JSON body, in order.
+    checkWrites: [] as { method: string; path: string; body: Record<string, unknown> | null }[],
     losePostResponse: false,
     // Workflow runs for any head and the artifacts they uploaded, each served as a stored one-file zip.
     // A run defaults to a same-repository `pull_request` run of .github/workflows/ci.yml.
@@ -73,6 +75,7 @@ export function fakeMergeRiskGitHub(repositories: string[] = [MERGE_RISK_REPOSIT
       const page = Number(url.searchParams.get("page")), size = Number(url.searchParams.get("per_page"));
       return Response.json(state.files.slice((page - 1) * size, page * size));
     }
+    if (/^\/check-runs(\/[0-9]+)?$/.test(path) && ["POST", "PATCH"].includes(method)) state.checkWrites.push({ method, path, body });
     if (state.losePostResponse && path === "/check-runs" && method === "POST") {
       // An accepted POST whose response is lost on the way back.
       state.losePostResponse = false; fakeCheckRunWrite(state.checks, path, method, body);
